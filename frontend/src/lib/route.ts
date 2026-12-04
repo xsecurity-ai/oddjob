@@ -233,8 +233,15 @@ export function build(r: Route): string {
   // Profile describe the deployment or the person, not the engagement,
   // so `/projects/ACME/config` was a URL that said otherwise — it
   // reads as a per-project setting and shares as one.
+  //
+  // The query rides along here too. This branch used to return the bare
+  // path, which silently dropped `?section=` on Site Config: `replace`
+  // then saw the URL unchanged, announced nothing, and the Section
+  // dropdown did nothing at all. Every global view and every scoped view
+  // under "All projects" takes this branch, so any `?tab=` or
+  // `?expand=` on them was being thrown away the same way.
   if (!r.project || GLOBAL.has(r.view)) {
-    return GLOBAL.has(r.view) || SCOPED.has(r.view) ? `/${r.view}` : '/'
+    return (GLOBAL.has(r.view) || SCOPED.has(r.view) ? `/${r.view}` : '/') + query(r)
   }
   const bits = ['projects', r.project, r.view]
   if (r.host) {

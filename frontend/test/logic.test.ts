@@ -411,6 +411,20 @@ check('a section key parses from the query string',
 check('and rebuilds to itself',
       buildRoute({ view: 'settings', project: 'ACME', section: 'scope' })
       === '/projects/ACME/settings?section=scope')
+// Site Config is a GLOBAL view, and build's global branch returned the
+// bare path -- so `?section=` was dropped, replace() saw no change, and
+// the Section dropdown on Site Config did nothing when clicked.
+check('a section on a global view survives the build',
+      buildRoute({ view: 'config', project: null, section: 'Email (SMTP)' })
+      === '/config?section=Email+%28SMTP%29')
+check('a global view with a project remembered still keeps its section',
+      buildRoute({ view: 'config', project: 'ACME', section: 'Slack' })
+      === '/config?section=Slack')
+check('a tab on a scoped view under All projects survives the build',
+      buildRoute({ view: 'vulns', project: null, tab: 'by-target' })
+      === '/vulns?tab=by-target')
+check('a global view round-trips its section through parse',
+      parseRoute('/config', '?section=Slack').section === 'Slack')
 check('an empty section name means none',
       parseRoute('/projects/ACME/settings', '?section=').section === undefined)
 
