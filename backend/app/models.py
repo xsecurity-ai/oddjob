@@ -35,6 +35,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -3315,9 +3316,12 @@ class TaskResourceSample(Base, TimestampMixin):
     #: idled most of its time reports close to zero.
     cpu_seconds: Mapped[float | None] = mapped_column(Float)
     #: The peak resident memory of the task's process tree, in bytes.
-    mem_peak_bytes: Mapped[int | None] = mapped_column(Integer)
+    #: BigInteger: a full-port nmap with scripts peaks past 2 GiB, and
+    #: an int32 column turned every such result into a 500 that the
+    #: agent retried forever -- the scan ran, and never arrived.
+    mem_peak_bytes: Mapped[int | None] = mapped_column(BigInteger)
     #: Network bytes the task moved, both directions, over the run.
-    net_bytes: Mapped[int | None] = mapped_column(Integer)
+    net_bytes: Mapped[int | None] = mapped_column(BigInteger)
     #: How long the run took, so a CPU figure can be read as a rate.
     duration_seconds: Mapped[float | None] = mapped_column(Float)
 
