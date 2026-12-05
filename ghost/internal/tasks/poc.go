@@ -151,7 +151,8 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 	if err != nil {
 		return failed("poc: no working directory: %v", err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	Hold(dir)
+	defer func() { _ = os.RemoveAll(dir); Release(dir) }()
 
 	// 0600 in a directory this process made and removes on the way
 	// out. For an authenticating proof the file holds a live client

@@ -1100,6 +1100,10 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 
 // cleanupTask removes orphaned scanner output from the workdir.
 //
+// Tasks run in parallel in this one directory, so it skips every path a
+// running task still holds (tasks.InUse). Sweeping by name alone deleted
+// the output of every scan still in flight whenever any task finished.
+//
 // The runners create temp files like "nmap-1234567890.xml" via
 // os.CreateTemp and delete them on return. If a runner panics or is
 // killed before its deferred Remove runs, the file persists. This
@@ -1120,7 +1124,7 @@ func (a *Agent) cleanupTask() {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if keep[name] {
+		if keep[name] || tasks.InUse(filepath.Join(dir, name)) {
 			continue
 		}
 		if e.IsDir() && name != "spool" {
@@ -1175,6 +1179,12 @@ func (a *Agent) janitor(ctx context.Context) {
 					continue
 				}
 				p := filepath.Join(dir, name)
+				// Age is not ownership: a full-port nmap of one host
+				// can go well past an hour without touching its -oX
+				// file, and its task timeout is two.
+				if tasks.InUse(p) {
+					continue
+				}
 				if e.IsDir() {
 					_ = os.RemoveAll(p)
 				} else {
