@@ -185,7 +185,7 @@ export interface NmapOptions {
 }
 
 export const NMAP_DEFAULTS: NmapOptions = {
-  scan: 'syn', versionDetect: true, skipHostDiscovery: false,
+  scan: 'syn', versionDetect: true, skipHostDiscovery: true,
   ports: '', aggressive: false, osDetect: false, installTools: false,
 }
 
@@ -231,7 +231,14 @@ export function nmapPlan(o: NmapOptions, targets: string[],
 
   const ports = o.ports.trim()
   if (ports) args.ports = ports
+  // The server adds -Pn to every nmap task at hand-over unless the task
+  // opts out (see `nmap_skip_discovery` in routers/agents.py), so the
+  // box being ticked is the default and UNticking it is what has to be
+  // said. Sent as `host_discovery: true` rather than by leaving -Pn
+  // out, because leaving it out is exactly what every task did before
+  // and now means "use the default".
   if (o.skipHostDiscovery) extra.push('-Pn')
+  else args.host_discovery = true
 
   if (o.aggressive) {
     extra.push('-A')

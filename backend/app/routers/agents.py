@@ -1242,6 +1242,45 @@ _UNSET = object()
 UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "httpx", "screenshot")
 
 
+def nmap_skip_discovery(args: dict) -> dict:
+    """An nmap task's args with `-Pn` added, unless it says otherwise.
+
+    nmap's default is to ask whether a host is up before scanning it,
+    and to scan nothing at all when the answer is no. Against an estate
+    behind a perimeter that drops ICMP and unsolicited probes -- which
+    is most estates worth testing -- that answer is almost always no.
+    On one engagement, every nmap run against a name that resolved
+    (2,205 of them, full 65,535-port TCP sweeps among them) finished in
+    about 44 seconds with no ports scanned and no output, and the
+    project held zero services after more than six thousand scans. The
+    ports were never asked about; the hosts had simply not answered a
+    ping.
+
+    So host discovery is skipped by default, at hand-over, for every
+    nmap task however it was queued -- the dialog, a sweep, automation,
+    the API. Done here rather than in the agent so it takes effect on
+    the next heartbeat without redeploying a fleet, and so tasks already
+    in the queue get it too.
+
+    Not added when the task:
+
+    * sets `host_discovery: true` -- the explicit opt-out, for a sweep
+      of a large range where skipping discovery would mean a full scan
+      of every empty address;
+    * already names a discovery option of its own (`-Pn`, `-PS443`,
+      `-PE`, ...), which is a decision somebody made and nmap would
+      combine with ours in ways nobody chose; or
+    * is a ping sweep (`-sn`), where discovery is the whole scan.
+    """
+    if args.get("host_discovery") is True:
+        return args
+    extra = str(args.get("extra") or "")
+    words = extra.split()
+    if any(w.startswith("-P") or w == "-sn" for w in words):
+        return args
+    return {**args, "extra": " ".join([*words, "-Pn"])}
+
+
 async def _project_ua(session: AsyncSession, project_id: int) -> str | None:
     """The engagement's User-Agent, or None for the agent's default.
 
@@ -4295,6 +4334,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 _extra_words = await _project_words(session, a.project_id)
             if _extra_words:
                 targs = {**targs, "extra_words": _extra_words}
+        if t.kind == "nmap":
+            # Filled in at hand-over like the two above, so a task
+            # queued before this existed gets it as well. See
+            # `nmap_skip_discovery` for why, and for the opt-out.
+            targs = nmap_skip_discovery(targs)
         if t.kind in UA_KINDS and not targs.get("user_agent"):
             # Filled in at hand-over for the same reason as the two
             # above: the engagement's attribution string as it stands
