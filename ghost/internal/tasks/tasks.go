@@ -381,9 +381,9 @@ func outFile(workDir, kind, ext string) (string, func(), error) {
 	if err != nil {
 		return "", func() {}, err
 	}
-	p := f.Name()
+	p := Hold(f.Name())
 	_ = f.Close()
-	return p, func() { _ = os.Remove(p) }, nil
+	return p, func() { _ = os.Remove(p); Release(p) }, nil
 }
 
 func readOut(path string) string {
