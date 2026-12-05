@@ -47,8 +47,9 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import AliasChoices, BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .. import (
     agentcrypto,
@@ -1104,6 +1105,57 @@ def _next_up(*where) -> object:
             .join(ranked, AgentTask.id == ranked.c.id)
             .order_by(ranked.c.prio.desc(), ranked.c.rn, AgentTask.id)
             .limit(DISPATCH_WINDOW))
+
+
+async def _claim(session: AsyncSession, agent_id: int, task: AgentTask,
+                 now: datetime) -> bool:
+    """Take one task for one agent, if nobody else has. -> whether it did.
+
+    The hand-over used to read the queue, decide, and then set
+    `agent_id` and `status` on the ORM rows it had read. Nothing stopped
+    a second heartbeat reading the same rows between the read and the
+    commit, and both then wrote: the later commit owned the task, and
+    BOTH agents had been told to run it. On one engagement, ten ghosts
+    on a deep queue of fast nslookup and masscan tasks did this about a
+    thousand times in twenty minutes. Every copy ran against the
+    client's estate, and every copy but the last writer's was refused
+    "no such task for this agent" when it reported -- so the scan
+    happened two or three times and only one result survived.
+
+    So the write is a compare-and-set: `status = 'queued'` and the row
+    either unaddressed or addressed to THIS agent, in the WHERE clause.
+    On Postgres a second claimant blocks on the first's row lock, then
+    re-checks the WHERE against the committed row, finds it claimed,
+    and updates nothing. On SQLite writers are serialised on the file,
+    so the second sees the first's commit outright. Either way exactly
+    one heartbeat gets a rowcount of 1, and only that one hands it out.
+
+    Called as each task is chosen rather than once at the end, so a
+    heartbeat that loses a row carries on down the queue and fills its
+    slots from the rows behind it. Claiming the batch at the end left
+    every loser empty-handed for the beat: eight ghosts beating together
+    all picked the same head of the queue and seven of them went home
+    with nothing.
+
+    A Core UPDATE with `synchronize_session=False`, and the in-memory
+    row patched afterwards with `set_committed_value`: an ORM attribute
+    write would be flushed as an unconditional UPDATE by id, which is
+    precisely the write this replaces.
+    """
+    res = await session.execute(
+        update(AgentTask)
+        .where(AgentTask.id == task.id,
+               AgentTask.status == "queued",
+               or_(AgentTask.agent_id.is_(None),
+                   AgentTask.agent_id == agent_id))
+        .values(status="claimed", agent_id=agent_id, claimed_at=now)
+        .execution_options(synchronize_session=False))
+    if res.rowcount != 1:
+        return False
+    set_committed_value(task, "status", "claimed")
+    set_committed_value(task, "agent_id", agent_id)
+    set_committed_value(task, "claimed_at", now)
+    return True
 
 
 # ------------------------------------------------------------ the scope
@@ -4125,6 +4177,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     def heavy_held() -> int:
         return heavy_now + sum(1 for c in chosen if c.kind in HEAVY_KINDS)
 
+    # One timestamp for every claim this beat makes. See `_claim`.
+    claim_at = datetime.now(UTC)
+
     for cand in (await session.execute(
             _next_up(AgentTask.agent_id == a.id,
                      AgentTask.status == "queued"))).scalars():
@@ -4161,7 +4216,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # addressed -- an operator chose this agent, and quietly
             # moving it elsewhere would be a different decision.
             continue
-        chosen.append(cand)
+        if await _claim(session, a.id, cand, claim_at):
+            chosen.append(cand)
 
     if len(chosen) < free:
         # Then the project's pool, each kind in turn, subject to the
@@ -4203,11 +4259,17 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # claiming puts it back in the pool for the same host
                 # to take again -- a livelock, not a retry.
                 continue
-            if project is not None and await _may_claim(session, project, a, cand):
-                cand.agent_id = a.id
+            # NOT `cand.agent_id = a.id`. That marks the ORM row dirty,
+            # and the next autoflush writes it out as an unconditional
+            # UPDATE -- the very write that let two heartbeats both
+            # take the same task. Ownership is settled by `_claim`,
+            # which only wins a row that is still unclaimed; a row lost
+            # to another heartbeat is simply skipped.
+            if (project is not None
+                    and await _may_claim(session, project, a, cand)
+                    and await _claim(session, a.id, cand, claim_at)):
                 chosen.append(cand)
 
-    now = datetime.now(UTC)
     out = []
     _reverse_candidates: list[str] | None = None
     _extra_words: list[str] | None = None
@@ -4216,8 +4278,6 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # looked up yet" would re-query on every task in the batch.
     _ua: str | None | object = _UNSET
     for t in chosen:
-        t.status = "claimed"
-        t.claimed_at = now
         targs = json.loads(t.args) if t.args else {}
         if t.kind == "reverse_ip" and not targs.get("candidates"):
             # Filled in here rather than stored per task. See _candidates.

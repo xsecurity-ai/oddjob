@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           port=8099
-          for suite in importtest webtest projecttest; do
+          for suite in importtest webtest projecttest claimracetest; do
             db="ci_$suite"
             PGPASSWORD=oddjob psql -h 127.0.0.1 -U oddjob -d postgres \
               -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db"
