@@ -57,6 +57,7 @@ SUITES = [
     ("tests/slacktest.py",    TMP / "ms-slack.db"),
     ("tests/slackchattest.py", TMP / "ms-slackchat.db"),
     ("tests/agenttest.py",    TMP / "ms-agent.db"),
+    ("tests/claimracetest.py", TMP / "ms-claimrace.db"),
     ("tests/enumeratetest.py", TMP / "ms-enum.db"),
     ("tests/scopetest.py",     TMP / "ms-scope.db"),
     ("tests/mergetest.py",     TMP / "ms-merge.db"),
