@@ -3825,5 +3825,72 @@ if USER_TOKEN:
           st == 403, f"status={st} {str(rr)[:120]}")
 
 
+print("== nmap skips host discovery by default ==")
+# Against a perimeter that drops ICMP, nmap's host discovery decides
+# every target is down and scans no ports at all. The server adds -Pn
+# at hand-over unless the task opts out or names discovery itself.
+
+
+# Its own project and ghost, so nothing earlier in this file is holding
+# a slot or sitting ahead of these in the queue.
+call("/api/projects", "POST", {"code": "PNDEF", "name": "Pn default"}, token=admin)
+st, _pg = call("/api/ghosts?project=PNDEF", "POST", {"name": "pn-check"}, token=admin)
+PN_KEY = (_pg or {}).get("callback_key")
+PN_ID = ((_pg or {}).get("agent") or {}).get("id")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "test",
+      "hostname": "pnbox", "privileged": True,
+      "tools": {"nmap": "7.94"}}, key=PN_KEY)
+
+
+def _handed_nmap(args):
+    """Queue one nmap task to `pn-check` and return the args it is handed."""
+    st, t = call(f"/api/ghosts/{PN_ID}/tasks?project=PNDEF", "POST",
+                 {"kind": "nmap", "args": args}, token=admin)
+    tid = (t or {}).get("id")
+    _st, hb = call("/api/ghosts/heartbeat", "POST", {"ready": True}, key=PN_KEY)
+    got = (hb or {}).get("tasks") or ([hb["task"]] if (hb or {}).get("task") else [])
+    mine = next((x for x in got if x["id"] == tid), None)
+    if mine is None:
+        print("  FAIL  task was not handed over: queue", st, str(t)[:200], "| beat", str(hb)[:300])
+    for x in got:  # report everything, so the next check has a free slot
+        call(f"/api/ghosts/tasks/{x['id']}/result", "POST",
+             {"status": "done", "output": "", "stderr": "", "summary": "ok",
+              "exit_code": 0}, key=PN_KEY)
+    return (mine or {}).get("args"), st in (200, 201)
+
+
+a, queued = _handed_nmap({"targets": ["10.77.0.2"], "ports": "443",
+                          "technique": "version"})
+check("a sweep task with no extra args is handed -Pn",
+      queued and a is not None and "-Pn" in str(a.get("extra", "")).split(),
+      str(a)[:160])
+
+a, _q = _handed_nmap({"targets": ["10.77.0.3"], "extra": "-O"})
+check("-Pn is appended to extra args, not replacing them",
+      a is not None and str(a.get("extra", "")).split() == ["-O", "-Pn"],
+      str(a)[:160])
+
+a, _q = _handed_nmap({"targets": ["10.77.0.4"], "host_discovery": True})
+check("host_discovery: true opts out",
+      a is not None and "-Pn" not in str(a.get("extra", "")).split(),
+      str(a)[:160])
+
+a, _q = _handed_nmap({"targets": ["10.77.0.5"], "extra": "-PS443,80"})
+check("a task naming its own discovery probe is left alone",
+      a is not None and str(a.get("extra", "")).split() == ["-PS443,80"],
+      str(a)[:160])
+
+a, _q = _handed_nmap({"targets": ["10.77.0.6"], "extra": "-Pn -O"})
+check("-Pn is not added twice",
+      a is not None and str(a.get("extra", "")).split().count("-Pn") == 1,
+      str(a)[:160])
+
+a, _q = _handed_nmap({"targets": ["10.77.0.0/29"], "extra": "-sn"})
+check("a ping sweep is not given -Pn",
+      a is not None and "-Pn" not in str(a.get("extra", "")).split(),
+      str(a)[:160])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
