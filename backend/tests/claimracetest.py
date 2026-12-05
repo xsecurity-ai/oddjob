@@ -146,5 +146,26 @@ for attempt in range(3):
           f"{refused} refused")
     finish_all(handed)
 
+# A result whose measured cost passes 2^31 bytes. A full-port nmap with
+# scripts peaks past 2 GiB; with int32 columns the insert overflowed on
+# Postgres (SQLite never notices), the endpoint returned 500, and the
+# agent retried a finished scan forever. This suite runs on Postgres.
+print("== resource counters past int32 ==")
+_q, handed = run_round(GHOSTS, rounds=1)
+big = [(k, tid) for k, ids in handed.items() for tid in ids][:1]
+check("a task was handed out to report on", bool(big))
+for k, tid in big:
+    st, r = call(f"/api/ghosts/tasks/{tid}/result", "POST",
+                 {"status": "done", "output": "[]", "stderr": "",
+                  "summary": "done", "exit_code": 0,
+                  "resource": {"cpu_seconds": 7.1,
+                               "mem_peak_bytes": 2_520_358_912,
+                               "net_bytes": 5_000_000_000,
+                               "duration_seconds": 37.5}}, key=k)
+    check("a result costing more than 2 GiB is accepted", st == 200,
+          f"{st} {str(r)[:200]}")
+finish_all({k: [t for t in ids if (k, t) not in big]
+            for k, ids in handed.items()})
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
