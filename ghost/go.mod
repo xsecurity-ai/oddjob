@@ -13,7 +13,7 @@ require (
 	github.com/owasp-amass/open-asset-model v0.3.2
 	github.com/projectdiscovery/katana v1.8.0
 	github.com/refraction-networking/utls v1.8.2
-	github.com/weppos/publicsuffix-go v0.50.3
+	github.com/weppos/publicsuffix-go v0.50.4
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
 )
