@@ -114,6 +114,10 @@ export interface Project {
 
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
+  /** Every engagement this target belongs to, holding project first,
+   *  when it is SHARED; empty for an ordinary one-project target. It is
+   *  one row: services and findings are the same in each. */
+  shared_projects?: string[]
   /** host: a machine at an address. mobile: an application named by
    *  its bundle/package id, with no IP and no meaningful liveness.
    *  cloud: a managed resource, named as its provider names it.
@@ -2621,6 +2625,21 @@ export const api = {
    *  the destination's, which is what this call did before the choice
    *  existed. The name not carried is kept as an alternate name, so
    *  choosing moves a name rather than losing one. */
+  /** Make this target a member of another engagement too — one live
+   *  row, not a copy. Admin on both. Across clients the server wants
+   *  `confirm` = "THIS,OTHER" and answers 428 until it gets it. */
+  shareTarget: (project: string, host: string, other: string, confirm = '') =>
+    req<Target>(`/api/targets/${encodeURIComponent(project)}/`
+                + `${encodeURIComponent(host)}/share`,
+      { method: 'POST', body: JSON.stringify({ project: other, confirm }) }),
+  /** Take a shared target out of THIS engagement; the others keep it,
+   *  with everything recorded against it. */
+  unshareTarget: (project: string, host: string) =>
+    req<{ ok: boolean; host: string; removed_from: string
+          remains_in: string[]; outcome: string }>(
+      `/api/targets/${encodeURIComponent(project)}/`
+      + `${encodeURIComponent(host)}/unshare`,
+      { method: 'POST', body: '{}' }),
   mergeTargets: (project: string, host: string, into: string,
                  keepName?: string) =>
     req<{ ok: boolean; surviving: string; removed: string; summary: string }>(
@@ -2635,6 +2654,11 @@ export const api = {
     /** Non-empty when agents would go with it — the one consequence
      *  that reaches outside this database. */
     agent_warning: string
+    /** Shared targets are not destroyed — they stay, with their
+     *  findings, in the other engagement(s). Counted separately so
+     *  the "destroys" list does not overstate the loss. */
+    shared_kept?: number
+    shared_warning?: string
   }>(`/api/projects/${encodeURIComponent(project)}/deletion`),
 
   /** Delete a project and everything in it. The code must be passed

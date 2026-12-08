@@ -51,6 +51,7 @@ from ..models import (
     Target,
     Vuln,
 )
+from ..targetshare import in_project
 from .pocbuild import SECRET_VAR, SYSTEM, Rejected, check
 
 log = logging.getLogger("oddjob.pocworker")
@@ -102,7 +103,7 @@ async def _next(session: AsyncSession, project_id: int,
     return (await session.execute(
         select(Vuln)
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project_id, or_(*wanted), ~has_poc)
+        .where(in_project(project_id), or_(*wanted), ~has_poc)
         # `is_(None)` sorts False(0) before True(1), so "has a
         # request" lands above "has none" without a DESC that would
         # also flip the severity rank under it.
@@ -373,7 +374,7 @@ async def _projects() -> list[tuple[int, str, tuple[str, ...]]]:
     async with SessionLocal() as session:
         asked = (select(Vuln.id)
                  .join(Target, Target.id == Vuln.target_id)
-                 .where(Target.project_id == Project.id,
+                 .where(in_project(Project.id),
                         Vuln.poc_requested_at.is_not(None),
                         ~select(Poc.id).where(Poc.vuln_id == Vuln.id).exists())
                  .exists())

@@ -444,13 +444,28 @@ export function TargetsView({ project }: { project: string | null }) {
     {
       field: 'host', headerName: 'Host', flex: 2, minWidth: 230,
       renderCell: (p) => (
-        <Box
-          onClick={() => open(p.row.project_code, p.row.host)}
-          sx={{
-            color: neon.pink, textShadow: glow(neon.pink, 0.35), fontWeight: 600,
-            cursor: 'pointer', '&:hover': { textShadow: glow(neon.pink, 1) },
-          }}
-        >{p.value}</Box>
+        <Stack direction="row" spacing={0.8} sx={{ alignItems: 'center', minWidth: 0 }}>
+          <Box
+            onClick={() => open(p.row.project_code, p.row.host)}
+            sx={{
+              color: neon.pink, textShadow: glow(neon.pink, 0.35), fontWeight: 600,
+              cursor: 'pointer', '&:hover': { textShadow: glow(neon.pink, 1) },
+              overflow: 'hidden', textOverflow: 'ellipsis',
+            }}
+          >{p.value}</Box>
+          {/* Said on the row, because a shared host behaves differently
+              in one way that matters: work on it shows up in another
+              engagement too. */}
+          {(p.row.shared_projects?.length ?? 0) > 1 && (
+            <Tooltip title={`Shared: one target in ${p.row.shared_projects!.join(
+              ', ')}. Services, findings and Ghost results are the same in each.`}>
+              <Chip size="small" label="shared" sx={{
+                height: 17, fontSize: 9.5, letterSpacing: '0.06em', flexShrink: 0,
+                bgcolor: alpha(neon.yellow, 0.14), color: neon.yellow,
+                border: `1px solid ${alpha(neon.yellow, 0.5)}` }} />
+            </Tooltip>
+          )}
+        </Stack>
       ),
     },
     {

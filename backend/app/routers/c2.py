@@ -27,6 +27,7 @@ from ..events import broker
 from ..models import Agent, Project, ShellExchange, ShellListener, ShellSession, Target, User
 from ..security import COOKIE, decode_token, effective_role, get_current_user, require_project
 from ..shellhub import hub
+from ..targetshare import in_project
 from ..timeline import record
 
 log = logging.getLogger("oddjob.c2")
@@ -376,7 +377,7 @@ async def retarget(sid: int, body: RetargetIn, project: str = Query(...),
         raise HTTPException(422, str(e)) from e
 
     t = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == host))).scalar_one_or_none()
     if t is None:
         raise HTTPException(

@@ -778,9 +778,12 @@ for mo in _re.finditer(r"select_?\((" + "|".join(SCOPED_MODELS) + r")\)",
                        TOOLS_SRC):
     tail = TOOLS_SRC[mo.end():mo.end() + 120]
     # Either bounded by the helper, or keyed on ids already bounded by
-    # it, or pinned to the single project in view.
-    if not _re.match(r"\s*\.where\(\s*(scoped\(|\w+\.project_id == pid|"
-                     r"\w+\.target_id)", tail):
+    # it, or pinned to the single project in view. Targets use
+    # `tscoped()` / `in_project(pid)`, which also admit targets SHARED
+    # into the project -- the same bound, membership-aware (see
+    # app/targetshare.py).
+    if not _re.match(r"\s*\.where\(\s*(t?scoped\(|\w+\.project_id == pid|"
+                     r"in_project\(pid\)|\w+\.target_id)", tail):
         bare.append(TOOLS_SRC[:mo.start()].count("\n") + 1)
 check("no project-scoped table is selected without a project predicate",
       not bare, f"unbounded select at tools.py line(s) {bare}")

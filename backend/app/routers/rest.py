@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import get_session
 from ..models import Event, Implant, Poc, Project, Service, Target, Vuln, WebAddress
 from ..security import require_project
+from ..targetshare import in_project
 
 router = APIRouter(prefix="/api/projects", tags=["rest"])
 
@@ -50,11 +51,11 @@ async def _target(session: AsyncSession, project: Project, ref: str) -> Target:
     """By hostname or by id — whichever the caller had to hand."""
     r = (ref or "").strip().rstrip(".").lower()
     t = (await session.execute(
-        select(Target).where(Target.project_id == project.id,
+        select(Target).where(in_project(project.id),
                              Target.host == r))).scalar_one_or_none()
     if t is None and r.isdigit():
         t = (await session.execute(
-            select(Target).where(Target.project_id == project.id,
+            select(Target).where(in_project(project.id),
                                  Target.id == int(r)))).scalar_one_or_none()
     if t is None:
         raise HTTPException(404, f"no target {ref!r} in {project.code}")
@@ -83,7 +84,7 @@ async def list_targets(project: str, request: Request,
                        limit: int = Query(500, le=5000), offset: int = 0,
                        pr: Project = Depends(require_project("readonly")),
                        session: AsyncSession = Depends(get_session)):
-    stmt = select(Target).where(Target.project_id == pr.id)
+    stmt = select(Target).where(in_project(pr.id))
     if q:
         stmt = stmt.where(Target.host.ilike(f"%{q.strip()}%"))
     total = int((await session.execute(

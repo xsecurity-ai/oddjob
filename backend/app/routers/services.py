@@ -25,6 +25,7 @@ from ..security import (
     require_project,
     visible_project_ids,
 )
+from ..targetshare import in_project, in_projects
 from .projects import resolve_project
 
 # Taken from the schema so a new column cannot be forgotten here; `host` and
@@ -63,12 +64,12 @@ async def _list(session, user, project, q, state, host, sort, order, limit, offs
     stmt = _base()
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     if state:
         stmt = stmt.where(Service.state == state.lower())
     if host:
@@ -128,7 +129,7 @@ async def create_service(body: ServiceCreate, project: str = Query(...),
                          pr: Project = Depends(require_project("user")),
                          session: AsyncSession = Depends(get_session)):
     t = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == body.host))).scalar_one_or_none()
     if not t:
         raise HTTPException(

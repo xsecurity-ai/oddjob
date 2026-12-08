@@ -102,6 +102,7 @@ from .models import (
 from .roots import walked_zones
 from .scope import ScopeIndex
 from .scopegate import as_host, index_for
+from .targetshare import in_project
 from .tasking import outstanding_subjects, tasked_subjects
 from .timeline import record
 from .webtargets import WEB_KINDS, crawl_seeds, discoverable
@@ -934,7 +935,7 @@ async def poc_backlog(session: AsyncSession, project_id: int,
     return int((await session.execute(
         select(func.count(Vuln.id))
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Vuln.severity.in_(wanted),
                ~has_poc))).scalar_one())
 
@@ -942,7 +943,7 @@ async def poc_backlog(session: AsyncSession, project_id: int,
 async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     """Read one project's state into a `Snapshot`."""
     rows = (await session.execute(
-        select(Target).where(Target.project_id == pr.id)
+        select(Target).where(in_project(pr.id))
         .order_by(Target.host))).scalars().unique().all()
     targets = [(t.host, bool(t.addresses)) for t in rows]
     # Read here rather than inferred from the host string later. A
@@ -1147,7 +1148,7 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         if want_hosts:
             have = set((await session.execute(
                 select(Target.host).where(
-                    Target.project_id == pr.id))).scalars().all())
+                    in_project(pr.id)))).scalars().all())
             missing = sorted(want_hosts - have)
             if missing:
                 for h in missing:

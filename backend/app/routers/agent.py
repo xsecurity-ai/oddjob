@@ -56,6 +56,7 @@ from ..security import (
     require_project,
     visible_project_ids,
 )
+from ..targetshare import in_project, is_member
 from .settings import load_all
 
 log = logging.getLogger("oddjob.agent")
@@ -790,10 +791,10 @@ async def _target_in(session: AsyncSession, pr: Project, ref: str) -> Target:
         t = await session.get(Target, int(ref))
     if t is None:
         t = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == ref.lower())
         )).scalar_one_or_none()
-    if t is None or t.project_id != pr.id:
+    if t is None or not await is_member(session, t, pr.id):
         raise HTTPException(404, f"no target {ref!r} on {pr.code}")
     return t
 
@@ -936,7 +937,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
         sess = await _pick(session, pr, user, thread)
         if sess.target_id is not None:
             bound = await session.get(Target, sess.target_id)
-            if bound is None or bound.project_id != pr.id:
+            if bound is None or not await is_member(session, bound, pr.id):
                 raise HTTPException(
                     409, f"thread {sess.id} belongs to a target that is "
                          f"no longer on {pr.code}")
