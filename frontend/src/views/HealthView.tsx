@@ -569,10 +569,14 @@ export function HealthView() {
             ['queued', String(dr.queue?.queued ?? 0)],
             ['failed', String(dr.queue?.failed ?? 0)],
           ]}>
-          {dr.queued_over_an_hour ? (
+          {/* Only work nothing is moving on is a warning. A deep queue the
+              ghosts are draining is a backlog, and the note below says so
+              with the numbers. */}
+          {dr.queued_stalled ? (
             <Alert severity="warning" sx={{ mt: 1.2, py: 0, fontSize: 11 }}>
-              {dr.queued_over_an_hour} task(s) queued over an hour — no ghost has
-              taken them
+              {dr.queued_stalled} task(s) queued over an hour and nothing in
+              their project has started or finished recently — no ghost is
+              taking them
             </Alert>
           ) : null}
           {dr.note ? (

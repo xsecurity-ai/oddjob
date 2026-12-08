@@ -147,6 +147,12 @@ async def _feed(session: AsyncSession, source: str, label: str) -> dict:
             "resume_from": st.cursor}
 
 
+#: How recently a project must have started or finished a task for its
+#: old queued work to count as a backlog being worked through rather
+#: than stalled. Longer than any heartbeat gap, shorter than an hour.
+MOVING_WINDOW = timedelta(minutes=15)
+
+
 async def _ghosts(session: AsyncSession) -> dict:
     """The fleet, and the work it is or is not getting through."""
     from .agents import OFFLINE_AFTER, _stale
@@ -183,21 +189,43 @@ async def _ghosts(session: AsyncSession) -> dict:
             .group_by(AgentTask.status))).all():
         queue[str(status)] = int(n)
 
-    # Work that has stopped moving. Queued-and-unassigned is normal for
-    # a moment and a problem after an hour, and it is invisible from any
-    # single ghost's row.
-    stuck = int((await session.execute(
-        select(func.count()).select_from(AgentTask)
+    # Work waiting over an hour, per project. That alone is not a fault:
+    # a deep queue of full-port scans takes hours to drain however
+    # healthy the fleet is, and calling that "no ghost has taken them"
+    # sent an operator hunting for a broken dispatcher while the ghosts
+    # were finishing hundreds of tasks an hour. So each project's old
+    # work is split by whether that project is MOVING -- any of its
+    # tasks started or finished in the last MOVING_WINDOW:
+    #   backlog  old work, ghosts are getting through it    (info)
+    #   stalled  old work, nothing has moved                (warning)
+    now = datetime.now(UTC)
+    old_by_project = {pid: int(n) for pid, n in (await session.execute(
+        select(AgentTask.project_id, func.count())
         .where(AgentTask.status == "queued",
-               AgentTask.created_at
-               < datetime.now(UTC) - timedelta(hours=1)))).scalar_one())
+               AgentTask.created_at < now - timedelta(hours=1))
+        .group_by(AgentTask.project_id))).all()}
+    moving: set[int] = set()
+    if old_by_project:
+        since = now - MOVING_WINDOW
+        moving = {pid for (pid,) in (await session.execute(
+            select(AgentTask.project_id).distinct()
+            .where(AgentTask.project_id.in_(list(old_by_project)),
+                   (AgentTask.started_at >= since)
+                   | (AgentTask.finished_at >= since)))).all()}
+    stuck = sum(old_by_project.values())
+    stalled = sum(n for pid, n in old_by_project.items() if pid not in moving)
+    backlog = stuck - stalled
+    done_1h = int((await session.execute(
+        select(func.count()).select_from(AgentTask)
+        .where(AgentTask.finished_at >= now - timedelta(hours=1)))
+    ).scalar_one())
 
     online = states.get("online", 0) + states.get("busy", 0)
     if not agents:
         state = "unused"
     elif online == 0:
         state = "failing"
-    elif stuck:
+    elif stalled:
         state = "idle"
     else:
         state = "ok"
@@ -209,10 +237,23 @@ async def _ghosts(session: AsyncSession) -> dict:
             "versions": servicehealth.fleet_versions(
                 (a.version for a in agents), server_version=VERSION),
             "queue": queue, "queued_over_an_hour": stuck,
+            #: Of those, the ones in a project nothing has moved in.
+            #: The only part that is a fault.
+            "queued_stalled": stalled,
+            #: The rest: old, but the ghosts are working through them.
+            "queued_backlog": backlog,
+            "completed_last_hour": done_1h,
             "offline_after_seconds": int(OFFLINE_AFTER.total_seconds()),
             "note": ("no ghosts are enrolled" if not agents
                      else "no ghost has checked in" if online == 0
-                     else f"{stuck} task(s) queued over an hour" if stuck
+                     else (f"{stalled} task(s) queued over an hour and "
+                           f"nothing in their project has started or "
+                           f"finished in {int(MOVING_WINDOW.total_seconds() // 60)} "
+                           f"minutes") if stalled
+                     else (f"{backlog} task(s) waiting over an hour for a "
+                           f"free slot; ghosts are working through them "
+                           f"({queue.get('running', 0)} running, {done_1h} "
+                           f"done in the last hour)") if backlog
                      else None)}
 
 

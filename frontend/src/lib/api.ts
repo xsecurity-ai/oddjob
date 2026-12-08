@@ -2925,6 +2925,11 @@ export interface SiteHealth {
     by_state: Record<string, number>
     queue: Record<string, number>
     queued_over_an_hour: number
+    /** Old work in a project nothing has moved in: the fault case. */
+    queued_stalled?: number
+    /** Old work the ghosts are still getting through. */
+    queued_backlog?: number
+    completed_last_hour?: number
     versions: GhostFleetVersions
   }
   audit: HealthBlock & { newest: string | null; retain_days?: unknown }
