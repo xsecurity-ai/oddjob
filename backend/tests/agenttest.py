@@ -3892,5 +3892,91 @@ check("a ping sweep is not given -Pn",
       str(a)[:160])
 
 
+print("\n== a target has one agent session, and it stays with the target ==")
+# Opened from the host's window and found again from it, so whoever
+# opens the host next lands in the operation already under way.
+st, ts1 = call("/api/agent/target-session?project=ALPHA&target=alpha-1.example",
+               "POST", {}, token=admin)
+check("a target's session opens on first ask",
+      st == 200 and (ts1 or {}).get("target_host") == "alpha-1.example",
+      f"status={st} {str(ts1)[:120]}")
+check("...and is bound to the target's id",
+      isinstance((ts1 or {}).get("target_id"), int), str(ts1)[:120])
+_tid = (ts1 or {}).get("target_id")
+st, ts2 = call(f"/api/agent/target-session?project=ALPHA&target={_tid}",
+               "POST", {}, token=ntok)
+check("asking again -- by id, as someone else -- returns the SAME session",
+      st == 200 and (ts2 or {}).get("id") == (ts1 or {}).get("id"),
+      f"status={st} {(ts1 or {}).get('id')} vs {(ts2 or {}).get('id')}")
+
+st, lst = call("/api/agent/sessions?project=ALPHA", token=admin)
+check("it is not in the engagement's tab strip",
+      (ts1 or {}).get("id") not in [t["id"] for t in (lst or [])],
+      str(lst)[:120])
+st, lst2 = call("/api/agent/sessions?project=ALPHA&targets=true", token=admin)
+check("...but is listed when target sessions are asked for",
+      (ts1 or {}).get("id") in [t["id"] for t in (lst2 or [])]
+      and any(t.get("target_id") == _tid for t in (lst2 or [])),
+      str(lst2)[:160])
+st, cur = call("/api/agent/session?project=ALPHA", token=admin)
+check("the engagement's default thread is never a target's",
+      cur is None or (cur or {}).get("target_id") is None, str(cur)[:120])
+
+st, _ = call(f"/api/agent/session/{(ts1 or {}).get('id')}/close?project=ALPHA",
+             "POST", {}, token=admin)
+check("a target's session cannot be closed", st == 409, f"status={st}")
+
+st, _ = call("/api/agent/target-session?project=ALPHA&target=bravo-1.example",
+             "POST", {}, token=admin)
+check("another engagement's host is 404 through this one", st == 404,
+      f"status={st}")
+st, _ = call("/api/agent/target-session?project=BRAVO&target=bravo-1.example",
+             "POST", {}, token=ntok)
+check("a project the caller cannot read is 404", st == 404, f"status={st}")
+
+print("\n== a target session's Ghost tasking is bound to that machine ==")
+from app.agent import Focus as _Focus  # noqa: E402
+
+_f = _Focus(target_id=1, host="alpha-1.example",
+            names=frozenset({"alpha-1.example", "198.51.100.40"}))
+for _subj, _want in (("alpha-1.example", True), ("198.51.100.40", True),
+                     ("https://alpha-1.example:8443/admin", True),
+                     ("ALPHA-1.EXAMPLE", True),
+                     ("bravo-1.example", False), ("198.51.100.0/24", False),
+                     ("alpha-1.example.evil.example", False),
+                     ("https://bravo-1.example/?h=alpha-1.example", False)):
+    check(f"focus.allows({_subj!r}) is {_want}", _f.allows(_subj) is _want, "")
+
+
+async def _focused(tool_name, **kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "ALPHA"))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role="admin",
+                                           focus=_f)}
+        before = (await s.execute(_sel(_func.count()).select_from(_AT)
+                                  .where(_AT.project_id == pr.id))).scalar_one()
+        out = await tools[tool_name].fn(**kw)
+        after = (await s.execute(_sel(_func.count()).select_from(_AT)
+                                 .where(_AT.project_id == pr.id))).scalar_one()
+        return out, after - before
+
+
+_out, _n = _aio.run(_focused("task_ghost", kind="nmap",
+                             targets="alpha-1.example bravo-1.example"))
+check("tasking another host from a target session is refused",
+      "refused" in str(_out.get("error", "")) and _n == 0, f"{_out} made={_n}")
+check("...naming the host it IS bound to",
+      _out.get("bound_to") == "alpha-1.example", str(_out)[:160])
+_out, _n = _aio.run(_focused("task_ghost", kind="nmap",
+                             targets="198.51.100.40"))
+check("tasking the bound machine by its address queues",
+      _out.get("ok") is True and _n == 1, f"{_out} made={_n}")
+_out, _n = _aio.run(_focused("enumerate_ghosts", kind="nmap",
+                             select="unscanned", confirm=True))
+check("an engagement-wide sweep is refused from a target session",
+      "refused" in str(_out.get("error", "")) and _n == 0, f"{_out} made={_n}")
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

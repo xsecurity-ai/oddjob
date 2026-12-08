@@ -5,6 +5,7 @@ import CancelIcon from '@mui/icons-material/HighlightOff'
 import HelpIcon from '@mui/icons-material/HelpOutlined'
 import SyncIcon from '@mui/icons-material/SyncOutlined'
 import TuneIcon from '@mui/icons-material/TuneOutlined'
+import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import type { ColumnDef } from '../lib/columns'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ import { api, type Project } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { NewProjectDialog } from '../components/NewProjectDialog'
+import { DeleteProjectDialog } from '../components/DeleteProjectCard'
 import { neon, glow } from '../theme'
 
 const ROLE_COLOUR: Record<string, string> = {
@@ -25,6 +27,8 @@ export function ProjectsView({ onOpen, onConfigure }: {
   const { roleOn } = useAuth()
   const qc = useQueryClient()
   const [creating, setCreating] = useState(false)
+  /** The project whose delete confirmation is open, if any. */
+  const [deleting, setDeleting] = useState<string | null>(null)
   const { data, isLoading, error } = useQuery({ queryKey: ['projects'], queryFn: api.projects })
 
   // Asking Slack which channels exist is one listing call per distinct
@@ -158,22 +162,50 @@ export function ProjectsView({ onOpen, onConfigure }: {
       },
     },
     {
-      field: 'actions', headerName: '', width: 56, sortable: false,
+      field: 'actions', headerName: '', width: 88, sortable: false,
       filterable: false, align: 'center', headerAlign: 'center',
       renderCell: (p) => (
-        <Tooltip title={`Configure ${p.row.codename || p.row.code}`}>
-          <IconButton size="small"
-            onClick={(e) => { e.stopPropagation(); onConfigure(p.row.code) }}
-            sx={{ color: neon.muted, '&:hover': { color: neon.cyan } }}>
-            <TuneIcon fontSize="small" />
-          </IconButton>
-        </Tooltip>
+        <>
+          <Tooltip title={`Configure ${p.row.codename || p.row.code}`}>
+            <IconButton size="small"
+              onClick={(e) => { e.stopPropagation(); onConfigure(p.row.code) }}
+              sx={{ color: neon.muted, '&:hover': { color: neon.cyan } }}>
+              <TuneIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          {/* Delete from the row, where people look for it. It used
+              to live only at the foot of the project's Config page,
+              and an operator cleaning up old engagements reasonably
+              concluded it did not exist. Same dialog, same typed
+              confirmation, same server-side guard -- only the way in
+              is new. Shown only where it would be allowed. */}
+          {roleOn(p.row.code) === 'admin' && (
+            <Tooltip title={`Delete ${p.row.codename || p.row.code}…`}>
+              <IconButton size="small"
+                onClick={(e) => { e.stopPropagation(); setDeleting(p.row.code) }}
+                sx={{ color: neon.muted, '&:hover': { color: neon.red } }}>
+                <DeleteIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
+        </>
       ),
     },
   ]
 
   return (
     <>
+    {deleting && (
+      <DeleteProjectDialog project={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={() => {
+          setDeleting(null)
+          // The list is the right place to be left; it just has to
+          // stop showing the row, and the role map with it.
+          void qc.invalidateQueries({ queryKey: ['projects'] })
+          void qc.invalidateQueries({ queryKey: ['me'] })
+        }} />
+    )}
     {creating && (
       <NewProjectDialog onClose={() => setCreating(false)}
         onCreated={(code) => { setCreating(false); onOpen(code) }} />

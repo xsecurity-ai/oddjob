@@ -816,6 +816,10 @@ export interface AgentSession {
   id: number
   project_code: string
   title: string | null
+  /** Set when the thread belongs to one target — see
+   *  `targetAgentSession`. */
+  target_id?: number | null
+  target_host?: string | null
   opened_by: string | null
   closed: boolean
   at: string | null
@@ -841,6 +845,7 @@ export interface AgentSessionBrief {
    *  number does not get handed to a different conversation the
    *  moment its holder closes. */
   ordinal: number
+  target_id?: number | null
 }
 
 export interface AgentReply {
@@ -2016,6 +2021,14 @@ export const api = {
       { method: 'POST', body: '{}' }),
   /** Close one thread, for everyone on the engagement — it is the
    *  engagement's thread, not your tab. It stays readable by id. */
+  /** The target's own agent session: one per target, created the
+   *  first time it is asked for and the same one every time after, for
+   *  everyone on the engagement. It is never closed — it is the
+   *  running record of the operation against that host. */
+  targetAgentSession: (project: string, target: string | number) =>
+    req<AgentSession>('/api/agent/target-session'
+                      + qs({ project, target: String(target) }),
+      { method: 'POST', body: '{}' }),
   closeAgentSession: (project: string, thread: number) =>
     req<AgentSessionBrief>(`/api/agent/session/${thread}/close`
                            + qs({ project }),
