@@ -518,7 +518,8 @@ function threadTooltip(t: AgentSessionBrief): string {
  * is the right answer for a client with no tab strip and the wrong one
  * for a client that has three of them open.
  */
-function AgentThread({ project, thread, configured, active, full, onOpened }: {
+export function AgentThread({ project, thread, configured, active, full, onOpened,
+                              intro, suggestions, placeholder }: {
   project: string
   /** Null before the project has any thread at all; the first question
    *  opens one server-side and reports its id back. */
@@ -527,6 +528,12 @@ function AgentThread({ project, thread, configured, active, full, onOpened }: {
   active: boolean
   full: boolean
   onOpened?: (id: number) => void
+  /** What an empty thread says, and the questions it offers. A
+   *  target's session is about one machine, and "what are the
+   *  critical findings" is the wrong first question for it. */
+  intro?: string
+  suggestions?: string[]
+  placeholder?: string
 }) {
   const qc = useQueryClient()
   const [turns, setTurns] = useState<Turn[]>([])
@@ -605,14 +612,14 @@ function AgentThread({ project, thread, configured, active, full, onOpened }: {
           {configured && turns.length === 0 && (
             <Box sx={{ color: alpha(neon.muted, 0.9), fontSize: 12.5, lineHeight: 1.7 }}>
               <Typography sx={{ fontSize: 12.5, mb: 1 }}>
-                Ask about this engagement. The agent reads the data through
-                tools — it knows nothing else about it.
+                {intro ?? 'Ask about this engagement. The agent reads the '
+                  + 'data through tools — it knows nothing else about it.'}
               </Typography>
-              {['What are the critical findings?',
+              {(suggestions ?? ['What are the critical findings?',
                 'Which open ports could not be identified?',
                 'Summarise what we know about the compromised hosts.',
                 'Suggest subdomains worth trying under the main domain.',
-              ].map((q) => (
+              ]).map((q) => (
                 <Box key={q} onClick={() => setInput(q)} sx={{
                   mt: 0.8, px: 1.2, py: 0.8, borderRadius: 1, cursor: 'pointer',
                   border: `1px solid ${alpha(neon.purple, 0.3)}`,
@@ -653,8 +660,9 @@ function AgentThread({ project, thread, configured, active, full, onOpened }: {
               // needs a mouse to send is a chat box nobody uses.
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() }
             }}
-            placeholder={configured ? 'Ask about this engagement…'
-                                    : 'No agent token configured'}
+            placeholder={configured
+              ? (placeholder ?? 'Ask about this engagement…')
+              : 'No agent token configured'}
             slotProps={{ htmlInput: { style: { fontSize: 12.5 } } }} />
           <IconButton size="small" onClick={() => { void send() }}
             disabled={!input.trim() || busy || !configured}

@@ -8,11 +8,14 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import MergeTypeIcon from '@mui/icons-material/MergeType'
 import KeyIcon from '@mui/icons-material/Key'
+import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, SEVERITY_RANK } from '../lib/api'
 import { Timeline } from './Timeline'
 import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
+import { TargetAgentPane } from './TargetAgentPane'
+import { useStoredFlag } from '../lib/useStoredFlag'
 import { useAuth } from '../lib/auth'
 import { parse, push } from '../lib/route'
 import { neon, glow } from '../theme'
@@ -671,6 +674,12 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
   // than in `Body` so it survives the host dialog scrolling and so
   // closing it returns to the host rather than to the page.
   const [vuln, setVuln] = useState<number | null>(null)
+  // Whether the target's agent session is open beside it. Remembered
+  // per device rather than per host: someone working hosts with the
+  // agent works the NEXT host with it too, and reopening it on every
+  // click is the friction that stops a feature being used. The
+  // session itself is the host's, on the server -- see TargetAgentPane.
+  const [agentOn, toggleAgent] = useStoredFlag('oddjob.host.agent', false)
   const ctx = useMemo<Ctx>(() => ({
     // The search half rides along: a finding read from another view's
     // table stays open when the host window opens on top of it.
@@ -719,6 +728,26 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
             color: neon.cyan, textShadow: glow(neon.cyan, 0.6),
           }}>TARGET</Typography>
           <Box sx={{ flex: 1 }} />
+          {at && (
+            <Tooltip title={agentOn
+              ? 'Hide the agent. Its session stays with this host.'
+              : 'Work this host with the agent. The session belongs to the '
+                + 'host: it is the same conversation every time anyone opens '
+                + 'it, and Ghost work queued from it can only target this '
+                + 'machine.'}>
+              <Button size="small" variant={agentOn ? 'contained' : 'outlined'}
+                startIcon={<SmartToyIcon fontSize="small" />}
+                onClick={toggleAgent}
+                sx={{ fontSize: 11.5, mr: 1,
+                      color: agentOn ? neon.bgDeep : neon.cyan,
+                      bgcolor: agentOn ? neon.cyan : undefined,
+                      borderColor: alpha(neon.cyan, 0.45),
+                      '&:hover': { bgcolor: agentOn ? neon.cyan
+                                                    : alpha(neon.cyan, 0.08) } }}>
+                Agent
+              </Button>
+            </Tooltip>
+          )}
           {at && <MergeButton project={at.project} host={at.host}
                               onMerged={(h) => ctx.open(at.project, h)} />}
           <IconButton size="small" onClick={() => ctx.close()}
@@ -727,9 +756,28 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
           </IconButton>
         </DialogTitle>
         <Divider sx={{ borderColor: alpha(neon.purple, 0.2) }} />
-        <DialogContent>
-          {at && <Body project={at.project} host={at.host}
-                       onVuln={setVuln} />}
+        {/* Split rather than stacked when the agent is open: the host's
+            data on the left is what the conversation on the right is
+            about, and both have to be readable at once. Each side
+            scrolls on its own, so a long transcript does not push the
+            services table out of view or the other way round. */}
+        <DialogContent sx={agentOn
+          ? { display: 'flex', p: 0, overflow: 'hidden' } : undefined}>
+          {at && (agentOn ? (
+            <>
+              <Box sx={{ flex: 1, minWidth: 0, overflow: 'auto', px: 3, py: 2 }}>
+                <Body project={at.project} host={at.host} onVuln={setVuln} />
+              </Box>
+              <Box sx={{ width: { xs: '100%', md: 520 }, flexShrink: 0,
+                         minHeight: 0, display: 'flex', flexDirection: 'column',
+                         borderLeft: `1px solid ${alpha(neon.cyan, 0.3)}`,
+                         backgroundColor: alpha(neon.bgDeep, 0.6) }}>
+                <TargetAgentPane project={at.project} host={at.host} />
+              </Box>
+            </>
+          ) : (
+            <Body project={at.project} host={at.host} onVuln={setVuln} />
+          ))}
         </DialogContent>
       </Dialog>
       {/* Stacked ON the host window, not instead of it: closing the

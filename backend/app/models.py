@@ -1744,6 +1744,22 @@ class AgentSession(Base, TimestampMixin):
     #: during an engagement is part of the engagement.
     closed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
+    #: The target this conversation is ABOUT, when it is one.
+    #:
+    #: A target session is the working context for one host: opened
+    #: from the host's own window, reopened from it next time, and
+    #: never closed, so what was tried against the box and what came
+    #: back stays with the box for the life of the engagement. Null is
+    #: an ordinary engagement-wide thread, which is every session that
+    #: existed before this column did.
+    #:
+    #: CASCADE, not SET NULL: a session stripped of its target would
+    #: surface in the engagement's tab strip as a conversation about a
+    #: host that is no longer there, with nothing on screen saying so.
+    #: A merge MOVES the session to the survivor (see `app/merge.py`),
+    #: so the cascade only fires when the host itself is deleted.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
 
     turns: Mapped[list[AgentTurn]] = relationship(
         back_populates="session", cascade="all, delete-orphan",
