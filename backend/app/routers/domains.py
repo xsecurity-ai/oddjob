@@ -33,6 +33,7 @@ from ..roots import known_hosts, scope_roots
 from ..schemas import DomainCandidateOut, PromoteRequest
 from ..scopegate import index_for
 from ..security import get_current_user, require_project
+from ..targetshare import in_project
 from ..tasking import tasked_subjects
 from ..timeline import record
 
@@ -570,7 +571,7 @@ async def _promote_rows(session: AsyncSession, pr: Project, user: User,
     now = datetime.now(UTC)
     for c in rows:
         dup = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == c.name))).scalar_one_or_none()
         if dup is not None:
             c.state, c.decided_by, c.decided_at = "exists", user.id, now
@@ -673,7 +674,7 @@ async def from_archive(body: ArchiveRequest, project: str = Query(...),
 
     idx = await index_for(session, pr.id)
     targets = {t.host.lower(): t for t in (await session.execute(
-        select(Target).where(Target.project_id == pr.id))).scalars().all()}
+        select(Target).where(in_project(pr.id)))).scalars().all()}
 
     added = 0
     already = 0

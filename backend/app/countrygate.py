@@ -52,6 +52,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .targetshare import in_project
+
 #: Returned when a gate has nothing to say, so callers never branch on
 #: None. `allowed` is True because an empty restriction is not a
 #: restriction -- see the module docstring.
@@ -221,7 +223,7 @@ async def countries_for(session, project_id: int, hosts) -> dict[str, list[str]]
                   target_address_links.c.target_id == Target.id)
             .join(TargetAddress,
                   TargetAddress.id == target_address_links.c.address_id)
-            .where(Target.project_id == project_id,
+            .where(in_project(project_id),
                    Target.host.in_(wanted)))).all():
         if host:
             add(host.lower(), country)

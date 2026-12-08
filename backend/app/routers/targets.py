@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, lifecycle, pocwork, webtargets
+from .. import addresses, audit, lifecycle, pocwork, webtargets
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -23,6 +24,7 @@ from ..models import (
     TargetAddress,
     TargetCredential,
     TargetOrigin,
+    TargetShare,
     User,
     Vuln,
     WebAddress,
@@ -50,7 +52,20 @@ from ..schemas import (
     VulnOut,
 )
 from ..scopegate import assert_allowed, index_for
-from ..security import effective_role, get_current_user, require_project, visible_project_ids
+from ..security import (
+    effective_role,
+    get_current_user,
+    require_project,
+    visible_project_ids,
+)
+from ..targetshare import (
+    best_role,
+    in_project,
+    in_projects,
+    is_member,
+    leave,
+    share_codes,
+)
 from ..tasking import tasked_subjects
 from ..timeline import describe_changes, record
 from ..webtargets import PROBE_KINDS, WEB_KINDS
@@ -204,7 +219,9 @@ def _keys(model, *computed) -> tuple[str, ...]:
 
 
 _TARGET_KEYS = _keys(TargetOut, "project_code", "total_vulns", "total_criticals",
-                     "total_highs", "total_pocs", "total_ports", "web_count")
+                     "total_highs", "total_pocs", "total_ports", "web_count",
+                     # Derived from target_shares per page, not a column.
+                     "shared_projects")
 _SERVICE_KEYS = _keys(ServiceOut, "host", "project_code")
 # The lifecycle three are DERIVED -- worked out from the sweep table
 # per request, not columns on the row -- so they are excluded here
@@ -321,12 +338,12 @@ async def list_targets(
     stmt, v, p, s, _w = _counts_query()
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     if hacked is not None:
         stmt = stmt.where(Target.hacked == hacked)
     if alive is not None:
@@ -356,7 +373,17 @@ async def list_targets(
         "total_ports": func.coalesce(s.c.total_ports, 0),
     })
     rows, total = await paginate(session, stmt, limit, offset)
-    return Page[TargetOut](items=[_out(r) for r in rows], total=total,
+    items = [_out(r) for r in rows]
+    shared = await share_codes(session, [i.id for i in items])
+    for i in items:
+        i.shared_projects = shared.get(i.id, [])
+        # In one project's view a shared row is labelled as THAT
+        # project's: every link the grid builds (the host window, the
+        # agent session, a delete) is addressed by this code, and the
+        # holding project may be one the reader cannot open.
+        if project and i.shared_projects:
+            i.project_code = pr.code
+    return Page[TargetOut](items=items, total=total,
                            limit=limit, offset=offset)
 
 
@@ -369,13 +396,15 @@ async def _one(session: AsyncSession, target_id: int) -> TargetOut:
     "'Depends' object has no attribute 'execute'".
     """
     stmt, *_ = _counts_query()
-    return _out((await session.execute(stmt.where(Target.id == target_id))).first())
+    out = _out((await session.execute(stmt.where(Target.id == target_id))).first())
+    out.shared_projects = (await share_codes(session, [target_id])).get(target_id, [])
+    return out
 
 
 async def _find(session: AsyncSession, project: str, host: str) -> Target:
     pr = await resolve_project(session, project)
     t = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == normalise_host(host)))).scalar_one_or_none()
     if not t:
         raise HTTPException(404, f"no target {host!r} in project {pr.code}")
@@ -459,12 +488,12 @@ async def target_origins(
     stmt = select(Target.id)
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     # Only the targets that HAVE one, so the cap is spent on rows that
     # say something rather than on the thousands that do not.
     stmt = stmt.where(select(TargetOrigin.id).where(
@@ -493,9 +522,9 @@ async def _cloud_ids(session: AsyncSession, project_id: int | None,
 
     q = select(Target.id, Target.host, Target.kind)
     if vis is not None:
-        q = q.where(Target.project_id.in_(vis))
+        q = q.where(in_projects(vis))
     if project_id is not None:
-        q = q.where(Target.project_id == project_id)
+        q = q.where(in_project(project_id))
     out: list[int] = []
     async for tid, host, kind in await session.stream(q):
         # `kind == 'cloud'` as well as the name: a cloud resource
@@ -537,7 +566,7 @@ async def host_names(pr: Project = Depends(require_project("readonly")),
     """
     rows = (await session.execute(
         select(Target.host)
-        .where(Target.project_id == pr.id, Target.host.is_not(None))
+        .where(in_project(pr.id), Target.host.is_not(None))
         .order_by(Target.host))).scalars().all()
     return {"hosts": [h for h in rows if h]}
 
@@ -598,7 +627,7 @@ async def gaps(subjects: str | None = Query(
     # over the host, same as the computed field the API exposes, so
     # it is derived here from the same function rather than guessed.
     cols = (select(Target.host, Target.kind, _first_address().label("ip"))
-            .where(Target.project_id == pr.id))
+            .where(in_project(pr.id)))
     # `stream`, not `all`: this is the whole target table, and loading
     # it into a list to count two things is the shape being removed.
     result = await session.stream(cols)
@@ -686,7 +715,7 @@ async def unscanned(technique: str | None = None,
     that says 40 and queues 31 with no explanation.
     """
     rows = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.kind != "mobile")
         .order_by(Target.host))).scalars().unique().all()
 
@@ -998,7 +1027,7 @@ async def target_detail(project: str, host: str,
     # The credentials a task against this target will carry: assigned to
     # it by hand, or filed under one of its names. Same rule the queueing
     # paths use — see app.credauth — so the modal shows what will be sent.
-    role = await effective_role(session, user, t.project_id)
+    role = await best_role(session, user, t)
     reveal = bool(role and ROLE_ORDER[role] >= ROLE_ORDER["user"])
     linked_ids = {r.credential_id for r in (await session.execute(
         select(TargetCredential).where(
@@ -1043,7 +1072,7 @@ async def create_target(body: TargetCreate, project: str = Query(..., descriptio
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     dup = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == body.host))).scalar_one_or_none()
     if dup:
         raise HTTPException(409, f"target {body.host!r} already in project {pr.code}")
@@ -1123,11 +1152,149 @@ async def update_target(project: str, host: str, body: TargetUpdate,
 async def delete_target(project: str, host: str,
                         _: Project = Depends(require_project("user")),
                         session: AsyncSession = Depends(get_session)):
+    """Remove the target from THIS project.
+
+    A target shared with other engagements is only taken out of this
+    one -- the link goes, or if this project held it, a remaining
+    member takes it over -- because deleting the row would destroy
+    another engagement's services and findings from a screen that does
+    not show them. Only a target in this project alone is deleted, and
+    that cascades to everything recorded against it.
+    """
     t = await _find(session, project, host)
     h = t.host
-    await session.delete(t)          # cascades to services/vulns/pocs
+    pr = await resolve_project(session, project)
+    outcome = await leave(session, t, pr.id)
+    if outcome == "sole":
+        await session.delete(t)      # cascades to services/vulns/pocs
     await session.commit()
     await broker.publish("targets", action="delete", host=h, project=project)
+
+
+# ------------------------------------------------------------------ sharing
+class ShareIn(BaseModel):
+    #: The engagement to share it with.
+    project: str
+    #: Required when the two engagements' clients differ, or either has
+    #: none recorded: both codes, typed, comma separated -- "ACME,FALCON".
+    confirm: str = ""
+
+
+def _same_client(a: Project, b: Project) -> bool:
+    """Two engagements for one client. A blank client is NOT a match:
+    "we did not record who this is for" is not evidence it is the same
+    customer."""
+    ca = (a.client or "").strip().lower()
+    cb = (b.client or "").strip().lower()
+    return bool(ca) and ca == cb
+
+
+@router.post("/{project}/{host}/share", response_model=TargetOut)
+async def share_target(project: str, host: str, body: ShareIn,
+                       pr: Project = Depends(require_project("admin")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Make this target a member of a second engagement as well.
+
+    **One live target, not a copy.** Services, findings, web exchanges,
+    notes and Ghost results are the same row in both projects, so work
+    from either side is seen by the other at once, and the host appears
+    in both projects' lists and reports.
+
+    Admin on BOTH projects: it puts this project's data in front of the
+    other's members, and the other's members' work in front of this
+    one's. Across clients it also needs both codes typed, because the
+    rule this relaxes -- one engagement per row -- exists to keep one
+    client's data out of another client's report.
+    """
+    t = await _find(session, project, host)
+    other = await resolve_project(session, body.project)
+    if other.id == pr.id:
+        raise HTTPException(422, "that is this project")
+    role = await effective_role(session, user, other.id)
+    if role is None:
+        # Same rule as everywhere: an engagement you cannot read does
+        # not exist, as far as the error is concerned.
+        raise HTTPException(404, f"no project {body.project!r}")
+    if ROLE_ORDER[role] < ROLE_ORDER["admin"]:
+        raise HTTPException(403, f"admin required on {other.code}; you "
+                                 f"have {role}")
+    if await is_member(session, t, other.id):
+        raise HTTPException(409, f"{t.host} is already in {other.code}")
+    clash = (await session.execute(
+        select(Target.id).where(in_project(other.id),
+                                Target.host == t.host))).first()
+    if clash is not None:
+        # Two rows for one host in one engagement is what the unique key
+        # exists to prevent. The fix is the operator's: merge or remove
+        # the other row first, so nobody's findings are chosen for them.
+        raise HTTPException(
+            409, f"{other.code} already has its own {t.host}. Merge or "
+                 f"remove that target first; sharing would put two rows for "
+                 f"one host in {other.code}.")
+    if not _same_client(pr, other):
+        want = {pr.code.upper(), other.code.upper()}
+        typed = {c.strip().upper() for c in (body.confirm or "").split(",")
+                 if c.strip()}
+        if typed != want:
+            raise HTTPException(
+                428, f"{pr.code} ({pr.client or 'no client recorded'}) and "
+                     f"{other.code} ({other.client or 'no client recorded'}) "
+                     f"are not recorded as the same client. Sharing puts "
+                     f"{t.host} and everything recorded against it in both "
+                     f"engagements' reports. Repeat with "
+                     f"confirm={pr.code},{other.code} to proceed.")
+    session.add(TargetShare(target_id=t.id, project_id=other.id,
+                            shared_by_id=user.id))
+    await record(session, t.id, "change",
+                 f"shared with {other.code}", actor=user)
+    await session.commit()
+    await audit.record(session, "ui", "target.share", user=user,
+                       project_code=pr.code,
+                       detail=f"shared {t.host} (target {t.id}) from "
+                              f"{pr.code} with {other.code}",
+                       commit=True)
+    for code in (pr.code, other.code):
+        await broker.publish("targets", action="update", host=t.host,
+                             project=code)
+    return await _one(session, t.id)
+
+
+@router.post("/{project}/{host}/unshare", response_model=dict)
+async def unshare_target(project: str, host: str,
+                         pr: Project = Depends(require_project("admin")),
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Take a shared target out of THIS project; the others keep it.
+
+    Symmetric: either side may leave, and the side that held it hands
+    it to a remaining member rather than taking it away. Nothing
+    recorded against the host is deleted -- it stays with the projects
+    that still have it. A target in this project alone is not shared,
+    and removing it is a delete, which is a different button.
+    """
+    t = await _find(session, project, host)
+    others = [c for c in (await share_codes(session, [t.id])).get(t.id, [])
+              if c != pr.code]
+    outcome = await leave(session, t, pr.id)
+    if outcome == "sole":
+        raise HTTPException(409, f"{t.host} is not shared; it is only in "
+                                 f"{pr.code}. Delete it instead if that is "
+                                 f"what you mean.")
+    await record(session, t.id, "change",
+                 f"removed from {pr.code}; stays in {', '.join(others)}",
+                 actor=user)
+    await session.commit()
+    await audit.record(session, "ui", "target.unshare", user=user,
+                       project_code=pr.code,
+                       detail=f"removed {t.host} (target {t.id}) from "
+                              f"{pr.code}; it stays in {', '.join(others)}",
+                       commit=True)
+    for code in (pr.code, *others):
+        await broker.publish("targets", action="update", host=t.host,
+                             project=code)
+    return {"ok": True, "host": t.host, "removed_from": pr.code,
+            "remains_in": others, "outcome": outcome}
 
 
 # ---------------------------------------------------------------- timeline

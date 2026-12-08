@@ -18,6 +18,7 @@ from ..db import get_session
 from ..models import Project, Service, Target, User, Vuln
 from ..schemas import ExploreHost, ExploreOut, NameCount
 from ..security import get_current_user, visible_project_ids
+from ..targetshare import in_projects
 from .projects import resolve_project
 
 router = APIRouter(prefix="/api/explore", tags=["explore"])
@@ -56,7 +57,7 @@ async def explore(
     base = (select(Service)
             .join(Target, Target.id == Service.target_id))
     if pids is not None:
-        base = base.where(Target.project_id.in_(pids))
+        base = base.where(in_projects(pids))
 
     if dimension == "port":
         try:

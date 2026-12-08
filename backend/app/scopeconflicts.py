@@ -37,6 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import ProjectScope, Target, TargetAddress, target_address_links
+from .targetshare import in_project
 
 #: Two aliases of the scope table: one row has to match the IN list
 #: by name and the OUT list by address in the same query.
@@ -91,15 +92,15 @@ async def find(session: AsyncSession, project_id: int) -> list[Conflict]:
               target_address_links.c.target_id == Target.id)
         .join(TargetAddress,
               TargetAddress.id == target_address_links.c.address_id)
-        .join(_in, (_in.c.project_id == Target.project_id)
+        .join(_in, (_in.c.project_id == project_id)
               & _in.c.included.is_(True)
               & (_in.c.kind == "fqdn")
               & (_in.c.value == Target.host))
-        .join(_out, (_out.c.project_id == Target.project_id)
+        .join(_out, (_out.c.project_id == project_id)
               & _out.c.included.is_(False)
               & _out.c.kind.in_(("ipv4", "ipv6"))
               & (_out.c.value == TargetAddress.address))
-        .where(Target.project_id == project_id))).all()
+        .where(in_project(project_id)))).all()
 
     # How many in-scope hosts each address serves, counted over the
     # conflicts themselves: the question is "is this address shared

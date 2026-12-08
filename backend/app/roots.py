@@ -35,6 +35,7 @@ from . import clouds
 from . import domains as gen
 from .hosts import dns_subject, valid_reg_name
 from .models import ProjectScope, Target, WebAddress
+from .targetshare import in_project
 
 #: Hostnames embedded in free text — certificate SANs, mostly.
 _NAME_RE = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -63,7 +64,7 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
     out: set[str] = set()
     rows = (await session.execute(
         select(Target.host, Target.hostnames, Target.extra, Target.kind)
-        .where(Target.project_id == project_id))).all()
+        .where(in_project(project_id)))).all()
     for host, names_json, extra_json, kind in rows:
         if host and dns_subject(kind):
             out.add(host.lower())
@@ -96,7 +97,7 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
 
     urls = (await session.execute(
         select(WebAddress.url).join(Target, Target.id == WebAddress.target_id)
-        .where(Target.project_id == project_id))).scalars().all()
+        .where(in_project(project_id)))).scalars().all()
     for u in urls:
         h = (urlsplit(u).hostname or "").lower()
         if h:

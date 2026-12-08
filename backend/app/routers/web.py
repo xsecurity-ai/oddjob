@@ -67,6 +67,7 @@ from ..security import (
     require_project,
     visible_project_ids,
 )
+from ..targetshare import best_role, in_project, in_projects, visible_to
 from ..timeline import record
 from ..webtargets import source_clause, web_service_clause
 from ..weburl import BadUrl, exchange_key, merge_sources, stable_response, url_key
@@ -193,13 +194,13 @@ async def _scoped(session, user, project, host, q, status_code, status_in,
     stmt = _base()
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = (await session.execute(
             select(Project).where(Project.code == project.upper()))).scalar_one_or_none()
         if pr is None or (vis is not None and pr.id not in vis):
             return None
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     if host:
         stmt = stmt.where(Target.host == host.strip().lower())
     if status_code is not None:
@@ -394,7 +395,7 @@ async def web_by_url(
     if t is None:
         raise HTTPException(404, "no such target")
     vis = await visible_project_ids(session, user)
-    if vis is not None and t.project_id not in vis:
+    if vis is not None and not await visible_to(session, t, vis):
         raise HTTPException(404, "no such target")
     stmt = (_base().where(WebAddress.target_id == target_id,
                           WebAddress.url_hash == url_key(url))
@@ -640,7 +641,7 @@ async def replay(web_id: int, body: ReplayIn,
     if port is not None and not (0 < int(port) < 65536):
         raise HTTPException(400, f"port {port} is out of range")
     known = (await session.execute(
-        select(Target).where(Target.project_id == target.project_id,
+        select(Target).where(in_project(target.project_id),
                              Target.host == hostname))).scalar_one_or_none()
     if known is None:
         raise HTTPException(
@@ -846,7 +847,7 @@ async def replay_status(task_id: int,
     if t is None or t.kind != "replay":
         raise HTTPException(404, "no such replay")
     vis = await visible_project_ids(session, user)
-    if vis is not None and t.project_id not in vis:
+    if vis is not None and not await visible_to(session, t, vis):
         raise HTTPException(404, "no such replay")
     pr = await session.get(Project, t.project_id)
     ghost = await session.get(Agent, t.agent_id) if t.agent_id else None
@@ -913,7 +914,7 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
         raise ValueError("replay task arguments or output are not an object")
 
     known = (await session.execute(
-        select(Target).where(Target.project_id == task.project_id,
+        select(Target).where(in_project(task.project_id),
                              Target.host == str(args.get("host") or "")))
     ).scalar_one_or_none()
     if known is None:
@@ -1010,13 +1011,13 @@ async def web_stats(project: str | None = Query(None),
     stmt = _base()
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = (await session.execute(
             select(Project).where(Project.code == project.upper()))).scalar_one_or_none()
         if pr is None or (vis is not None and pr.id not in vis):
             return {"total": 0, "crawled": 0, "hosts": 0, "by_status": {}}
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     # Select the three columns by name. Indexing positionally into the
     # wide join is how you end up counting `scheme` as a status code — the
     # offsets move the moment a column is added to the model.
@@ -1107,7 +1108,7 @@ async def assets(project: str = Query(...),
                func.count(Vuln.id).filter(Vuln.severity == "critical"),
                func.count(Vuln.id).filter(Vuln.severity == "high"))
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == pr.id, Vuln.asset_id.is_not(None))
+        .where(in_project(pr.id), Vuln.asset_id.is_not(None))
         .group_by(Vuln.asset_id))).all()
     by_id = {aid: (n, c, h) for aid, n, c, h in counts}
 
@@ -1118,7 +1119,7 @@ async def assets(project: str = Query(...),
         select(Vuln.asset_id, func.count(FindingSecret.id))
         .join(FindingSecret, FindingSecret.vuln_id == Vuln.id)
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == pr.id, Vuln.asset_id.is_not(None))
+        .where(in_project(pr.id), Vuln.asset_id.is_not(None))
         .group_by(Vuln.asset_id))).all()
     secrets_by_id = dict(secret_rows)
 
@@ -1495,13 +1496,13 @@ async def applicable(project: str | None = Query(None),
     vis = await visible_project_ids(session, user)
     pr = None
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = (await session.execute(
             select(Project).where(Project.code == project.upper()))).scalar_one_or_none()
         if pr is None or (vis is not None and pr.id not in vis):
             return {"applicable": False, "web_services": 0, "web_addresses": 0}
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
 
     # `web_service_clause()`, not a second copy of it. These were two
     # spellings of one question and they drifted: this one still said
@@ -1517,9 +1518,9 @@ async def applicable(project: str | None = Query(None),
     addr_stmt = (select(func.count()).select_from(WebAddress)
                  .join(Target, Target.id == WebAddress.target_id))
     if vis is not None:
-        addr_stmt = addr_stmt.where(Target.project_id.in_(vis))
+        addr_stmt = addr_stmt.where(in_projects(vis))
     if project and pr is not None:
-        addr_stmt = addr_stmt.where(Target.project_id == pr.id)
+        addr_stmt = addr_stmt.where(in_project(pr.id))
     addrs = int((await session.execute(addr_stmt)).scalar_one())
 
     # Dependencies are counted too, so the nav can show the view only
@@ -1625,8 +1626,7 @@ async def packet(wid: int, user: User = Depends(get_current_user),
     if row is None:
         raise HTTPException(404, "not found")
     t = await session.get(Target, row.target_id)
-    from ..security import effective_role
-    if t is None or await effective_role(session, user, t.project_id) is None:
+    if t is None or await best_role(session, user, t) is None:
         raise HTTPException(404, "not found")
     return WebPacket(
         id=row.id, url=row.url, method=row.method, status_code=row.status_code,
@@ -1704,8 +1704,7 @@ async def screenshot_image(shot_id: int,
     if s is None:
         raise HTTPException(404, "not found")
     t = await session.get(Target, s.target_id)
-    from ..security import effective_role
-    if t is None or await effective_role(session, user, t.project_id) is None:
+    if t is None or await best_role(session, user, t) is None:
         raise HTTPException(404, "not found")
     return Response(
         content=s.image, media_type=s.content_type or "image/png",
