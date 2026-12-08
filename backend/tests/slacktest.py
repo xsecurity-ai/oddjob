@@ -1396,4 +1396,41 @@ check("a killed ghost is told to shut down, not welcomed back",
       not _annon("disabled", "online"))
 
 
+# ------------------------------------------------------- the off switch
+print("\n== Slack can be switched off ==")
+st, c0 = call("/api/settings", token=admin)
+check("Slack is on by default, so an existing install keeps posting",
+      (c0 or {}).get("values", {}).get("slack.enabled") is True,
+      str((c0 or {}).get("values", {}).get("slack.enabled")))
+st, _ = call("/api/settings", "PATCH", {"values": {"slack.enabled": False}},
+             token=admin)
+check("an admin turns it off", st == 200, str(st))
+call("/api/projects/SLK", "PATCH", {"status": "archived"}, token=admin)
+POSTED.clear()
+call("/api/projects/SLK", "PATCH", {"status": "active"}, token=admin)
+check("off, an event that always posts sends nothing",
+      sent("Engagement", 1.5) is None, str(POSTED)[:160])
+st, t = call("/api/settings/test/slack", "POST", {}, token=admin)
+check("the token test says it is disabled rather than calling Slack",
+      st == 200 and not (t or {}).get("ok") and "disabled" in (t or {}).get("detail", ""),
+      f"{st} {t}")
+st, h = call("/api/health/site", token=admin)
+hs = (h or {}).get("slack", {})
+check("health says disabled, not broken",
+      hs.get("enabled") is False and "disabled" in (hs.get("note") or ""), str(hs)[:160])
+st, b = call("/api/agent/slack", token=admin)
+check("and the chat bot reports itself off", (b or {}).get("enabled") is False,
+      str(b)[:160])
+check("the tokens are kept while it is off",
+      "slack.bot_token" in (call("/api/settings", token=admin)[1] or {})
+      .get("secrets_set", []))
+st, _ = call("/api/settings", "PATCH", {"values": {"slack.enabled": True}},
+             token=admin)
+call("/api/projects/SLK", "PATCH", {"status": "archived"}, token=admin)
+POSTED.clear()
+call("/api/projects/SLK", "PATCH", {"status": "active"}, token=admin)
+check("back on, it posts again with nothing re-entered",
+      sent("Engagement started") is not None, str(POSTED)[:160])
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

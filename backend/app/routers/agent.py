@@ -1090,7 +1090,8 @@ async def slack_status(_: User = Depends(get_current_user),
     from ..slack_socket import worker as sw
     cfg = await load_all(session)
     return SlackBotStatus(
-        enabled=bool(cfg.get("slack.answer_questions", False)),
+        enabled=bool(cfg.get("slack.answer_questions", False)
+                     and cfg.get("slack.enabled", True)),
         configured=bool(str(cfg.get("slack.app_token") or "").strip()
                         and str(cfg.get("slack.bot_token") or "").strip()),
         connected=sw.connected,
