@@ -1643,7 +1643,13 @@ async def slack_me(pr: Project = Depends(require_project("readonly")),
     known = next((i for i in ids.values() if i.confirmed_at), None)
     return SlackMeOut(
         slack_enabled=bool(dests),
-        prompt=bool(dests) and bool(unanswered),
+        # A "no" given for THIS engagement is final for it, whatever the
+        # workspace records say. Without this, anything that made the
+        # workspace look unanswered again -- a rotated token is a new
+        # workspace key, a project gaining its own token adds one --
+        # re-asked someone who had already said no here.
+        prompt=(bool(dests) and bool(unanswered)
+                and not (m and m.declined_at)),
         # Known here, but not yet joined to this engagement's channel.
         can_adopt=(bool(dests) and not unanswered and known is not None
                    and not (m and (m.invite_result or m.declined_at))),
