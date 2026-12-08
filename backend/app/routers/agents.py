@@ -195,13 +195,25 @@ INSTALLABLE = ("nmap", "masscan", "nuclei", "httpx")
 #: the engagement, and the operator is normally pasting it immediately.
 ENROLL_TTL = timedelta(hours=2)
 
+#: `Project.ghost_max_parallel` value meaning "no project ceiling": each
+#: Ghost runs what its own host can stand (cores, memory, what masscan
+#: can emit), which it measures for itself every minute. The default.
+UNLIMITED = 0
+
+#: What "no ceiling" is as a number for `min()`. Far above anything a
+#: host reports, so the agent's own assessment is always the binding one.
+NO_CEILING = 10_000
+
+
 def _project_ceiling(pr) -> int:
     """The engagement's own limit, defaulted in ONE place.
 
-    Written out because `or 5` scattered across call sites is how the
-    default and the column's default drift apart.
+    Written out because a default scattered across call sites is how
+    the default and the column's default drift apart. 0 (or NULL) is
+    unlimited: the project imposes nothing and the agent decides.
     """
-    return max(1, int(getattr(pr, "ghost_max_parallel", 5) or 5))
+    v = getattr(pr, "ghost_max_parallel", UNLIMITED)
+    return NO_CEILING if not v or int(v) <= 0 else int(v)
 
 
 #: Task kinds that cost far more than a slot.
@@ -615,7 +627,8 @@ class RoutingIn(BaseModel):
     #: How many tasks one agent may run at once on this engagement.
     #: A ceiling: the agent's own assessment of its host still applies
     #: and the lower of the two wins.
-    max_parallel: int | None = Field(None, ge=1, le=64)
+    #: 0 is unlimited -- the agent's own assessment of its host decides.
+    max_parallel: int | None = Field(None, ge=0, le=64)
     #: ISO 3166-1 alpha-2 codes this engagement may test. `[]` clears
     #: the restriction; None leaves it alone. The two are different
     #: and a PATCH-shaped body has to tell them apart -- "send no
@@ -784,7 +797,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         # The lower of the two, which is what the dispatcher honours.
         # Shown rather than left to be worked out from two numbers in
         # different places.
-        max_parallel=effective_parallel(a, ceiling if ceiling else 5),
+        max_parallel=effective_parallel(a, ceiling if ceiling else NO_CEILING),
         parallel_override=a.parallel_override,
         running=[{"id": t.id, "kind": t.kind,
                   "subject": _subject(t.kind, json.loads(t.args) if t.args else {}),
@@ -2107,7 +2120,7 @@ async def list_agents(project: str | None = Query(None),
             .order_by(AgentTask.id))).scalars():
         in_flight.setdefault(t.agent_id, []).append(t)
 
-    ceiling = max(1, int(pr.ghost_max_parallel or 5))
+    ceiling = _project_ceiling(pr)
     out = []
     for a in rows:
         # Claimed counts as in flight: the agent has taken it and the
@@ -2598,7 +2611,9 @@ async def read_routing(pr: Project = Depends(require_project("readonly")),
     first = eligible[0] if eligible else None
     mode = (pr.ghost_mode or "mesh").lower()
     return RoutingOut(
-        mode=mode, max_parallel=max(1, int(pr.ghost_max_parallel or 5)),
+        # The setting as stored: 0 is unlimited, which the UI shows
+        # as such rather than as a number.
+        mode=mode, max_parallel=max(0, int(pr.ghost_max_parallel or 0)),
         running_tasks=int(running), completed_last_hour=int(done_1h),
         scan_countries=sorted(countrygate.parse(pr.scan_countries)),
         geoip_available=await geoip.enabled(session),
@@ -4103,7 +4118,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # reports nothing is read as one at a time, which is what every
     # agent did before any of this existed.
     pr_obj = await session.get(Project, a.project_id)
-    ceiling = max(1, int(getattr(pr_obj, "ghost_max_parallel", 5) or 5))
+    ceiling = _project_ceiling(pr_obj)
     if body is not None and body.capacity is not None:
         a.capacity = max(1, int(body.capacity))
     if body is not None and body.capacity_reason:
