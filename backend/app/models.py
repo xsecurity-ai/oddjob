@@ -186,6 +186,11 @@ class Project(Base, TimestampMixin):
     ghost_max_parallel: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
 
+    #: What each target colour means on THIS engagement: JSON object of
+    #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
+    #: found"}. See app/targetcolors.py.
+    target_color_legend: Mapped[str | None] = mapped_column(Text)
+
     #: Countries this ENGAGEMENT is authorised to test, as ISO 3166-1
     #: alpha-2 codes, comma-separated. Empty or NULL means everywhere,
     #: which is what every project has until somebody says otherwise —
@@ -508,6 +513,9 @@ class Target(Base, TimestampMixin):
     # in our coverage as a fact about the asset.
     alive: Mapped[bool | None] = mapped_column(Boolean, default=None, index=True)
     hacked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    #: An operator's colour tag, one of the keys in app/targetcolors.py.
+    #: What it means is the project's legend (`Project.target_color_legend`).
+    color: Mapped[str | None] = mapped_column(String(16), index=True)
     os: Mapped[str | None] = mapped_column(String(255))
     # How confident the OS guess is, and what it was derived from. An nmap
     # fingerprint at 87% and one at 100% are different claims, and a report

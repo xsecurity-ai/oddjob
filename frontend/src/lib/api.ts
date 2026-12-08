@@ -112,8 +112,17 @@ export interface Project {
   created_at: string; updated_at: string
 }
 
+/** The target colour palette, and what each colour means here. */
+export interface TargetColors {
+  palette: { key: string; hex: string }[]
+  legend: Record<string, string>
+}
+
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
+  /** The operator's colour tag: a palette key ("red", "green", …) or
+   *  null. What it means is the project's legend (`targetColors`). */
+  color?: string | null
   /** Every engagement this target belongs to, holding project first,
    *  when it is SHARED; empty for an ordinary one-project target. It is
    *  one row: services and findings are the same in each. */
@@ -2628,6 +2637,18 @@ export const api = {
   /** Make this target a member of another engagement too — one live
    *  row, not a copy. Admin on both. Across clients the server wants
    *  `confirm` = "THIS,OTHER" and answers 428 until it gets it. */
+  /** The sixteen target colours and this engagement's legend for them. */
+  targetColors: (project: string) =>
+    req<TargetColors>(`/api/projects/${encodeURIComponent(project)}/target-colors`),
+  /** Replace the legend. An empty label removes that colour's entry. */
+  setTargetColorLegend: (project: string, legend: Record<string, string>) =>
+    req<TargetColors>(`/api/projects/${encodeURIComponent(project)}/target-colors`,
+      { method: 'PUT', body: JSON.stringify({ legend }) }),
+  /** Colour (or, with null, clear) these targets. Only this project's. */
+  applyTargetColor: (project: string, ids: number[], color: string | null) =>
+    req<{ updated: number; color: string | null }>(
+      `/api/projects/${encodeURIComponent(project)}/target-colors/apply`,
+      { method: 'POST', body: JSON.stringify({ ids, color }) }),
   shareTarget: (project: string, host: string, other: string, confirm = '') =>
     req<Target>(`/api/targets/${encodeURIComponent(project)}/`
                 + `${encodeURIComponent(host)}/share`,

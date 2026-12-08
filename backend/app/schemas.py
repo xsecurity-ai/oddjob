@@ -529,6 +529,14 @@ class TargetUpdate(BaseModel):
     os: str | None = None
     notes: str | None = None
     tags: str | None = None
+    #: One of the sixteen keys in app/targetcolors.py; null or "" clears.
+    color: str | None = None
+
+    @field_validator("color")
+    @classmethod
+    def _color(cls, v):
+        from .targetcolors import clean
+        return clean(v)
 
 
 class TargetOut(_TargetFields):
@@ -537,6 +545,8 @@ class TargetOut(_TargetFields):
     host: str
     project_id: int
     project_code: str
+    #: The operator's colour tag (app/targetcolors.py), or null.
+    color: str | None = None
     #: Every engagement this target belongs to, holder first, when it is
     #: SHARED -- empty for the ordinary one-project target. The same row
     #: and the same findings in each; see app/targetshare.py.
