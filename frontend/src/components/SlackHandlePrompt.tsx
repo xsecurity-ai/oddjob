@@ -118,8 +118,9 @@ export function SlackHandlePrompt({ project }: { project: string | null }) {
   const [report, setReport] = useState<SlackMe | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // Dismissing the offer below, for this view only. It is not a
-  // question, so refusing it is not an answer worth storing.
+  // Hides the offer below the moment "No" is clicked, before the
+  // server's answer comes back. The refusal itself is stored: a "No"
+  // that only lasted until the next page load came straight back.
   const [hideOffer, setHideOffer] = useState(false)
 
   // The header's project selector keeps an engagement chosen on /profile
@@ -213,9 +214,10 @@ export function SlackHandlePrompt({ project }: { project: string | null }) {
                 sx={{ color: neon.green, fontSize: 11.5 }}>
                 {busy ? 'Adding…' : 'Add me'}
               </Button>
-              <Button size="small" onClick={() => setHideOffer(true)}
+              <Button size="small" disabled={busy}
+                onClick={() => { setHideOffer(true); void decline() }}
                 sx={{ color: neon.muted, fontSize: 11.5 }}>
-                Not now
+                No
               </Button>
             </Stack>
           }>

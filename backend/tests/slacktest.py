@@ -918,6 +918,26 @@ check("and now it is confirmed here too",
 check("still without asking", (b or {}).get("prompt") is False,
       str(b.get("prompt")))
 
+print("-- saying no to the offer is remembered for that engagement --")
+call("/api/projects", "POST", {"code": "WSD", "name": "Workspace D"}, token=admin)
+call("/api/projects/WSD/acl", "POST", {"username": "wsu", "role": "user"},
+     token=admin)
+st, d = call("/api/projects/WSD/slack/me", token=wsu)
+check("a known handle is offered for the new engagement",
+      (d or {}).get("can_adopt") is True, str(d)[:140])
+before = len(POSTED)
+st, d = call("/api/projects/WSD/slack/me/decline", "POST", {}, token=wsu)
+check("saying no to it is accepted", st == 200, str(st))
+st, d = call("/api/projects/WSD/slack/me", token=wsu)
+check("and the offer does not come back on the next load",
+      (d or {}).get("can_adopt") is False and (d or {}).get("prompt") is False,
+      str(d)[:160])
+check("nor is the question asked instead",
+      (d or {}).get("declined") is True, str(d)[:160])
+st, b2 = call("/api/projects/WSB/slack/me", token=wsu)
+check("and it does not undo the engagement they DID join",
+      (b2 or {}).get("confirmed") is True, str(b2)[:140])
+
 print("-- declining is per workspace too --")
 call("/api/projects", "POST", {"code": "WSC", "name": "Workspace C"}, token=admin)
 call("/api/users", "POST", {"username": "wsn", "password": "wsn-password-123"},
