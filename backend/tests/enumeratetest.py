@@ -757,11 +757,9 @@ check("and offers no provider zone, which it used to put at the top "
       not {d for d in _n13 if "amazonaws" in d or "googleusercontent" in d
            or "digitalocean" in d or "oraclevcn" in d}, sorted(_n13))
 
-print("-- more domains than one submission may queue --")
-# A typed list over the cap is an operator mistake they can fix by
-# splitting it. A WALKED list over the cap is just a big estate, and
-# there is nothing for them to split — so the overflow is reported and
-# left for the next run, which skips everything this one queued.
+print("-- a big estate is queued whole, not 200 at a time --")
+# There used to be a 200-task cap, and a walk over a big estate queued
+# 200 and left the rest "for the next run". Asked for all, it does all.
 call("/api/projects", "POST", {"code": "KS3", "name": "Big estate"},
      token=admin)
 call("/api/projects/KS3/scope", "POST",
@@ -771,32 +769,27 @@ st, ks3a = call("/api/ghosts?project=KS3", "POST", {"name": "ks3-ghost"},
 call("/api/ghosts/register", "POST",
      {"platform": "linux", "arch": "amd64", "privileged": True},
      key=ks3a["callback_key"])
-_many = [f"n{i}.cap.example" for i in range(200)]
+_many = [f"n{i}.cap.example" for i in range(450)]
 st, r8 = call("/api/domains/enumerate?project=KS3", "POST",
               {"domains": "\n".join(_many), "kitchen_sink": True},
               token=admin)
 check("the submission is accepted rather than refused for being big",
       st == 200, f"status={st} {str(r8)[:160]}")
-check("and 201 domains come out of 200 names plus their shared parent",
-      (r8 or {}).get("considered") == 201, str(r8)[:200])
-check("exactly the cap is queued", len((r8 or {}).get("queued", [])) == 200,
+check("and 451 domains come out of 450 names plus their shared parent",
+      (r8 or {}).get("considered") == 451, str(r8)[:200])
+check("every one of them is queued -- no 200 cap",
+      len((r8 or {}).get("queued", [])) == 451,
       str(len((r8 or {}).get("queued", []))))
-check("and the overflow is named, not dropped",
-      len((r8 or {}).get("deferred", [])) == 1,
-      str((r8 or {}).get("deferred"))[:160])
+check("and nothing is left for a next run",
+      (r8 or {}).get("deferred") == [], str((r8 or {}).get("deferred"))[:160])
 
-_left = (r8 or {}).get("deferred", [None])[0]
 st, r9 = call("/api/domains/enumerate?project=KS3", "POST",
               {"domains": "\n".join(_many), "kitchen_sink": True},
               token=admin)
-# No search row was written for a deferred domain, so it is the one
-# thing the next run still has to do. Running it twice drains the
-# backlog rather than repeating the first 200.
-check("the next run picks up exactly what was left",
-      [x["domain"] for x in (r9 or {}).get("queued", [])] == [_left],
-      f"deferred was {_left}; queued {str((r9 or {}).get('queued'))[:160]}")
-check("and skips the 200 already handed over",
-      len((r9 or {}).get("skipped", [])) == 200,
+check("a second run has nothing to do",
+      (r9 or {}).get("queued") == [], str((r9 or {}).get("queued"))[:160])
+check("and skips all 451 already handed over",
+      len((r9 or {}).get("skipped", [])) == 451,
       str(len((r9 or {}).get("skipped", []))))
 check("with nothing left deferred", (r9 or {}).get("deferred") == [],
       str((r9 or {}).get("deferred"))[:120])

@@ -41,18 +41,6 @@ import { Caveat, EnumerateDialog, FleetNotice } from './EnumerateBits'
 import { BY_ANY, PillInput, type Analyse } from './PillInput'
 import { detach, useFleet, type Report } from './ghostTasking'
 
-/** `MAX_TASKS` in backend/app/routers/domains.py.
- *
- *  It means two different things on the two lists and only one of them
- *  belongs in a warning here. A TYPED list over the cap is refused
- *  outright, in both modes — the check runs on `body.wanted()` before
- *  Kitchen Sink is even consulted — so it is worth saying before the
- *  button is pressed rather than after a 422. The list the Kitchen Sink
- *  WALK produces is not refused for being long: the overflow comes back
- *  as `deferred` and the next run drains it. Warning about that would be
- *  telling the operator to split something they did not write. */
-const MAX_PER_SUBMISSION = 200
-
 /** Only the two refusals `enumerate_domains` actually issues are red.
  *  Everything else it will at least attempt, so the pill says its piece
  *  in muted text and gets out of the way. */
@@ -262,22 +250,6 @@ export function DetectDomainsDialog({ project, onClose, seed = [], onQueued }: {
                 )
               })}
             </Stack>
-          )}
-
-          {typed.length > MAX_PER_SUBMISSION && (
-            <Alert severity="warning" variant="outlined" sx={{ fontSize: 11.5 }}>
-              {typed.length} domains typed. The server refuses a typed list
-              over {MAX_PER_SUBMISSION} outright — each becomes a task, and
-              a queue that long buries everything else this project needs
-              to run. Split it.
-              {kitchenSink
-                ? ' Kitchen Sink does not change that: the cap is lifted'
-                  + ' for the domains the walk finds, which overflow into'
-                  + ' the next run, but a list typed by hand is still'
-                  + ' refused because splitting it is something you can do'
-                  + ' and the walk cannot.'
-                : ''}
-            </Alert>
           )}
 
           <Stack direction="row" spacing={1} sx={{

@@ -175,17 +175,14 @@ async def roots(project: str = Query(...),
             for d, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
-#: Most domains one submission will queue tasks for. The same number the
-#: typed list is capped at, for the same reason: each is a task, and a
-#: queue that long buries everything else the project needs to run.
-#:
-#: Kitchen Sink is not refused for exceeding it, though. A typed list over
-#: the cap is an operator mistake they can fix by splitting it; a generated
-#: list over the cap is just a big estate, and there is nothing for them to
-#: split. The overflow is reported as deferred and picked up by the next
-#: run, which skips everything this one queued — so running it twice drains
-#: the backlog rather than repeating it.
-MAX_TASKS = 200
+# No cap on how many domains one submission queues. There used to be one
+# (200), and a Kitchen Sink walk over a big estate queued 200 and left the
+# rest "for the next run" -- an operator who asked for all of it got a
+# fraction and a chore. The cap paced the QUEUE, not the client's network:
+# a Ghost only runs what its memory-clamped parallelism allows, however
+# deep the queue is, which is the same reasoning that removed the
+# automation cycle's cap. `deferred` stays in the response, always empty,
+# so a client that reads it keeps working.
 
 
 class EnumerateRequest(BaseModel):
@@ -287,11 +284,6 @@ async def enumerate_domains(body: EnumerateRequest, project: str = Query(...),
         raise HTTPException(422, "mode is passive or active")
 
     typed = body.wanted()
-    if len(typed) > MAX_TASKS:
-        raise HTTPException(
-            422, f"{len(typed)} domains in one submission. Split it: each "
-                 f"becomes a task, and a queue that long buries anything "
-                 f"else this project needs to run.")
     if not typed and not body.kitchen_sink:
         raise HTTPException(422, "give at least one domain")
 
@@ -397,9 +389,6 @@ async def enumerate_domains(body: EnumerateRequest, project: str = Query(...),
             skipped.append({"domain": d, "runs": prior.runs,
                             "last_run_at": prior.last_run_at.isoformat()
                             if prior.last_run_at else None})
-            continue
-        if len(queued) >= MAX_TASKS:
-            deferred.append(d)
             continue
         t = AgentTask(agent_id=None, project_id=pr.id, requested_by=user.id,
                       kind="amass",
