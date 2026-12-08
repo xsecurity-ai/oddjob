@@ -104,6 +104,7 @@ _TARGET_FILTERABLE: dict[str, object] = {
     "ip_address": None,   # sentinel: resolved in _apply_target_filters
     "alive": Target.alive,
     "hacked": Target.hacked,
+    "color": Target.color,
 }
 
 
@@ -365,6 +366,7 @@ async def list_targets(
         # two lists so the next column added cannot repeat it.
         "kind": Target.kind, "geo_country": _first_country(),
         "hacked": Target.hacked, "os": Target.os, "updated_at": Target.updated_at,
+        "color": Target.color,
         "project_code": Project.code,
         "total_vulns": func.coalesce(v.c.total_vulns, 0),
         "total_criticals": func.coalesce(v.c.total_criticals, 0),

@@ -30,6 +30,7 @@ import { NmapScanDialog } from '../components/NmapScanDialog'
 import { ScanRangesDialog } from '../components/ScanRangesDialog'
 import { WebDiscoveryDialog } from '../components/WebDiscoveryDialog'
 import { ProbeDialog } from '../components/ProbeDialog'
+import { TargetColorCell, TargetColorLegend } from '../components/TargetColors'
 import { neon, glow, TAB_SX } from '../theme'
 import { useRouteParam, useTab } from '../lib/route'
 
@@ -172,7 +173,8 @@ export function TargetsView({ project }: { project: string | null }) {
   // now, which is what made paging possible at all.
   const table = useServerTable('targets', {
     sort: 'host', order: 'asc', pageSize: 100,
-    filterable: ['host', 'kind', 'geo_country', 'ip_address', 'alive', 'hacked'],
+    filterable: ['host', 'kind', 'geo_country', 'ip_address', 'alive', 'hacked',
+                 'color'],
   })
   const { data, isLoading, error } = useQuery({
     queryKey: ['targets', project, tab, table.query],
@@ -195,6 +197,9 @@ export function TargetsView({ project }: { project: string | null }) {
     placeholderData: (prev) => prev,
   })
   const { setTotal, setPage } = table
+  // The colour the grid is filtered to by a legend click, if any.
+  const colorFilter = (table.filterModel.items.find(
+    (i) => i.field === 'color' && i.operator === 'equals')?.value as string) ?? null
   useEffect(() => { setTotal(data?.total ?? 0) }, [setTotal, data?.total])
   // A different project, or the other tab, is a different result
   // set: page 7 of the old one means nothing.
@@ -416,6 +421,18 @@ export function TargetsView({ project }: { project: string | null }) {
   // rebuild its column model from them — on every keystroke in the
   // search box and every unrelated state change in this view.
   const columns: ColumnDef<Target>[] = useMemo(() => [
+    {
+      // Right beside the checkbox. The operator's own mark on the row;
+      // the legend above the grid says what each colour means here.
+      field: 'color', headerName: '', width: 34, minWidth: 34,
+      renderCell: (p) => {
+        const r = p.row as Target
+        return (
+          <TargetColorCell project={project} id={r.id} color={r.color}
+            selected={selected} canWrite={writable} />
+        )
+      },
+    },
     {
       field: 'status_icons', headerName: '', width: 60, minWidth: 60, sortable: false,
       renderCell: (p) => {
@@ -681,6 +698,7 @@ export function TargetsView({ project }: { project: string | null }) {
   // their value — the memo is worthless if a dependency is rebuilt
   // every render, which is the trap when copying this pattern.
   ], [canWrite, enrolled, live.length, open, widths.actions, widths.alive,
+      project, selected, writable,
       widths.country, widths.ip, widths.kind])
 
   return (
@@ -774,6 +792,17 @@ export function TargetsView({ project }: { project: string | null }) {
             onOpen={(t) => open(t.project_code, t.host)} />
         </Box>
       ) : (
+      <>
+      <TargetColorLegend project={project} canWrite={writable}
+        active={colorFilter}
+        onFilter={(key) => table.setFilterModel({
+          ...table.filterModel,
+          items: [
+            ...table.filterModel.items.filter((i) => i.field !== 'color'),
+            ...(key ? [{ id: 'legend-color', field: 'color',
+                         operator: 'equals', value: key }] : []),
+          ],
+        })} />
       <DataTable
         rows={scopeRows}
         columns={columns as ColumnDef[]}
@@ -833,6 +862,7 @@ export function TargetsView({ project }: { project: string | null }) {
           </>
         ) : undefined}
       />
+      </>
       )}
     </>
   )

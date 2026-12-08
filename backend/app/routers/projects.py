@@ -1181,6 +1181,79 @@ async def clear_slack_token(project: str, pr: Project = Depends(require_project(
     await broker.publish("projects", action="update", project=pr.code)
 
 
+class TargetColorsOut(BaseModel):
+    #: The sixteen, in picker order: [{"key": "red", "hex": "#ef4444"}, ...]
+    palette: list[dict[str, str]]
+    #: This engagement's meaning for each: {"red": "Hacked", ...}
+    legend: dict[str, str]
+
+
+class TargetColorLegendIn(BaseModel):
+    #: The whole legend. An entry with an empty label is removed.
+    legend: dict[str, str]
+
+
+class TargetColorApplyIn(BaseModel):
+    #: Target ids to colour, as the grid selects them.
+    ids: list[int] = Field(min_length=1, max_length=50000)
+    #: A palette key, or null / "" to clear.
+    color: str | None = None
+
+
+def _colors_out(pr: Project) -> TargetColorsOut:
+    from ..targetcolors import PALETTE, load_legend
+    return TargetColorsOut(
+        palette=[{"key": k, "hex": h} for k, h in PALETTE],
+        legend=load_legend(pr.target_color_legend))
+
+
+@router.get("/{project}/target-colors", response_model=TargetColorsOut)
+async def target_colors(pr: Project = Depends(require_project("readonly"))):
+    """The colour palette and what each colour means on this engagement."""
+    return _colors_out(pr)
+
+
+@router.put("/{project}/target-colors", response_model=TargetColorsOut)
+async def set_target_color_legend(body: TargetColorLegendIn,
+                                  pr: Project = Depends(require_project("user")),
+                                  session: AsyncSession = Depends(get_session)):
+    """Replace the legend. Anyone who can work the engagement can name
+    the colours: it is a working note, not configuration."""
+    from ..targetcolors import dump_legend
+    try:
+        pr.target_color_legend = dump_legend(body.legend)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    await session.commit()
+    return _colors_out(pr)
+
+
+@router.post("/{project}/target-colors/apply", response_model=dict)
+async def apply_target_color(body: TargetColorApplyIn,
+                             pr: Project = Depends(require_project("user")),
+                             session: AsyncSession = Depends(get_session)):
+    """Colour (or clear) many targets at once -- the grid's selection.
+
+    Only targets in THIS project are touched, shared ones included; an
+    id from another engagement is ignored rather than coloured, so a
+    stale selection cannot reach across projects.
+    """
+    from sqlalchemy import update as _update
+
+    from ..targetcolors import clean
+    try:
+        color = clean(body.color)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    res = await session.execute(
+        _update(Target)
+        .where(Target.id.in_(body.ids), in_project(pr.id))
+        .values(color=color)
+        .execution_options(synchronize_session=False))
+    await session.commit()
+    return {"updated": int(res.rowcount or 0), "color": color}
+
+
 @router.get("/{project}/deletion", response_model=dict)
 async def deletion_preview(pr: Project = Depends(require_project("admin")),
                            _: User = Depends(get_current_user),
