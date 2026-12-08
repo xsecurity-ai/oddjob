@@ -337,6 +337,12 @@ SPEC = [
              "you want it filing findings and adding targets on your behalf."},
 
     # --------------------------------------------------------------- slack
+    {"key": "slack.enabled", "group": "Slack", "label": "Slack enabled",
+     "type": "bool", "default": True,
+     "help": "Off stops ALL Slack traffic from this install: no notifications, "
+             "no channels created, no answering in chat -- for the site-wide "
+             "bot and every engagement's own token alike. Tokens and channel "
+             "settings are kept, so turning it back on resumes where it was."},
     {"key": "slack.bot_token", "group": "Slack", "label": "Bot token", "type": "secret",
      "help": "xoxb-… Used to create a channel per engagement."},
     {"key": "slack.channel_prefix", "group": "Slack", "label": "Channel prefix",

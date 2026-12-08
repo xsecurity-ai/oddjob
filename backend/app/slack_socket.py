@@ -47,7 +47,9 @@ MAX_CONCURRENT = 4
 
 async def open_url(app_token: str) -> str:
     """Ask Slack for a websocket URL. Raises on refusal."""
-    from .slack import API
+    from .slack import API, enabled
+    if not await enabled():
+        raise RuntimeError("Slack is disabled in Settings")
     async with httpx.AsyncClient(timeout=20) as c:
         r = await c.post(f"{API}/apps.connections.open",
                          headers={"Authorization": f"Bearer {app_token}"})
@@ -99,7 +101,8 @@ class Worker:
             cfg = await load_all(s)
         return (str(cfg.get("slack.app_token") or "").strip(),
                 str(cfg.get("slack.bot_token") or "").strip(),
-                bool(cfg.get("slack.answer_questions", False)),
+                bool(cfg.get("slack.answer_questions", False))
+                and bool(cfg.get("slack.enabled", True)),
                 cfg)
 
     async def _loop(self) -> None:
@@ -113,7 +116,9 @@ class Worker:
                 app_token, bot_token, on, cfg = await self._config()
                 if not (on and app_token and bot_token):
                     self.connected = False
-                    self.last = ("answering is off" if not on
+                    self.last = ("Slack is disabled" if not cfg.get(
+                                     "slack.enabled", True)
+                                 else "answering is off" if not on
                                  else "no app-level token (xapp-…)" if not app_token
                                  else "no bot token")
                     await asyncio.sleep(30)

@@ -115,8 +115,9 @@ def _out(row, cfg: dict | None = None) -> ProjectOut:
     site_token = bool(str(cfg.get("slack.bot_token") or "").strip())
     delivery = (p.slack_delivery or "site").lower()
     own = bool((p.slack_token or "").strip())
-    has_token = ((delivery in ("site", "both") and site_token)
-                 or (delivery in ("override", "both") and own))
+    has_token = bool(cfg.get("slack.enabled", True)) and (
+        (delivery in ("site", "both") and site_token)
+        or (delivery in ("override", "both") and own))
     # A token is half the answer. Posting to a channel nobody created
     # fails with channel_not_found, so the channel has to have been
     # seen in the workspace before this claims to be working.
