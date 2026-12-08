@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import SessionLocal
 from ..events import broker
+from ..hosts import host_port, url_host
 from ..models import (
     SEVERITIES,
     Agent,
@@ -260,8 +261,8 @@ def _url_for(vuln: Vuln, host: str) -> str:
     port = vuln.port or 0
     scheme = "https" if port in (443, 8443, 8444, 9443) else "http"
     if port and port not in (80, 443):
-        return f"{scheme}://{host}:{port}"
-    return f"{scheme}://{host}"
+        return f"{scheme}://{host_port(host, port)}"
+    return f"{scheme}://{url_host(host)}"
 
 
 async def build_one(session: AsyncSession, vuln: Vuln, project: Project,

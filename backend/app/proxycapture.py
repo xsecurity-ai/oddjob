@@ -64,7 +64,7 @@ import re
 from sqlalchemy import select
 
 from .db import SessionLocal
-from .hosts import normalise_host
+from .hosts import canonical_ip, host_port, normalise_host
 from .models import Target, WebAddress
 from .targetshare import in_project
 from .weburl import exchange_key, merge_sources, url_key
@@ -226,8 +226,16 @@ class Exchange:
         host = header_value(headers_of(bytes(self.req))[0], "Host") or self.host
         scheme = "https" if self.port in (443, 8443) else "http"
         default = 443 if scheme == "https" else 80
-        hostpart = host if (":" in host or self.port == default) \
-            else f"{host}:{self.port}"
+        # A Host header already carrying a port ("h:8080", "[::1]:8080")
+        # is used as it is. A bare IPv6 literal also contains ':' but is
+        # NOT host:port -- it needs brackets, and the port if non-default.
+        if canonical_ip(host) and ":" in host:
+            hostpart = host_port(host, None if self.port == default
+                                 else self.port)
+        elif ":" in host or self.port == default:
+            hostpart = host
+        else:
+            hostpart = f"{host}:{self.port}"
         return f"{scheme}://{hostpart}{t or '/'}"
 
     def response_text(self) -> tuple[str, bool]:

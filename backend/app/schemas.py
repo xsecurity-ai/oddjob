@@ -68,10 +68,13 @@ def clean_ip(v: str | None) -> str | None:
     if not v:
         return None
     try:
-        ipaddress.ip_address(v.split("%", 1)[0])
+        ipaddress.ip_address(v.strip("[]").split("%", 1)[0])
     except ValueError:
         return None
-    return v[:45]
+    # The canonical spelling, so `2001:DB8:0::1` and `2001:db8::1` are
+    # one value -- see hosts.canonical_ip.
+    from .hosts import canonical_ip
+    return (canonical_ip(v) or v)[:45]
 
 
 # ------------------------------------------------------------- projects
