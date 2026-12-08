@@ -170,7 +170,57 @@ def normalise_host(raw: str) -> str:
     h = (raw or "").strip().rstrip(".").lower()
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]
+    return canonical_ip(h) or h
+
+
+def canonical_ip(raw: str) -> str | None:
+    """The one spelling of an IP literal, or None if it is not one.
+
+    IPv6 has many: `2001:DB8:0:0::12`, `2001:db8::12` and
+    `2001:0db8:0000::0012` are one address. A target is keyed on its
+    host string, so before this each spelling was a separate target --
+    the same machine twice, with its findings split between the rows
+    and a scan of one never counting as coverage of the other.
+    `ipaddress`'s compressed form is the canonical one, and the same
+    form `addresses.normalise_address` and the scope index already use.
+
+    A zone id is kept, lowercased: it says which interface a link-local
+    address is on, and two of those are different endpoints.
+    """
+    s = (raw or "").strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    head, sep, zone = s.partition("%")
+    try:
+        ip = ipaddress.ip_address(head)
+    except ValueError:
+        return None
+    return ip.compressed + (sep + zone.lower() if sep else "")
+
+
+def url_host(host: str) -> str:
+    """`host` as it goes in a URL authority: IPv6 literals in brackets.
+
+    `https://2001:db8::10:443/` is not a URL -- the parser cannot tell
+    the address from the port -- so every place that glued a host and a
+    port together produced nothing for an IPv6 target, and did so
+    quietly: no web target was derived, no proof could be pointed at
+    it. RFC 3986 brackets are the fix, and this is the one place that
+    knows to add them.
+    """
+    h = (host or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        return h
+    ip = canonical_ip(h)
+    if ip is not None and ":" in ip:
+        return f"[{ip}]"
     return h
+
+
+def host_port(host: str, port: int | None) -> str:
+    """`host:port` for a URL authority, bracketing IPv6. Port optional."""
+    h = url_host(host)
+    return f"{h}:{port}" if port else h
 
 
 def validate_host(raw: str) -> str:

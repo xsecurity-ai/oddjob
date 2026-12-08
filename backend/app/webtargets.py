@@ -31,6 +31,7 @@ from __future__ import annotations
 from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .hosts import host_port
 from .models import Service, Target, WebAddress
 from .targetshare import in_project
 from .tasking import tasked_subjects
@@ -243,7 +244,8 @@ def derive_url(host: str, port: int, name: str | None,
     comparison, and two spellings of one URL defeat it silently.
     """
     try:
-        return parse_url(f"{scheme_for(port, name, tunnel)}://{host}:{port}/").url
+        return parse_url(
+            f"{scheme_for(port, name, tunnel)}://{host_port(host, port)}/").url
     except BadUrl:
         # A host that will not parse is not a crawl target. Reported
         # nowhere because there is nothing an operator could do about

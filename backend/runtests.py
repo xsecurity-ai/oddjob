@@ -62,6 +62,7 @@ SUITES = [
     ("tests/scopetest.py",     TMP / "ms-scope.db"),
     ("tests/mergetest.py",     TMP / "ms-merge.db"),
     ("tests/sharetest.py",     TMP / "ms-share.db"),
+    ("tests/ipv6test.py",      TMP / "ms-ipv6.db"),
     ("tests/pocrequesttest.py", TMP / "ms-pocreq.db"),
     ("tests/vulnlifecycletest.py", TMP / "ms-vlife.db"),
     # No server: query-shape decisions, asserted directly.
