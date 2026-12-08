@@ -509,13 +509,13 @@ function Routing({ project, routing }:
         </Tooltip>
         {/* Beside Routing, because the two are one decision: how work
             is spread, and how much of it at once. */}
-        <Tooltip title="How many tasks one agent may run at once on this engagement. A ceiling, not a target: each agent also works out what its own host can stand — cores, memory, what masscan managed to emit — and the lower of the two is what runs.">
-          <TextField select size="small" label="Parallel" sx={{ width: 110 }}
+        <Tooltip title="How many tasks one agent may run at once on this engagement. Unlimited (the default) leaves it to each agent, which works out what its own host can stand — cores, memory, what masscan managed to emit. A number is a ceiling on top of that, for a fragile estate.">
+          <TextField select size="small" label="Parallel" sx={{ width: 130 }}
             value={routing.max_parallel}
             disabled={!canWrite(project) || set.isPending}
             onChange={(e) => set.mutate({ max_parallel: Number(e.target.value) })}>
-            {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32].map((n) => (
-              <MenuItem key={n} value={n}>{n}</MenuItem>
+            {[0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32].map((n) => (
+              <MenuItem key={n} value={n}>{n === 0 ? 'Unlimited' : n}</MenuItem>
             ))}
           </TextField>
         </Tooltip>

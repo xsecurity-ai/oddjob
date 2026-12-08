@@ -179,8 +179,12 @@ class Project(Base, TimestampMixin):
     #: operator's half of that: an engagement running against a
     #: fragile estate wants a small number regardless of how much
     #: machine the scanner has under it.
+    #:
+    #: 0 is UNLIMITED, and the default: no project ceiling, so each Ghost
+    #: runs what its own host can stand. A number is for the fragile
+    #: estate, chosen on purpose.
     ghost_max_parallel: Mapped[int] = mapped_column(
-        Integer, default=5, server_default="5")
+        Integer, default=0, server_default="0")
 
     #: Countries this ENGAGEMENT is authorised to test, as ISO 3166-1
     #: alpha-2 codes, comma-separated. Empty or NULL means everywhere,

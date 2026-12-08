@@ -490,6 +490,38 @@ for fixture in (WID, QID):
 call("/api/ghosts/routing?project=AGENT", "PUT", {"max_parallel": 5},
      token=admin)
 
+print("== no project ceiling by default: the host decides ==")
+# The project ceiling used to default to 5 (and top out at 32 in the
+# UI), capping every Ghost below what its own host measured. 0 is
+# unlimited and the default; a number is chosen on purpose.
+call("/api/projects", "POST", {"code": "UNL", "name": "Unlimited"}, token=admin)
+st, r = call("/api/ghosts/routing?project=UNL", token=admin)
+check("a new project has no ceiling", (r or {}).get("max_parallel") == 0,
+      str(r)[:120])
+st, en9 = call("/api/ghosts?project=UNL", "POST",
+               {"name": "big", "target_os": "linux"}, token=admin)
+UID, UKEY = ((en9 or {}).get("agent") or {}).get("id"), (en9 or {}).get("callback_key")
+for i in range(60):
+    call(f"/api/ghosts/{UID}/tasks?project=UNL", "POST",
+         {"kind": "nslookup", "args": {"targets": [f"u{i}.example"]}},
+         token=admin)
+st, hb = call("/api/ghosts/heartbeat", "POST",
+              {"ready": True, "running_tasks": [], "slots_free": 40,
+               "capacity": 40, "capacity_reason": "big box"}, key=UKEY)
+check("a host that can carry 40 is given 40 -- past the old 5 and 32",
+      len((hb or {}).get("tasks", [])) == 40, len((hb or {}).get("tasks", [])))
+check("and is told 40 is its number", (hb or {}).get("max_parallel") == 40,
+      str((hb or {}).get("max_parallel")))
+st, r = call("/api/ghosts/routing?project=UNL", "PUT", {"max_parallel": 3},
+             token=admin)
+check("a ceiling can still be set for a fragile estate",
+      st == 200 and (r or {}).get("max_parallel") == 3, f"{st} {str(r)[:100]}")
+st, r = call("/api/ghosts/routing?project=UNL", "PUT", {"max_parallel": 0},
+             token=admin)
+check("and taken off again", st == 200 and (r or {}).get("max_parallel") == 0,
+      f"{st} {str(r)[:100]}")
+call(f"/api/ghosts/{UID}/kill?project=UNL", "POST", {}, token=admin)
+
 print("== killing an agent does not strand what it was running ==")
 # A killed agent's credential is refused from that moment, so it can
 # never deliver a result. Leaving its task `running` meant a scan that
