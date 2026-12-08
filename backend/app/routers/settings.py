@@ -358,6 +358,8 @@ async def test_provider(provider: str, body: TestRequest | None = None,
 
 
 async def _slack(cfg: dict) -> tuple[bool, str]:
+    if not cfg.get("slack.enabled", True):
+        return False, "Slack is disabled -- turn on “Slack enabled” to test it"
     token = cfg.get("slack.bot_token")
     if not token:
         return False, "no Slack bot token configured"

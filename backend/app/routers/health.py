@@ -235,6 +235,9 @@ async def site_health(_: User = Depends(require_site_admin),
     # the difference between "broken" and "you have not set it up".
     if not slack["configured"] and slack["state"] == "unused":
         slack["note"] = "no bot token is set"
+    slack["enabled"] = bool(cfg.get("slack.enabled", True))
+    if not slack["enabled"]:
+        slack["note"] = "Slack is disabled in Settings"
 
     smtp = servicehealth.describe(
         rows.get("smtp"), never_used="no mail has ever been sent")

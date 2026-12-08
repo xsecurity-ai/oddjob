@@ -113,7 +113,31 @@ class Posted:
     created: bool = False
 
 
+#: The error every Slack call returns while Slack is switched off.
+DISABLED = "slack_disabled"
+
+
+async def enabled(session=None) -> bool:
+    """Is Slack switched on for this install (setting `slack.enabled`)?
+
+    Read from the database on every call rather than cached: Slack calls
+    are rare, and a switch that takes a minute to bite is one an
+    operator turns off during an incident and then watches post anyway.
+    """
+    from .routers.settings import load_all
+    if session is not None:
+        return bool((await load_all(session)).get("slack.enabled", True))
+    from .db import SessionLocal
+    async with SessionLocal() as s:
+        return bool((await load_all(s)).get("slack.enabled", True))
+
+
 async def _call(token: str, method: str, payload: dict) -> dict:
+    # The one chokepoint every Slack API request goes through -- site
+    # bot and engagement tokens alike -- so the off switch is enforced
+    # here and cannot be missed by a caller that forgot to ask.
+    if not await enabled():
+        return {"ok": False, "error": DISABLED}
     async with httpx.AsyncClient(timeout=TIMEOUT) as c:
         r = await c.post(f"{API}/{method}",
                          headers={"Authorization": f"Bearer {token}",
@@ -738,6 +762,8 @@ async def targets_for(session, project) -> list[tuple[str, str]]:
     """
     from .routers.settings import load_all
     cfg = await load_all(session)
+    if not cfg.get("slack.enabled", True):
+        return []
     site_token = str(cfg.get("slack.bot_token") or "").strip()
     prefix = str(cfg.get("slack.channel_prefix") or "eng-")
 
