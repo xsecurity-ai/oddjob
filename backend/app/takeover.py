@@ -27,6 +27,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .targetshare import in_project
+
 #: How strong the evidence is, strongest first -- NOT how bad the
 #: finding is, and not all in the same direction. `dangling` and
 #: `fingerprint` are evidence a name is unclaimed; `live` is evidence
@@ -1013,7 +1015,7 @@ async def refresh(session, project_id: int) -> Refreshed:
 
     rows = (await session.execute(
         _select(Target.id, Target.host, Target.extra)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Target.extra.isnot(None)))).all()
 
     # Pass one: who points at a provider at all. Cheap, and it decides

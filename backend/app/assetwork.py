@@ -65,6 +65,7 @@ from .models import (
     WebAssetRef,
 )
 from .scopegate import as_host, index_for
+from .targetshare import in_project
 from .weburl import origin_key
 
 log = logging.getLogger("oddjob.assetwork")
@@ -428,7 +429,7 @@ async def _record_cloud(session: AsyncSession, project_id: int, idx,
             refused += 1
             continue
         dup = (await session.execute(
-            select(Target).where(Target.project_id == project_id,
+            select(Target).where(in_project(project_id),
                                  Target.host == h))).scalar_one_or_none()
         if dup is not None:
             # An existing host row that turns out to be a cloud
@@ -830,7 +831,7 @@ async def shared_entropy_values(session: AsyncSession,
         select(FindingSecret.secret)
         .join(Vuln, Vuln.id == FindingSecret.vuln_id)
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                FindingSecret.detector.in_(assetscan._ENTROPY_TYPES))
         .group_by(FindingSecret.secret)
         .having(func.count(func.distinct(Vuln.target_id)) > 1))).scalars().all()
@@ -860,7 +861,7 @@ async def prune_shared_secrets(session: AsyncSession,
         select(Vuln, FindingSecret)
         .join(FindingSecret, FindingSecret.vuln_id == Vuln.id)
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                FindingSecret.detector.in_(assetscan._ENTROPY_TYPES),
                FindingSecret.secret.in_(shared)))).all()
     for v, _fs in rows:
@@ -1188,7 +1189,7 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
     rows = (await session.execute(
         select(WebAddress)
         .join(Target, Target.id == WebAddress.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                WebAddress.scanned_at.is_(None),
                WebAddress.status_code >= 200,
                WebAddress.status_code < 300,
@@ -1280,7 +1281,7 @@ async def pending(session: AsyncSession, project_id: int) -> dict[str, int]:
     unscanned_pages = (await session.execute(
         select(func.count()).select_from(WebAddress)
         .join(Target, Target.id == WebAddress.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                WebAddress.scanned_at.is_(None),
                WebAddress.status_code >= 200,
                WebAddress.status_code < 300,
@@ -1745,7 +1746,7 @@ async def record_endpoint_urls(session: AsyncSession, project_id: int,
             out["refused"] += 1
             continue
         tgt = (await session.execute(
-            select(Target).where(Target.project_id == project_id,
+            select(Target).where(in_project(project_id),
                                  Target.host == host))).scalar_one_or_none()
         if tgt is None:
             # In scope but not a target yet. Not created here: making

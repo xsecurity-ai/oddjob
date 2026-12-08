@@ -22,6 +22,7 @@ from .events import broker
 from .models import Agent, Project, ShellExchange, ShellSession, Target
 from .shellhub import FLUSH_IDLE, MAX_PENDING, hub, now
 from .shellprobe import PROBE
+from .targetshare import in_project
 from .timeline import record
 
 log = logging.getLogger("oddjob.shellwork")
@@ -87,7 +88,7 @@ async def _arrived(session: AsyncSession, agent: Agent,
     # still a shell and is still kept -- refusing it would mean
     # losing a live session because the inventory was behind.
     target = (await session.execute(
-        select(Target).where(Target.project_id == agent.project_id,
+        select(Target).where(in_project(agent.project_id),
                              Target.host == host))).scalar_one_or_none()
     if target is None:
         target = await _target_for_peer(session, agent.project_id, host)
@@ -462,7 +463,7 @@ async def _target_for_peer(session: AsyncSession, project_id: int,
         await session.rollback()
         log.info("target for %s already exists (%s)", host, e)
         return (await session.execute(
-            select(Target).where(Target.project_id == project_id,
+            select(Target).where(in_project(project_id),
                                  Target.host == host))).scalar_one_or_none()
     await record(session, t.id, "status",
                  f"created from a C2 callback from {host}",

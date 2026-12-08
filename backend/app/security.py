@@ -267,15 +267,28 @@ async def assert_role_for_target(session: AsyncSession, user: User,
     nothing and gives the call site no excuse.
     """
     from .models import Target
+    from .targetshare import projects_of
     t = await session.get(Target, target_id)
     if t is None:
         raise HTTPException(404, "target not found")
-    role = await effective_role(session, user, t.project_id)
-    if role is None:
+    # A shared target belongs to several engagements, and a role on ANY
+    # of them is a role on it: that is what sharing it granted. The
+    # best one counts, so a contributor on the second project is not
+    # refused because they are only a reader where the row is held.
+    # The project reported back is the one that granted the role, so
+    # the change event goes to people who can see it.
+    best: tuple[str, int] | None = None
+    for pid in await projects_of(session, t.id):
+        r = await effective_role(session, user, pid)
+        if r is not None and (best is None
+                              or ROLE_ORDER[r] > ROLE_ORDER[best[0]]):
+            best = (r, pid)
+    if best is None:
         raise HTTPException(404, "not found")
+    role, via = best
     if ROLE_ORDER[role] < ROLE_ORDER[minimum]:
         raise HTTPException(403, f"{minimum} required; you have {role}")
-    pr = await session.get(Project, t.project_id)
+    pr = await session.get(Project, via)
     return pr.code if pr else ""
 
 

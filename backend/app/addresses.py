@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .hosts import address_refusal
 from .models import Target, TargetAddress, target_address_links
+from .targetshare import in_project
 
 
 def normalise_address(raw: str | None) -> str | None:
@@ -221,6 +222,6 @@ async def targets_sharing(session: AsyncSession, project_id: int,
               target_address_links.c.target_id == Target.id)
         .join(TargetAddress,
               TargetAddress.id == target_address_links.c.address_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                TargetAddress.address == wanted)
         .order_by(Target.host))).scalars().all())

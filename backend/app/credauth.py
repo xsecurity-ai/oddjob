@@ -60,6 +60,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 
+from .targetshare import in_project
+
 
 @dataclass
 class CredAuth:
@@ -176,7 +178,7 @@ async def auth_args_for_host(session, project_id: int, host: str) -> dict:
         return {}
 
     t = (await session.execute(
-        select(Target).where(Target.project_id == project_id,
+        select(Target).where(in_project(project_id),
                              Target.host == host))).scalar_one_or_none()
     if t is None:
         return {}
@@ -216,7 +218,7 @@ async def auth_args_for_hosts(session, project_id: int,
         return {}
 
     targets = {t.host: t for t in (await session.execute(
-        select(Target).where(Target.project_id == project_id,
+        select(Target).where(in_project(project_id),
                              Target.host.in_(hosts)))).scalars().all()}
     if not targets:
         return {}
@@ -247,4 +249,3 @@ async def auth_args_for_hosts(session, project_id: int,
         if args:
             out[host] = args
     return out
-

@@ -44,6 +44,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import CveRecord, Exploit, FeedState
+from .targetshare import in_project
 
 log = logging.getLogger("oddjob.vulnfeed")
 
@@ -1144,7 +1145,7 @@ async def suspected_cves(session: AsyncSession, project_id: int,
     rows = (await session.execute(
         select(Target.host, Service.product, Service.version, Service.name)
         .join(Service, Service.target_id == Target.id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Target.host.in_(sorted(hosts)),
                Service.product.is_not(None),
                Service.version.is_not(None)))).all()

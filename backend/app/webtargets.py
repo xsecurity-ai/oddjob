@@ -32,6 +32,7 @@ from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Service, Target, WebAddress
+from .targetshare import in_project
 from .tasking import tasked_subjects
 from .weburl import BadUrl
 from .weburl import parse as parse_url
@@ -314,7 +315,7 @@ async def discoverable(session: AsyncSession, project_id: int,
     rows = (await session.execute(
         select(Target.host, Service.port, Service.name, Service.tunnel)
         .join(Service, Service.target_id == Target.id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Service.state == "open",
                web_service_clause()))).all()
     for host, port, name, tunnel in rows:
@@ -351,7 +352,7 @@ async def discoverable(session: AsyncSession, project_id: int,
     recorded = (await session.execute(
         select(prefix, Target.host)
         .join(Target, Target.id == WebAddress.target_id)
-        .where(Target.project_id == project_id)
+        .where(in_project(project_id))
         .distinct()
         .order_by(prefix, Target.host))).all()
     for url, host in recorded:
@@ -501,7 +502,7 @@ async def crawl_seeds(session: AsyncSession, project_id: int,
     rows = (await session.execute(
         select(WebAddress.url)
         .join(Target, Target.id == WebAddress.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                WebAddress.sources.ilike("%gobuster%"),
                # Two reasons to send the agent at a path, and they are
                # not the same reason.
@@ -635,7 +636,7 @@ async def probe_owed(session: AsyncSession, project_id: int, kind: str,
         subjects = sorted({
             h for h in (await session.execute(
                 select(Target.host).where(
-                    Target.project_id == project_id))).scalars().all() if h})
+                    in_project(project_id)))).scalars().all() if h})
 
     if kitchen_sink:
         return subjects

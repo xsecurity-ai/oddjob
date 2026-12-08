@@ -21,6 +21,7 @@ from ..query import apply_sort, paginate
 from ..schemas import ActionOut, ActionRequest, Page
 from ..scopegate import assert_allowed
 from ..security import assert_role_for_target, get_current_user, visible_project_ids
+from ..targetshare import in_projects
 
 router = APIRouter(prefix="/api", tags=["actions"])
 
@@ -126,7 +127,7 @@ async def list_actions(
             .join(Target, Target.id == Service.target_id))
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if service_id is not None:
         stmt = stmt.where(Action.service_id == service_id)
     if status:

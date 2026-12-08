@@ -534,6 +534,10 @@ class TargetOut(_TargetFields):
     host: str
     project_id: int
     project_code: str
+    #: Every engagement this target belongs to, holder first, when it is
+    #: SHARED -- empty for the ordinary one-project target. The same row
+    #: and the same findings in each; see app/targetshare.py.
+    shared_projects: list[str] = []
     # Populated by a scan import; absent on a hand-made target.
     os_accuracy: int | None = None
     mac_address: str | None = None

@@ -66,6 +66,7 @@ from sqlalchemy import select
 from .db import SessionLocal
 from .hosts import normalise_host
 from .models import Target, WebAddress
+from .targetshare import in_project
 from .weburl import exchange_key, merge_sources, url_key
 
 #: Hard ceiling on what one exchange may contribute, per direction.
@@ -323,7 +324,7 @@ async def store(project_id: int, ex: Exchange) -> bool:
             return False
 
         t = (await session.execute(select(Target).where(
-            Target.project_id == project_id,
+            in_project(project_id),
             Target.host == host))).scalar_one_or_none()
         if t is None:
             # Created, because the operator deliberately browsed it

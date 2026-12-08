@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import lifecycle, manifest
 from .models import Service, Target, Vuln
+from .targetshare import in_project
 
 #: How these findings are attributed, and what a sweep of them is
 #: matched against. NOT `nmap`: a run without the script arguments
@@ -765,7 +766,7 @@ async def sweep(session: AsyncSession, project_id: int | None = None,
          .order_by(Service.id)
          .limit(limit))
     if project_id is not None:
-        q = q.where(Target.project_id == project_id)
+        q = q.where(in_project(project_id))
     seen = new = 0
     for target_id, port, protocol, scripts in (await session.execute(q)).all():
         seen += 1

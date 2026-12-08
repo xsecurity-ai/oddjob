@@ -11,6 +11,7 @@ from ..events import broker, event_stream
 from ..models import SEVERITIES, Poc, Project, Service, Target, User, Vuln
 from ..schemas import Stats
 from ..security import get_current_user, visible_project_ids
+from ..targetshare import in_projects
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
@@ -47,11 +48,11 @@ async def stats(project: str | None = None,
     vis = await visible_project_ids(session, user)
 
     def scope_targets(stmt):
-        return stmt if vis is None else stmt.where(Target.project_id.in_(vis))
+        return stmt if vis is None else stmt.where(in_projects(vis))
 
     def scope_children(stmt, model):
         stmt = stmt.join(Target, Target.id == model.target_id)
-        return stmt if vis is None else stmt.where(Target.project_id.in_(vis))
+        return stmt if vis is None else stmt.where(in_projects(vis))
 
     if project:
         pr = (await session.execute(

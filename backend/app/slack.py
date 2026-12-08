@@ -55,6 +55,7 @@ from typing import Any
 import httpx
 
 from . import timeline
+from .targetshare import in_project
 
 log = logging.getLogger("oddjob.slack")
 
@@ -529,18 +530,18 @@ async def welcome(session, project, token: str) -> str:
     # starting it again from the beginning.
     n_targets = int((await session.execute(
         select(func.count()).select_from(Target)
-        .where(Target.project_id == project.id))).scalar_one())
+        .where(in_project(project.id)))).scalar_one())
     if not n_targets:
         lines.append("*Targets:* none yet.")
     else:
         alive = int((await session.execute(
             select(func.count()).select_from(Target)
-            .where(Target.project_id == project.id,
+            .where(in_project(project.id),
                    Target.alive.is_(True)))).scalar_one())
         n_vulns = int((await session.execute(
             select(func.count()).select_from(Vuln)
             .join(Target, Vuln.target_id == Target.id)
-            .where(Target.project_id == project.id))).scalar_one())
+            .where(in_project(project.id)))).scalar_one())
         bits = [f"{n_targets:,} on record"]
         if alive:
             bits.append(f"{alive:,} confirmed up")

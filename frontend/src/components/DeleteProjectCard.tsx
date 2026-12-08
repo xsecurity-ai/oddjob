@@ -135,6 +135,11 @@ export function DeleteProjectDialog({ project, onClose, onDeleted }: {
                   {p.agent_warning}
                 </Alert>
               )}
+              {p.shared_warning && (
+                <Alert severity="info" sx={{ mt: 1.5, fontSize: 12 }}>
+                  {p.shared_warning}
+                </Alert>
+              )}
             </Box>
           )}
 

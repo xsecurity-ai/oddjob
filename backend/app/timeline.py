@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Event, Service, Target, User
+from .targetshare import in_project
 
 
 def _clip(s: str, n: int = 400) -> str:
@@ -225,7 +226,7 @@ async def port_activity(session: AsyncSession, project_id: int,
     rows = (await session.execute(
         select(Service.target_id)
         .join(Target, Target.id == Service.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Service.created_at >= start, Service.created_at < end,
                Service.state == "open")
         .limit(ACTIVITY_ROW_CAP))).all()
@@ -256,13 +257,13 @@ async def target_activity(session: AsyncSession, project_id: int,
     """
     added = int((await session.execute(
         select(func.count()).select_from(Target)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Target.created_at >= start, Target.created_at < end))).scalar_one())
 
     rows = (await session.execute(
         select(Event.target_id, Event.kind, Event.summary)
         .join(Target, Target.id == Event.target_id)
-        .where(Target.project_id == project_id,
+        .where(in_project(project_id),
                Event.at >= start, Event.at < end,
                Event.kind.in_(NOTIFIABLE_KINDS),
                Target.created_at < start)

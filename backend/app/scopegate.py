@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import ProjectScope, Target, TargetAddress, target_address_links
 from .scope import BARRED, Ruling, ScopeIndex
+from .targetshare import in_project
 
 #: Status codes for each refusal. Distinct so a caller — and a test —
 #: can tell "you may never do this" from "not with this list in force".
@@ -95,7 +96,7 @@ async def index_for(session: AsyncSession, project_id: int) -> ScopeIndex:
                   target_address_links.c.target_id == Target.id)
             .join(TargetAddress,
                   TargetAddress.id == target_address_links.c.address_id)
-            .where(Target.project_id == project_id))).all():
+            .where(in_project(project_id)))).all():
         idx.link(host, addr)
     return idx
 

@@ -43,6 +43,7 @@ from .models import (
     Vuln,
     WebAddress,
 )
+from .targetshare import projects_of
 
 
 @dataclass
@@ -144,10 +145,19 @@ async def plan(session: AsyncSession, src: Target, dst: Target) -> Plan:
     if src.id == dst.id:
         p.warnings.append("a target cannot be merged into itself")
         return p
-    if src.project_id != dst.project_id:
-        # Never. Moving findings between engagements puts one client's
-        # data in another client's report.
-        p.warnings.append("these targets are in different engagements")
+    # Never across engagements: moving findings between them puts one
+    # client's data in another client's report. With sharing, "the same
+    # engagement" means the same SET of engagements -- merging a host
+    # shared with B into one that is not would take B's findings out of
+    # B's sight, and the reverse would push A-only findings into B.
+    src_in = set(await projects_of(session, src.id))
+    dst_in = set(await projects_of(session, dst.id))
+    if src_in != dst_in:
+        p.warnings.append(
+            "these targets are in different engagements"
+            if not (src_in & dst_in) else
+            "these targets are shared with different engagements; share "
+            "or unshare one so both belong to the same projects, then merge")
         return p
     if src.kind != dst.kind:
         # Not refused — a mobile app and a host are different things,

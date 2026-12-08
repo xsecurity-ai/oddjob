@@ -18,6 +18,7 @@ from ..models import ROLE_ORDER, Credential, Project, Target, TargetCredential, 
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import CredentialCreate, CredentialOut, CredentialUpdate, Page, TargetAssignCreds
 from ..security import effective_role, get_current_user, require_project, visible_project_ids
+from ..targetshare import in_project
 
 router = APIRouter(prefix="/api/credentials", tags=["credentials"])
 
@@ -147,7 +148,7 @@ async def assign_target_credentials(project: str, host: str, body: TargetAssignC
     """
     from ..hosts import normalise_host
     t = (await session.execute(
-        select(Target).where(Target.project_id == _.id,
+        select(Target).where(in_project(_.id),
                              Target.host == normalise_host(host)))).scalar_one_or_none()
     if t is None:
         raise HTTPException(404, f"no target {host!r} in project {_.code}")

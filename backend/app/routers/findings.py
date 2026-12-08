@@ -45,6 +45,7 @@ from ..security import (
     require_project,
     visible_project_ids,
 )
+from ..targetshare import in_project, in_projects, is_member, visible_to
 from .projects import resolve_project
 
 router = APIRouter(prefix="/api", tags=["findings"])
@@ -284,7 +285,7 @@ def _poc_out(row) -> PocOut:
 async def _target_for(session, project: str, host: str) -> Target:
     pr = await resolve_project(session, project)
     t = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == normalise_host(host)))).scalar_one_or_none()
     if not t:
         raise HTTPException(404, f"no target {host!r} in {pr.code} — create it, or use /api/bulk")
@@ -322,12 +323,12 @@ async def list_vulns(
     stmt = _vulns_base()
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     if host:
         stmt = stmt.where(Target.host == normalise_host(host))
     if title:
@@ -626,12 +627,12 @@ async def vulns_by_target(
             .outerjoin(proved, proved.c.vuln_id == Vuln.id))
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     stmt = apply_search(stmt, q, [Target.host, Vuln.title, Vuln.severity])
     # Before the GROUP BY: a filter on triage or severity changes which
     # findings count toward each host, and therefore which hosts appear.
@@ -714,12 +715,12 @@ async def vulns_by_title(
             .outerjoin(proved, proved.c.vuln_id == Vuln.id))
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     stmt = apply_search(stmt, q, [Vuln.title, Target.host, Vuln.severity])
     # Before the GROUP BY: a filter on triage changes which findings
     # count toward each (title, severity) row, and therefore which
@@ -768,7 +769,7 @@ async def vuln_lifecycle(
     rows = (await session.execute(
         select(Vuln, Target.host)
         .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == pr.id))).all()
+        .where(in_project(pr.id)))).all()
     sweeps = await lifecycle.sweeps_for(session, pr.id)
 
     counts = dict.fromkeys(lifecycle.STATES, 0)
@@ -862,10 +863,10 @@ async def get_vuln(vuln_id: int,
     vuln = row[0]
     target = await session.get(Target, vuln.target_id)
     vis = await visible_project_ids(session, user)
-    if target is None or (vis is not None and target.project_id not in vis):
+    if target is None or (vis is not None and not await visible_to(session, target, vis)):
         raise HTTPException(404, "no such vulnerability")
 
-    same = _base(Vuln).where(Target.project_id == target.project_id)
+    same = _base(Vuln).where(in_project(target.project_id))
     if vuln.external_id:
         same = same.where(Vuln.external_id == vuln.external_id)
         grouped = f"external_id {vuln.external_id}"
@@ -947,7 +948,7 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
             refused.append(vid)
             continue
         t = await session.get(Target, v.target_id)
-        if t is None or (vis is not None and t.project_id not in vis):
+        if t is None or (vis is not None and not await visible_to(session, t, vis)):
             refused.append(vid)
             continue
         try:
@@ -1012,7 +1013,7 @@ async def set_severity(vuln_id: int, body: SeverityIn,
     if t is None:
         raise HTTPException(404, "target not found")
     vis = await visible_project_ids(session, user)
-    if vis is not None and t.project_id not in vis:
+    if vis is not None and not await visible_to(session, t, vis):
         raise HTTPException(403, "no access to this project")
     try:
         await assert_role_for_target(session, user, t.id, "user")
@@ -1072,7 +1073,7 @@ async def reveal_secret(vuln_id: int,
     # Same visibility rule as the finding, then a stricter role on
     # top of it.
     vis = await visible_project_ids(session, user)
-    if vis is not None and target.project_id not in vis:
+    if vis is not None and not await visible_to(session, target, vis):
         raise HTTPException(404, "no such vulnerability")
     await assert_role_for_target(session, user, target.id, "user")
 
@@ -1125,7 +1126,7 @@ async def store_secret(vuln_id: int, body: SecretIn,
     if target is None:
         raise HTTPException(404, "no such vulnerability")
     vis = await visible_project_ids(session, user)
-    if vis is not None and target.project_id not in vis:
+    if vis is not None and not await visible_to(session, target, vis):
         raise HTTPException(404, "no such vulnerability")
     await assert_role_for_target(session, user, target.id, "user")
 
@@ -1355,7 +1356,7 @@ async def secret_source(vuln_id: int,
     if target is None:
         raise HTTPException(404, "no such vulnerability")
     vis = await visible_project_ids(session, user)
-    if vis is not None and target.project_id not in vis:
+    if vis is not None and not await visible_to(session, target, vis):
         raise HTTPException(404, "no such vulnerability")
     await assert_role_for_target(session, user, target.id, "user")
 
@@ -1597,12 +1598,12 @@ async def list_secrets(project: str | None = Query(None),
             .join(Target, Target.id == Vuln.target_id)
             .join(Project, Project.id == Target.project_id))
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     # The triage verdict lives on the finding, not the secret -- a
     # credential is a finding, and "is this a false positive" is a
     # question about the finding. Applied here, before the role filter
@@ -1819,12 +1820,12 @@ async def list_pocs(
     stmt = _base(Poc)
     vis = await visible_project_ids(session, user)
     if vis is not None:
-        stmt = stmt.where(Target.project_id.in_(vis))
+        stmt = stmt.where(in_projects(vis))
     if project:
         pr = await resolve_project(session, project)
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
-        stmt = stmt.where(Target.project_id == pr.id)
+        stmt = stmt.where(in_project(pr.id))
     if host:
         stmt = stmt.where(Target.host == normalise_host(host))
     if status:
@@ -1888,7 +1889,7 @@ async def build_poc(vuln_id: int, body: PocRequest | None = None,
 
     vuln = (await session.execute(
         select(Vuln).join(Target, Target.id == Vuln.target_id)
-        .where(Vuln.id == vuln_id, Target.project_id == pr.id))
+        .where(Vuln.id == vuln_id, in_project(pr.id)))
     ).scalar_one_or_none()
     if vuln is None:
         raise HTTPException(404, f"no finding {vuln_id} in {pr.code}")
@@ -2041,7 +2042,7 @@ async def request_group_pocs(body: PocGroupRequest, project: str = Query(...),
                    select(Poc.id).where(Poc.vuln_id == Vuln.id)
                    .exists().label("proved"))
             .join(Target, Target.id == Vuln.target_id)
-            .where(Target.project_id == pr.id))
+            .where(in_project(pr.id)))
     if body.host:
         stmt = stmt.where(Target.host == normalise_host(body.host))
     elif body.title:
@@ -2136,7 +2137,7 @@ async def _poc_for(session: AsyncSession, poc_id: int,
     if poc is None:
         raise HTTPException(404, f"no proof {poc_id}")
     target = await session.get(Target, poc.target_id)
-    if target is None or target.project_id != pr.id:
+    if target is None or not await is_member(session, target, pr.id):
         # Scoped to the project like every other id here: a proof id
         # must not be a way to read another engagement's work.
         raise HTTPException(404, f"no proof {poc_id} in {pr.code}")

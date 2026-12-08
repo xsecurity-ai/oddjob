@@ -7,6 +7,7 @@ import {
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import MergeTypeIcon from '@mui/icons-material/MergeType'
+import ShareIcon from '@mui/icons-material/ShareOutlined'
 import KeyIcon from '@mui/icons-material/Key'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -15,6 +16,7 @@ import { Timeline } from './Timeline'
 import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
 import { TargetAgentPane } from './TargetAgentPane'
+import { ShareTargetDialog } from './ShareTargetDialog'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { useAuth } from '../lib/auth'
 import { parse, push } from '../lib/route'
@@ -158,6 +160,41 @@ function MergeButton({ project, host, onMerged }: {
         <MergeTargetsDialog project={project} source={t}
           onMerged={onMerged} onClose={() => setOpen(false)} />
       )}
+    </>
+  )
+}
+
+/** Share this target with another engagement, from its own window.
+ *
+ *  Same cache as `MergeButton`, and the same rule about appearing only
+ *  once there is a target to act on. Admin only: the server requires
+ *  admin on both projects, and a button a contributor would be refused
+ *  by is a button that teaches people the feature is broken. */
+function ShareButton({ project, host }: { project: string; host: string }) {
+  const { roleOn } = useAuth()
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery({
+    queryKey: ['target-detail', project, host],
+    queryFn: () => api.targetDetail(project, host),
+  })
+  const t = data?.target
+  if (!t || roleOn(project) !== 'admin') return null
+  const n = t.shared_projects?.length ?? 0
+  return (
+    <>
+      <Tooltip title={n > 1
+        ? `Shared with ${t.shared_projects!.filter((c) => c !== project).join(', ')}`
+        : 'Make this one target a member of another engagement too'}>
+        <Button size="small" variant="outlined"
+          startIcon={<ShareIcon fontSize="small" />}
+          onClick={() => setOpen(true)}
+          sx={{ fontSize: 11.5, mr: 1, color: neon.yellow,
+                borderColor: alpha(neon.yellow, 0.45) }}>
+          {n > 1 ? `Shared ×${n}` : 'Share'}
+        </Button>
+      </Tooltip>
+      {open && <ShareTargetDialog project={project} target={t}
+                                  onClose={() => setOpen(false)} />}
     </>
   )
 }
@@ -748,6 +785,7 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
               </Button>
             </Tooltip>
           )}
+          {at && <ShareButton project={at.project} host={at.host} />}
           {at && <MergeButton project={at.project} host={at.host}
                               onMerged={(h) => ctx.open(at.project, h)} />}
           <IconButton size="small" onClick={() => ctx.close()}

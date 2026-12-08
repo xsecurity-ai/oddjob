@@ -68,6 +68,7 @@ from ..models import (
 from ..scope import ScopeIndex
 from ..scopegate import index_for
 from ..security import get_current_user, require_project
+from ..targetshare import in_project
 from ..timeline import record
 
 log = logging.getLogger("oddjob.enumerate")
@@ -203,7 +204,7 @@ async def _outstanding(session: AsyncSession, pr: Project
         .order_by(AgentTask.id.desc()).limit(LOOKUP_SCAN_LIMIT))).scalars().all()
 
     targets = (await session.execute(
-        select(Target).where(Target.project_id == pr.id))).scalars().all()
+        select(Target).where(in_project(pr.id)))).scalars().all()
     # Two indexes because the two lookups are addressed differently: a
     # reverse result names an address, a forward one names a host.
     #
@@ -318,7 +319,7 @@ async def _decisions(session: AsyncSession, pr: Project):
     idx = await index_for(session, pr.id)
     rejected = await _rejected_names(session, pr.id)
     known = {h for (h,) in (await session.execute(
-        select(Target.host).where(Target.project_id == pr.id))).all()}
+        select(Target.host).where(in_project(pr.id)))).all()}
     allowed = _gate(idx, rejected, known)
 
     out = []
@@ -446,7 +447,7 @@ async def _decide_others(session: AsyncSession, pr: Project, user: User,
             refused[n] = str(e)
             continue
         dup = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == n))).scalar_one_or_none()
         if dup is not None:
             continue                      # already here; nothing to do
@@ -529,7 +530,7 @@ async def _take_name(session: AsyncSession, pr: Project, user: User | None,
     findings must be visible in the record, not silently absorbed.
     """
     clash = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == name))).scalar_one_or_none()
     was = t.host
     if clash is None:
@@ -611,12 +612,12 @@ async def adopt_cert_names(session: AsyncSession, pr: Project,
     idx = await index_for(session, pr.id)
     rejected = await _rejected_names(session, pr.id)
     known = {h for (h,) in (await session.execute(
-        select(Target.host).where(Target.project_id == pr.id))).all()}
+        select(Target.host).where(in_project(pr.id)))).all()}
     allowed = _gate(idx, rejected, known)
 
     done: list[tuple[str, str, str]] = []
     rows = (await session.execute(
-        select(Target).where(Target.project_id == pr.id))).scalars().all()
+        select(Target).where(in_project(pr.id)))).scalars().all()
     for t in rows:
         if len(done) >= cap:
             break
@@ -642,7 +643,7 @@ async def adopt_cert_names(session: AsyncSession, pr: Project,
         await record(
             session,
             (await session.execute(select(Target.id).where(
-                Target.project_id == pr.id,
+                in_project(pr.id),
                 Target.host == name))).scalar_one(),
             "change",
             f"{was} is {name}, from a certificate it presented",
@@ -759,7 +760,7 @@ async def resolve(body: ResolveIn, project: str = Query(...),
     list.
     """
     t = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host == body.host))).scalar_one_or_none()
     if t is None:
         raise HTTPException(404, f"{pr.code} has no target {body.host!r}")
@@ -791,7 +792,7 @@ async def resolve(body: ResolveIn, project: str = Query(...),
             # the row being absorbed is an address, and this is where
             # that is checked rather than assumed.
             clash = (await session.execute(
-                select(Target).where(Target.project_id == pr.id,
+                select(Target).where(in_project(pr.id),
                                      Target.host == name))).scalar_one_or_none()
             if clash is not None:
                 raise HTTPException(
@@ -813,7 +814,7 @@ async def resolve(body: ResolveIn, project: str = Query(...),
         outcome = await _take_name(session, pr, user, t, name)
         if outcome == "merged":
             surviving = (await session.execute(
-                select(Target).where(Target.project_id == pr.id,
+                select(Target).where(in_project(pr.id),
                                      Target.host == name))).scalar_one()
         await _note_others(session, surviving.id, was, name, others)
     elif body.field == "ip_address":
@@ -1143,7 +1144,7 @@ async def apply_auto(session: AsyncSession, pr: Project, *,
             outcome = await _take_name(session, pr, user, t, name, who)
             (report.merged if outcome == "merged" else report.renamed)[was] = name
             surviving = (await session.execute(
-                select(Target).where(Target.project_id == pr.id,
+                select(Target).where(in_project(pr.id),
                                      Target.host == name))).scalar_one()
             leads = [n for n in d.apply if n != name]
             report.created.extend(
@@ -1176,7 +1177,7 @@ async def _add_leads(session: AsyncSession, pr: Project, user: User | None,
     made: list[str] = []
     for n in names:
         dup = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == n))).scalar_one_or_none()
         if dup is not None:
             continue
@@ -1311,7 +1312,7 @@ async def _two(session: AsyncSession, pr: Project, host: str,
                into: str) -> tuple[Target, Target]:
     async def one(name: str) -> Target:
         t = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == name.strip().lower()))
              ).scalar_one_or_none()
         if t is None:

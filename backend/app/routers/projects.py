@@ -25,6 +25,7 @@ from ..models import (
     ProjectSlackMember,
     Service,
     Target,
+    TargetShare,
     User,
     UserSlackIdentity,
     Vuln,
@@ -47,6 +48,7 @@ from ..scope import classify_country, classify_many
 from ..scopegate import index_for
 from ..security import get_current_user, require_project, visible_project_ids
 from ..slack import channel_for, normalise_channel
+from ..targetshare import in_project, leave, membership
 from .settings import load_all
 
 log = logging.getLogger("oddjob.projects")
@@ -57,17 +59,21 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 def _counts_query():
     """Per-project rollups. Grouped subqueries + LEFT JOIN, not correlated
     scalars, so the cost does not scale with target count."""
-    t = (select(Target.project_id.label("pid"), func.count().label("n_targets"))
-         .group_by(Target.project_id).subquery())
-    s = (select(Target.project_id.label("pid"), func.count(Service.id).label("n_services"))
-         .join(Service, Service.target_id == Target.id)
-         .group_by(Target.project_id).subquery())
-    v = (select(Target.project_id.label("pid"), func.count(Vuln.id).label("n_vulns"))
-         .join(Vuln, Vuln.target_id == Target.id)
-         .group_by(Target.project_id).subquery())
-    p = (select(Target.project_id.label("pid"), func.count(Poc.id).label("n_pocs"))
-         .join(Poc, Poc.target_id == Target.id)
-         .group_by(Target.project_id).subquery())
+    # Grouped by MEMBERSHIP, not by `Target.project_id`: a shared host
+    # counts in every engagement it belongs to, or the list would say
+    # the project that only has it shared in is missing it.
+    m = membership()
+    t = (select(m.c.pid, func.count().label("n_targets"))
+         .group_by(m.c.pid).subquery())
+    s = (select(m.c.pid, func.count(Service.id).label("n_services"))
+         .join(Service, Service.target_id == m.c.target_id)
+         .group_by(m.c.pid).subquery())
+    v = (select(m.c.pid, func.count(Vuln.id).label("n_vulns"))
+         .join(Vuln, Vuln.target_id == m.c.target_id)
+         .group_by(m.c.pid).subquery())
+    p = (select(m.c.pid, func.count(Poc.id).label("n_pocs"))
+         .join(Poc, Poc.target_id == m.c.target_id)
+         .group_by(m.c.pid).subquery())
     return (
         select(Project,
                func.coalesce(t.c.n_targets, 0).label("total_targets"),
@@ -722,7 +728,7 @@ async def _violations(session: AsyncSession, pr: Project) -> list[ViolationOut]:
     if not idx.defined:
         return []
     rows = (await session.execute(
-        select(Target).where(Target.project_id == pr.id)
+        select(Target).where(in_project(pr.id))
         .order_by(Target.host))).scalars().all()
     bad = [(t, idx.check(t.host, t.ip_addresses)) for t in rows]
     bad = [(t, r) for t, r in bad if not r.allowed]
@@ -953,10 +959,13 @@ async def scope_apply(project: str, body: ApplyIn,
                      f"{', '.join(unknown)}. Re-read the violations and try "
                      f"again.")
         for t in (await session.execute(
-                select(Target).where(Target.project_id == pr.id,
+                select(Target).where(in_project(pr.id),
                                      Target.host.in_(wanted)))).scalars():
             removed.append(t.host)
-            await session.delete(t)
+            # Out of THIS engagement's scope is not out of every
+            # engagement's: a shared host stays with the others.
+            if await leave(session, t, pr.id) == "sole":
+                await session.delete(t)
         await session.commit()
         for ch in ("targets", "services", "vulns", "web"):
             await broker.publish(ch, action="scope-apply", project=pr.code)
@@ -1186,11 +1195,19 @@ async def deletion_preview(pr: Project = Depends(require_project("admin")),
         return int((await session.execute(
             select(func.count()).select_from(model).where(*where))).scalar_one())
 
-    tids = select(Target.id).where(Target.project_id == pr.id)
+    # What is DESTROYED: targets this project holds that no other
+    # project shares. A shared target -- held here or shared in -- stays
+    # with the other engagement(s), so it is reported separately rather
+    # than counted as lost.
+    shared_ids = select(TargetShare.target_id)
+    tids = select(Target.id).where(Target.project_id == pr.id,  # holder only
+                                   Target.id.not_in(shared_ids))
+    kept = await n(Target, in_project(pr.id), Target.id.not_in(tids))
     agents = await n(Agent, Agent.project_id == pr.id)
     return {
         "code": pr.code,
-        "targets": await n(Target, Target.project_id == pr.id),
+        "targets": await n(Target, Target.id.in_(tids)),
+        "shared_kept": kept,
         "services": await n(Service, Service.target_id.in_(tids)),
         "vulns": await n(Vuln, Vuln.target_id.in_(tids)),
         "pocs": await n(Poc, Poc.target_id.in_(tids)),
@@ -1206,6 +1223,10 @@ async def deletion_preview(pr: Project = Depends(require_project("admin")),
             f"deleted with it. Any that are still running will keep trying "
             f"to connect and will never succeed. Kill them first if you "
             f"want them to stop cleanly." if agents else ""),
+        "shared_warning": (
+            f"{kept} target(s) are shared with other engagements. They are "
+            f"not deleted: they leave this project and stay, with everything "
+            f"recorded against them, in the others." if kept else ""),
     }
 
 
@@ -1240,6 +1261,19 @@ async def delete_project(project: str, confirm: str = Query(
         _counts_query().where(Project.id == pr.id))).first()
     lost = (f"{row[1]} targets, {row[2]} services, {row[3]} findings, "
             f"{row[4]} PoCs") if row else "counts unavailable"
+    # Shared targets this project HOLDS would otherwise go with it in the
+    # cascade, taking another engagement's findings along. Hand each to
+    # a remaining member first; share links INTO this project simply
+    # cascade away with it.
+    handed = 0
+    for t in (await session.execute(
+            select(Target).where(Target.project_id == pr.id,  # holder only
+                                 Target.id.in_(select(TargetShare.target_id)))
+    )).scalars().all():
+        if await leave(session, t, pr.id) == "handed":
+            handed += 1
+    if handed:
+        lost += f"; {handed} shared target(s) handed to their other project(s)"
     await session.delete(pr)
     await session.commit()
     await audit.record(session, "ui", "project.delete", user=user,

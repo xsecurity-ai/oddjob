@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Implant, Project, ProjectScope, Service, Target, Vuln, WebAddress
 from ..scope import entry_label
+from ..targetshare import in_project
 from .model import SEVERITY_ORDER, Block, Finding, ReportDoc, Section, TargetRow
 
 TOP_N = 10
@@ -44,12 +45,12 @@ async def gather(session: AsyncSession, project: Project) -> dict:
     async def count(stmt) -> int:
         return int((await session.execute(stmt)).scalar_one())
 
-    t_base = select(func.count()).select_from(Target).where(Target.project_id == pid)
+    t_base = select(func.count()).select_from(Target).where(in_project(pid))
 
     def child(model):
         return (select(func.count()).select_from(model)
                 .join(Target, Target.id == model.target_id)
-                .where(Target.project_id == pid))
+                .where(in_project(pid)))
 
     sev = {s: await count(child(Vuln).where(Vuln.severity == s))
            for s in SEVERITY_ORDER}
@@ -80,7 +81,7 @@ async def _findings(session: AsyncSession, project: Project,
     keep = {s for s in SEVERITY_ORDER if rank[s] <= cutoff}
     rows = (await session.execute(
         select(Vuln, Target.host).join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project.id,
+        .where(in_project(project.id),
                Vuln.severity.in_(keep)))).all()
     # Worst first, then by host so the same host's findings sit together.
     rows.sort(key=lambda r: (rank.get(r[0].severity, 9), r[1], r[0].title))
@@ -100,7 +101,7 @@ async def _targets(session: AsyncSession, project: Project) -> list[TargetRow]:
                    Service.state == "open").scalar_subquery(),
             select(func.count()).select_from(Vuln)
             .where(Vuln.target_id == Target.id).scalar_subquery(),
-        ).where(Target.project_id == project.id).order_by(Target.host))).all()
+        ).where(in_project(project.id)).order_by(Target.host))).all()
     return [TargetRow(host=t.host, ip=t.ip_address, os=t.os, alive=t.alive,
                       compromised=t.hacked, open_ports=int(p or 0),
                       findings=int(v or 0)) for t, p, v in rows]

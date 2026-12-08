@@ -2021,6 +2021,46 @@ ORIGIN_SOURCES = (
 )
 
 
+class TargetShare(Base, TimestampMixin):
+    """A target that also belongs to a second engagement.
+
+    **One live row, two projects.** The target keeps its `project_id`
+    -- the project that holds it, which matters only for bookkeeping --
+    and each row here makes it a member of another project as well.
+    Services, findings, web exchanges, notes and Ghost results hang
+    off the TARGET, so they are the same in every project it belongs
+    to: an import from either side is seen by both, which is what
+    "shared" was asked to mean.
+
+    **Membership is symmetric.** Every query that asks "the targets of
+    project P" goes through `app/targetshare.py`, which answers owned OR
+    shared, so nothing downstream can tell the two apart. Removing it
+    from the holding project hands it to a remaining member rather than
+    deleting it; see `targetshare.leave`.
+
+    This deliberately relaxes the rule the rest of the schema keeps --
+    one engagement per row -- and only through a deliberate act: admin
+    on both projects, typed confirmation when the clients differ, and an
+    audit entry. `app/merge.py` still refuses to fold two targets of
+    different engagements together; sharing is a link, never a merge.
+    """
+    __tablename__ = "target_shares"
+    __table_args__ = (
+        UniqueConstraint("target_id", "project_id",
+                         name="uq_target_share_target_project"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Both indexed: the cascade deletes through each of them, and the
+    #: membership predicate reads by project on every target query.
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    shared_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class TargetOrigin(Base, TimestampMixin):
     """Where a target was discovered, as recorded by whatever found it.
 

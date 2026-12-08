@@ -59,6 +59,7 @@ from ..schemas import (
 from ..scope import BARRED
 from ..scopegate import index_for
 from ..security import effective_role, get_current_user, is_site_admin_member
+from ..targetshare import in_project
 
 router = APIRouter(prefix="/api/bulk", tags=["bulk"])
 
@@ -170,7 +171,7 @@ async def bulk_import(payload: BulkPayload,
 
     existing = {
         t.host: t for t in (await session.execute(
-            select(Target).where(Target.project_id == pr.id, Target.host.in_(want)))).scalars()
+            select(Target).where(in_project(pr.id), Target.host.in_(want)))).scalars()
     } if want else {}
 
     # -------------------------------------------------------- the scope

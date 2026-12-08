@@ -97,6 +97,7 @@ from ..security import (
     require_site_admin,
     verify_key,
 )
+from ..targetshare import in_project
 from ..tasking import outstanding_subjects, tasked_subjects
 from ..timeline import record
 from ..webtargets import WEB_TASK_KINDS
@@ -1489,7 +1490,7 @@ async def _import_names(session: AsyncSession, pr: Project, t: AgentTask,
             refused[name] = "not a usable hostname"
             continue
         dup = (await session.execute(
-            select(Target).where(Target.project_id == pr.id,
+            select(Target).where(in_project(pr.id),
                                  Target.host == name))).scalar_one_or_none()
         if dup is not None:
             existed.append(name)
@@ -1591,7 +1592,7 @@ async def _record_tasking(session: AsyncSession, pr: Project, kind: str,
     if not subjects:
         return
     rows = (await session.execute(
-        select(Target).where(Target.project_id == pr.id,
+        select(Target).where(in_project(pr.id),
                              Target.host.in_(subjects)))).scalars().all()
     if not rows:
         return
@@ -1632,7 +1633,7 @@ async def _candidates(session: AsyncSession, project_id: int) -> list[str]:
     dispatch is one the lookup can now confirm.
     """
     rows = (await session.execute(
-        select(Target.host).where(Target.project_id == project_id)
+        select(Target.host).where(in_project(project_id))
         .limit(MAX_REVERSE_CANDIDATES * 2))).scalars().all()
     names = {h for h in rows if h and not _looks_like_ip(h)}
     return sorted(names)[:MAX_REVERSE_CANDIDATES]

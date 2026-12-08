@@ -64,6 +64,7 @@ from ..models import (
     target_address_links,
 )
 from ..scopegate import check_task_targets, index_for
+from ..targetshare import in_project, in_projects
 from ..timeline import record
 
 
@@ -209,9 +210,22 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return sa_false()
         return col.in_(scope_ids)
 
+    def tscoped():
+        """`scoped` for TARGETS, which belong to every project they are
+        shared into as well as the one holding them. See
+        app/targetshare.py; `scoped(Target.project_id)` would miss
+        every shared host."""
+        if pid is not None:
+            return in_project(pid)
+        if scope_ids is None:
+            return sa_true()
+        if not scope_ids:
+            return sa_false()
+        return in_projects(scope_ids)
+
     async def _target(host: str) -> Target | None:
         return (await session.execute(
-            select(Target).where(scoped(Target.project_id),
+            select(Target).where(tscoped(),
                                  Target.host == host.strip().lower()))).scalar_one_or_none()
 
     # ------------------------------------------------------------ reads
@@ -219,10 +233,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
         async def count(model, *where):
             stmt = select(func.count()).select_from(model)
             if model is Target:
-                stmt = stmt.where(scoped(Target.project_id), *where)
+                stmt = stmt.where(tscoped(), *where)
             else:
                 stmt = (stmt.join(Target, Target.id == model.target_id)
-                        .where(scoped(Target.project_id), *where))
+                        .where(tscoped(), *where))
             return int((await session.execute(stmt)).scalar_one())
 
         sev = {s: await count(Vuln, Vuln.severity == s)
@@ -252,7 +266,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def list_targets(search: str = "", only_alive: bool = False,
                            only_compromised: bool = False, limit: int = 50) -> dict:
-        stmt = select(Target).where(scoped(Target.project_id))
+        stmt = select(Target).where(tscoped())
         if search:
             like = f"%{search}%"
             # EXISTS over the address table, not a column and not a
@@ -378,7 +392,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # reachable from the ordinary "which hosts anywhere are worth
         # attacking" question the all-projects mode exists for.
         rows = (await session.execute(
-            select(Target).where(scoped(Target.project_id)))).scalars().all()
+            select(Target).where(tscoped()))).scalars().all()
         if not rows:
             return {"targets": [], "note": "this engagement has no targets yet"}
 
@@ -451,7 +465,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # engagement in view it searched every target in the
         # installation regardless of what the caller may read.
         rows = {t.id: t for t in (await session.execute(
-            select(Target).where(scoped(Target.project_id)))).scalars()}
+            select(Target).where(tscoped()))).scalars()}
         if not rows:
             return {"hosts": [], "technology": q}
 
@@ -566,7 +580,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
     async def list_findings(severity: str = "", search: str = "",
                             host: str = "", limit: int = 50) -> dict:
         stmt = (select(Vuln, Target.host).join(Target, Target.id == Vuln.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if severity:
             stmt = stmt.where(Vuln.severity == severity.lower())
         if host:
@@ -588,7 +602,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
                         limit: int = 50) -> dict:
         stmt = (select(Poc, Target.host)
                 .join(Target, Target.id == Poc.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if host:
             stmt = stmt.where(Target.host == host.strip().lower())
         if status:
@@ -623,7 +637,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         stmt = (select(Action, Target.host)
                 .join(Service, Service.id == Action.service_id)
                 .join(Target, Target.id == Service.target_id)
-                .where(scoped(Target.project_id))
+                .where(tscoped())
                 .order_by(Action.id.desc()))
         if kind:
             stmt = stmt.where(Action.kind == kind.strip().lower())
@@ -638,7 +652,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
     async def list_services(port: int = 0, service: str = "",
                             only_unknown: bool = False, limit: int = 50) -> dict:
         stmt = (select(Service, Target.host).join(Target, Target.id == Service.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if port:
             stmt = stmt.where(Service.port == int(port))
         if service:
@@ -656,7 +670,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
     async def list_web(search: str = "", status_code: int = 0, limit: int = 50) -> dict:
         stmt = (select(WebAddress, Target.host)
                 .join(Target, Target.id == WebAddress.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if search:
             like = f"%{search}%"
             stmt = stmt.where(or_(WebAddress.url.ilike(like), WebAddress.title.ilike(like)))
@@ -843,7 +857,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         """The exchange itself, for one recorded URL."""
         stmt = (select(WebAddress, Target.host)
                 .join(Target, Target.id == WebAddress.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if web_id:
             stmt = stmt.where(WebAddress.id == int(web_id))
         elif url.strip():
@@ -902,7 +916,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         """
         stmt = (select(PortScanCoverage, Target.host)
                 .join(Target, Target.id == PortScanCoverage.target_id)
-                .where(scoped(Target.project_id)))
+                .where(tscoped()))
         if host.strip():
             stmt = stmt.where(Target.host == host.strip().lower())
         total = int((await session.execute(
@@ -1137,7 +1151,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
                     func.count().label("services"),
                     func.count(distinct(Service.target_id)).label("hosts"))
              .join(Target, Target.id == Service.target_id)
-             .where(scoped(Target.project_id)))
+             .where(tscoped()))
         if protocol:
             q = q.where(Service.protocol == protocol.strip().lower())
         q = (q.group_by(Service.port, Service.protocol)
@@ -1163,7 +1177,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         for p in rows:
             n = (await session.execute(
                 select(func.count()).select_from(Target)
-                .where(Target.project_id == p.id))).scalar_one()
+                .where(in_project(p.id)))).scalar_one()
             out.append({"code": p.code, "name": p.name,
                         "codename": p.codename, "client": p.client,
                         "targets": int(n)})
@@ -1821,7 +1835,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
             found = await find_by_technology(technology, limit=limit)
             chosen_hosts = [h["host"] for h in found.get("hosts", [])]
         else:
-            tsel = select_(Target).where(Target.project_id == pid)
+            tsel = select_(Target).where(in_project(pid))
             if sel == "hacked":
                 tsel = tsel.where(Target.hacked.is_(True))
             targets = (await session.execute(tsel)).scalars().all()

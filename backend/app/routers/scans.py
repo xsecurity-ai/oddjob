@@ -68,6 +68,7 @@ from ..models import (
 from ..portcoverage import parse_ports
 from ..scopegate import index_for
 from ..security import get_current_user, require_project
+from ..targetshare import in_project
 from ..timeline import record
 from ..weburl import BadUrl, exchange_key, merge_sources, url_key
 from ..weburl import parse as parse_url
@@ -311,7 +312,7 @@ async def _host(session: AsyncSession, project: Project, ph: ParsedHost,
         return None
 
     target = (await session.execute(
-        select(Target).where(Target.project_id == project.id,
+        select(Target).where(in_project(project.id),
                              Target.host == host))).scalar_one_or_none()
     fields = {
         "alive": ph.alive, "os": ph.os, "os_accuracy": ph.os_accuracy,
@@ -1137,7 +1138,7 @@ async def _announce_findings(session, project, findings: list) -> None:
 
 async def _known(session: AsyncSession, project: Project) -> set[str]:
     return {h for (h,) in (await session.execute(
-        select(Target.host).where(Target.project_id == project.id))).all()}
+        select(Target.host).where(in_project(project.id)))).all()}
 
 
 #: Counters that simply add up when a streamed import is assembled from
