@@ -4010,5 +4010,49 @@ check("an engagement-wide sweep is refused from a target session",
       "refused" in str(_out.get("error", "")) and _n == 0, f"{_out} made={_n}")
 
 
+print("\n== an old queue being worked through is a backlog, not a stall ==")
+# The Health card used to say "N task(s) queued over an hour -- no ghost
+# has taken them" for any old task, while the ghosts were finishing
+# hundreds an hour. A project that is MOVING has a backlog; only one
+# where nothing has started or finished recently has stalled.
+import sqlite3 as _sq  # noqa: E402
+from datetime import UTC as _UTC  # noqa: E402
+from datetime import datetime as _dt  # noqa: E402
+from datetime import timedelta as _td  # noqa: E402
+
+for code in ("STALL", "BUSY"):
+    call("/api/projects", "POST", {"code": code, "name": code}, token=admin)
+_ids = {}
+for code in ("STALL", "BUSY"):
+    st, t = call(f"/api/ghosts/tasks?project={code}", "POST",
+                 {"kind": "nslookup", "args": {"targets": [f"{code.lower()}.example"]}},
+                 token=admin)
+    _ids[code] = (t or {}).get("id")
+st, t2 = call("/api/ghosts/tasks?project=BUSY", "POST",
+              {"kind": "nslookup", "args": {"targets": ["moving.example"]}},
+              token=admin)
+_db = _sq.connect(os.environ["ODDJOB_DB"])
+_old = (_dt.now(_UTC) - _td(hours=2)).strftime("%Y-%m-%d %H:%M:%S.%f")
+_now = _dt.now(_UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+for code in ("STALL", "BUSY"):
+    _db.execute("UPDATE agent_tasks SET created_at=? WHERE id=?", (_old, _ids[code]))
+# BUSY is moving: one of its tasks finished a moment ago.
+_db.execute("UPDATE agent_tasks SET status='done', started_at=?, finished_at=? "
+            "WHERE id=?", (_now, _now, (t2 or {}).get("id")))
+_db.commit(); _db.close()
+st, h = call("/api/health/site", token=admin)
+g = (h or {}).get("ghosts", {})
+check("both old tasks are still counted as over an hour",
+      g.get("queued_over_an_hour", 0) >= 2, str(g.get("queued_over_an_hour")))
+check("the project nothing is moving in is the stall",
+      g.get("queued_stalled") == 1, str({k: g.get(k) for k in
+                                        ("queued_stalled", "queued_backlog")}))
+check("the moving project's old task is a backlog",
+      g.get("queued_backlog") == 1, str(g.get("queued_backlog")))
+check("and the note names the stall, not 'no ghost has taken them' for both",
+      "nothing in their project has started" in (g.get("note") or ""),
+      str(g.get("note")))
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
