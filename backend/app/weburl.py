@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from .hosts import canonical_ip, host_port
+
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -53,7 +55,7 @@ def parse(raw: str, *, base_host: str | None = None,
             if not base_host:
                 raise BadUrl(f"{raw!r} is a path with no host to attach it to")
             port = base_port or DEFAULT_PORTS.get(base_scheme, 80)
-            s = f"{base_scheme}://{base_host}:{port}{s}"
+            s = f"{base_scheme}://{host_port(base_host, port)}{s}"
         else:
             s = f"{base_scheme}://{s}"
 
@@ -62,6 +64,9 @@ def parse(raw: str, *, base_host: str | None = None,
     if scheme not in ("http", "https"):
         raise BadUrl(f"{raw!r} is not an http(s) URL")
     host = (parts.hostname or "").strip().rstrip(".").lower()
+    # One spelling per IPv6 address, as for target names -- the URL is
+    # a uniqueness key and two spellings would be two pages.
+    host = canonical_ip(host) or host
     if not host:
         raise BadUrl(f"{raw!r} has no host")
 
@@ -77,7 +82,11 @@ def parse(raw: str, *, base_host: str | None = None,
     # so can never distinguish two responses.
     full_path = path + (f"?{parts.query}" if parts.query else "")
 
-    netloc = host if port == DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
+    # Bracketed for IPv6: `https://2001:db8::1:8443/` is not a URL, and
+    # writing one made every IPv6 page unparseable on the way back in.
+    # `host` itself stays bare -- it is the target's name, not a URL.
+    netloc = host_port(host, None if port == DEFAULT_PORTS.get(scheme)
+                       else port)
     return Url(url=urlunsplit((scheme, netloc, path, parts.query, "")),
                scheme=scheme, host=host, port=port, path=full_path[:1024])
 

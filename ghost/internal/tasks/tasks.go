@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -525,6 +526,67 @@ func nmapArgv(args map[string]any, outPath string, tg []string, rawSockets bool)
 	return append(argv, tg...)
 }
 
+// splitNmapFamilies separates IPv6 literals and IPv6 ranges, which need
+// `nmap -6`, from everything else -- IPv4 literals, IPv4 ranges and
+// names, which nmap resolves over IPv4 by default.
+func splitNmapFamilies(tg []string) (v4, v6 []string) {
+	for _, t := range tg {
+		h := strings.Trim(strings.TrimSpace(t), "[]")
+		if p, err := netip.ParsePrefix(h); err == nil {
+			if p.Addr().Is6() && !p.Addr().Is4In6() {
+				v6 = append(v6, h)
+				continue
+			}
+		} else if a, err := netip.ParseAddr(h); err == nil &&
+			a.Is6() && !a.Is4In6() {
+			v6 = append(v6, h)
+			continue
+		}
+		v4 = append(v4, t)
+	}
+	return v4, v6
+}
+
+// mergeNmapXML folds the <host> records of a second nmap XML document
+// into the first, before its <runstats>, so two runs (one per address
+// family) import as one scan. With no first document the second is the
+// whole answer; with no second there is nothing to add.
+func mergeNmapXML(first, second string) string {
+	if strings.TrimSpace(first) == "" {
+		return second
+	}
+	var hosts strings.Builder
+	rest := second
+	for {
+		i := strings.Index(rest, "<host ")
+		j := strings.Index(rest, "<host>")
+		if i < 0 || (j >= 0 && j < i) {
+			i = j
+		}
+		if i < 0 {
+			break
+		}
+		end := strings.Index(rest[i:], "</host>")
+		if end < 0 {
+			break
+		}
+		hosts.WriteString(rest[i : i+end+len("</host>")])
+		hosts.WriteString("\n")
+		rest = rest[i+end+len("</host>"):]
+	}
+	if hosts.Len() == 0 {
+		return first
+	}
+	at := strings.LastIndex(first, "<runstats>")
+	if at < 0 {
+		at = strings.LastIndex(first, "</nmaprun>")
+	}
+	if at < 0 {
+		return first + hosts.String()
+	}
+	return first[:at] + hosts.String() + first[at:]
+}
+
 // NSEScripts is the script selection that rides with -sV.
 //
 // `default` is what -sC runs: the service-identifying scripts, which
@@ -768,10 +830,54 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	defer cleanup()
 
 	raw, _ := tools.RawSocketCapable()
-	argv := nmapArgv(args, path, tg, raw)
 
-	r := runCmd(ctx, timeout(args, 2*time.Hour), "nmap", argv...)
-	xml := readOut(path)
+	// nmap scans ONE address family per run: an IPv6 literal without
+	// -6 is refused ("Error: you must use -6 to scan IPv6"), and with
+	// -6 every IPv4 target is. So the targets are split, each family
+	// gets its own run, and the second run's hosts are folded into the
+	// first's XML -- the importer sees one scan, as it would have if
+	// nmap could do both at once. Names stay in the IPv4 run, which is
+	// what nmap did with them before this.
+	v4, v6 := splitNmapFamilies(tg)
+	type leg struct {
+		targets []string
+		ipv6    bool
+	}
+	legs := []leg{}
+	if len(v4) > 0 {
+		legs = append(legs, leg{v4, false})
+	}
+	if len(v6) > 0 {
+		legs = append(legs, leg{v6, true})
+	}
+	var r execResult
+	var xml string
+	for i, l := range legs {
+		out := path
+		if i > 0 {
+			out = path + ".v6"
+		}
+		argv := nmapArgv(args, out, l.targets, raw)
+		if l.ipv6 {
+			argv = append([]string{"-6"}, argv...)
+		}
+		rr := runCmd(ctx, timeout(args, 2*time.Hour), "nmap", argv...)
+		x := readOut(out)
+		if i == 0 {
+			r, xml = rr, x
+			continue
+		}
+		_ = os.Remove(out)
+		xml = mergeNmapXML(xml, x)
+		// Either leg failing fails the task: half a scan reported as
+		// done is "we looked and found nothing" for the half that
+		// never ran.
+		if rr.code != 0 || rr.err != nil {
+			r = rr
+		} else {
+			r.stderr += rr.stderr
+		}
+	}
 
 	// nmap exits 0 for a scan that ran, even when nothing was up.
 	// Non-zero means it did not run — a bad flag, a refused target, a
@@ -789,6 +895,9 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	}
 	priv, advice := tools.RawSocketCapable()
 	sum := fmt.Sprintf("nmap over %d target(s)", len(tg))
+	if len(v6) > 0 {
+		sum += fmt.Sprintf(" (%d over IPv6)", len(v6))
+	}
 	if !priv {
 		sum += " — unprivileged, connect scan: " + advice
 	}

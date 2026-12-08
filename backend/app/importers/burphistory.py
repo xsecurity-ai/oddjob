@@ -34,6 +34,7 @@ import binascii
 import re
 from xml.etree.ElementTree import Element, ParseError  # nosemgrep: use-defused-xml
 
+from ..hosts import host_port
 from .model import ImportError_, ParsedScan, ParsedService, ParsedWebAddress
 from .safexml import fromstring
 from .safexml import stream as safe_stream
@@ -121,7 +122,7 @@ def _one(item: Element, scan: ParsedScan) -> bool:
     port = _int(_t(item, "port")) or (443 if proto == "https" else 80)
     path = _t(item, "path") or "/"
     if not url:
-        url = f"{proto}://{host}:{port}{path}"
+        url = f"{proto}://{host_port(host, port)}{path}"
 
     target = scan.host_for(host)
     target.alive = True          # something answered, or it is not here
