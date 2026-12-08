@@ -45,11 +45,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..agent import AgentError, build, run, token_kind
+from ..agent import AgentError, Focus, build, run, token_kind
 from ..agent.budget import fit as budget_fit
 from ..agent.providers import anthropic_chat, openai_chat
 from ..db import get_session
-from ..models import AgentSession, AgentTurn, Project, User
+from ..models import AgentSession, AgentTurn, Project, Target, User
 from ..security import (
     effective_role,
     get_current_user,
@@ -189,6 +189,28 @@ that way:
 - Results are imported when the agent reports back. A host the engagement
   has not seen before waits for someone to accept it, so a finished task is
   not always a finished import -- ghost_task_status says which."""
+
+#: Added for a session bound to one target. The tools enforce the part
+#: that matters -- Ghost tasking refuses any other machine -- so this
+#: is about what the model should DO, not what it may.
+TARGET_ON = """
+
+THIS CONVERSATION IS ABOUT ONE TARGET: {host} (target id {tid}{ips}).
+It was opened from that host's own window and it stays with the host for
+the rest of the engagement, so the transcript above is the operation
+against it so far. Pick up where it left off.
+
+- Start from what is recorded: get_host and host_timeline for {host}
+  before proposing anything, and read what this thread already tried so
+  you do not repeat it.
+- Work the operation forward. Say what the next useful step against
+  {host} is and why, and when asked, queue it with task_ghost and follow
+  it with ghost_task_status.
+- Ghost tasking from this session is bound to {host} and the names and
+  addresses it answers to. Another host is refused; say so and point at
+  the engagement's agent panel rather than trying to route around it.
+- Findings, notes and credentials you add belong on {host} unless the
+  operator names another host."""
 
 WRITES_ON = """
 - You may add notes, targets and findings, and queue Ghost tasking. Do it
@@ -434,6 +456,9 @@ class SessionOut(BaseModel):
     id: int
     project_code: str
     title: str | None = None
+    #: Set when the thread belongs to one target. See `target_session`.
+    target_id: int | None = None
+    target_host: str | None = None
     opened_by: str | None = None
     closed: bool = False
     at: str | None = None
@@ -463,6 +488,7 @@ class SessionBrief(BaseModel):
     #: and "Session 3" in the afternoon would be different
     #: conversations. Derived from the id order, which never moves.
     ordinal: int = 0
+    target_id: int | None = None
 
 
 def _redact_steps(steps) -> list[dict]:
@@ -503,8 +529,14 @@ async def _session_out(session: AsyncSession, sess, code: str) -> SessionOut:
     if ids:
         who = {u.id: u.username for u in (await session.execute(
             select(User).where(User.id.in_(ids)))).scalars().all()}
+    host = None
+    if sess.target_id:
+        host = (await session.execute(
+            select(Target.host).where(Target.id == sess.target_id)
+        )).scalar_one_or_none()
     return SessionOut(
         id=sess.id, project_code=code, title=sess.title,
+        target_id=sess.target_id, target_host=host,
         opened_by=who.get(sess.opened_by_id or -1), closed=bool(sess.closed),
         at=(sess.last_at or sess.created_at).isoformat()
         if (sess.last_at or sess.created_at) else None,
@@ -522,7 +554,12 @@ async def _current(session: AsyncSession, pr: Project, user: User,
     sess = (await session.execute(
         select(AgentSession)
         .where(AgentSession.project_id == pr.id,
-               AgentSession.closed.is_(False))
+               AgentSession.closed.is_(False),
+               # A target's own thread is not "the engagement's newest
+               # conversation". Without this, asking the engagement
+               # panel a question right after somebody used a host's
+               # session would land in that host's transcript.
+               AgentSession.target_id.is_(None))
         .order_by(AgentSession.last_at.desc().nullslast(),
                   AgentSession.id.desc())
         .limit(1))).scalars().first()
@@ -556,6 +593,9 @@ async def _pick(session: AsyncSession, pr: Project, user: User,
 async def list_sessions(project: str = Query(...),
                         closed: bool = Query(
                             False, description="Include closed threads"),
+                        targets: bool = Query(
+                            False, description="Include threads that belong "
+                                               "to one target"),
                         pr: Project = Depends(require_project("readonly")),
                         session: AsyncSession = Depends(get_session)):
     """Every open thread on this engagement, newest activity first.
@@ -577,6 +617,11 @@ async def list_sessions(project: str = Query(...),
                    AgentSession.id.desc()))
     if not closed:
         q = q.where(AgentSession.closed.is_(False))
+    if not targets:
+        # A host's session lives on the host's window. Listing every
+        # one of them in the engagement's tab strip would bury the
+        # engagement-wide threads under one tab per box touched.
+        q = q.where(AgentSession.target_id.is_(None))
     rows = (await session.execute(q)).all()
 
     ids = {s.opened_by_id for s, _ in rows if s.opened_by_id}
@@ -590,7 +635,8 @@ async def list_sessions(project: str = Query(...),
         opened_by=who.get(s.opened_by_id or -1), closed=bool(s.closed),
         at=(s.last_at or s.created_at).isoformat()
         if (s.last_at or s.created_at) else None,
-        turn_count=n, ordinal=nth.get(s.id, 0)) for s, n in rows]
+        turn_count=n, ordinal=nth.get(s.id, 0),
+        target_id=s.target_id) for s, n in rows]
 
 
 @router.get("/session", response_model=SessionOut | None)
@@ -719,6 +765,85 @@ async def rename_session(thread: int, body: RenameRequest,
         ordinal=nth.get(sess.id, 0))
 
 
+async def _focus(session: AsyncSession, t: Target) -> Focus:
+    """Every name the bound machine answers to, for the tasking guard."""
+    await session.refresh(t, ["addresses"])
+    names = {t.host.lower()}
+    names.update(a.address.lower() for a in t.addresses)
+    try:
+        names.update(str(h).lower() for h in json.loads(t.hostnames or "[]")
+                     if h)
+    except (ValueError, TypeError):
+        pass
+    return Focus(target_id=t.id, host=t.host, names=frozenset(names))
+
+
+async def _target_in(session: AsyncSession, pr: Project, ref: str) -> Target:
+    """A target of THIS project, by id or by host.
+
+    404 for one that exists elsewhere, for the reason `_pick` gives:
+    the error must not confirm another engagement's row.
+    """
+    ref = (ref or "").strip()
+    t = None
+    if ref.isdigit():
+        t = await session.get(Target, int(ref))
+    if t is None:
+        t = (await session.execute(
+            select(Target).where(Target.project_id == pr.id,
+                                 Target.host == ref.lower())
+        )).scalar_one_or_none()
+    if t is None or t.project_id != pr.id:
+        raise HTTPException(404, f"no target {ref!r} on {pr.code}")
+    return t
+
+
+@router.post("/target-session", response_model=SessionOut)
+async def target_session(project: str = Query(...),
+                         target: str = Query(
+                             ..., description="Target id or host name"),
+                         pr: Project = Depends(require_project("readonly")),
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """The target's own agent session, opened the first time it is asked for.
+
+    ONE per target, found again every time, and never closed: it is the
+    running record of the operation against that host, and the point is
+    that whoever opens the host next -- tomorrow, or a colleague --
+    lands in the same conversation with everything already tried.
+
+    A POST because the first call creates the row. Every later call
+    returns the same one, so it is safe to call on every open.
+
+    `readonly` may open it, for the reason it may open any thread:
+    chatting is already open to readonly. What the agent may then DO
+    is decided per message in `chat`, from the caller's role.
+    """
+    t = await _target_in(session, pr, target)
+    sess = (await session.execute(
+        select(AgentSession)
+        .where(AgentSession.project_id == pr.id,
+               AgentSession.target_id == t.id)
+        # Oldest first: a merge can leave a survivor holding two, and
+        # the one that has been the host's longest is the one to keep
+        # showing. The other is still listed with `targets=true`.
+        .order_by(AgentSession.id).limit(1))).scalars().first()
+    if sess is None:
+        sess = AgentSession(project_id=pr.id, opened_by_id=user.id,
+                            target_id=t.id, title=t.host[:200],
+                            last_at=datetime.now(UTC))
+        session.add(sess)
+        await session.commit()
+    elif sess.closed:
+        # Closed before this rule existed, or by hand in the database.
+        # The host's window is how it is reached, so reopen it rather
+        # than strand its history behind a fresh empty one.
+        sess.closed = False
+        await session.commit()
+    await session.refresh(sess, ["turns"])
+    return await _session_out(session, sess, pr.code)
+
+
 @router.post("/session/{thread}/close", response_model=SessionBrief)
 async def close_session(thread: int, project: str = Query(...),
                         pr: Project = Depends(require_project("readonly")),
@@ -737,6 +862,15 @@ async def close_session(thread: int, project: str = Query(...),
     sess = await _pick(session, pr, user, thread, create=False)
     if sess is None:
         raise HTTPException(404, f"no thread {thread} on {pr.code}")
+    if sess.target_id is not None:
+        # It is the host's record of the operation against it, and the
+        # host's window reopens it by looking for exactly this row. A
+        # closed one would be replaced by an empty one on next open,
+        # and the history would be one click from looking lost.
+        raise HTTPException(
+            409, f"thread {sess.id} belongs to a target and stays with it. "
+                 f"It is not closed; it is simply not shown in the "
+                 f"engagement's list.")
     sess.closed = True
     n = (await session.execute(
         select(func.count(AgentTurn.id))
@@ -793,7 +927,23 @@ async def chat(body: ChatRequest, project: str = Query(...),
         if allow and ROLE_ORDER.get(role or "", -1) < ROLE_ORDER["user"]:
             allow = False
 
-    tools = build(session, pr, user, allow, scope_ids=scope, role=role)
+    # The thread decides the focus, so it is resolved before the tools
+    # are built. Only a project thread can be a target's.
+    sess = None
+    focus: Focus | None = None
+    bound: Target | None = None
+    if pr is not None:
+        sess = await _pick(session, pr, user, thread)
+        if sess.target_id is not None:
+            bound = await session.get(Target, sess.target_id)
+            if bound is None or bound.project_id != pr.id:
+                raise HTTPException(
+                    409, f"thread {sess.id} belongs to a target that is "
+                         f"no longer on {pr.code}")
+            focus = await _focus(session, bound)
+
+    tools = build(session, pr, user, allow, scope_ids=scope, role=role,
+                  focus=focus)
     if pr is None:
         n = "every project" if scope is None else f"{len(scope)} project(s)"
         system = SYSTEM.format(
@@ -810,13 +960,17 @@ async def chat(body: ChatRequest, project: str = Query(...),
             today=_today(),
             reach=(GHOST_ON if any(t.name == "task_ghost" for t in tools) else ""),
             writes=WRITES_ON if allow else WRITES_OFF)
+        if bound is not None and focus is not None:
+            others = sorted(focus.names - {bound.host.lower()})
+            system += TARGET_ON.format(
+                host=bound.host, tid=bound.id,
+                ips=(f"; also answers to {', '.join(others[:12])}"
+                     if others else ""))
     # The thread is the engagement's, so the history comes from it
     # rather than from the client. `body.history` is still accepted
     # and still used when there is no project -- the all-engagements
     # mode has no single thread to belong to.
-    sess = None
-    if pr is not None:
-        sess = await _pick(session, pr, user, thread)
+    if sess is not None:
         if sess.closed:
             # Reopening it silently would resurrect a thread somebody
             # deliberately ended, and for everyone on the project at

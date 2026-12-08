@@ -24,6 +24,7 @@ import collections
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -130,9 +131,42 @@ async def _via(fn, **kw):
 
 
 
+@dataclass(frozen=True)
+class Focus:
+    """The one target a target-bound session is about.
+
+    `names` is every identifier the machine answers to -- the row's
+    own name, its recorded hostnames and its addresses -- lowercased.
+    Computed by the caller, which holds the async session the address
+    relationship has to be loaded through; a tool body reaching for
+    `target.addresses` would lazy-load outside the event loop.
+    """
+    target_id: int
+    host: str
+    names: frozenset[str]
+
+    def allows(self, subject: str) -> bool:
+        """Whether a task subject is this machine.
+
+        A URL counts by its host, because `gobuster`/`nuclei` subjects
+        are URLs. Anything else -- another host, a CIDR, a wildcard --
+        is a different machine, and is refused rather than trimmed:
+        quietly dropping half of what the operator asked for reads as
+        having done it.
+        """
+        s = (subject or "").strip().lower()
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        s = s.split("/", 1)[0]
+        # host:port, but not a bare IPv6 address (which is all colons).
+        if s.count(":") == 1:
+            s = s.split(":", 1)[0]
+        return s.strip("[]") in self.names
+
+
 def build(session: AsyncSession, project: Project | None, user: User,
           allow_writes: bool, scope_ids: list[int] | None = None,
-          role: str | None = None) -> list[Tool]:
+          role: str | None = None, focus: Focus | None = None) -> list[Tool]:
     """Tools for one project, or for everything the user may read.
 
     `project` is the engagement in view; None means the operator is
@@ -147,6 +181,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     Writes stay addressed to a single project. "Add this host" with no
     engagement named is not a thing to guess at.
+
+    `focus` binds the tools to ONE target, for a session opened from
+    that target. Reads are left alone -- comparing the box to the rest
+    of the estate is half of working it -- but Ghost tasking, the one
+    thing that reaches outside the database, refuses any subject that
+    is not that machine. A conversation about one host should not be
+    able to start a scan of a different one because something in a
+    banner or a note named it.
     """
     pid = project.id if project else None
     #: The caller's role on the project in view. Some actions need more
@@ -1644,6 +1686,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
         hosts = [t for t in re.split(r"[\s,]+", targets or "") if t]
         if not hosts:
             return {"error": "no targets given"}
+        if focus is not None:
+            off = [h for h in hosts if not focus.allows(h)]
+            if off:
+                return {"error": (
+                    f"refused: this session is bound to {focus.host}, and "
+                    f"{', '.join(off)} is not that machine. Task other hosts "
+                    f"from the engagement's own agent panel or that host's "
+                    f"session."),
+                        "bound_to": focus.host,
+                        "accepted_names": sorted(focus.names)}
 
         chosen: Agent | None = None
         if agent.strip():
@@ -1740,6 +1792,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if sel not in _SELECTORS:
             return {"error": f"unknown selection {sel!r}",
                     "selections": _SELECTORS}
+        if focus is not None:
+            # A sweep is the opposite of a session about one machine.
+            # Only an explicit host list naming THIS machine survives.
+            off = ([h for h in re.split(r"[\s,]+", hosts or "") if h
+                    and not focus.allows(h)] if sel == "hosts" else ["*"])
+            if off or not (hosts or "").strip():
+                return {"error": (
+                    f"refused: this session is bound to {focus.host}. "
+                    f"Sweeps across the engagement belong in the "
+                    f"engagement's own agent panel; use task_ghost for "
+                    f"work against this host."),
+                        "bound_to": focus.host}
 
         # ------------------------------------------------ choose hosts
         chosen_hosts: list[str] = []

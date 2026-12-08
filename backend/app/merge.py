@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .addresses import attach, normalise_address
 from .models import (
+    AgentSession,
     Event,
     Implant,
     Poc,
@@ -306,7 +307,14 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     # No uniqueness on these, so they move wholesale. Two findings with
     # the same title become two findings on one host, which is visible
     # and fixable; dropping one would not be.
-    for model in (Vuln, Poc, Event):
+    #
+    # AgentSession is here for the same reason: a target's agent session
+    # is the record of the operation against that machine, and the
+    # machine is the survivor. It is not deleted by the cascade below
+    # because it has already moved. If the survivor had its own, it now
+    # has two; the older stays the one its window opens, and the other
+    # is still listed (`/api/agent/sessions?targets=true`).
+    for model in (Vuln, Poc, Event, AgentSession):
         await session.execute(
             update(model).where(model.target_id == src.id)
             .values(target_id=dst.id))

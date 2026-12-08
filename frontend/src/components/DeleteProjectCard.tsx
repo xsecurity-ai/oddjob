@@ -23,23 +23,6 @@ import { neon, glow } from '../theme'
 export function DeleteProjectCard({ project }: { project: string }) {
   const { roleOn } = useAuth()
   const [open, setOpen] = useState(false)
-  const [typed, setTyped] = useState('')
-
-  const preview = useQuery({
-    queryKey: ['deletion-preview', project],
-    queryFn: () => api.deletionPreview(project),
-    enabled: open,
-  })
-
-  const del = useMutation({
-    mutationFn: () => api.deleteProject(project),
-    onSuccess: () => {
-      // Everything in memory refers to a project that no longer
-      // exists, so the cheapest correct thing is to start over at the
-      // list rather than invalidate a hundred queries.
-      window.location.href = '/projects'
-    },
-  })
 
   // Project admins and site admins — a site admin resolves to `admin`
   // on every project, so one check covers both. The server decides
@@ -47,9 +30,6 @@ export function DeleteProjectCard({ project }: { project: string }) {
   // refused, and it is placed after the hooks so the hook order does
   // not change with the answer.
   if (roleOn(project) !== 'admin') return null
-
-  const p = preview.data
-  const matches = typed.trim() === project
 
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 2.5,
@@ -65,12 +45,58 @@ export function DeleteProjectCard({ project }: { project: string }) {
         proof-of-concept and agent in it. There is no undo and no copy.
       </Typography>
       <Button size="small" variant="outlined"
-        onClick={() => { setTyped(''); setOpen(true) }}
+        onClick={() => setOpen(true)}
         sx={{ color: neon.red, borderColor: alpha(neon.red, 0.5) }}>
         Delete {project}…
       </Button>
+      {open && <DeleteProjectDialog project={project}
+                                    onClose={() => setOpen(false)} />}
+    </Paper>
+  )
+}
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+/**
+ * The confirmation itself: the counts, and the code typed back.
+ *
+ * Its own component so the projects list can offer the same delete
+ * from the row, where people look for it, without a second copy of
+ * the guard. Mounted only while open, so the preview is counted fresh
+ * every time rather than read from whatever it was last time.
+ *
+ * `onDeleted` defaults to a hard return to the list: from inside the
+ * project every query in memory names a project that no longer exists,
+ * and starting over is cheaper than invalidating a hundred of them.
+ * The list itself passes its own, because it is already where a
+ * deleted project should leave you.
+ */
+export function DeleteProjectDialog({ project, onClose, onDeleted }: {
+  project: string
+  onClose: () => void
+  onDeleted?: () => void
+}) {
+  const [typed, setTyped] = useState('')
+
+  const preview = useQuery({
+    queryKey: ['deletion-preview', project],
+    queryFn: () => api.deletionPreview(project),
+    // Counted on every open, never served from cache: the number is
+    // the thing that makes a person stop, so it has to be today's.
+    gcTime: 0,
+  })
+
+  const del = useMutation({
+    mutationFn: () => api.deleteProject(project),
+    onSuccess: () => {
+      if (onDeleted) onDeleted()
+      else window.location.href = '/projects'
+    },
+  })
+
+  const p = preview.data
+  const matches = typed.trim() === project
+
+  return (
+      <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ color: neon.red }}>Delete {project}?</DialogTitle>
         <DialogContent>
           {preview.isFetching && (
@@ -121,7 +147,7 @@ export function DeleteProjectCard({ project }: { project: string }) {
             {String(del.error)}</Alert> : null}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setOpen(false)} sx={{ color: neon.muted }}>
+          <Button onClick={onClose} sx={{ color: neon.muted }}>
             Cancel
           </Button>
           <Button disabled={!matches || del.isPending || preview.isFetching}
@@ -130,6 +156,5 @@ export function DeleteProjectCard({ project }: { project: string }) {
           </Button>
         </DialogActions>
       </Dialog>
-    </Paper>
   )
 }
