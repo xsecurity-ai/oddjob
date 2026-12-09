@@ -508,7 +508,14 @@ run(M.bulk_import("MCPT", services=[
     {"host": "198.51.100.25", "port": 25, "protocol": "tcp",
      "state": "open", "name": "smtp"}]))
 rk = run(M.rank_targets("MCPT"))
-check("rank_targets ranks the whole project", rk.get("total") == 2, rk)
+# Three, not two: `acme.example` is in MCPT's scope, and an in-scope
+# FQDN becomes a target on its own (#296), unscanned so it ranks last.
+check("rank_targets ranks the whole project", rk.get("total") == 3, rk)
+check("...an unscanned scope target ranks last, said as unknown",
+      rk["items"][-1]["host"] == "acme.example"
+      and rk["items"][-1]["score"] == 0
+      and "nothing scanned" in " ".join(rk["items"][-1]["why"]),
+      rk.get("items"))
 check("...highest value first",
       rk["items"][0]["host"] == "web.acme.example", rk.get("items"))
 check("...with the reasons, web surface among them",
