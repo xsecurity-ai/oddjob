@@ -805,6 +805,10 @@ async def from_ct(body: CtRequest, project: str = Query(...),
             # client.
             errors.append(f.error)
             continue
+        if f.partial:
+            # Some sources answered and some did not: the names are
+            # real, and the list may be short. Say which.
+            errors.append(f.partial)
         for n in f.names:
             if n in known or n in existing:
                 seen_already += 1
