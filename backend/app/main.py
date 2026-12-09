@@ -38,6 +38,7 @@ from .routers import (
     scans,
     services,
     settings,
+    software,
     tags,
     targets,
     timeline,
@@ -461,7 +462,7 @@ app.add_middleware(AuditTrail)
 setup_tracing(app)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
-          services.router, findings.router, credentials.router,
+          services.router, findings.router, credentials.router, software.router,
           explore.router, actions.router, settings.router, bulk.router,
           scans.router, web.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
@@ -528,7 +529,7 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "credentials", "leads", "reports", "import", "config", "users",
                   "profile", "ghosts", "ghost-debug", "settings", "health",
-                  "agent", "c2", "timeline")
+                  "agent", "c2", "timeline", "software")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

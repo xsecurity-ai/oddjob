@@ -122,6 +122,7 @@ SUITES = [
     "tests/countrytest.py",
     "tests/assettest.py",
     "tests/c2test.py",
+    "tests/softwaretest.py",
 ]
 
 

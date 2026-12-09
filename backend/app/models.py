@@ -805,6 +805,26 @@ class Service(Base, TimestampMixin):
     target: Mapped[Target] = relationship(back_populates="services")
 
 
+class KnownSoftware(Base, TimestampMixin):
+    """A project-owned research dossier, independent of any one deployment.
+
+    The typed document is validated in software.py. Keeping it together lets
+    researchers and agents read the same handoff atomically; revision guards
+    keep concurrent editors from silently replacing each other's evidence.
+    """
+    __tablename__ = "known_software"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name_key", name="uq_software_project_name"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    name_key: Mapped[str] = mapped_column(String(64))
+    document: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
 class PortScanCoverage(Base):
     """Which ports have been scanned with which technique, per target.
 
