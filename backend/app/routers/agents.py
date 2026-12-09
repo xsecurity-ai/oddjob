@@ -191,7 +191,11 @@ ABANDON_AFTER = timedelta(minutes=10)
 #: gone: none of them had a runner on the agent, so authorising one
 #: installed a binary that nothing could then execute. See the note in
 #: the agent's `Known` map. dnsx returns when it has a runner.
-INSTALLABLE = ("nmap", "masscan", "nuclei", "httpx")
+#: httpx went the way of amass and katana: the agent links
+#: projectdiscovery/httpx (ghost/internal/tasks/httpx.go), so there is
+#: no binary to install and offering one would install a second copy
+#: nothing calls.
+INSTALLABLE = ("nmap", "masscan", "nuclei")
 
 #: How long an unused enrollment token stays good. Short, because a
 #: token sitting in a terminal history or a chat message is a way onto
@@ -1233,7 +1237,9 @@ KIND_TOOL: dict[str, str] = {
     "nuclei": "nuclei",
     "nuclei_tech": "nuclei",
     "nuclei_confirm": "nuclei",
-    "httpx": "httpx",
+    # `httpx` is absent for the reason `katana` is: linked into the
+    # agent. Requiring the binary would have the fleet report httpx
+    # missing on every agent built since, and refuse it the work.
     # Source code analysis tools. Each requires its own binary on the
     # ghost; they are installable (see ghost/internal/tools/tools.go)
     # but not in the baseline because not every engagement needs them.

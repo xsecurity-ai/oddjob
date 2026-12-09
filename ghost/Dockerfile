@@ -38,11 +38,11 @@
 # `--platform=$BUILDPLATFORM` pins this stage to the machine doing the
 # building, and GOARCH below says what to emit. Without it, buildx runs
 # the entire Go toolchain under QEMU to produce an arm64 image — and
-# this stage does not just compile the agent, it compiles nuclei,
-# httpx and gospider from source. Large Go programs under emulation
+# this stage does not just compile the agent, it compiles nuclei
+# and gospider from source. Large Go programs under emulation
 # took this image past forty-five minutes while the amd64 leg finished
-# in three. (It was four of them until amass became a library the
-# agent links rather than a binary it shells out to.)
+# in three. (It was four of them until amass, and then httpx, became
+# libraries the agent links rather than binaries it shells out to.)
 #
 # Nothing is lost by cross-compiling. Go's cross-compilation is
 # first-class, CGO is off, and the output is decided by GOOS/GOARCH
@@ -72,7 +72,7 @@ ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 #
 # Ordering, not neatness. These were below `COPY . .`, which put
 # them downstream of every file in the repository: changing one line of
-# the agent rebuilt nuclei, httpx and gospider along with it.
+# the agent rebuilt nuclei and gospider along with it.
 # Measured at 70s for a one-character edit. Up here they depend on this
 # Dockerfile and nothing else, so the ordinary case — someone changed
 # the agent — reuses them.
@@ -92,10 +92,9 @@ ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 ENV GOFLAGS=-buildvcs=false
 ARG GOSPIDER_VERSION=v1.1.6
 ARG NUCLEI_VERSION=v3.11.1
-ARG HTTPX_VERSION=v1.12.0
 # The module and build caches survive between builds on the same
 # builder, so a version bump to one tool does not recompile the shared
-# dependency graph of the other three.
+# dependency graph of the other.
 #
 # `mkdir -p /out` because this is now the first step that writes there.
 # It used to be created as a side effect of `go build -o /out/ghost`,
@@ -105,7 +104,6 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     mkdir -p /out \
  && go install "github.com/jaeles-project/gospider@${GOSPIDER_VERSION}" \
  && go install "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@${NUCLEI_VERSION}" \
- && go install "github.com/projectdiscovery/httpx/cmd/httpx@${HTTPX_VERSION}" \
  && find "$(go env GOPATH)/bin" -type f -perm -u+x -exec mv -t /out {} +
 
 # The templates, into a fixed path the runtime stage copies out.
@@ -170,7 +168,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 # builds, pushes and ships with no nuclei in it, discovered the first
 # time somebody tasks a scan against a client's estate.
 RUN set -eu; \
-    for b in ghost gospider nuclei httpx; do \
+    for b in ghost gospider nuclei; do \
       [ -x "/out/$b" ] || { echo "missing /out/$b"; ls -lR /out "$(go env GOPATH)/bin"; exit 1; }; \
     done; \
     ls -l /out
@@ -361,7 +359,6 @@ COPY --from=build /out/gospider /usr/local/bin/gospider
 # the task it was just given, and a nuclei task that fails because the
 # box is air-gapped is a worse answer than one that never had to ask.
 COPY --from=build /out/nuclei /usr/local/bin/nuclei
-COPY --from=build /out/httpx /usr/local/bin/httpx
 # nuclei's TEMPLATES, which are not in the binary.
 #
 # This is the whole tool. Without them nuclei starts, exits 1 with
@@ -399,7 +396,7 @@ COPY --from=build /nuclei-templates /opt/nuclei-templates
 # one case a glob gets wrong: no match leaves the pattern itself in $1,
 # which would otherwise count as one file.
 RUN set -eu; \
-    for b in ghost gospider nuclei httpx masscan nmap gobuster dig chromium; do \
+    for b in ghost gospider nuclei masscan nmap gobuster dig chromium; do \
       command -v "$b" >/dev/null || { echo "missing: $b"; exit 1; }; \
     done; \
     set -- /usr/share/nmap/scripts/*.nse; n=$#; \
@@ -436,7 +433,7 @@ RUN set -eu; \
 RUN set -eu; \
     mach() { od -An -tx1 -j18 -N2 "$(command -v "$1")"; }; \
     want=$(mach nmap); \
-    for b in ghost gospider nuclei httpx masscan; do \
+    for b in ghost gospider nuclei masscan; do \
       got=$(mach "$b"); \
       [ "$got" = "$want" ] || { \
         echo "$b is ELF e_machine $got but this image is $want —"; \

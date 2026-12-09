@@ -247,15 +247,15 @@ func userAgent(args map[string]any) string {
 	return clean
 }
 
-// headerArgs gives the `-H "User-Agent: x"` pair that nuclei and
-// httpx both take. One function because they spell it identically and
-// two copies would be two things to keep in step.
+// headerArgs gives the `-H "User-Agent: x"` pair nuclei takes. httpx,
+// linked in, reads the values out of the same pairs (see httpxOptions),
+// so the two cannot drift apart on what they send.
 func headerArgs(args map[string]any) []string {
 	return []string{"-H", "User-Agent: " + userAgent(args)}
 }
 
-// Extra headers a task carries, as `-H` flags for the tools that take
-// them (httpx, nuclei). `headers` holds whatever the task was given --
+// Extra headers a task carries, as `-H` flags for nuclei, and for httpx
+// through httpxOptions. `headers` holds whatever the task was given --
 // a bearer token, a session cookie, an anti-CSRF header -- in the same
 // "Name: value" form katana's `headerList` uses. Without this an
 // authenticated credential reached the crawler but not the probe and
@@ -1020,7 +1020,7 @@ func runAmass(ctx context.Context, args map[string]any, workDir string) Result {
 	return runAmassLib(ctx, args, workDir)
 }
 
-// ------------------------------------------------------ nuclei, httpx
+// -------------------------------------------------------------- nuclei
 
 // Parallelism reports how many tasks this agent may run at once.
 //
@@ -1217,62 +1217,7 @@ func runNuclei(ctx context.Context, args map[string]any, workDir string) Result 
 		ExitCode: r.code}
 }
 
-func runHTTPX(ctx context.Context, args map[string]any, workDir string) Result {
-	tg := targets(args)
-	if len(tg) == 0 {
-		return failed("httpx needs `targets`")
-	}
-	if tools.Path("httpx") == "" {
-		return failed("httpx is not installed on this agent")
-	}
-	path, cleanup, err := outFile(workDir, "httpx", "jsonl")
-	if err != nil {
-		return failed("staging output: %v", err)
-	}
-	defer cleanup()
-	// `-irr` likewise. httpx knows exactly what it sent and what came
-	// back; reporting only that the address is alive throws away the
-	// part a tester reads.
-	//
-	// `-cname` and `-tech-detect` are here because the importer has
-	// always parsed `cname` and `tech` and httpx has never been asked
-	// to emit them: both keys were simply absent from every line this
-	// agent has ever sent. They cost nothing extra on the wire -- the
-	// resolution and the response body have already happened by the
-	// time httpx decides whether to report them.
-	//
-	// `-asn` is deliberately NOT here, though the importer parses that
-	// too. httpx v1.12 resolves ASNs through ProjectDiscovery's hosted
-	// service, so without a PDCP key the field comes back null, and
-	// with one every address we look up is sent to a third party. The
-	// server already carries GeoLite2-ASN and reads it locally, so the
-	// answer is on our side of the wire already.
-	argv := []string{"-json", "-o", path, "-silent", "-duc", "-irr",
-		"-cname", "-tech-detect"}
-	// The favicon mmh3 hash and the JARM fingerprint are the two that
-	// pivot: they cluster hosts by what is running rather than by what
-	// it is called, which finds estate nobody has attributed. They are
-	// also the two that cost an extra round trip each -- a GET for the
-	// icon and a set of TLS handshakes -- and the smallest ghost in the
-	// fleet is a 458MB droplet that OOM-killed httpx during exactly
-	// this probe. On by default because the pivot is the point; the
-	// switch is here so a host that cannot afford them can say so
-	// rather than failing the whole task.
-	if boolOr(args, "fingerprint", true) {
-		argv = append(argv, "-favicon", "-jarm")
-	}
-	argv = append(argv, headerArgs(args)...)
-	argv = append(argv, extraHeaderArgs(args)...)
-	for _, t := range tg {
-		argv = append(argv, "-u", t)
-	}
-	argv = append(argv, extraArgs(args)...)
-	r := runCmd(ctx, timeout(args, 60*time.Minute), "httpx", argv...)
-	out := readOut(path)
-	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
-		Summary:  fmt.Sprintf("httpx over %d target(s), %d alive", len(tg), countLines(out)),
-		ExitCode: r.code}
-}
+// runHTTPX lives in httpx.go: httpx is linked in, not shelled out to.
 
 // ------------------------------------------------------------- lookups
 func runNSLookup(ctx context.Context, args map[string]any, _ string) Result {

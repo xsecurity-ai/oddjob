@@ -1085,11 +1085,20 @@ class WebPacket(BaseModel):
     truncated: bool = False
     sources: str | None = None
     notes: str | None = None
+    #: What a probe measured about this exchange -- see
+    #: `WebAddress.extra`. Here and not on WebAddressOut, for the same
+    #: reason the exchange is.
+    extra: dict = {}
     #: The picture of this URL, when a ghost has taken one. Metadata
     #: only -- the image itself is a separate request, for the same
     #: reason the exchange is: nobody wants a megabyte of PNG inside
     #: a JSON document they opened to read a status code.
     screenshot: WebShot | None = None
+
+    @field_validator("extra", mode="before")
+    @classmethod
+    def _extra(cls, v):
+        return _as(v, dict)
 
 
 class WebAddressCreate(BaseModel):

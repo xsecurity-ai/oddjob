@@ -1614,6 +1614,19 @@ class WebAddress(Base, TimestampMixin):
     #: job is to find the rows where it is still NULL.
     scanned_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
+    #: What a probe measured about THIS exchange that has no column of
+    #: its own: body and header hashes, line/word counts, response
+    #: time, the redirect chain's status codes and final URL, the
+    #: favicon hash, HTTP/2, websocket, CPEs, WordPress plugins. JSON
+    #: object, NULL when nothing was measured.
+    #:
+    #: One JSON column rather than fifteen because these are read one
+    #: row at a time (the packet view), never sorted or filtered on,
+    #: and the set grows with whatever the tool learns to report.
+    #: Per row, not on the target: a host serving two applications has
+    #: two favicons and two body hashes, and `Target.extra` could only
+    #: keep whichever was imported last.
+    extra: Mapped[str | None] = mapped_column(Text)
 
     target: Mapped[Target] = relationship(back_populates="web_addresses")
 

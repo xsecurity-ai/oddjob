@@ -393,7 +393,8 @@ address.
 
 `nmap`, `masscan`, `gobuster`, `katana`, `vhost`, `nuclei`, `httpx`,
 `screenshot`, plus name and address lookups using the Go resolver
-directly, and **amass linked into the agent** rather than executed.
+directly, and **amass and httpx linked into the agent** rather than
+executed.
 
 ### screenshot drives a real browser
 
@@ -454,6 +455,34 @@ binary, so it is not in the image and not in the required-tool list —
 an agent missing it still runs amass tasks. And a run that hits its
 timeout still reports the names it found, where shelling out discarded
 them.
+
+### httpx is a library here too
+
+`projectdiscovery/httpx` v1.12.0 (v1.13 needs Go 1.27; the agent is on
+1.26). There is no httpx binary in the image or the required-tool list.
+
+A task asks for everything httpx can answer from the exchange it
+already made -- status, length, type, title, server, tech, CPEs,
+WordPress plugins, body/header hashes, line/word counts, response time,
+CDN, CNAME, the certificate, the same-host redirect chain -- plus the
+favicon hash, JARM and an HTTP/2 check, which cost one request each.
+The request and response go to the server whole (capped), with the
+task's own credentials redacted from the request.
+
+| task argument | default | |
+|---|---|---|
+| `fingerprint` | `true` | favicon hash and JARM |
+| `http2` | `true` | one extra request |
+| `follow_redirects` | `host` | `none`, or `all`, which **can leave the host and the scope** |
+| `pipeline`, `vhost` | `false` | more traffic; vhost has its own task |
+| `max_body` / `body_budget` | 1 MB / 32 MB | per response / per task; past the budget an exchange is counted, not carried |
+| `threads`, `rate`, `timeout_s` | 50, 150/s, 10 s | |
+| `extra` | | httpx flags; an unsupported one fails the task by name |
+
+Never on by default: `-asn` (a third-party lookup of every address),
+`-tls-probe` / `-csp-probe` (they request every name in the
+certificate or CSP), extra methods, paths and ports. Screenshots stay
+with the `screenshot` task.
 
 The Ghost installs these at startup if they are missing, and tells
 Oddjob what it could not get. Oddjob then stops sending it work that

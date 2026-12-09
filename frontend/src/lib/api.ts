@@ -1230,6 +1230,10 @@ export interface WebPacket {
   /** The capture was cut at the import cap; this is not the whole thing. */
   truncated: boolean
   sources: string | null; notes: string | null
+  /** What a probe measured about this exchange with no column of its
+   *  own (httpx: body/header hashes, line/word counts, response time,
+   *  redirect chain, CPEs, ...). Empty when nothing was measured. */
+  extra?: Record<string, unknown>
   /** The picture a ghost took of this URL, if one is on file.
    *  Metadata only — the image is its own request. */
   screenshot: WebShot | null
