@@ -1,0 +1,269 @@
+"""The project's timeline: everything that happened on the engagement,
+newest first, as one table.
+
+There is no single events table to read this from. The per-host log
+(`events`) is free text with no link back to the scan or finding behind
+an entry, and it does not cover what is not about one host (a report, a
+scan of a range). So the timeline is assembled from the tables that
+hold the facts -- each row keeps a reference (`ref_type`, `ref`) to the
+thing it is about, which is what lets the UI open the scan's output or
+the finding itself when a row is clicked.
+
+Sources, and what a row means:
+
+    scan        a Ghost task finished (done or failed)      -> task output
+    finding     a vulnerability was recorded                -> the finding
+    host        a target was discovered                     -> the host
+    credential  a credential was recorded                   -> its host
+    proof       a PoC was written or run                    -> the PoC
+    shell       a shell session was caught                  -> the session
+    report      a report was requested                      -> the report
+    event       a host log entry not covered above (a note,
+                an edit, a status change)                   -> the host
+
+All times are UTC.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import String, cast, func, literal, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import get_session
+from ..filtering import apply_filters
+from ..models import (
+    AgentTask,
+    Credential,
+    Event,
+    Poc,
+    Project,
+    Report,
+    ShellSession,
+    Target,
+    User,
+    Vuln,
+)
+from ..query import apply_search
+from ..schemas import Page
+from ..security import get_current_user, require_project
+from ..targetshare import in_project
+
+router = APIRouter(prefix="/api/timeline", tags=["timeline"])
+
+KINDS = ("scan", "finding", "host", "credential", "proof", "shell", "report", "event")
+
+#: Host-log kinds that another source already reports, with a link to
+#: the real row. Shown twice, the timeline would say a finding was made
+#: two times.
+_DUPLICATED = ("discovered", "vuln", "credential", "ghost", "scan")
+
+#: Filterable fields, and the API's contract with the UI's column list.
+FILTERABLE = ("kind", "title", "detail", "host", "status")
+
+
+class TimelineItem(BaseModel):
+    at: datetime
+    kind: str
+    #: What a click opens: task id, vuln id, host name, poc id, session
+    #: id, report id, or host name for an event. Always a string.
+    ref: str | None = None
+    title: str
+    detail: str | None = None
+    host: str | None = None
+    status: str | None = None
+
+
+def _null():
+    return cast(sa.null(), String)
+
+
+def _sources(pr: Project) -> dict[str, sa.Select]:
+    """One SELECT per source, all with the same seven columns."""
+    txt = lambda c: cast(c, String)          # noqa: E731
+    return {
+        "scan": select(
+            AgentTask.finished_at.label("at"), literal("scan").label("kind"),
+            txt(AgentTask.id).label("ref"),
+            (AgentTask.kind + literal(" ") + AgentTask.status).label("title"),
+            AgentTask.summary.label("detail"),
+            # The subject lives in the task's JSON args; it is filled in
+            # per row after paging (see `_subjects`), not filterable here.
+            _null().label("host"), AgentTask.status.label("status"),
+        ).where(AgentTask.project_id == pr.id, AgentTask.finished_at.isnot(None)),
+        "finding": select(
+            Vuln.created_at.label("at"), literal("finding").label("kind"),
+            txt(Vuln.id).label("ref"), Vuln.title.label("title"),
+            txt(Vuln.port).label("detail"), Target.host.label("host"),
+            Vuln.severity.label("status"),
+        ).join(Target, Target.id == Vuln.target_id).where(in_project(pr.id)),
+        "host": select(
+            Target.created_at.label("at"), literal("host").label("kind"),
+            Target.host.label("ref"), literal("Host discovered").label("title"),
+            Target.kind.label("detail"), Target.host.label("host"),
+            _null().label("status"),
+        ).where(in_project(pr.id)),
+        "credential": select(
+            Credential.created_at.label("at"), literal("credential").label("kind"),
+            Credential.host.label("ref"),
+            (literal("Credential: ") + func.coalesce(Credential.username, "")).label("title"),
+            Credential.kind.label("detail"), Credential.host.label("host"),
+            _null().label("status"),
+        ).where(Credential.project_id == pr.id),
+        "proof": select(
+            func.coalesce(Poc.validated_at, Poc.created_at).label("at"),
+            literal("proof").label("kind"), txt(Poc.id).label("ref"),
+            Poc.title.label("title"), _null().label("detail"),
+            Target.host.label("host"), Poc.status.label("status"),
+        ).join(Target, Target.id == Poc.target_id).where(in_project(pr.id)),
+        "shell": select(
+            ShellSession.created_at.label("at"), literal("shell").label("kind"),
+            txt(ShellSession.id).label("ref"),
+            (literal("Shell session from ") + func.coalesce(ShellSession.peer, "?")).label("title"),
+            txt(ShellSession.listen_port).label("detail"), Target.host.label("host"),
+            ShellSession.state.label("status"),
+        ).outerjoin(Target, Target.id == ShellSession.target_id)
+         .where(ShellSession.project_id == pr.id),
+        "report": select(
+            Report.created_at.label("at"), literal("report").label("kind"),
+            txt(Report.id).label("ref"), Report.title.label("title"),
+            Report.kind.label("detail"), _null().label("host"),
+            Report.status.label("status"),
+        ).where(Report.project_id == pr.id),
+        "event": select(
+            Event.at.label("at"), literal("event").label("kind"),
+            Target.host.label("ref"), Event.summary.label("title"),
+            Event.actor.label("detail"), Target.host.label("host"),
+            Event.kind.label("status"),
+        ).join(Target, Target.id == Event.target_id)
+         .where(in_project(pr.id), Event.kind.notin_(_DUPLICATED)),
+    }
+
+
+def _kind_pushdown(raw: str | None, logic: str) -> set[str] | None:
+    """The sources a kind filter limits the query to, or None for all.
+
+    Only for AND, and only `is`/`isAnyOf`: then a source the filter
+    excludes cannot contribute a row, so it need not be read at all.
+    """
+    if logic.lower() != "and" or not (raw or "").strip():
+        return None
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return None
+    keep: set[str] | None = None
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict) or it.get("field") != "kind":
+            continue
+        op, v = it.get("op") or it.get("operator"), it.get("value")
+        if op in ("is", "equals") and v not in (None, ""):
+            vals = {str(v).lower()}
+        elif op == "isAnyOf" and isinstance(v, list) and v:
+            vals = {str(x).lower() for x in v}
+        else:
+            continue
+        keep = vals if keep is None else keep & vals
+    return keep
+
+
+def _only_kind_filters(raw: str | None) -> bool:
+    try:
+        items = json.loads(raw) if (raw or "").strip() else []
+    except ValueError:
+        return False
+    return all(isinstance(i, dict) and i.get("field") == "kind" for i in items)
+
+
+async def _subjects(session: AsyncSession, ids: list[int]) -> dict[int, str]:
+    """What each finished task was run against, from its args."""
+    if not ids:
+        return {}
+    from .agents import _subject
+    rows = (await session.execute(
+        select(AgentTask.id, AgentTask.kind, AgentTask.args)
+        .where(AgentTask.id.in_(ids)))).all()
+    out = {}
+    for tid, kind, args in rows:
+        try:
+            out[tid] = _subject(kind, json.loads(args) if args else {}) or ""
+        except Exception:                        # noqa: BLE001
+            out[tid] = ""
+    return out
+
+
+@router.get("", response_model=Page[TimelineItem])
+async def timeline(
+    pr: Project = Depends(require_project("readonly")),
+    q: str | None = Query(None, description="search title, detail and host"),
+    filters: str | None = Query(
+        None, description='column filters as JSON, e.g. '
+                          '[{"field":"kind","op":"isAnyOf","value":["scan","finding"]}]'),
+    logic: str = Query("and", pattern="^(and|or)$"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    _: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Everything that happened on the engagement, newest first, in UTC."""
+    srcs = _sources(pr)
+    keep = _kind_pushdown(filters, logic)
+    if keep is not None:
+        unknown = keep - set(KINDS)
+        if unknown == keep:
+            return Page(items=[], total=0, limit=limit, offset=offset)
+        srcs = {k: v for k, v in srcs.items() if k in keep}
+
+    # The common case -- no search, nothing filtered but the kind -- is
+    # answered without reading every row: each source contributes only
+    # its own newest offset+limit, which is all the page can contain.
+    fast = not (q or "").strip() and _only_kind_filters(filters)
+    direction = (lambda c: c.desc()) if order == "desc" else (lambda c: c.asc())
+    parts = []
+    for s in srcs.values():
+        if fast:
+            sub = s.order_by(direction(s.selected_columns.at)).limit(offset + limit).subquery()
+            parts.append(select(*sub.c))
+        else:
+            parts.append(s)
+    u = sa.union_all(*parts).subquery("u")
+
+    stmt = select(u)
+    stmt = apply_search(stmt, q, [u.c.title, u.c.detail, u.c.host])
+    try:
+        stmt = apply_filters(stmt, filters, {f: u.c[f] for f in FILTERABLE}, logic)
+    except HTTPException:
+        raise
+
+    if fast:
+        total = 0
+        for s in srcs.values():
+            total += int((await session.execute(
+                select(func.count()).select_from(s.subquery()))).scalar_one())
+    else:
+        total = int((await session.execute(
+            select(func.count()).select_from(stmt.subquery()))).scalar_one())
+
+    rows = (await session.execute(
+        stmt.order_by(direction(u.c.at), u.c.kind, u.c.ref).offset(offset).limit(limit)
+    )).all()
+
+    subj = await _subjects(session, [int(r.ref) for r in rows if r.kind == "scan"])
+    items = []
+    for r in rows:
+        at = r.at
+        if isinstance(at, str):
+            at = datetime.fromisoformat(at)
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        host = r.host
+        if r.kind == "scan":
+            host = subj.get(int(r.ref)) or None
+        items.append(TimelineItem(at=at, kind=r.kind, ref=r.ref, title=r.title or "",
+                                  detail=r.detail, host=host, status=r.status))
+    return Page(items=items, total=total, limit=limit, offset=offset)

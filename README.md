@@ -478,7 +478,7 @@ project" may mean "not yours".
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` |
-| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `find_by_technology` `target_timeline` `add_target_note` |
+| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
 | **Findings & web** | `list_vulns` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
