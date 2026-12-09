@@ -498,6 +498,12 @@ class AgentOut(BaseModel):
     disk_free: float | None = None
     #: Recent readings for charts: [{"t":..., "cpu":..., "mem":..., "disk":...}]
     pressure_history: list[dict] = []
+    #: The last heartbeat's dispatch decision: what the agent said
+    #: (`ready`, `slots_free`, `unaffordable`), how many slots the
+    #: server read that as, how many tasks it handed over, and the
+    #: pooled candidates it passed over by reason. `why_idle` is set
+    #: when it handed over nothing. None until the agent next beats.
+    last_dispatch: dict | None = None
     #: {tool: why} for everything this agent tried to install and could
     #: not. Work needing one of these is not sent here.
     missing_tools: dict[str, str] = {}
@@ -828,6 +834,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         cpu_idle=a.cpu_idle, mem_free=a.mem_free, disk_free=a.disk_free,
         pressure_history=(json.loads(a.pressure_history)
                           if a.pressure_history else []),
+        last_dispatch=_json_or_none(a.last_dispatch),
         missing_tools=_jdict(a.missing_tools),
         cannot_run=sorted(k for k, tool in KIND_TOOL.items()
                           if not _has_tool(a, k)),
@@ -4339,6 +4346,31 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     else:
         free = max(0, allowed - len(doing)) if said else 0
 
+    # What this beat decided, kept on the agent for `GET /api/ghosts`.
+    # The inputs above were read and thrown away, so a ghost vetoing
+    # itself on memory, one the server read as full and one the
+    # dispatcher walked past were all the same row: idle, deep queue,
+    # nothing to say why.
+    skipped: dict[str, int] = {}
+
+    def passed_over(reason: str) -> None:
+        skipped[reason] = skipped.get(reason, 0) + 1
+
+    def record(handed: int, why_idle: str | None = None,
+               **extra) -> None:
+        # No timestamp, deliberately: `last_seen` already says how
+        # recent the beat was, and a stamp would make every beat a
+        # write. Without one, an idle ghost re-saying the same thing
+        # leaves the row alone -- SQLAlchemy compares before it emits.
+        note = {"ready": said,
+                "slots_free": body.slots_free if body is not None else None,
+                "unaffordable": sorted(unaffordable),
+                "free": free, "handed_out": handed,
+                "skipped": dict(skipped), **extra}
+        if why_idle:
+            note["why_idle"] = why_idle
+        a.last_dispatch = json.dumps(note, sort_keys=True)
+
     if held:
         now = datetime.now(UTC)
         released = 0
@@ -4372,6 +4404,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         if live and body is None:
             # A silent agent runs one at a time, so anything it holds
             # means the queue waits here.
+            record(0, f"holding {len(live)} task(s), and an agent that "
+                      "sends no heartbeat body runs one at a time")
             await session.commit()
             return {"ok": True, "task": None, "holding": live,
                     "slots_free": 0, "max_parallel": allowed,
@@ -4379,6 +4413,18 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         free = max(0, min(free, allowed - len(live)))
 
     if free <= 0:
+        if said is False:
+            # The agent's own veto. Its reason travels as
+            # `capacity_reason` -- "holding off: 12.0% memory free" --
+            # which was stored and never put next to the idle ghost.
+            why_idle = "the agent says it is not ready for work" + (
+                f": {a.capacity_reason}" if a.capacity_reason else "")
+        elif (body is not None and body.slots_free is not None
+                and body.slots_free <= 0 and not a.parallel_override):
+            why_idle = "the agent reports no free slots"
+        else:
+            why_idle = f"every slot is in use ({allowed} allowed)"
+        record(0, why_idle)
         await session.commit()
         return {"ok": True, "task": None, "holding": sorted(doing),
                 "slots_free": 0, "max_parallel": allowed,
@@ -4411,6 +4457,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         why = await scope_refusal(cand) or await _script_refusal(session, cand)
         if why is not None:
             drop(cand, why)
+            passed_over("refused")
             continue
         if not _has_tool(a, cand.kind):
             # Addressed to this agent, which does not have what it
@@ -4420,21 +4467,25 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             drop(cand, f"{a.name} does not have {KIND_TOOL[cand.kind]} and "
                        f"could not install it. Queue this against an agent "
                        f"that has it, or to the project pool.")
+            passed_over("refused")
             continue
         if _too_old(a, cand):
             # Left queued: a newer Ghost runs it as asked, and this one
             # would run it as a full re-run. See `_too_old`.
+            passed_over("too_old")
             continue
         if _needs_privilege(cand) and not a.privileged:
             # Left queued, not dropped, unlike the missing-tool case
             # above: a privileged agent elsewhere in the fleet can run
             # this, and nothing about the task is wrong. Only this one
             # cannot take it.
+            passed_over("needs_privilege")
             continue
         if cand.kind in HEAVY_KINDS and heavy_held() >= heavy_cap:
             # Left queued, not dropped: it is a perfectly good task and
             # this agent will take it on a later beat. Slots are counted
             # in tasks and this one costs several.
+            passed_over("heavy_cap")
             continue
         if cand.kind in unaffordable:
             # The host cannot hold one of these right now. Left
@@ -4442,10 +4493,12 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # task, and memory frees up. Addressed work stays
             # addressed -- an operator chose this agent, and quietly
             # moving it elsewhere would be a different decision.
+            passed_over("unaffordable")
             continue
         if await _claim(session, a.id, cand, claim_at):
             chosen.append(cand)
 
+    examined = 0
     if len(chosen) < free:
         # Then the project's pool, each kind in turn, subject to the
         # routing policy. Walked rather than filtered in SQL because "is this
@@ -4456,6 +4509,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             _next_up(AgentTask.project_id == a.project_id,
                      AgentTask.agent_id.is_(None),
                      AgentTask.status == "queued"))).scalars().all()
+        examined = len(pool)
         for cand in pool:
             if len(chosen) >= free:
                 break
@@ -4463,23 +4517,28 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                    or await _script_refusal(session, cand))
             if why is not None:
                 drop(cand, why)
+                passed_over("refused")
                 continue
             if not _has_tool(a, cand.kind):
                 # Left in the pool, not failed: another agent may well
                 # have the tool, and this is exactly what pooling is
                 # for. It only becomes a problem if none of them do,
                 # which the queue depth makes visible.
+                passed_over("no_tool")
                 continue
             if _too_old(a, cand):
+                passed_over("too_old")
                 continue
             if _needs_privilege(cand) and not a.privileged:
                 # Same reasoning as the tool check: a privileged agent
                 # in the pool will take it. Only -sS and masscan land
                 # here; -sT and -sV are open to everyone.
+                passed_over("needs_privilege")
                 continue
             if cand.kind in HEAVY_KINDS and heavy_held() >= heavy_cap:
                 # Stays in the pool for an agent with room. This is
                 # what pooling is for.
+                passed_over("heavy_cap")
                 continue
             if cand.kind in unaffordable:
                 # Same again, and this is the case that matters: a
@@ -4488,6 +4547,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # Skipped BEFORE claiming, because declining after
                 # claiming puts it back in the pool for the same host
                 # to take again -- a livelock, not a retry.
+                passed_over("unaffordable")
                 continue
             # NOT `cand.agent_id = a.id`. That marks the ORM row dirty,
             # and the next autoflush writes it out as an unconditional
@@ -4495,10 +4555,23 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # take the same task. Ownership is settled by `_claim`,
             # which only wins a row that is still unclaimed; a row lost
             # to another heartbeat is simply skipped.
-            if (project is not None
-                    and await _may_claim(session, project, a, cand)
-                    and await _claim(session, a.id, cand, claim_at)):
+            if project is None or not await _may_claim(session, project, a, cand):
+                # The routing policy or a country gate said another
+                # agent, or none. Counted, because in `primary` mode
+                # or under a country list this is the whole answer.
+                passed_over("routing")
+                continue
+            if await _claim(session, a.id, cand, claim_at):
                 chosen.append(cand)
+            else:
+                passed_over("taken_by_another")
+
+    if chosen:
+        record(len(chosen), examined=examined)
+    else:
+        record(0, ("every queued task it was offered was passed over; "
+                   "see `skipped`") if skipped else "nothing queued for it",
+               examined=examined)
 
     out = []
     _reverse_candidates: list[str] | None = None

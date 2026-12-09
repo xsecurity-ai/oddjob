@@ -150,6 +150,42 @@ if _wrong.get("id"):
          {"status": "done", "output": "{}", "stderr": "",
           "summary": "handed back by the test", "exit_code": 0}, key=KEY)
 
+
+def _dispatch():
+    _st, rows = call("/api/ghosts?project=AGENT", token=admin)
+    me = next((r for r in (rows or []) if r.get("id") == AID), {})
+    return me.get("last_dispatch") or {}, me
+
+
+# The fleet table has to say WHY an online ghost with a deep queue is
+# idle. One sat at zero tasks next to a 1,499-task pool and every input
+# to the decision -- ready, slots_free, unaffordable, what the walk
+# passed over -- had been read and thrown away, so "the server would not
+# feed it" and "it would not ask" looked identical.
+ld, _me = _dispatch()
+check("the dispatch decision is on record after a beat", bool(ld), str(_me)[:200])
+check("...with what the agent said it could take",
+      ld.get("ready") is True and ld.get("slots_free") == 4
+      and ld.get("unaffordable") == ["nuclei", "nuclei_tech"], str(ld))
+check("...and the candidate it passed over, by reason",
+      (ld.get("skipped") or {}).get("unaffordable") == 1
+      and ld.get("handed_out") == 0, str(ld))
+check("...and a sentence saying why it got nothing",
+      "passed over" in (ld.get("why_idle") or ""), str(ld))
+
+# A ghost vetoing itself on memory pressure: `ready: false`, with the
+# reason travelling as capacity_reason. That reason was stored and never
+# put beside the idle ghost.
+call("/api/ghosts/heartbeat", "POST",
+     {"ready": False, "slots_free": 0,
+      "capacity_reason": "holding off: 12.0% memory free, under the 20.0% "
+                         "this host keeps spare"}, key=KEY)
+ld, _me = _dispatch()
+check("a ghost holding itself off says so, with its own reason",
+      ld.get("ready") is False and ld.get("free") == 0
+      and "not ready" in (ld.get("why_idle") or "")
+      and "12.0% memory free" in (ld.get("why_idle") or ""), str(ld))
+
 # And it must still be USEFUL. Refusing one kind is not a reason to
 # idle a host that can perfectly well run the light tools -- that is
 # how a small agent goes from constrained to pointless.
