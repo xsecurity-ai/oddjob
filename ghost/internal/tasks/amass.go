@@ -99,6 +99,14 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 	}
 	dom := ds[0]
 
+	// A lead re-run: only the learned labels, no passive enumeration.
+	// Before the apex pre-check on purpose -- a zone whose apex has no
+	// address can still have names under it, and those are what was
+	// asked about.
+	if boolArg(args, "brute_only", false) {
+		return runAmassBrute(ctx, strings.ToLower(dom), stringsArg(args, "brute_words"), resolversFor(args))
+	}
+
 	// DNS pre-check: if the domain does not resolve at all (NXDOMAIN or
 	// no A/AAAA records), skip the full enumeration. This saves minutes
 	// of passive-source polling and significant memory on bogus domains

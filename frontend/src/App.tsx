@@ -10,6 +10,7 @@ import DnsIcon from '@mui/icons-material/DnsOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
 import BugReportIcon from '@mui/icons-material/BugReportOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
+import LightbulbIcon from '@mui/icons-material/LightbulbOutlined'
 import PublicIcon from '@mui/icons-material/PublicOutlined'
 import DescriptionIcon from '@mui/icons-material/DescriptionOutlined'
 import MemoryIcon from '@mui/icons-material/MemoryOutlined'
@@ -39,6 +40,7 @@ const TargetsView = lazy(() => import('./views/TargetsView').then((m) => ({ defa
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
+const LeadsView = lazy(() => import('./views/LeadsView').then((m) => ({ default: m.LeadsView })))
 const ProfileView = lazy(() => import('./views/ProfileView').then((m) => ({ default: m.ProfileView })))
 const SiteConfigView = lazy(() => import('./views/SiteConfigView').then((m) => ({ default: m.SiteConfigView })))
 const HealthView = lazy(() => import('./views/HealthView').then((m) => ({ default: m.HealthView })))
@@ -324,6 +326,8 @@ export default function App() {
     },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
+    // What later stages learned that earlier ones can use. See LeadsView.
+    { key: 'leads', label: 'Leads', icon: <LightbulbIcon fontSize="small" /> },
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // Its own entry, directly below Reports rather than nested inside
     // it. Nesting cost a click to reach a view an operator checks while
@@ -383,6 +387,7 @@ export default function App() {
     services: <ServicesView project={scope} />,
     vulns: <VulnsView project={scope} />,
     credentials: <CredentialsView project={scope} />,
+    leads: <LeadsView project={project === ALL ? null : project} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,
     reports: <ReportsView project={project === ALL ? null : project} />,

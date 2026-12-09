@@ -114,7 +114,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
 export const SCOPED_VIEWS = ['targets', 'services', 'web', 'vulns',
-                             'credentials', 'reports', 'ghosts',
+                             'credentials', 'leads', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,
                              // like everything else an engagement owns.
