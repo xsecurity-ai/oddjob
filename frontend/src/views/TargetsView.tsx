@@ -422,6 +422,21 @@ export function TargetsView({ project }: { project: string | null }) {
   // TableGrid that is keyed on `columns` recompute, and TanStack
   // rebuild its column model from them — on every keystroke in the
   // search box and every unrelated state change in this view.
+  // What the Country filter offers: the countries actually present in
+  // this project, with counts, rather than a fixed list that may hold
+  // none of them.
+  const countries = useQuery({
+    queryKey: ['target-values', project, 'geo_country'],
+    queryFn: () => api.targetValues(project!, 'geo_country'),
+    enabled: !!project,
+    staleTime: 60_000,
+  })
+  const countryOptions = useMemo(
+    () => (countries.data?.values ?? []).map((v) => ({
+      value: v.value, label: `${v.value}  (${v.count.toLocaleString()})`,
+    })),
+    [countries.data])
+
   const columns: ColumnDef<Target>[] = useMemo(() => [
     {
       // Right beside the checkbox. The operator's own mark on the row;
@@ -536,10 +551,7 @@ export function TargetsView({ project }: { project: string | null }) {
     // a claim about the host made out of a claim about us.
     { field: 'geo_country', headerName: 'Country', width: widths.country,
       type: 'singleSelect',
-      valueOptions: [
-        'US', 'GB', 'DE', 'FR', 'JP', 'NL', 'SG', 'AU', 'CA', 'BR',
-        'IN', 'KR', 'SE', 'CH', 'AT', 'BE', 'IT', 'ES', 'PL', 'DK',
-      ],
+      valueOptions: countryOptions,
       valueGetter: (v) => v ?? '',
       renderCell: (p) => {
         const c = countryCell(p.row)
@@ -717,7 +729,7 @@ export function TargetsView({ project }: { project: string | null }) {
   // every render, which is the trap when copying this pattern.
   ], [canWrite, enrolled, live.length, open, widths.actions, widths.alive,
       project, selected, writable,
-      widths.country, widths.ip, widths.kind])
+      widths.country, widths.ip, widths.kind, countryOptions])
 
   return (
     <>

@@ -592,6 +592,35 @@ async def host_names(pr: Project = Depends(require_project("readonly")),
     return {"hosts": [h for h in rows if h]}
 
 
+@router.get("/values", response_model=dict)
+async def column_values(field: str = Query(..., pattern="^(geo_country|kind|color|os)$"),
+                        pr: Project = Depends(require_project("readonly")),
+                        _: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """The values a column actually holds in this project, with how many
+    targets carry each: what a filter's picker offers.
+
+    `geo_country` counts a target once per country any of its addresses
+    is in, which is how the country filter matches.
+    """
+    if field == "geo_country":
+        stmt = (select(TargetAddress.geo_country,
+                       func.count(func.distinct(target_address_links.c.target_id)))
+                .join(target_address_links,
+                      target_address_links.c.address_id == TargetAddress.id)
+                .join(Target, Target.id == target_address_links.c.target_id)
+                .where(in_project(pr.id), TargetAddress.geo_country.isnot(None))
+                .group_by(TargetAddress.geo_country))
+    else:
+        col = {"kind": Target.kind, "color": Target.color, "os": Target.os}[field]
+        stmt = (select(col, func.count()).where(in_project(pr.id), col.isnot(None))
+                .group_by(col))
+    rows = (await session.execute(stmt)).all()
+    vals = sorted(((str(v), int(n)) for v, n in rows if str(v or "").strip()),
+                  key=lambda r: (-r[1], r[0]))[:1000]
+    return {"field": field, "values": [{"value": v, "count": n} for v, n in vals]}
+
+
 @router.get("/gaps", response_model=dict)
 async def gaps(subjects: str | None = Query(
                    None, pattern="^(name|address)$",
