@@ -1030,6 +1030,79 @@ async def set_severity(vuln_id: int, body: SeverityIn,
     return TriageOut(changed=changed, refused=[])
 
 
+class VulnEdit(BaseModel):
+    """What a person may change about a finding. Omitted fields stay.
+
+    Triage keeps its own route (it records a judgement and has a bulk
+    form); everything else a report reads is here.
+    """
+    title: str | None = Field(default=None, min_length=1, max_length=1000)
+    description: str | None = Field(default=None, max_length=200_000)
+    remediation: str | None = Field(default=None, max_length=200_000)
+    severity: str | None = Field(default=None, max_length=16)
+    status: str | None = Field(default=None, min_length=1, max_length=32)
+    port: int | None = Field(default=None, ge=0, le=65535)
+    protocol: str | None = Field(default=None, max_length=8)
+    external_id: str | None = Field(default=None, max_length=128)
+
+
+@router.patch("/vulns/{vuln_id}", response_model=VulnDetail)
+async def edit_vuln(vuln_id: int, body: VulnEdit,
+                    user: User = Depends(get_current_user),
+                    session: AsyncSession = Depends(get_session)):
+    """Edit a finding's text and fields: title, description, remediation,
+    severity, status, port, protocol, external_id.
+
+    Same permission model as triage and severity: write access to the
+    target's project. Sending `null` for description, remediation, port,
+    protocol or external_id clears it; omitting a field leaves it alone.
+    A remediation written here is marked `manual`, so the automatic
+    remediation writer never overwrites it.
+    """
+    v = (await session.execute(
+        select(Vuln).where(Vuln.id == vuln_id))).scalar_one_or_none()
+    if v is None:
+        raise HTTPException(404, "finding not found")
+    t = await session.get(Target, v.target_id)
+    if t is None:
+        raise HTTPException(404, "target not found")
+    vis = await visible_project_ids(session, user)
+    if vis is not None and not await visible_to(session, t, vis):
+        raise HTTPException(403, "no access to this project")
+    try:
+        code = await assert_role_for_target(session, user, t.id, "user")
+    except HTTPException:
+        raise HTTPException(403, "no write access to this finding") from None
+
+    changes = body.model_dump(exclude_unset=True)
+    if "severity" in changes:
+        sev = (changes["severity"] or "").lower()
+        if sev not in SEVERITIES:
+            raise HTTPException(422, f"severity is one of {', '.join(SEVERITIES)}")
+        changes["severity"] = sev
+    for k in ("title", "status", "severity"):
+        if k in changes and changes[k] is None:
+            raise HTTPException(422, f"{k} cannot be cleared")
+    if "title" in changes:
+        changes["title"] = changes["title"].strip()
+    if "protocol" in changes and changes["protocol"]:
+        changes["protocol"] = changes["protocol"].lower()
+    changed = [k for k, val in changes.items() if getattr(v, k) != val]
+    for k in changed:
+        setattr(v, k, changes[k])
+    if "remediation" in changed:
+        v.remediation_source = "manual" if v.remediation else None
+        v.remediation_error = None
+    if changed:
+        await session.commit()
+        await audit.record(session, "ui", "vuln.edit", user=user, commit=True,
+                           project_code=code,
+                           detail=f"edited {', '.join(changed)} on finding "
+                                  f"{vuln_id} ({t.host})")
+        await broker.publish("vulns", action="update", project=code, host=t.host)
+    return await get_vuln(vuln_id, user=user, session=session)
+
+
 class SecretOut(BaseModel):
     """The credential behind a finding, when someone asks for it."""
     secret: str

@@ -690,6 +690,8 @@ class ServiceUpdate(BaseModel):
     product: str | None = None
     version: str | None = None
     banner: str | None = None
+    #: An operator's note about the service.
+    notes: str | None = None
 
 
 class ServiceOut(_ServiceFields):

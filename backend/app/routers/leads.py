@@ -63,7 +63,10 @@ class LeadsCreated(BaseModel):
 
 
 class LeadDecision(BaseModel):
-    status: str
+    #: Omit to leave the decision as it is (e.g. to edit only the note).
+    status: str | None = None
+    #: Why it matters; empty string clears it.
+    note: str | None = Field(default=None, max_length=2000)
 
 
 async def _out(session: AsyncSession, rows: list[Lead]) -> list[LeadOut]:
@@ -188,20 +191,28 @@ async def decide(lead_id: int, body: LeadDecision, project: str = Query(...),
                  pr: Project = Depends(require_project("user")),
                  user: User = Depends(get_current_user),
                  session: AsyncSession = Depends(get_session)):
-    """Accept or reject a lead (or put it back to proposed).
+    """Accept or reject a lead (or put it back to proposed), and/or edit
+    its note.
 
     Rejecting one that was accepted stops it being used from now on;
     what was already sent with it was sent.
     """
-    if body.status not in L.STATUSES:
+    if body.status is None and body.note is None:
+        raise HTTPException(422, "nothing to change: send status and/or note")
+    if body.status is not None and body.status not in L.STATUSES:
         raise HTTPException(422, f"status must be one of {', '.join(L.STATUSES)}")
     row = await _lead(session, pr, lead_id)
     before = row.status
-    row.status = body.status
-    row.decided_by_id = user.id if body.status != "proposed" else None
-    row.decided_at = datetime.now(UTC) if body.status != "proposed" else None
+    if body.note is not None:
+        row.note = body.note.strip() or None
+    if body.status is not None:
+        row.status = body.status
+        row.decided_by_id = user.id if body.status != "proposed" else None
+        row.decided_at = datetime.now(UTC) if body.status != "proposed" else None
     await session.commit()
-    if before != body.status:
+    if body.note is not None and body.status is None:
+        await broker.publish("leads", action="update", project=pr.code)
+    if body.status is not None and before != body.status:
         await audit.record(session, "ui", "lead.decide", user=user,
                            project_code=pr.code,
                            detail=f"{row.kind} {row.value!r}: {before} -> "

@@ -357,11 +357,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "notes": t.notes,
             # product and version, not just the service name: "http" is
             # not actionable and "Apache 2.4.49" is.
-            "services": [{"port": s.port, "protocol": s.protocol, "state": s.state,
+            "services": [{"id": s.id, "port": s.port, "protocol": s.protocol, "state": s.state,
                           "service": s.name, "product": s.product,
                           "version": s.version, "banner": s.banner}
                          for s in svcs],
-            "findings": [{"title": v.title, "severity": v.severity,
+            "findings": [{"id": v.id, "title": v.title, "severity": v.severity,
                           "status": v.status, "port": v.port} for v in vulns],
             "implants": [{"framework": i.framework, "id": i.implant_id,
                           "user": i.user, "integrity": i.integrity} for i in imps],
@@ -601,7 +601,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.limit(n))).all()
-        return _rows([{"host": h, "title": v.title, "severity": v.severity,
+        return _rows([{"id": v.id, "host": h, "title": v.title, "severity": v.severity,
                        "status": v.status, "port": v.port,
                        "external_id": v.external_id,
                        "description": (v.description or "")[:1500]}
@@ -2127,6 +2127,45 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           body=TargetUpdate(**patch), _=project, user=user,
                           session=session)
 
+    async def edit_finding(finding_id: int, title: str = "", description: str = "",
+                           remediation: str = "", severity: str = "",
+                           status: str = "", external_id: str = "") -> dict:
+        from ..routers.findings import VulnEdit, edit_vuln
+        if (bad := _needs("user")):
+            return bad
+        own = (await session.execute(
+            select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id == int(finding_id), tscoped()))).first()
+        if own is None:
+            return {"error": f"no finding {finding_id} in this engagement"}
+        patch = {k: v for k, v in (("title", title), ("description", description),
+                                   ("remediation", remediation), ("severity", severity),
+                                   ("status", status), ("external_id", external_id)) if v}
+        if not patch:
+            return {"error": "nothing to change"}
+        return await _via(edit_vuln, vuln_id=int(finding_id), body=VulnEdit(**patch),
+                          user=user, session=session)
+
+    async def edit_service(service_id: int, name: str = "", product: str = "",
+                           version: str = "", banner: str = "", notes: str = "",
+                           state: str = "") -> dict:
+        from ..routers.services import update_service
+        from ..schemas import ServiceUpdate
+        if (bad := _needs("user")):
+            return bad
+        own = (await session.execute(
+            select(Service.id).join(Target, Target.id == Service.target_id)
+            .where(Service.id == int(service_id), tscoped()))).first()
+        if own is None:
+            return {"error": f"no service {service_id} in this engagement"}
+        patch = {k: v for k, v in (("name", name), ("product", product),
+                                   ("version", version), ("banner", banner),
+                                   ("notes", notes), ("state", state)) if v}
+        if not patch:
+            return {"error": "nothing to change"}
+        return await _via(update_service, service_id=int(service_id),
+                          body=ServiceUpdate(**patch), user=user, session=session)
+
     async def add_scope(values: str, included: bool = True) -> dict:
         from ..routers.projects import add_scope as _add
         from ..schemas import ScopeAdd
@@ -2364,6 +2403,30 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "notes": {"type": "string"},
                    "kind": {"type": "string"}}, ["host"]),
              set_target_flags, writes=True),
+        Tool("edit_finding",
+             "Edit a finding's title, description, remediation, severity, "
+             "status or external_id. `finding_id` is the `id` from "
+             "list_findings or get_host. Only the fields given change.",
+             _obj({"finding_id": {"type": "integer"},
+                   "title": {"type": "string"},
+                   "description": {"type": "string"},
+                   "remediation": {"type": "string"},
+                   "severity": {"type": "string",
+                                "description": "critical|high|medium|low|info"},
+                   "status": {"type": "string"},
+                   "external_id": {"type": "string"}}, ["finding_id"]),
+             edit_finding, writes=True),
+        Tool("edit_service",
+             "Edit a service's name, product, version, banner, state or notes. "
+             "`service_id` is the `id` from get_host's services.",
+             _obj({"service_id": {"type": "integer"},
+                   "name": {"type": "string"},
+                   "product": {"type": "string"},
+                   "version": {"type": "string"},
+                   "banner": {"type": "string"},
+                   "state": {"type": "string"},
+                   "notes": {"type": "string"}}, ["service_id"]),
+             edit_service, writes=True),
         Tool("add_scope",
              "Add entries to what this engagement is authorised against. "
              "`included=false` adds an EXCLUSION, which beats any "
