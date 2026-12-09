@@ -63,7 +63,7 @@ from ..models import (
     WebAsset,
     target_address_links,
 )
-from ..scopegate import check_task_targets, index_for
+from ..scopegate import index_for
 from ..targetshare import in_project, in_projects
 from ..timeline import record
 
@@ -130,6 +130,26 @@ async def _via(fn, **kw):
     except HTTPException as e:
         return {"error": str(e.detail), "status": e.status_code}
 
+
+
+def _as_args(v: dict | str | None) -> dict:
+    """A task's argument object, from a dict or a JSON string.
+
+    The model may hand `args` back as the object it was given or as a
+    string it re-serialised; both have been seen. A string that is not
+    an object, or anything else, reads as no extra arguments rather than
+    failing the call -- the targets and ports carry the task on their
+    own.
+    """
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str) and v.strip():
+        try:
+            d = json.loads(v)
+        except ValueError:
+            return {}
+        return d if isinstance(d, dict) else {}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -1770,29 +1790,51 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           pr=project, user=user, session=session, body=body)
 
     # ------------------------------------------------------ ghost writes
-    async def task_ghost(kind: str, targets: str, agent: str = "",
-                        ports: str = "", region: str = "") -> dict:
-        """Queue work for an agent, or for the project's pool."""
-        from ..routers.agents import TASK_KINDS
+    async def task_ghost(kind: str, targets: str = "", agent: str = "",
+                        ports: str = "", region: str = "",
+                        args: dict | str | None = None) -> dict:
+        """Queue any task kind on an agent, or on the project's pool.
+
+        Routes through the SAME endpoint the Ghost page posts to, so the
+        kind catalogue, the install allowlist, the scope gate and the
+        rules of engagement are applied in exactly one place and the
+        assistant cannot queue something the operator could not. `args`
+        is the task's own argument object for kinds that need more than a
+        host and a port -- it is merged under `targets`/`ports`.
+        """
+        from fastapi import HTTPException
+
+        from ..routers.agents import (
+            PRIORITY_INTERACTIVE,
+            TaskIn,
+            _subject,
+            create_pooled_task,
+            create_task,
+        )
+        from ..scopegate import task_hosts
         if pid is None or project is None:
             return {"error": "tasking needs one engagement in view"}
         kind = (kind or "").strip().lower()
-        if kind not in TASK_KINDS:
-            return {"error": f"unknown task {kind!r}. Known: "
-                             f"{', '.join(sorted(TASK_KINDS))}"}
-        if kind in ("install", "shell"):
-            # Installing software on, or running arbitrary commands on,
-            # a privileged process inside a client network is not
-            # something to do because a sentence asked for it.
-            return {"error": f"{kind} is not available through the "
-                             f"assistant; queue it yourself from the Ghost "
-                             f"page, where the allowlist and the agent are "
-                             f"both in front of you"}
+
+        # The task's argument object. Explicit `targets`/`ports` win over
+        # anything of the same name passed in `args`, because they are the
+        # named parameters and the caller reached for them on purpose.
+        task_args = dict(_as_args(args))
         hosts = [t for t in re.split(r"[\s,]+", targets or "") if t]
-        if not hosts:
-            return {"error": "no targets given"}
+        if hosts:
+            task_args["targets"] = hosts
+        if ports.strip():
+            task_args["ports"] = ports.strip()
+        if not task_args:
+            return {"error": "nothing to task: give `targets`, or an `args` "
+                             "object for a kind that is not about a host "
+                             "(install's tools, a replay's request)"}
+
+        # A target-bound session may touch only its one machine. Checked
+        # against EVERY host the arguments would reach, not just
+        # `targets`, so a host smuggled in under another key is caught.
         if focus is not None:
-            off = [h for h in hosts if not focus.allows(h)]
+            off = [h for h in task_hosts(task_args) if not focus.allows(h)]
             if off:
                 return {"error": (
                     f"refused: this session is bound to {focus.host}, and "
@@ -1812,31 +1854,72 @@ def build(session: AsyncSession, project: Project | None, user: User,
             if chosen.status == "disabled":
                 return {"error": f"{chosen.name} has been killed"}
 
-        args: dict = {"targets": hosts}
-        if ports.strip():
-            args["ports"] = ports.strip()
-        # Same gate as the Ghost page, reached the same way. A scan the
-        # operator could not queue by hand must not become queueable by
-        # asking for it in a sentence.
-        idx = await index_for(session, pid)
-        if idx.defined:
-            ruling = check_task_targets(idx, args)
-            if ruling is not None:
-                return {"error": f"refused: {ruling.reason}"}
-        t = AgentTask(
-            agent_id=chosen.id if chosen else None,
-            project_id=pid, requested_by=user.id, kind=kind,
-            args=json.dumps(args),
-            region=(region or "").strip().lower() or None,
-            import_as=TASK_KINDS.get(kind), status="queued")
-        session.add(t)
-        await session.commit()
-        await session.refresh(t)
-        return {"ok": True, "task_id": t.id, "kind": kind,
-                "targets": hosts,
+        # The assistant queues at the interactive band: a request made
+        # by someone sitting and waiting on an answer overtakes the scan
+        # backlog, the same jump a replay gets. Still waits for a free
+        # slot and still passes the scope gate at dispatch.
+        body = TaskIn(kind=kind, args=task_args,
+                      region=(region or "").strip().lower() or None,
+                      priority=PRIORITY_INTERACTIVE)
+        try:
+            if chosen is not None:
+                out = await create_task(chosen.id, body, pr=project,
+                                        user=user, session=session)
+            else:
+                out = await create_pooled_task(body, pr=project,
+                                               user=user, session=session)
+        except HTTPException as e:
+            return {"error": str(e.detail), "status": e.status_code}
+        return {"ok": True, "task_id": out.id, "kind": out.kind,
+                "subject": _subject(out.kind, out.args),
                 "assigned_to": chosen.name if chosen else
                                "the project pool — routing will pick an agent",
                 "note": "queued; results import when the agent reports back"}
+
+    async def replay_request(web_id: int, raw: str, timeout: float = 20.0,
+                             verify_tls: bool = False) -> dict:
+        """Send an edited HTTP request from inside the client's estate.
+
+        The arbitrary-request primitive: give a captured exchange's id
+        and the full raw request to send in its place, and a ghost on the
+        engagement replays it and stores the answer as a new exchange.
+        This is how an SSRF, a header tampering or an auth-bypass test is
+        actually fired -- the body may carry any payload, because the
+        host dialled is taken from the exchange's own target row (already
+        in scope) and never parsed out of the request text.
+
+        Read the base exchange's id from a web packet first. The result
+        lands as a new exchange under the same URL; read it back there.
+        """
+        from fastapi import HTTPException
+
+        from ..routers.web import ReplayIn
+        from ..routers.web import replay as _replay
+        if pid is None or project is None:
+            return {"error": "a replay needs one engagement in view"}
+        if focus is not None:
+            # The exchange belongs to a target; a bound session may replay
+            # only against its own machine. Resolved here because the
+            # route checks the engagement, not this session's binding.
+            w = (await session.execute(
+                select(Target.host).join(WebAddress, WebAddress.target_id == Target.id)
+                .where(WebAddress.id == web_id))).scalar_one_or_none()
+            if w is not None and not focus.allows(w):
+                return {"error": f"refused: this session is bound to "
+                                 f"{focus.host}; exchange {web_id} is on {w}.",
+                        "bound_to": focus.host}
+        try:
+            out = await _replay(web_id,
+                                ReplayIn(raw=raw, timeout=timeout,
+                                         verify_tls=verify_tls),
+                                user=user, session=session)
+        except HTTPException as e:
+            return {"error": str(e.detail), "status": e.status_code}
+        return {"ok": True, "task_id": out.task_id, "agent": out.agent,
+                "state": out.state, "note": out.note,
+                "read_back": "the answer lands as a new exchange under the "
+                             "same URL; read it with the web packet once the "
+                             "task finishes"}
 
     #: Task kinds whose subject is a NAME rather than a machine:
     #: amass enumerates under a zone, nslookup asks a resolver about a
@@ -2528,21 +2611,51 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"agent_id": {"type": "integer"}}, ["agent_id"]),
              kill_ghost, writes=True),
         Tool("task_ghost",
-             "Queue a scan on a Ghost agent. Name an agent to pin the work "
-             "to it, or leave it out to let the project's routing choose. "
+             "Queue any task on a Ghost agent, run at interactive priority "
+             "so it overtakes the scan backlog. Name an agent to pin the "
+             "work to it, or leave it out to let the project's routing "
+             "choose. The scope gate and the rules of engagement still "
+             "apply — one out-of-scope target refuses the whole task. "
              "Results import automatically when the agent reports back.",
              _obj({"kind": {"type": "string",
-                            "description": "nmap, masscan, amass, gobuster, "
-                                           "gospider, nuclei, httpx, "
-                                           "nslookup, reverse_ip"},
+                            "description": "nmap, masscan, portscan, amass, "
+                                           "gobuster, vhost, katana, "
+                                           "screenshot, nuclei, nuclei_tech, "
+                                           "nuclei_confirm, httpx, nslookup, "
+                                           "reverse_ip, replay, poc, install, "
+                                           "shell"},
                    "targets": {"type": "string",
                                "description": "hosts or ranges, space or "
                                               "comma separated"},
                    "agent": {"type": "string",
                              "description": "agent name; omit for the pool"},
                    "ports": {"type": "string"},
-                   "region": {"type": "string"}},
-                  ["kind", "targets"]), task_ghost, writes=True),
+                   "region": {"type": "string"},
+                   "args": {"type": "object",
+                            "description": "the task's own argument object "
+                                           "for kinds that need more than a "
+                                           "host, e.g. install's `tools` list "
+                                           "or a nuclei template; merged under "
+                                           "targets/ports"}},
+                  ["kind"]), task_ghost, writes=True),
+        Tool("replay_request",
+             "Send an edited HTTP request from inside the client's estate "
+             "and store the answer — the arbitrary-request primitive for "
+             "SSRF, header-tampering and auth-bypass tests. Give a captured "
+             "exchange's id (from a web packet) and the full raw request to "
+             "send in its place; a ghost replays it at interactive priority. "
+             "The payload may be anything: the host dialled comes from the "
+             "exchange's own in-scope target row, never from the request "
+             "text.",
+             _obj({"web_id": {"type": "integer",
+                              "description": "the captured exchange to base "
+                                             "it on"},
+                   "raw": {"type": "string",
+                           "description": "the full request: request-line, "
+                                          "headers, blank line, body"},
+                   "timeout": {"type": "number"},
+                   "verify_tls": {"type": "boolean"}},
+                  ["web_id", "raw"]), replay_request, writes=True),
         Tool("enumerate_ghosts",
              "Queue enumeration across the project's own targets — one "
              "task per host, picked by selection rather than listed by "
