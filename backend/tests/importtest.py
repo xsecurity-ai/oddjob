@@ -1782,6 +1782,45 @@ check("...with no status claimed for it",
       oldg.web[0].status_code is None and oldg.web[0].crawled is False,
       (oldg.web[0].status_code, oldg.web[0].crawled))
 
+# The exchange, carried through. gobuster's runner now follows each hit
+# up with one fetch and bundles the raw request/response (base64, so a
+# binary body survives JSON) onto the hit. The importer must land them
+# in the `request`/`response` columns on WebAddress -- the same columns
+# replay and httpx write and the `/api/web/{id}/packet` endpoint reads --
+# or the Web view's packet pane stays empty for every discovered path.
+print("== the captured exchange reaches the packet columns ==")
+_req = b"GET /admin HTTP/1.1\r\nHost: disco.acme.example\r\nCookie: [redacted]\r\n\r\n"
+_resp = b"HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\n\r\n<html>ok\x00</html>"
+cap = REGISTRY["gobuster"][1](json.dumps({
+    "url": "https://disco.acme.example/", "wordlist": "x",
+    "found": ["admin"],
+    "hits": [{"path": "admin", "method": "GET", "status": 200,
+              "request_b64": _b64.b64encode(_req).decode(),
+              "response_b64": _b64.b64encode(_resp).decode(),
+              "truncated": True}]}))
+check("the captured exchange produces exactly one address", len(cap.web) == 1,
+      len(cap.web))
+_w = cap.web[0]
+check("the raw request lands in the request column",
+      _w.request == _req.decode("utf-8", "replace"), _w.request)
+check("the raw response lands in the response column, NUL scrubbed",
+      _w.response is not None and "<html>ok�</html>" in _w.response
+      and "\x00" not in _w.response, _w.response)
+check("truncation is carried through so a cut body is not shown as whole",
+      _w.truncated is True, _w.truncated)
+
+# An unusable base64 field is dropped, not fatal: an older or malformed
+# result still imports as a bare path with an honest status.
+nob = REGISTRY["gobuster"][1](json.dumps({
+    "url": "https://disco.acme.example/", "wordlist": "x",
+    "found": ["admin"],
+    "hits": [{"path": "admin", "status": 200,
+              "request_b64": "!!!not base64!!!"}]}))
+check("a hit with no usable exchange still imports, without bytes",
+      len(nob.web) == 1 and nob.web[0].request is None
+      and nob.web[0].response is None,
+      (nob.web[0].request, nob.web[0].response))
+
 # =====================================================================
 # ssl-cert: the certificate the `full` nmap profile now asks for
 # =====================================================================

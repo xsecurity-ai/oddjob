@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -133,6 +134,171 @@ func TestGobusterFindsPaths(t *testing.T) {
 	}
 	if !strings.Contains(seenCookie, "session=abc123") {
 		t.Errorf("cookies were not sent: %q", seenCookie)
+	}
+}
+
+// hitWire is the capture-carrying shape of one hit.
+type hitWire struct {
+	Path        string `json:"path"`
+	Status      int    `json:"status"`
+	RequestB64  string `json:"request_b64"`
+	ResponseB64 string `json:"response_b64"`
+	Truncated   bool   `json:"truncated"`
+}
+
+func gobusterHits(t *testing.T, out string) []hitWire {
+	t.Helper()
+	var doc struct {
+		Hits []hitWire `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("output is not the documented shape: %v", err)
+	}
+	return doc.Hits
+}
+
+// Every discovered path is followed up with one fetch whose raw request
+// and raw response are captured, so the Web view's packet pane is
+// populated instead of empty. This is the bug the change fixes.
+func TestGobusterCapturesExchange(t *testing.T) {
+	body := "<html>admin console</html>"
+	// Larger than the cap, to prove the response is cut and said to be.
+	big := strings.Repeat("A", gobusterRespCap*2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "admin":
+			w.Header().Set("X-Marker", "console")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(body))
+		case "backup":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(big))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res := runGobuster(context.Background(), map[string]any{
+		"url":      srv.URL,
+		"threads":  4,
+		"cookies":  "session=topsecret",
+		"username": "scanner",
+		"password": "hunter2",
+	}, t.TempDir())
+	if res.Status != "done" {
+		t.Fatalf("status=%s err=%s stderr=%s", res.Status, res.Error, res.Stderr)
+	}
+
+	byPath := map[string]hitWire{}
+	for _, h := range gobusterHits(t, res.Output) {
+		byPath[strings.TrimPrefix(h.Path, "/")] = h
+	}
+
+	admin, ok := byPath["admin"]
+	if !ok {
+		t.Fatal("/admin was not discovered")
+	}
+	if admin.RequestB64 == "" || admin.ResponseB64 == "" {
+		t.Fatal("/admin has no captured exchange — the packet pane would be empty")
+	}
+	req, err := base64.StdEncoding.DecodeString(admin.RequestB64)
+	if err != nil {
+		t.Fatalf("request_b64 is not base64: %v", err)
+	}
+	resp, err := base64.StdEncoding.DecodeString(admin.ResponseB64)
+	if err != nil {
+		t.Fatalf("response_b64 is not base64: %v", err)
+	}
+	// The real request line and the real response bytes, not a
+	// re-rendering: the status line, a header the server set, and the body.
+	if !strings.HasPrefix(string(req), "GET /admin HTTP/1.1\r\n") {
+		t.Errorf("request does not open with the real request line:\n%s", req)
+	}
+	for _, want := range []string{"HTTP/1.1 200", "X-Marker: console", body} {
+		if !strings.Contains(string(resp), want) {
+			t.Errorf("captured response is missing %q:\n%s", want, resp)
+		}
+	}
+
+	// The task's own discovery credentials went on the wire but are
+	// redacted out of what is stored — the datastore must not accumulate
+	// the engagement's Cookie/Authorization on every captured row.
+	if strings.Contains(string(req), "topsecret") {
+		t.Error("the Cookie value was stored — it must be redacted")
+	}
+	cred := base64.StdEncoding.EncodeToString([]byte("scanner:hunter2"))
+	if strings.Contains(string(req), cred) {
+		t.Error("the Basic auth credential was stored — it must be redacted")
+	}
+	if !strings.Contains(string(req), "Cookie: [redacted]") {
+		t.Error("the Cookie header was dropped entirely; it must be kept but redacted")
+	}
+
+	// A response longer than the cap is cut, and says so, rather than
+	// presenting a truncated body as the whole exchange.
+	backup, ok := byPath["backup"]
+	if !ok {
+		t.Fatal("/backup was not discovered")
+	}
+	if !backup.Truncated {
+		t.Error("an over-cap response was not marked truncated")
+	}
+	cut, _ := base64.StdEncoding.DecodeString(backup.ResponseB64)
+	if len(cut) > gobusterRespCap {
+		t.Errorf("captured response is %d bytes, over the %d cap", len(cut), gobusterRespCap)
+	}
+}
+
+// The per-task fetch cap bounds how many discovered paths get a
+// follow-up request, so a catch-all host answering thousands of words
+// cannot turn one task into thousands of fetches.
+func TestGobusterCaptureLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// admin and backup both 200, so both are keepers; everything
+		// else is a 404 and never a hit.
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "admin", "backup":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res := runGobuster(context.Background(), map[string]any{
+		"url":           srv.URL,
+		"threads":       4,
+		"capture_limit": 1,
+	}, t.TempDir())
+	if res.Status != "done" {
+		t.Fatalf("status=%s", res.Status)
+	}
+	captured := 0
+	for _, h := range gobusterHits(t, res.Output) {
+		if h.ResponseB64 != "" {
+			captured++
+		}
+	}
+	if captured != 1 {
+		t.Errorf("capture_limit=1 captured %d exchanges, want 1", captured)
+	}
+
+	// `capture:false` turns the enrichment off entirely — the paths are
+	// still discovered and reported, just without their bytes.
+	res = runGobuster(context.Background(), map[string]any{
+		"url":     srv.URL,
+		"threads": 4,
+		"capture": false,
+	}, t.TempDir())
+	hits := gobusterHits(t, res.Output)
+	if len(hits) == 0 {
+		t.Fatal("capture:false also dropped the hits")
+	}
+	for _, h := range hits {
+		if h.ResponseB64 != "" {
+			t.Error("capture:false still captured an exchange")
+		}
 	}
 }
 

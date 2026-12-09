@@ -3,6 +3,16 @@
 `{"url": ..., "wordlist": ..., "found": [path, ...], "hits": [{...}]}`
 -- the shape `tasks/gobuster.go` writes.
 
+**Each hit now carries its exchange.** `request_b64`/`response_b64`
+(and `truncated`) hold the follow-up fetch the Ghost makes for every
+discovered path -- base64 so a binary body survives JSON. They land in
+the `request`/`response` columns on `WebAddress`, the same columns the
+replay and httpx paths write and the `/api/web/{id}/packet` endpoint
+reads, so the Web view's packet pane has an exchange to draw instead of
+an empty one. Older results, captured before the runner did this, carry
+neither key and import exactly as before -- a path with an honest status
+and no bytes.
+
 **This did not exist, and the absence was silent, for the second
 time.** `gobuster` was registered in `TASK_KINDS` with no importer,
 exactly as `katana` and `gospider` were before `crawl.py` was
@@ -35,10 +45,13 @@ thirds of what content discovery is for.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 
 from ..weburl import BadUrl
 from ..weburl import parse as parse_url
+from .burphistory import REQ_CAP, RESP_CAP
 from .model import ImportError_, ParsedScan, ParsedWebAddress
 
 #: One run is bounded by its wordlist, and the built-in list is 4,751
@@ -126,6 +139,8 @@ def parse(text: str) -> ParsedScan:
         seen.add(parsed.url)
         status = rec.get("status")
         size = rec.get("size")
+        request = _decode(rec.get("request_b64"), REQ_CAP)
+        response = _decode(rec.get("response_b64"), RESP_CAP)
         scan.web.append(ParsedWebAddress(
             url=parsed.url, host=parsed.host, scheme=parsed.scheme,
             port=parsed.port,
@@ -135,6 +150,13 @@ def parse(text: str) -> ParsedScan:
             content_type=(str(rec.get("content_type") or "")[:128] or None),
             content_length=(int(size) if isinstance(size, int) else None),
             webserver=(str(rec["server"])[:255] if rec.get("server") else None),
+            # It answered, and now the bytes are here to prove it. NUL
+            # scrubbing happens in ParsedWebAddress.__post_init__ (a
+            # response body is arbitrary bytes and Postgres refuses NUL
+            # in text) -- see importers/model.scrub.
+            request=request,
+            response=response,
+            truncated=bool(rec.get("truncated")),
             # It answered. See the module docstring.
             crawled=bool(status),
             notes=("found by content discovery"
@@ -147,6 +169,27 @@ def parse(text: str) -> ParsedScan:
     # outcome of content discovery. Refusing it would file a failed
     # import against the majority of successful runs.
     return scan
+
+
+def _decode(val, cap: int) -> str | None:
+    """A base64 captured request or response, decoded and capped.
+
+    Returns None for a missing or unusable value -- an older result with
+    no exchange, or a field that is not valid base64. The cap matches the
+    agent's own (gobusterRespCap) and the replay path's REQ_CAP/RESP_CAP,
+    so the stored column can never be handed more than it is sized for.
+    The bytes are decoded leniently: a captured response is arbitrary
+    bytes, not guaranteed UTF-8, exactly as burphistory and replay treat
+    theirs.
+    """
+    if not val or not isinstance(val, str):
+        return None
+    try:
+        raw = base64.b64decode(val, validate=False)
+    except (ValueError, binascii.Error):
+        return None
+    text = raw.decode("utf-8", "replace")[:cap]
+    return text or None
 
 
 def _join(base: str, path: str) -> str | None:
