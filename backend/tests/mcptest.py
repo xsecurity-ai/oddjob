@@ -556,6 +556,47 @@ check("...and names what scope refused rather than failing the batch",
 q = run(M.ghost_queue("MCPT"))
 check("ghost_queue shows the waiting work", q["total"] == 3, q)
 check("...oldest first", q["items"][0]["id"] == tid, q["items"][0])
+q2 = run(M.ghost_queue("MCPT", limit=2))
+check("a short page reports the whole depth and says it was cut",
+      q2.get("total") == 3 and q2.get("returned") == 2
+      and q2.get("truncated") is True, q2)
+q0 = run(M.ghost_queue("MCPT", limit=0))
+check("limit=0 is the counts alone",
+      q0.get("items") == [] and q0.get("total") == 3
+      and q0.get("truncated") is True
+      and sum((q0.get("by_kind") or {}).values()) == 3, q0)
+
+# The regression: /queue caps at 1,000 rows and answers with a bare
+# list, so the tool once reported the page size as the depth -- 1,000
+# and truncated:false against a pool of 1,499. Its own project, so the
+# counts above and below are not disturbed.
+call("/api/projects", "POST",
+     {"code": "QDEP", "name": "Queue depth", "client": "ACME",
+      "scope": ["*.acme.example"]}, token=admin)
+_deep = [f"h{i:04d}.acme.example" for i in range(1234)]
+_st, _bulk = call("/api/ghosts/tasks/bulk?project=QDEP", "POST",
+                  {"kind": "nslookup", "subjects": _deep}, token=admin)
+check("1,234 tasks are queued for the depth check",
+      _st == 201 and (_bulk or {}).get("queued") == 1234,
+      f"status={_st} {str(_bulk)[:120]}")
+_st, _sum = call("/api/ghosts/queue/summary?project=QDEP", token=admin)
+check("/queue/summary counts past the list's 1,000-row cap",
+      _st == 200 and _sum == {"total": 1234, "pooled": 1234,
+                              "by_kind": {"nslookup": 1234}}, _sum)
+_st, _rows = call("/api/ghosts/queue?project=QDEP&limit=1000", token=admin)
+check("...while /queue itself still answers a bare list, unchanged",
+      _st == 200 and isinstance(_rows, list) and len(_rows) == 1000,
+      f"status={_st}")
+qd = run(M.ghost_queue("QDEP", limit=1500))
+check("ghost_queue's total is the real depth, not the clamped page",
+      qd.get("total") == 1234 and qd.get("returned") == 1000,
+      {k: v for k, v in qd.items() if k != "items"})
+check("...and it says rows are missing",
+      qd.get("truncated") is True and qd.get("limit_applied") == 1000,
+      {k: v for k, v in qd.items() if k != "items"})
+check("...and counts them by kind",
+      qd.get("by_kind") == {"nslookup": 1234} and qd.get("pooled") == 1234,
+      {k: v for k, v in qd.items() if k != "items"})
 lt = run(M.list_ghost_tasks("MCPT"))
 check("list_ghost_tasks shows them all", lt["total"] == 3, lt)
 check("...newest first", lt["items"][0]["id"] > lt["items"][-1]["id"])
