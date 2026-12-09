@@ -511,7 +511,7 @@ project" may mean "not yours".
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` |
-| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
@@ -593,9 +593,12 @@ or `None` where the agent has no such thing.
 have come apart in **either** direction: an agent tool nobody covered and
 nobody waived, an `agent_equivalent` pointing at a renamed tool, a stale
 waiver, or a table in this README that no longer matches the code. A
-deliberate omission goes in `AGENT_ONLY` with a reason — there is one
-today, `rank_targets`, because its scoring weights live in the agent and
-a second copy of a scoring rule is the drift rather than a fix for it.
+deliberate omission goes in `AGENT_ONLY` with a reason — today that is
+`get_finding_secret`, whose value should not reach a third party's model
+context. `rank_targets` used to be waived too, because its scoring weights
+lived in the agent and a second copy of a scoring rule is the drift rather
+than a fix for it; the rule now lives in `backend/app/ranking.py`, behind
+`GET /api/targets/rank`, and both surfaces call that one copy.
 
 This exists because the hand-maintained version failed: eighteen of the
 agent's twenty-two tools had drifted out of MCP, the entire Ghost
