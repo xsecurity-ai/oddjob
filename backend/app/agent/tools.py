@@ -1859,7 +1859,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # backlog, the same jump a replay gets. Still waits for a free
         # slot and still passes the scope gate at dispatch. Katana's
         # argument defaults and the ROE secret-validation gate are applied
-        # inside create_task/create_pooled_task (via _prepare_args).
+        # inside create_task/create_pooled_task (via _prepare_args, which
+        # passes the project so the ROE's validate_secrets is read).
         body = TaskIn(kind=kind, args=task_args,
                       region=(region or "").strip().lower() or None,
                       priority=PRIORITY_INTERACTIVE)

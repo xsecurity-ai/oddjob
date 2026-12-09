@@ -21,7 +21,10 @@ Two rules decide every default:
   * Changing what is SENT is OFF and needs the argument by name:
     `form_fill` submits the client's forms, `headless` runs a browser
     that executes the client's JavaScript, and `validate_secrets`
-    sends a found credential to its issuer.
+    sends a found credential to its issuer. That last one also needs
+    the engagement's permission, `Project.validate_secrets`, which is
+    the authority: without it the argument is refused at queue time
+    and stripped at hand-over.
 
 Scope can only be narrowed here. `field_scope` takes `rdn` or `fqdn`;
 katana's `dn` is a keyword match (`acme` admits
@@ -33,6 +36,8 @@ they cannot admit a host the field scope refused.
 from __future__ import annotations
 
 import re
+
+from . import roe
 
 KIND = "katana"
 
@@ -79,7 +84,7 @@ class KatanaArgError(ValueError):
     """A katana argument the Ghost would refuse, refused first."""
 
 
-def prepare(kind: str, args: dict | None) -> dict:
+def prepare(kind: str, args: dict | None, project=None) -> dict:
     """-> `args` with katana's defaults filled in and checked.
 
     Anything the caller sent wins over a default. Other kinds pass
@@ -94,7 +99,33 @@ def prepare(kind: str, args: dict | None) -> dict:
     for k, v in DEFAULTS.items():
         out.setdefault(k, v)
     _check(out)
+    # The engagement decides whether a secret may be sent to its issuer;
+    # the task only asks. Refused rather than quietly dropped, so the
+    # operator who ticked it learns why it will not happen. Hand-over
+    # strips it again (routers/agents.py), for a task queued before the
+    # rules of engagement changed.
+    if out.get("validate_secrets") is True and project is not None:
+        why = roe.secret_validation_refusal(project)
+        if why:
+            raise KatanaArgError(f"katana `validate_secrets`: {why}")
     return out
+
+
+def for_handover(kind: str, args: dict, project) -> dict:
+    """The arguments as they leave for the Ghost, under today's rules.
+
+    A task queued while the engagement permitted secret validation and
+    claimed after the permission was withdrawn must not validate: the
+    authorisation that counts is the one in force when the request
+    would be sent. Stripped (set False), not refused -- the crawl
+    itself is still authorised, and the result's `config` says
+    validation was off.
+    """
+    if kind != KIND or not args.get("validate_secrets"):
+        return args
+    if project is None or roe.secret_validation_refusal(project):
+        return {**args, "validate_secrets": False}
+    return args
 
 
 def _check(a: dict) -> None:

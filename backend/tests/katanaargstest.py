@@ -10,7 +10,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import scopegate  # noqa: E402
+from app import katanaargs, scopegate  # noqa: E402
 from app.katanaargs import DEFAULTS, KatanaArgError, prepare  # noqa: E402
 
 passed = failed = 0
@@ -82,6 +82,25 @@ hosts = scopegate.task_hosts({"targets": ["https://www.acme.example/"],
                               "out_of_scope": [r"https://www\.acme\.example/logout"]})
 check("only the target is a host to check", hosts == ["https://www.acme.example/"],
       hosts)
+
+print("\n== the engagement decides validate_secrets ==")
+from types import SimpleNamespace as _NS  # noqa: E402
+
+_on, _off = _NS(validate_secrets=True), _NS(validate_secrets=False)
+check("ROE on + asked: permitted",
+      katanaargs.prepare("katana", {"validate_secrets": True}, _on)
+      ["validate_secrets"] is True)
+try:
+    katanaargs.prepare("katana", {"validate_secrets": True}, _off)
+    check("ROE off + asked: refused", False)
+except katanaargs.KatanaArgError as e:
+    check("ROE off + asked: refused, naming the rules of engagement",
+          "rules of engagement" in str(e), str(e))
+check("ROE off + not asked: the crawl is still fine",
+      katanaargs.prepare("katana", {}, _off)["validate_secrets"] is False)
+check("a row with no such attribute is not permission",
+      katanaargs.for_handover("katana", {"validate_secrets": True}, _NS())
+      ["validate_secrets"] is False)
 
 print(f"\n{passed} passed, {failed} failed")
 _sys.exit(1 if failed else 0)

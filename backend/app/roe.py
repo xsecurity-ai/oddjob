@@ -287,3 +287,23 @@ def refusal(project, kind: str, now: datetime | None = None) -> str | None:
     if why:
         return why
     return impact_refusal(kind, getattr(project, "max_impact", None))
+
+
+def secret_validation_refusal(project) -> str | None:
+    """Why this engagement does not permit validating found secrets.
+
+    -> None when it does. Validating sends a credential found on the
+    client's estate to the service that issued it -- a request to a
+    third party, logged against the credential's owner -- so it is an
+    authorisation of its own (`Project.validate_secrets`) rather than
+    a technique under `max_impact`, which is about the client's
+    systems.
+
+    A missing attribute reads as NOT permitted. A row that cannot say
+    whether the engagement allows it has not allowed it.
+    """
+    if bool(getattr(project, "validate_secrets", False)):
+        return None
+    return ("this engagement's rules of engagement do not permit "
+            "validating discovered secrets against their providers "
+            "(Project settings -> Rules of engagement)")

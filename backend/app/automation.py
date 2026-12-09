@@ -1312,7 +1312,7 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         # policy builds can fail the check; if one ever does, the
         # candidate is skipped rather than queued without it.
         try:
-            args = katanaargs.prepare(c.kind, args)
+            args = katanaargs.prepare(c.kind, args, pr)
         except katanaargs.KatanaArgError:
             log.warning("automation: %s candidate %s refused: bad args",
                         c.kind, c.subject)
