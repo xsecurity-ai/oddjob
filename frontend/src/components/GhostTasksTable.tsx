@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Tooltip, alpha } from '@mui/material'
+import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Tooltip, alpha } from '@mui/material'
 import ReplayIcon from '@mui/icons-material/ReplayOutlined'
 import MoreVertIcon from '@mui/icons-material/MoreVertOutlined'
-import ArrowUpwardIcon from '@mui/icons-material/ArrowUpwardOutlined'
-import ArrowDownwardIcon from '@mui/icons-material/ArrowDownwardOutlined'
-import VerticalAlignTopIcon from '@mui/icons-material/VerticalAlignTopOutlined'
-import VerticalAlignBottomIcon from '@mui/icons-material/VerticalAlignBottomOutlined'
-import PlayArrowIcon from '@mui/icons-material/PlayArrowOutlined'
 import type { ColumnDef } from '../lib/columns'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type GhostTaskRow, type GhostTaskDetail } from '../lib/api'
+import {
+  api, TASK_PRIORITIES, type GhostTaskRow, type GhostTaskDetail, type TaskPriority,
+} from '../lib/api'
+import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { useAuth } from '../lib/auth'
 import { DataTable } from './DataTable'
 import { neon } from '../theme'
@@ -22,10 +20,11 @@ import { neon } from '../theme'
  * pooled work too — tasks no agent owns yet — which the per-agent
  * view by definition cannot.
  *
- * Sorted by task id descending, which is both "newest first" and the
- * reverse of the order they run in: ids are assigned on receipt and
- * that is the dispatch order, so the bottom of a run of queued rows
- * is the next thing to go out.
+ * Sorted by default in the order work will go out: waiting tasks
+ * first, by `queue_order` -- the server's reading of the dispatcher's
+ * own ranking, band then hand placement then fairness -- and everything
+ * else behind them newest first. Right-click a waiting row to move it
+ * or change its priority; the same menu is behind the ⋮ button.
  */
 
 const STATE_COLOR: Record<string, string> = {
@@ -106,75 +105,28 @@ function Stamp({ value }: { value: unknown }) {
   )
 }
 
-/** Per-row queue actions: reorder within the queue, or launch now. */
-function TaskActions({ id, failed, queued, project }: {
-  id: number; failed: boolean; queued: boolean; project: string
-}) {
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const qc = useQueryClient()
-
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['ghost-tasks', project] })
-
-  const reorder = useMutation({
-    mutationFn: (dir: string) => api.reorderGhostTask(project, id, dir),
-    onSuccess: invalidate,
-  })
-  const launch = useMutation({
-    mutationFn: () => api.launchGhostTask(project, id),
-    onSuccess: invalidate,
-  })
-  const retry = useMutation({
-    mutationFn: () => api.retryGhostTask(project, id),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['ghost-tasks', project] })
-      await qc.invalidateQueries({ queryKey: ['ghost-routing', project] })
-      await qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
-      await qc.invalidateQueries({ queryKey: ['agents', project] })
-    },
-  })
-
-  const busy = reorder.isPending || launch.isPending || retry.isPending
-  const close = () => setAnchor(null)
-  const act = (fn: () => void) => { fn(); close() }
-
+/** The ⋮ button: the same menu a right-click opens, for anyone who
+ *  does not think to right-click a table. */
+function TaskActions({ onOpen }: { onOpen: (el: HTMLElement) => void }) {
   return (
-    <>
-      <Tooltip title={queued ? 'Queue actions' : 'Retry'}>
-        <span>
-          <IconButton size="small" disabled={busy} onClick={(e) => setAnchor(e.currentTarget)}
-            sx={{ color: neon.muted, '&:hover': { color: neon.green } }}>
-            <MoreVertIcon fontSize="small" />
-          </IconButton>
-        </span>
-      </Tooltip>
-      <Menu anchorEl={anchor} open={!!anchor} onClose={close}>
-        {queued && (
-          <>
-            <MenuItem onClick={() => act(() => reorder.mutate('top'))}>
-              <VerticalAlignTopIcon fontSize="small" sx={{ mr: 1 }} />Send to top
-            </MenuItem>
-            <MenuItem onClick={() => act(() => reorder.mutate('bottom'))}>
-              <VerticalAlignBottomIcon fontSize="small" sx={{ mr: 1 }} />Send to bottom
-            </MenuItem>
-            <MenuItem onClick={() => act(() => reorder.mutate('up'))}>
-              <ArrowUpwardIcon fontSize="small" sx={{ mr: 1 }} />Move up one
-            </MenuItem>
-            <MenuItem onClick={() => act(() => reorder.mutate('down'))}>
-              <ArrowDownwardIcon fontSize="small" sx={{ mr: 1 }} />Move down one
-            </MenuItem>
-            <MenuItem onClick={() => act(() => launch.mutate())}>
-              <PlayArrowIcon fontSize="small" sx={{ mr: 1 }} />Launch now
-            </MenuItem>
-          </>
-        )}
-        {failed && (
-          <MenuItem onClick={() => act(() => retry.mutate())}>
-            <ReplayIcon fontSize="small" sx={{ mr: 1 }} />Retry
-          </MenuItem>
-        )}
-      </Menu>
-    </>
+    <Tooltip title="Queue actions (or right-click the row)">
+      <IconButton size="small"
+        onClick={(e) => { e.stopPropagation(); onOpen(e.currentTarget) }}
+        sx={{ color: neon.muted, '&:hover': { color: neon.green } }}>
+        <MoreVertIcon fontSize="small" />
+      </IconButton>
+    </Tooltip>
   )
+}
+
+/** Waiting tasks in dispatch order, and everything without a place in
+ *  the queue (running, finished) after them. The generic comparator
+ *  sorts nulls FIRST, which would bury the queue under the history.
+ *  Reversed for `desc`, like every comparator, so that puts them first. */
+function queueComparator(a: unknown, b: unknown): number {
+  const x = a == null ? Infinity : Number(a)
+  const y = b == null ? Infinity : Number(b)
+  return x === y ? 0 : x < y ? -1 : 1
 }
 
 /** The modal that opens when a completed task row is clicked. Shows the
@@ -292,6 +244,7 @@ export function TaskDetailModal({ project, taskId, onClose }: {
 export function GhostTasksTable({ project }: { project: string }) {
   const { canWrite } = useAuth()
   const [selectedTask, setSelectedTask] = useState<number | null>(null)
+  const [menu, setMenu] = useState<{ row: GhostTaskRow; anchor: MenuAnchor } | null>(null)
 
   const q = useQuery({
     queryKey: ['ghost-tasks', project],
@@ -319,6 +272,31 @@ export function GhostTasksTable({ project }: { project: string }) {
       renderCell: (p) => (
         <Box sx={{ color: neon.pink, fontWeight: 700 }}>#{p.value}</Box>
       ),
+    },
+    {
+      // Its place in its own queue -- the pool, or one ghost's -- which
+      // is the order it goes out in. Sorted by `queue_order` so the
+      // column reads top to bottom as the dispatcher will.
+      field: 'queue_order', headerName: 'Queue', width: 92, type: 'number',
+      sortComparator: queueComparator,
+      renderCell: (p) => (p.row.queue_rank == null
+        ? <Box component="span" sx={{ color: alpha(neon.muted, 0.3) }}>—</Box>
+        : <Tooltip title={`Next ${p.row.queue_rank === 1 ? '' : `but ${p.row.queue_rank - 1} `}`
+                          + `in ${p.row.agent_name ? `${p.row.agent_name}'s queue` : 'the pool'}; `
+                          + `${p.row.band_rank} of ${p.row.band_size} at ${p.row.priority}.`}>
+            <Box component="span" sx={{ color: neon.yellow, fontSize: 12 }}>
+              {p.row.agent_name ? '' : 'pool '}#{p.row.queue_rank}
+            </Box>
+          </Tooltip>),
+    },
+    {
+      field: 'priority', headerName: 'Priority', width: 92,
+      type: 'singleSelect', valueOptions: [...TASK_PRIORITIES],
+      // Band order, not alphabetical: alphabetical puts "critical"
+      // between nothing and "high" and "low" before "normal".
+      sortComparator: (a, b) =>
+        TASK_PRIORITIES.indexOf(a as TaskPriority) - TASK_PRIORITIES.indexOf(b as TaskPriority),
+      renderCell: (p) => <PriorityChip value={String(p.value ?? 'normal')} />,
     },
     {
       field: 'kind', headerName: 'Kind', width: 110,
@@ -417,7 +395,7 @@ export function GhostTasksTable({ project }: { project: string }) {
         // A running or complete task has nothing to act on.
         if (!isFailed && !isQueued) return null
         return (
-          <TaskActions id={p.row.id} failed={isFailed} queued={isQueued} project={project} />
+          <TaskActions onOpen={(el) => setMenu({ row: p.row, anchor: { el } })} />
         )
       },
     },
@@ -434,7 +412,15 @@ export function GhostTasksTable({ project }: { project: string }) {
         columns={columns as ColumnDef[]}
         loading={q.isLoading}
         error={q.error as Error | null}
-        initialSort={{ field: 'id', sort: 'desc' }}
+        initialSort={{ field: 'queue_order', sort: 'asc' }}
+        onRowContextMenu={(row: GhostTaskRow, e) => {
+          // Only where there is something to do; anywhere else the
+          // browser's own menu (copy, inspect) is the useful one.
+          if (!canWrite(project)) return
+          if (row.state !== 'awaiting' && row.state !== 'failed') return
+          e.preventDefault()
+          setMenu({ row, anchor: { x: e.clientX, y: e.clientY } })
+        }}
         onRowClick={(row) => {
           // Completed tasks with output open the detail modal. A task
           // that has not finished has nothing to show yet, and one with
@@ -449,6 +435,19 @@ export function GhostTasksTable({ project }: { project: string }) {
         project={project}
         taskId={selectedTask}
         onClose={() => setSelectedTask(null)}
+      />
+      <TaskQueueMenu
+        project={project}
+        task={menu && {
+          id: menu.row.id,
+          queued: menu.row.state === 'awaiting',
+          failed: menu.row.state === 'failed',
+          priority: menu.row.priority,
+          band_rank: menu.row.band_rank,
+          band_size: menu.row.band_size,
+        }}
+        anchor={menu?.anchor ?? null}
+        onClose={() => setMenu(null)}
       />
     </>
   )

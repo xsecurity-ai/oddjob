@@ -1548,8 +1548,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "and whether each has been accepted, rejected or neither.",
              _obj({"state": {"type": "string"}, "root": {"type": "string"}}),
              domain_candidates),
-        Tool("ghost_queue", "Work waiting to run on this engagement, oldest "
-             "first — both the project pool and work addressed to one agent. "
+        Tool("ghost_queue", "Work waiting to run on this engagement, in the "
+             "order it will go out — by priority band, then the project "
+             "pool and each agent's own queue in dispatch order. "
              "`total` is the real depth and `by_kind` counts it; at most "
              "1,000 rows are listed, and `truncated` says when more wait.",
              _obj({"limit": {"type": "integer"}}), ghost_queue),
@@ -1804,7 +1805,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
     # ------------------------------------------------------ ghost writes
     async def task_ghost(kind: str, targets: str = "", agent: str = "",
                         ports: str = "", region: str = "",
-                        args: dict | str | None = None) -> dict:
+                        args: dict | str | None = None,
+                        priority: str = "") -> dict:
         """Queue any task kind on an agent, or on the project's pool.
 
         Routes through the SAME endpoint the Ghost page posts to, so the
@@ -1873,9 +1875,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # argument defaults and the ROE secret-validation gate are applied
         # inside create_task/create_pooled_task (via _prepare_args, which
         # passes the project so the ROE's validate_secrets is read).
-        body = TaskIn(kind=kind, args=task_args,
-                      region=(region or "").strip().lower() or None,
-                      priority=PRIORITY_INTERACTIVE)
+        # An explicit `priority` from the caller wins: "queue this low"
+        # is a sentence the assistant should be able to honor.
+        try:
+            body = TaskIn(kind=kind, args=task_args,
+                          region=(region or "").strip().lower() or None,
+                          priority=(priority or "").strip()
+                          or PRIORITY_INTERACTIVE)
+        except ValueError as e:
+            return {"error": str(e)}
         try:
             if chosen is not None:
                 out = await create_task(chosen.id, body, pr=project,
@@ -1957,7 +1965,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                technology: str = "", hosts: str = "",
                                ports: str = "", agent: str = "",
                                region: str = "", limit: int = 500,
-                               confirm: bool = False) -> dict:
+                               confirm: bool = False,
+                               priority: str = "") -> dict:
         """Queue enumeration across the project's own targets.
 
         One task per host, so the fleet shares the work, one failure
@@ -1973,8 +1982,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
         adjective.
         """
         from ..routers.agents import TASK_KINDS, queue_per_host
+        from ..taskqueue import parse_priority
         if pid is None or project is None:
             return {"error": "tasking needs one engagement in view"}
+        try:
+            band = parse_priority(priority)
+        except ValueError as e:
+            return {"error": str(e)}
         if not allow_writes:
             return {"error": "this assistant is read-only; enable writes in "
                              "Site Config to let it queue work"}
@@ -2134,7 +2148,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         res = await queue_per_host(session, project, kind, chosen_hosts, args,
                                    user, chosen_agent,
                                    (region or "").strip().lower() or None,
-                                   source="agent")
+                                   source="agent", priority=band)
         return {"ok": True, "kind": kind, "selection": sel,
                 "queued": res["queued"], "task_ids": res["ids"][:25],
                 "refused_by_scope": res["refused"],
@@ -2415,6 +2429,29 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return r if isinstance(r, dict) and "error" in r else {
             "ok": True, "task_id": int(task_id), "status": "cancelled"}
 
+    async def set_ghost_task_priority(task_ids: str, priority: str) -> dict:
+        from ..routers.agents import BulkPriorityIn, set_tasks_priority
+        if (bad := _needs("user")):
+            return bad
+        ids = [int(x) for x in re.split(r"[\s,]+", str(task_ids or ""))
+               if x.strip().isdigit()]
+        if not ids:
+            return {"error": "no task ids given"}
+        try:
+            body = BulkPriorityIn(ids=ids, priority=priority)
+        except ValueError as e:
+            return {"error": str(e)}
+        return await _via(set_tasks_priority, body=body, pr=project,
+                          user=user, session=session)
+
+    async def move_ghost_task(task_id: int, direction: str) -> dict:
+        from ..routers.agents import reorder_task
+        if (bad := _needs("user")):
+            return bad
+        return await _via(reorder_task, task_id=int(task_id),
+                          direction=(direction or "").strip().lower(),
+                          pr=project, user=user, session=session)
+
     async def retry_ghost_task(task_id: int) -> dict:
         from ..routers.agents import retry_task
         if (bad := _needs("user")):
@@ -2690,6 +2727,29 @@ def build(session: AsyncSession, project: Project | None, user: User,
         Tool("retry_ghost_task", "Put a failed task back in the queue.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True),
+        Tool("set_ghost_task_priority",
+             "Put queued tasks in a priority band: critical, high, normal or "
+             "low. Every critical task goes out before any high one, and so "
+             "on down. Only tasks still waiting can be changed; if any has "
+             "already been taken, nothing changes.",
+             _obj({"task_ids": {"type": "string",
+                                "description": "task ids, space or comma "
+                                               "separated"},
+                   "priority": {"type": "string",
+                                "enum": ["critical", "high", "normal",
+                                         "low"]}},
+                  ["task_ids", "priority"]),
+             set_ghost_task_priority, writes=True),
+        Tool("move_ghost_task",
+             "Move a queued task within its queue: top, up, down or bottom. "
+             "It moves among tasks of the same priority in the same queue "
+             "(one ghost's, or the project pool); to jump a band, change "
+             "its priority instead.",
+             _obj({"task_id": {"type": "integer"},
+                   "direction": {"type": "string",
+                                 "enum": ["top", "up", "down", "bottom"]}},
+                  ["task_id", "direction"]),
+             move_ghost_task, writes=True),
         Tool("import_ghost_task",
              "Import a finished task's output by hand, for one that came "
              "back but was not filed — usually because the format had to "
@@ -2761,7 +2821,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                            "for kinds that need more than a "
                                            "host, e.g. install's `tools` list "
                                            "or a nuclei template; merged under "
-                                           "targets/ports"}},
+                                           "targets/ports"},
+                   "priority": {"type": "string",
+                                "enum": ["critical", "high", "normal", "low"],
+                                "description": "default high: someone is "
+                                               "waiting on it"}},
                   ["kind"]), task_ghost, writes=True),
         Tool("replay_request",
              "Send an edited HTTP request from inside the client's estate "
@@ -2805,7 +2869,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "region": {"type": "string"},
                    "limit": {"type": "integer"},
                    "confirm": {"type": "boolean",
-                               "description": "false previews, true queues"}},
+                               "description": "false previews, true queues"},
+                   "priority": {"type": "string",
+                                "enum": ["critical", "high", "normal", "low"],
+                                "description": "default normal"}},
                   ["kind"]), enumerate_ghosts, writes=True),
         Tool("ghost_task_status",
              "How a queued Ghost task is getting on, and whether its results "

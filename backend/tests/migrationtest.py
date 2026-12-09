@@ -407,5 +407,56 @@ with scratch("cloudsite") as (url, env):
           con.execute("SELECT project_id FROM cloud_accounts").fetchall() == [(pid,)])
     con.close()
 
+# ============================= priority bands and the hand-placed order
+# The first reorder endpoint moved tasks by doing arithmetic on
+# `priority` -- 101 for "top" of an interactive task, -1 for "bottom"
+# of a normal one. `2d330316ee3b` puts each such row back in a band and
+# keeps the arranged order as `queue_pos`. Named, for the reason the
+# address section above names its revision.
+with scratch("taskbands") as (url, env):
+    BEFORE, UNDER = "d3a8e5f17c42", "2d330316ee3b"
+    print("\n== priority bands, over a queue the old reorder had touched ==")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", BEFORE],
+                   cwd=BACKEND, env=env, capture_output=True, text=True,
+                   timeout=300)
+    con = connect(url)
+    con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
+                "created_at,updated_at) VALUES ('ACME','Acme','active',"
+                "'site','2026-01-01','2026-01-01')")
+    pid = con.execute("SELECT id FROM projects").fetchone()[0]
+    ids = {}
+    for name, prio, status in (("plain", 0, "queued"),
+                               ("interactive", 100, "queued"),
+                               ("topped", 1, "queued"),
+                               ("bottomed", -1, "queued"),
+                               ("top-interactive", 101, "queued"),
+                               ("done-topped", 3, "done")):
+        ids[name] = con.execute(
+            "INSERT INTO agent_tasks (project_id,kind,status,priority,"
+            "attempts,created_at,updated_at) VALUES (%s,'nmap',%s,%s,0,"
+            "'2026-01-01','2026-01-01') RETURNING id",
+            (pid, status, prio)).fetchone()[0]
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", UNDER],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("the upgrade completes against existing tasks", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+    con = connect(url)
+    got = {n: tuple(con.execute(
+        "SELECT priority, queue_pos FROM agent_tasks WHERE id=%s",
+        (i,)).fetchone()) for n, i in ids.items()}
+    con.close()
+    check("rows already on a band are untouched",
+          got["plain"] == (0, None) and got["interactive"] == (100, None),
+          str(got))
+    check("an old 'top' becomes its band, pinned ahead",
+          got["topped"] == (0, -1) and got["top-interactive"] == (100, -1),
+          str(got))
+    check("an old 'bottom' becomes its band, pinned behind",
+          got["bottomed"] == (0, 1), str(got))
+    check("a finished task is normalised but given no place in a queue",
+          got["done-topped"] == (0, None), str(got))
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)

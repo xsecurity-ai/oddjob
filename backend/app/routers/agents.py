@@ -47,7 +47,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
@@ -74,6 +74,7 @@ from .. import (
     shellhub,
     shellwork,
     slack,
+    taskqueue,
 )
 from .. import leads as leads_mod
 from ..automation import CRED_TASK_KINDS
@@ -108,6 +109,12 @@ from ..security import (
 )
 from ..targetshare import in_project
 from ..tasking import outstanding_subjects, tasked_subjects
+from ..taskqueue import (
+    PRIORITY_HIGH,
+    PRIORITY_NORMAL,
+    level_name,
+    parse_priority,
+)
 from ..timeline import record
 from ..webtargets import WEB_TASK_KINDS
 from .enumerate import apply_auto
@@ -746,13 +753,20 @@ class TaskIn(BaseModel):
     import_as: str | None = None
     #: For a project routing by region: where this work must run from.
     region: str | None = None
-    #: Where this task sits in its project's queue. None means the
-    #: ordinary band (PRIORITY_NORMAL). The assistant queues at
-    #: PRIORITY_INTERACTIVE so a request an operator is sitting and
-    #: waiting on overtakes the scan backlog — the same jump a replay
-    #: gets, and bounded so it still only reorders within one project's
-    #: own queue, past every gate at dispatch.
-    priority: int | None = Field(None, ge=0, le=10000)
+    #: Where this task sits in its project's queue: critical, high,
+    #: normal or low. None means normal. The assistant queues at
+    #: PRIORITY_INTERACTIVE (high) so a request an operator is sitting
+    #: and waiting on overtakes the scan backlog — the same jump a
+    #: replay gets, and it still only reorders within one project's own
+    #: queue, past every gate at dispatch. See `taskqueue.parse_priority`
+    #: for why an integer is still accepted.
+    priority: str | int | None = Field(
+        None, description="critical | high | normal | low (default normal)")
+
+    @field_validator("priority")
+    @classmethod
+    def _band(cls, v):
+        return parse_priority(v)
 
 
 class TaskOut(BaseModel):
@@ -770,9 +784,12 @@ class TaskOut(BaseModel):
     region: str | None = None
     import_as: str | None = None
     import_result: dict | None = None
-    #: Where it sits in the queue. 100 (interactive) jumps the backlog;
-    #: 0 is the ordinary band.
+    #: Where it sits in the queue, as stored: 200 critical, 100 high
+    #: (interactive), 0 normal, -100 low. Kept a number because the MCP
+    #: server and the suites read it as one; `priority_level` is the
+    #: name.
     priority: int = 0
+    priority_level: str = "normal"
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -933,6 +950,7 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
         args=j(t.args) or {}, status=t.status, summary=t.summary,
         exit_code=t.exit_code, error=t.error, region=t.region,
         import_as=t.import_as, priority=t.priority,
+        priority_level=level_name(t.priority),
         import_result=j(t.import_result), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at)
 
@@ -1181,23 +1199,21 @@ async def reap_lost(session: AsyncSession, project_id: int,
 DISPATCH_WINDOW = 100
 
 
-#: The ordinary band. Everything a scan, a standing order or the bulk
-#: dialog queues sits here.
-PRIORITY_NORMAL = 0
-
-#: Work an operator is sitting and waiting for, which jumps the whole
-#: queue. Only `replay` uses it today.
+#: The bands live in `app/taskqueue.py`; re-exported because web.py,
+#: the assistant and the PoC worker import them from here.
 #:
-#: A band rather than a boolean so that a second interactive kind can
-#: be ranked against this one later without a migration, and so a
-#: number in the database reads as what it is.
+#: PRIORITY_INTERACTIVE is work an operator is sitting and waiting
+#: for, which jumps the backlog: a replay, a PoC, a task the assistant
+#: queued. It is the HIGH band, and was the number 100 before the bands
+#: had names -- so a user who marks something critical overtakes even
+#: that, which is what "critical" is for.
 #:
 #: It is deliberately NOT a capacity override. A queue-jumping task
 #: still waits for a free slot, still goes through the scope gate at
 #: dispatch and still counts against the project's parallelism — it
 #: overtakes the backlog, it does not get its own lane past the
 #: controls.
-PRIORITY_INTERACTIVE = 100
+PRIORITY_INTERACTIVE = PRIORITY_HIGH
 
 #: "Launch now" (`POST /tasks/{id}/launch`): the next thing that ghost
 #: is handed, slot or no slot. Above every interactive task. A caller
@@ -1253,11 +1269,11 @@ def _next_up(*where) -> object:
     rather than one. The window below reads DISPATCH_WINDOW rows, so
     ordering only the final result would be no use at all: a task
     sitting at position 3,000 of its own kind is not in the window to
-    be re-ordered. So the row number within a kind is computed with
-    priority first — which puts a jumping task at rn=1 for its kind,
-    inside the window — and the outer ordering then puts it ahead of
-    every other kind's rn=1 as well. Either one alone leaves a case
-    where the jump silently does not happen.
+    be re-ordered. So the row number within a kind is computed per
+    band — which puts a jumping task at rn=1 for its kind, inside the
+    window — and the outer ordering then puts its band ahead of every
+    other kind's rn=1 as well. Either one alone leaves a case where the
+    jump silently does not happen.
 
     Straight `ORDER BY id` was not merely unfair, it was invisible.
     Only DISPATCH_WINDOW rows are read, so a batch bigger than the
@@ -1271,15 +1287,16 @@ def _next_up(*where) -> object:
 
     Age still orders everything within a kind, so nothing overtakes
     work of its own type.
+
+    The operator's own ordering sits between the two: a task moved by
+    hand (`queue_pos`) is placed within its band ahead of or behind the
+    fair middle, and the ranking is `taskqueue.order_of`, shared with
+    every listing so the order on the screen is the order it runs in.
     """
-    rn = func.row_number().over(
-        partition_by=AgentTask.kind,
-        order_by=[AgentTask.priority.desc(), AgentTask.id]).label("rn")
-    ranked = select(AgentTask.id.label("id"),
-                    AgentTask.priority.label("prio"), rn).where(*where).subquery()
+    r = taskqueue.ranked(*where)
     return (select(AgentTask)
-            .join(ranked, AgentTask.id == ranked.c.id)
-            .order_by(ranked.c.prio.desc(), ranked.c.rn, AgentTask.id)
+            .join(r, AgentTask.id == r.c.id)
+            .order_by(*taskqueue.order_of(r))
             .limit(DISPATCH_WINDOW))
 
 
@@ -3068,6 +3085,14 @@ class BulkTaskIn(BaseModel):
                     "since. Only affects the web discovery kinds; it is "
                     "the same decision the Enumerate dialog calls Kitchen "
                     "Sink.")
+    #: Every task in the sweep lands in this band. See TaskIn.priority.
+    priority: str | int | None = Field(
+        None, description="critical | high | normal | low (default normal)")
+
+    @field_validator("priority")
+    @classmethod
+    def _band(cls, v):
+        return parse_priority(v)
 
 
 async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
@@ -3076,7 +3101,8 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
                          region: str | None = None,
                          source: str = "ui",
                          rescan_unresponsive: bool = False,
-                         rescan: bool = False) -> dict:
+                         rescan: bool = False,
+                         priority: int | None = None) -> dict:
     """One task per subject, scope-checked individually.
 
     The single implementation behind both the bulk endpoint and the
@@ -3250,7 +3276,9 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
             requested_by=user.id, kind=kind,
             args=json.dumps(task_args),
             region=region,
-            import_as=TASK_KINDS.get(kind), status="queued")
+            import_as=TASK_KINDS.get(kind),
+            priority=PRIORITY_NORMAL if priority is None else priority,
+            status="queued")
         session.add(t)
         await session.flush()
         await _record_tasking(session, pr, kind, task_args, user,
@@ -3322,7 +3350,7 @@ async def create_tasks_bulk(body: BulkTaskIn,
         session, pr, body.kind, list(body.subjects), dict(body.args), user,
         agent, (body.region or "").strip().lower() or None,
         rescan_unresponsive=body.rescan_unresponsive,
-        rescan=body.rescan)
+        rescan=body.rescan, priority=body.priority)
 
 
 @router.post("/tasks", response_model=TaskOut, status_code=201)
@@ -3401,6 +3429,22 @@ class QueuedOut(BaseModel):
     #: queued everywhere here, but kept explicit so the panel can show
     #: a task that started between the click and the render.
     status: str = "queued"
+    #: critical | high | normal | low.
+    priority: str = "normal"
+    #: Its place in its own queue (this agent's addressed work, or the
+    #: pool), 1 = next out. None once it is no longer waiting. Computed
+    #: by the same ordering the dispatcher uses -- `taskqueue.order_of`
+    #: -- so this is the order it runs in, not an estimate of it.
+    queue_rank: int | None = None
+    #: Its place within its band of that queue, and the band's size:
+    #: what "already at the top / bottom" is measured against, since a
+    #: task moves only among tasks of its own priority.
+    band_rank: int | None = None
+    band_size: int | None = None
+    #: One number that sorts every queued task on the project into
+    #: dispatch order: by band, then the pool and each agent's queue in
+    #: turn. What a table sorts on; `queue_rank` is what it shows.
+    queue_order: int | None = None
 
 
 def _subject(kind: str, args: dict) -> str:
@@ -3517,20 +3561,26 @@ async def list_queue(limit: int = Query(200, le=1000),
                      pr: Project = Depends(require_project("readonly")),
                      _: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
-    """Everything waiting to run on this project, oldest first.
+    """Everything waiting to run on this project, in dispatch order.
 
     Both kinds of waiting: the project pool, which belongs to no agent
     yet, and work addressed to one agent that has not picked it up. A
     panel that showed only the pool would leave an operator unable to
     find the task they actually want to cancel.
 
-    Oldest first, because that is the order it will run in and the
-    question is usually "what is in front of mine".
+    In dispatch order, because the question is usually "what is in
+    front of mine": by band across the whole project, and within a band
+    the pool first, then each agent's addressed work, each by any hand
+    placement and then fairly by kind and age. The order comes from
+    `taskqueue.queue_order`, the same ranking the dispatcher reads -- it
+    used to be `ORDER BY id`, which was only true until the first
+    priority task.
     """
-    rows = (await session.execute(
-        select(AgentTask).where(AgentTask.project_id == pr.id,
-                                AgentTask.status == "queued")
-        .order_by(AgentTask.id).limit(limit))).scalars().all()
+    order = (await taskqueue.queue_order(session, pr.id))[:limit]
+    byid = {t.id: t for t in (await session.execute(
+        select(AgentTask).where(AgentTask.id.in_([o[0] for o in order]))))
+        .scalars()} if order else {}
+    rows = [byid[o[0]] for o in order if o[0] in byid]
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
     who = {u.id: u.username for u in (await session.execute(
@@ -3538,14 +3588,19 @@ async def list_queue(limit: int = Query(200, le=1000),
             {t.requested_by for t in rows if t.requested_by}))))
         .scalars()} if rows else {}
     out = []
-    for t in rows:
+    for n, (tid, qrank, brank, bsize) in enumerate(order, 1):
+        t = byid.get(tid)
+        if t is None:
+            continue
         args = json.loads(t.args) if t.args else {}
         out.append(QueuedOut(
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
             args=args, agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             region=t.region, requested_by=who.get(t.requested_by),
-            created_at=t.created_at, status=t.status))
+            created_at=t.created_at, status=t.status,
+            priority=level_name(t.priority), queue_rank=qrank,
+            band_rank=brank, band_size=bsize, queue_order=n))
     return out
 
 
@@ -3612,6 +3667,22 @@ class TaskRow(BaseModel):
     #: for kinds whose result is not an importable scan (install, nslookup),
     #: and the flag that tells the modal whether "reimport" can do anything.
     import_as: str | None = None
+    #: critical | high | normal | low.
+    priority: str = "normal"
+    #: Its place in its own queue (this agent's addressed work, or the
+    #: pool), 1 = next out. None once it is no longer waiting. Computed
+    #: by the same ordering the dispatcher uses -- `taskqueue.order_of`
+    #: -- so this is the order it runs in, not an estimate of it.
+    queue_rank: int | None = None
+    #: Its place within its band of that queue, and the band's size:
+    #: what "already at the top / bottom" is measured against, since a
+    #: task moves only among tasks of its own priority.
+    band_rank: int | None = None
+    band_size: int | None = None
+    #: One number that sorts every queued task on the project into
+    #: dispatch order: by band, then the pool and each agent's queue in
+    #: turn. What a table sorts on; `queue_rank` is what it shows.
+    queue_order: int | None = None
 
 
 class TaskDetail(TaskRow):
@@ -3659,10 +3730,18 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
         select(User).where(User.id.in_(
             {t.requested_by for t in rows if t.requested_by})))).scalars()} \
         if rows else {}
+    # Where each waiting task sits, from the dispatcher's own ordering.
+    # Over the whole queue, not just the rows on this page: "top of its
+    # band" is a fact about tasks this page may not include.
+    place = {o[0]: (*o[1:], n) for n, o in enumerate(
+        await taskqueue.queue_order(session, pr.id), 1)}
     out = []
     for t in rows:
         args = json.loads(t.args) if t.args else {}
+        qrank, brank, bsize, qorder = place.get(t.id, (None,) * 4)
         out.append(TaskRow(
+            priority=level_name(t.priority), queue_rank=qrank,
+            band_rank=brank, band_size=bsize, queue_order=qorder,
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
             state=_STATE.get(t.status, t.status), raw_status=t.status,
             agent_id=t.agent_id,
@@ -3769,6 +3848,7 @@ async def task_detail(task_id: int,
         requested_by=requested_by,
         has_output=bool((t.output or "").strip()),
         import_as=t.import_as,
+        priority=level_name(t.priority),
         output=t.output or "",
         import_result=import_result)
 
@@ -3800,6 +3880,9 @@ async def retry_task(task_id: int,
     was = t.error
     t.status = "queued"
     t.agent_id = None
+    # Back to the fair middle of its band in the POOL: a position it was
+    # given in some agent's queue means nothing in this one.
+    t.queue_pos = None
     t.attempts = 0
     t.claimed_at = t.started_at = t.finished_at = None
     t.output = t.stderr = t.summary = None
@@ -3814,84 +3897,165 @@ async def retry_task(task_id: int,
         id=t.id, kind=t.kind,
         subject=_subject(t.kind, json.loads(t.args) if t.args else {}),
         state="awaiting", raw_status="queued", attempts=0,
-        created_at=t.created_at, notes=t.error)
+        created_at=t.created_at, notes=t.error,
+        priority=level_name(t.priority))
+
+
+class PriorityIn(BaseModel):
+    priority: str | int = Field(
+        description="critical | high | normal | low")
+
+    @field_validator("priority")
+    @classmethod
+    def _band(cls, v):
+        p = parse_priority(v)
+        if p is None:
+            raise ValueError("priority is one of critical, high, normal, low")
+        return p
+
+
+class BulkPriorityIn(PriorityIn):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+
+
+def _not_queued(t: AgentTask, doing: str) -> HTTPException:
+    return HTTPException(
+        409, f"task {t.id} is {_STATE.get(t.status, t.status)}, not "
+             f"queued. Only a waiting task can be {doing} — an agent "
+             f"already has this one, and its place in the queue no "
+             f"longer means anything.")
 
 
 @router.post("/tasks/{task_id}/order")
-async def reorder_task(task_id: int, direction: str,
+async def reorder_task(task_id: int,
+                       direction: str = Query(
+                           description="top | up | down | bottom"),
                        pr: Project = Depends(require_project("user")),
                        user: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
-    """Move a queued task within the queue.
+    """Move a queued task within its queue: top, up, down or bottom.
 
-    `direction` is one of: top, bottom, up, down. The queue is ordered
-    by (priority DESC, id ASC) within each kind, so "top" means the
-    highest priority and lowest id among queued tasks of this kind;
-    "bottom" is the reverse. "up" and "down" swap with the adjacent
-    task in that ordering.
+    **Within its band of its queue.** A queue is one agent's addressed
+    work, or the project pool -- they drain separately, so a position
+    across them would mean nothing. And priority outranks position: to
+    put a normal task ahead of a high one, raise its priority, because
+    "top" of the normal band is still behind every high task.
 
-    Only queued tasks can be reordered: a task an agent has claimed is
-    already running, and moving it would change nothing.
+    "up" and "down" are one row on the screen -- the listing uses the
+    dispatcher's own ordering, `taskqueue.order_of` -- and moving past
+    the end is a no-op that says so (`moved: false`), not an error.
+
+    The first version of this did arithmetic on `priority` instead, so
+    "bottom" of a normal task wrote priority -1 and "top" of an
+    interactive one wrote 101: the band and the position were one
+    number and neither could be read back. They are two columns now.
     """
-    if direction not in ("top", "bottom", "up", "down"):
-        raise HTTPException(422, "direction must be top, bottom, up or down")
+    if direction not in taskqueue.DIRECTIONS:
+        raise HTTPException(422, "direction must be top, up, down or bottom")
     t = await session.get(AgentTask, task_id)
     if t is None or t.project_id != pr.id:
         raise HTTPException(404, "no such task")
     if t.status != "queued":
-        raise HTTPException(
-            409, f"task {task_id} is {t.status}, not queued. "
-                 f"Only a waiting task can be reordered.")
+        raise _not_queued(t, "moved")
 
-    # All queued tasks of the same kind and project, in dispatch order.
-    siblings = (await session.execute(
-        select(AgentTask).where(
-            AgentTask.project_id == pr.id,
-            AgentTask.kind == t.kind,
-            AgentTask.status == "queued",
-        ).order_by(AgentTask.priority.desc(), AgentTask.id)
-    )).scalars().all()
-
-    if direction == "top":
-        first = siblings[0]
-        # Give it a priority above everything else in the queue.
-        t.priority = (first.priority + 1) if first.id != t.id else max(1, t.priority + 1)
-        # And the lowest id among top-priority tasks: since ids are
-        # immutable, we simply set its priority high enough that it
-        # sorts first. If it is already first, no-op.
-        if first.id == t.id:
-            pass
-        else:
-            t.priority = max(s.priority for s in siblings) + 1
-    elif direction == "bottom":
-        last = siblings[-1]
-        if last.id == t.id:
-            pass
-        else:
-            # Priority below everything, so it sorts last.
-            t.priority = min(s.priority for s in siblings) - 1
-    elif direction == "up":
-        idx = next((i for i, s in enumerate(siblings) if s.id == t.id), None)
-        if idx is None or idx == 0:
-            return {"ok": True, "moved": False}
-        swap_with = siblings[idx - 1]
-        # Swap priorities; if equal, the id order decides, so we
-        # nudge: give this task the other's priority and vice versa.
-        t.priority, swap_with.priority = swap_with.priority, t.priority
-    elif direction == "down":
-        idx = next((i for i, s in enumerate(siblings) if s.id == t.id), None)
-        if idx is None or idx == len(siblings) - 1:
-            return {"ok": True, "moved": False}
-        swap_with = siblings[idx + 1]
-        t.priority, swap_with.priority = swap_with.priority, t.priority
-
+    band = await taskqueue.band_of(session, t)
+    plan = taskqueue.plan_move([(b.id, b.queue_pos) for b in band],
+                               t.id, direction)
+    if not plan:
+        return {"ok": True, "moved": False, "id": t.id,
+                "priority": level_name(t.priority),
+                "note": f"already at the {'top' if direction in ('top', 'up') else 'bottom'} "
+                        f"of its band"}
+    for b in band:
+        if b.id in plan:
+            # Only queue_pos. An ORM write to status or agent_id here
+            # would be the unconditional UPDATE `_claim` exists to
+            # avoid; this column is read by nothing but the ordering.
+            b.queue_pos = plan[b.id]
     await session.commit()
+    where = "the pool" if t.agent_id is None else f"agent {t.agent_id}'s queue"
     await audit.record(session, "ui", "ghost.task.reorder", user=user,
                        project_code=pr.code,
-                       detail=f"moved {t.kind} task {t.id} {direction}",
+                       detail=f"moved {t.kind} task {t.id} {direction} in "
+                              f"the {level_name(t.priority)} band of {where}",
                        commit=True)
     await broker.publish("agents", action="task", project=pr.code)
-    return {"ok": True, "moved": True}
+    return {"ok": True, "moved": True, "id": t.id,
+            "priority": level_name(t.priority), "rows_written": len(plan)}
+
+
+async def _set_priority(session: AsyncSession, pr: Project, user: User,
+                        ids: list[int], priority: int) -> dict:
+    """Put queued tasks in a band. All or nothing.
+
+    All or nothing because a half-applied "make these critical" is a
+    queue in a state nobody asked for, and the usual reason one of them
+    is refused -- an agent took it a moment ago -- is worth reading
+    before trying again.
+    """
+    want = list(dict.fromkeys(int(i) for i in ids))
+    rows = {t.id: t for t in (await session.execute(
+        select(AgentTask).where(AgentTask.id.in_(want),
+                                AgentTask.project_id == pr.id))).scalars()}
+    missing = [i for i in want if i not in rows]
+    if missing:
+        raise HTTPException(404, f"no such task: {', '.join(map(str, missing))}")
+    busy = [rows[i] for i in want if rows[i].status != "queued"]
+    if busy:
+        if len(want) == 1:
+            raise _not_queued(busy[0], "reprioritized")
+        raise HTTPException(
+            409, f"{len(busy)} of these are no longer waiting "
+                 f"({', '.join(f'#{t.id} {_STATE.get(t.status, t.status)}' for t in busy[:10])}). "
+                 f"Nothing was changed; only queued tasks can be "
+                 f"reprioritized.")
+    level = level_name(priority)
+    changed = []
+    for i in want:
+        t = rows[i]
+        if t.priority == priority:
+            continue
+        t.priority = priority
+        # Into the fair middle of the new band. A hand placement was
+        # relative to the old band's tasks and says nothing about these.
+        t.queue_pos = None
+        changed.append(t.id)
+    await session.commit()
+    if changed:
+        await audit.record(
+            session, "ui", "ghost.task.priority", user=user,
+            project_code=pr.code,
+            detail=f"set {len(changed)} queued task(s) to {level}: "
+                   + ", ".join(f"#{i}" for i in changed[:50])
+                   + (f" and {len(changed) - 50} more" if len(changed) > 50 else ""),
+            commit=True)
+        await broker.publish("agents", action="task", project=pr.code)
+    return {"ok": True, "priority": level, "changed": changed,
+            "unchanged": [i for i in want if i not in changed]}
+
+
+@router.post("/tasks/priority")
+async def set_tasks_priority(body: BulkPriorityIn,
+                             pr: Project = Depends(require_project("user")),
+                             user: User = Depends(get_current_user),
+                             session: AsyncSession = Depends(get_session)):
+    """Put many queued tasks in one band: critical, high, normal, low.
+
+    Dispatch takes every critical task before any high one, and so on
+    down; within a band, hand placement and then fairness decide. A
+    task that changes band joins the new one in its fair middle.
+    Refused whole (409) if any of them is no longer queued.
+    """
+    return await _set_priority(session, pr, user, body.ids, body.priority)
+
+
+@router.post("/tasks/{task_id}/priority")
+async def set_task_priority(task_id: int, body: PriorityIn,
+                            pr: Project = Depends(require_project("user")),
+                            user: User = Depends(get_current_user),
+                            session: AsyncSession = Depends(get_session)):
+    """Put one queued task in a band. See `set_tasks_priority`."""
+    return await _set_priority(session, pr, user, [task_id], body.priority)
 
 
 @router.post("/tasks/{task_id}/launch")

@@ -1061,11 +1061,29 @@ export interface GhostTaskRow {
   /** What the importer will parse this as, or null when there is no
    *  importable scan file (a poc, a lookup, ...). */
   import_as: string | null
+  /** critical | high | normal | low. Every critical task goes out
+   *  before any high one, and so on down. */
+  priority: TaskPriority
+  /** Place in its own queue (one agent's, or the pool), 1 = next. Null
+   *  once it is no longer waiting. The server computes it with the
+   *  dispatcher's own ordering. */
+  queue_rank: number | null
+  /** Place within its band of that queue, and the band's size: what
+   *  "already at the top / bottom" is measured against. */
+  band_rank: number | null
+  band_size: number | null
+  /** Sorts every waiting task on the project into dispatch order. */
+  queue_order: number | null
 }
 
 /** One task with its raw tool output and import result. The tasks table
  *  lists flags only; this is what the modal shows when a completed row
  *  is clicked. */
+/** The four bands, highest first. The order is the dispatch order. */
+export const TASK_PRIORITIES = ['critical', 'high', 'normal', 'low'] as const
+export type TaskPriority = typeof TASK_PRIORITIES[number]
+export type QueueMove = 'top' | 'up' | 'down' | 'bottom'
+
 export interface GhostTaskDetail extends GhostTaskRow {
   /** The tool's actual output, as delivered by the agent. Can be several
    *  megabytes on a large scan. */
@@ -2300,14 +2318,19 @@ export const api = {
     req<ImportResult>(`/api/ghosts/${agentId}/tasks/${taskId}/import` + qs({ project }),
                   { method: 'POST', body: JSON.stringify({ decisions }) }),
 
-  /** Everything waiting to run on this project, oldest first — the
-   *  pool and work addressed to one agent that has not taken it. */
+  /** Everything waiting to run on this project, in dispatch order —
+   *  the pool and work addressed to one agent that has not taken it.
+   *  By band across the project, then the pool and each agent's queue
+   *  in the order each will go out. */
   ghostQueue: (project: string) => req<Array<{
     id: number; kind: string; subject: string
     args: Record<string, unknown>
     agent_id: number | null; agent_name: string | null
     region: string | null; requested_by: string | null
     created_at: string | null; status: string
+    priority: TaskPriority; queue_rank: number | null
+    band_rank: number | null; band_size: number | null
+    queue_order: number | null
   }>>('/api/ghosts/queue' + qs({ project })),
 
   /** Take a queued task back out. Refused once an agent has it: the
@@ -2317,11 +2340,19 @@ export const api = {
     req<void>(`/api/ghosts/tasks/${id}` + qs({ project }),
               { method: 'DELETE' }),
 
-  /** Move a queued task within the queue. direction: top|bottom|up|down */
-  reorderGhostTask: (project: string, id: number, direction: string) =>
+  /** Move a queued task within its band of its own queue (one agent's,
+   *  or the pool). Past the end is `moved: false`, not an error. */
+  reorderGhostTask: (project: string, id: number, direction: QueueMove) =>
     req<{ ok: boolean; moved: boolean }>(
-      `/api/ghosts/tasks/${id}/order?direction=${direction}` + qs({ project }),
+      `/api/ghosts/tasks/${id}/order` + qs({ project, direction }),
       { method: 'POST' }),
+
+  /** Put queued tasks in a band. All or nothing: 409 if any has been
+   *  taken by an agent in the meantime. */
+  setGhostTasksPriority: (project: string, ids: number[], priority: TaskPriority) =>
+    req<{ ok: boolean; priority: TaskPriority; changed: number[] }>(
+      '/api/ghosts/tasks/priority' + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ ids, priority }) }),
 
   /** Give a queued task to the least-loaded online agent immediately. */
   launchGhostTask: (project: string, id: number) =>
@@ -2719,7 +2750,8 @@ export const api = {
   queueTasksBulk: (project: string, kind: string, subjects: string[],
                    args: Record<string, unknown> = {},
                    agentId: number | null = null, region?: string,
-                   rescanUnresponsive = false, rescan = false) =>
+                   rescanUnresponsive = false, rescan = false,
+                   priority?: TaskPriority) =>
     req<{ ids: number[]; refused: Record<string, string>; queued: number
           skipped: Record<string, number>; already_queued?: string[]
           already_done?: string[] }>(
@@ -2728,20 +2760,22 @@ export const api = {
         body: JSON.stringify({ kind, subjects, args, agent_id: agentId,
                                region: region || undefined,
                                rescan_unresponsive: rescanUnresponsive,
-                               rescan }) }),
+                               rescan, priority }) }),
 
   /** Queue for the project rather than a named agent, so the routing
    *  mode decides which Ghost runs it. */
   queuePooledTask: (project: string, kind: string,
-                    args: Record<string, unknown>, region?: string) =>
+                    args: Record<string, unknown>, region?: string,
+                    priority?: TaskPriority) =>
     req<GhostTask>('/api/ghosts/tasks' + qs({ project }),
-      { method: 'POST', body: JSON.stringify({ kind, args, region }) }),
+      { method: 'POST', body: JSON.stringify({ kind, args, region, priority }) }),
 
   agentTasks: (project: string, id: number, limit = 50) =>
     req<GhostTask[]>(`/api/ghosts/${id}/tasks` + qs({ project, limit })),
-  queueTask: (project: string, id: number, kind: string, args: Record<string, unknown>) =>
+  queueTask: (project: string, id: number, kind: string, args: Record<string, unknown>,
+              priority?: TaskPriority) =>
     req<GhostTask>(`/api/ghosts/${id}/tasks` + qs({ project }),
-      { method: 'POST', body: JSON.stringify({ kind, args }) }),
+      { method: 'POST', body: JSON.stringify({ kind, args, priority }) }),
   // The step that makes a scan count: a result arrives with no operator
   // attached, so anything the project has not seen is surveyed and
   // nothing is written until someone answers.

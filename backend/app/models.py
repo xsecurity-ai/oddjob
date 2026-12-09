@@ -3701,6 +3701,13 @@ class AgentTask(Base, TimestampMixin):
     args: Mapped[str | None] = mapped_column(Text)              # JSON
     #: Higher goes first. Zero for everything a scan queues.
     #:
+    #: Four bands, named in `app/taskqueue.py`: critical 200, high 100,
+    #: normal 0, low -100. The "somebody is waiting" jump below is the
+    #: high band (PRIORITY_INTERACTIVE == PRIORITY_HIGH), so the rows
+    #: that predate the names already read correctly. Kept a number
+    #: rather than a string so the dispatch ORDER BY is one comparison
+    #: and a fifth band could be slotted between two others later.
+    #:
     #: The queue is ordered by age within a kind, which is right for
     #: work nobody is waiting on and wrong for work somebody is. An
     #: operator who presses Send on a replayed request is sitting
@@ -3715,6 +3722,19 @@ class AgentTask(Base, TimestampMixin):
     #: that is 0 for almost every row would not be read.
     priority: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
+    #: Where an operator put this task by hand, within its band of its
+    #: queue (one agent's addressed work, or the project pool). NULL for
+    #: almost everything: an unmoved task sits in the fair, round-robin
+    #: middle of its band. Negative pins it ahead of that middle,
+    #: positive behind it -- "move to top" and "move to bottom" each
+    #: write one row that way instead of renumbering a band that may
+    #: hold thousands. See `taskqueue.plan_move`.
+    #:
+    #: Its own column rather than more arithmetic on `priority`: the
+    #: first reorder did exactly that, and "move to bottom" of a normal
+    #: task produced priority -1, which nobody could tell apart from a
+    #: real band. Not indexed, for the reason `priority` is not.
+    queue_pos: Mapped[int | None] = mapped_column(BigInteger)
     #: How many times an agent has tried and failed this.
     #:
     #: A failure is usually about the agent or the moment, not the
