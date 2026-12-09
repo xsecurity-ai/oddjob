@@ -111,16 +111,41 @@ print("\n== credentials never reach the trail ==")
 # Magic-link tokens travel in the URL PATH and are bearer credentials.
 # Recording the path verbatim would put live account-takeover tokens in
 # a table every site admin can read.
+# Request entries go through the audit spool: one background writer,
+# first in first out. A read straight after a request can beat the
+# write, so wait until the log shows `n` redacted magic paths. Because
+# the spool is FIFO, anything requested before the n-th of them is
+# written too, which keeps the "not in the log" checks below honest
+# instead of passing on a log that has not caught up yet.
+REDACTED = "/api/auth/magic/<redacted>"
+
+
+def log_with_redacted(n, timeout=10.0):
+    deadline = _time.monotonic() + timeout
+    while True:
+        _, text = call("/audit/log?limit=1000", token=admin, raw=True)
+        text = text or ""
+        if text.count(REDACTED) >= n or _time.monotonic() > deadline:
+            return text
+        _time.sleep(0.1)
+
+
+_, _before = call("/audit/log?limit=1000", token=admin, raw=True)
+seen = (_before or "").count(REDACTED)
 SECRET = "MAGICTOKENVALUEdoesnotappear0123456789"
 call(f"/api/auth/magic/{SECRET}")
-st, body = call("/audit/log?limit=1000", token=admin, raw=True)
+body = log_with_redacted(seen + 1)
 check("the magic token is not in the log", SECRET not in body, body[:200])
-check("and the path is kept, redacted",
-      "/api/auth/magic/<redacted>" in body, body[-400:])
+check("and the path is kept, redacted", REDACTED in body, body[-400:])
 
 QS = "SHOULDNEVERAPPEARqs"
 call(f"/api/projects?bogus={QS}", token=admin)
-st, body = call("/audit/log?limit=1000", token=admin, raw=True)
+# A second magic request as a marker: once it is in the log, the
+# query-string request before it has been written as well.
+call("/api/auth/magic/MARKERdoesnotappear9876543210")
+body = log_with_redacted(seen + 2)
+check("the marker after it was written", body.count(REDACTED) >= seen + 2,
+      body[-400:])
 check("query strings are never recorded", QS not in body, body[:200])
 
 st, j = call("/audit/json?limit=1000", token=admin)
