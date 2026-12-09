@@ -90,5 +90,27 @@ check("a repeat answer refreshes, not duplicates", len(recs2 or []) == 3, recs2)
 st, _ = call("/api/targets/DNSR/nope.acme.example/dns", token=admin)
 check("an unknown host is a 404", st == 404, st)
 
+print("\n== dnsx reuses the same path ==")
+# dnsx emits the SAME per-query JSON nslookup does, so a dnsx result must
+# store DNS records on the target through the identical path.
+call("/api/targets?project=DNSR", "POST", {"host": "api.acme.example"}, token=admin)
+dx = {"query": "api.acme.example", "a": ["192.0.2.20"], "cname": "edge.acme.example",
+      "records": [
+          {"type": "A", "name": "api.acme.example", "value": "192.0.2.20", "ttl": 300},
+          {"type": "CNAME", "name": "api.acme.example", "value": "edge.acme.example", "ttl": 300}]}
+st, tdx = call("/api/ghosts/tasks?project=DNSR", "POST",
+               {"kind": "dnsx", "args": {"targets": ["api.acme.example"]}}, token=admin)
+check("a dnsx task is queued", st == 201, f"{st} {tdx}")
+call("/api/ghosts/heartbeat", "POST", {"ready": True, "slots_free": 2, "capacity": 2,
+                                       "running_tasks": []}, key=key)
+st, rdx = call(f"/api/ghosts/tasks/{tdx['id']}/result", "POST",
+               {"status": "done", "output": json.dumps([dx]), "stderr": "",
+                "summary": "dnsx", "exit_code": 0}, key=key)
+check("the dnsx result is accepted", st in (200, 201), f"{st} {rdx}")
+st, drecs = call("/api/targets/DNSR/api.acme.example/dns", token=admin)
+dtypes = sorted(x["rtype"] for x in (drecs or []))
+check("dnsx stored the records like nslookup", st == 200 and dtypes == ["A", "CNAME"],
+      f"{st} {drecs}")
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

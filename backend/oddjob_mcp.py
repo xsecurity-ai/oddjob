@@ -1380,11 +1380,14 @@ async def task_ghost(project: str, kind: str, targets: str = "",
 
     `kind` is one of ghost_task_kinds — nmap, masscan, portscan, amass,
     gobuster, vhost, katana, screenshot, nuclei, nuclei_tech,
-    nuclei_confirm, httpx, nslookup, reverse_ip, replay, poc, install,
-    shell. `targets` is hosts or ranges, space or comma separated. `args`
-    is the task's own argument object for kinds that need more than a
-    host and a port — e.g. install's `tools` list, or a nuclei template —
-    and is merged under targets/ports.
+    nuclei_confirm, nuclei_dast, httpx, dnsx, testssl, nslookup,
+    reverse_ip, replay, poc, install, shell. `targets` is hosts or ranges,
+    space or comma separated (testssl takes host or host:port; dnsx and
+    nuclei_dast take names and URLs). `args` is the task's own argument
+    object for kinds that need more than a host and a port — e.g.
+    install's `tools` list, or a nuclei template — and is merged under
+    targets/ports.
+
 
     Leave `agent_id` out to queue to the pool and let the project's
     routing choose; a geo-routed project then needs a `region`. Queued at

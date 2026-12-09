@@ -25,6 +25,10 @@ var kindMemMB = map[string]int{
 	// bodies and matcher state on top of the compiled templates.
 	"nuclei":      256,
 	"nuclei_tech": 256,
+	// Same binary, same fixed template-compilation cost. DAST loads the
+	// fuzzing templates in place of the default set, not on top of them,
+	// so the resident figure is the nuclei one.
+	"nuclei_dast": 256,
 	// Measured at 438 MB resident on one of our ghosts, which is
 	// where `taskMemMB`'s "safe side of amass" figure came from.
 	"amass": 512,

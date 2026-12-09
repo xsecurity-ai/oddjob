@@ -85,8 +85,11 @@ AUTO = "auto"
 CHOICE = "choice"
 BLOCKED = "blocked"
 
-#: Kinds whose output this module knows how to read.
-LOOKUP_KINDS = ("reverse_ip", "nslookup")
+#: Kinds whose output this module knows how to read. `dnsx` is a forward
+#: lookup like `nslookup` — it emits the same per-query JSON (query, a,
+#: aaaa, cname, records), so it is reviewed and applied the identical way:
+#: addresses onto existing in-scope targets, gated one at a time.
+LOOKUP_KINDS = ("reverse_ip", "nslookup", "dnsx")
 
 
 def is_ip(value: str) -> bool:
@@ -163,7 +166,7 @@ def answered_nothing(kind: str, blob: str | None) -> set[str]:
             subject, names, partial, _ = reverse_choice(rec)
             if subject and not names and not partial:
                 out.add(subject)
-        elif kind == "nslookup":
+        elif kind in ("nslookup", "dnsx"):
             subject, addrs, errored, _ = forward_choice(rec)
             if subject and not addrs and not errored:
                 out.add(subject)

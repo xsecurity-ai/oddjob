@@ -249,7 +249,11 @@ assert set(NUCLEI_PROFILES) == {k for ks in NUCLEI_KINDS.values() for k in ks}
 CRED_TASK_KINDS: frozenset[str] = frozenset(
     {k for ks in WEB_KINDS.values() for k in ks}
     | {k for ks in NUCLEI_KINDS.values() for k in ks}
-    | {"httpx"})
+    #: nuclei_dast is not an auto-policy choice (it is queued by hand), so
+    #: it is named rather than derived. It speaks HTTP and fuzzes
+    #: parameters, so an authenticated DAST run needs the session exactly
+    #: as the other nuclei kinds do.
+    | {"httpx", "nuclei_dast"})
 
 
 #: Every kind `plan()` asks "has this already been tasked" about.

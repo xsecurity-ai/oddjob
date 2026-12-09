@@ -74,6 +74,19 @@ IMPACT: dict[str, str] = {
     "amass": "read_only",
     "nslookup": "read_only",
     "reverse_ip": "read_only",
+    #: Bulk DNS resolution through the dnsx library. DNS queries and
+    #: nothing else — the same band as nslookup and amass.
+    "dnsx": "read_only",
+    #: TLS/SSL posture, probed natively with crypto/tls. read_only, and
+    #: the line is worth stating because it looks active: it opens many
+    #: TLS handshakes to see which protocols and ciphers a host offers and
+    #: reads the certificate it presents, then tears the connection down.
+    #: It sends NO application data and NO payload, so nothing at the far
+    #: end moves — the same reasoning that makes a CONNECT `portscan`
+    #: read_only, and strictly less than `nuclei_tech` (also read_only),
+    #: which sends real HTTP requests. "Active-but-safe" in the client's
+    #: words maps here: not destructive, and it leaves nothing behind.
+    "testssl": "read_only",
     #: GET and HEAD against paths that may or may not exist. A 404 is
     #: not a change.
     "httpx": "read_only",
@@ -165,6 +178,12 @@ IMPACT: dict[str, str] = {
     #: something on the host -- but confirming a CVE means sending
     #: the thing that triggers it, which is the same act.
     "nuclei_confirm": "state_changing",
+    #: nuclei in DAST / fuzzing mode. This is the most active thing in the
+    #: nuclei family: the fuzzing templates mutate request parameters and
+    #: send attack payloads -- SQLi, XSS, SSTI, command injection. It is an
+    #: injection technique by definition, so it is state_changing and an
+    #: engagement capped at read_only never runs one.
+    "nuclei_dast": "state_changing",
 
     #: Source code analysis: reads source files, writes nothing to the
     #: target. The repo is cloned locally and analysed in-process; no

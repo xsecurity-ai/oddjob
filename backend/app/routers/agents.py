@@ -188,14 +188,15 @@ ABANDON_AFTER = timedelta(minutes=10)
 #: installing one would put a second, slower implementation on the
 #: host that nothing calls. The agent keeps its own copy of this
 #: list and refuses anything outside it; this is the first gate.
-#: subfinder, ffuf, whatweb, dnsx and naabu were on this list and are
-#: gone: none of them had a runner on the agent, so authorising one
-#: installed a binary that nothing could then execute. See the note in
-#: the agent's `Known` map. dnsx returns when it has a runner.
-#: httpx went the way of amass and katana: the agent links
-#: projectdiscovery/httpx (ghost/internal/tasks/httpx.go), so there is
-#: no binary to install and offering one would install a second copy
-#: nothing calls.
+#: subfinder, ffuf, whatweb and naabu were on this list and are gone:
+#: none of them had a runner on the agent, so authorising one installed
+#: a binary that nothing could then execute. See the note in the agent's
+#: `Known` map. dnsx now HAS a runner, but it is linked into the agent as
+#: a library (github.com/projectdiscovery/dnsx/libs/dnsx), so like amass,
+#: gobuster and katana it needs no binary and stays off this list.
+#: httpx went the same way: the agent links projectdiscovery/httpx
+#: (ghost/internal/tasks/httpx.go), so there is no binary to install and
+#: offering one would install a second copy nothing calls.
 INSTALLABLE = ("nmap", "masscan", "nuclei")
 
 #: How long an unused enrollment token stays good. Short, because a
@@ -369,7 +370,25 @@ TASK_KINDS: dict[str, str | None] = {
     #: sharing one would mean a confirmation run marked the URL done
     #: and the discovery run never happened.
     "nuclei_confirm": "nuclei",
+    #: nuclei in DAST / fuzzing mode (`-dast`): the fuzzing templates,
+    #: which mutate parameters and send attack payloads against URLs. Its
+    #: own kind (like nuclei_tech / nuclei_confirm) so dedupe is per
+    #: (kind, subject); findings import as `nuclei` — the same JSONL, the
+    #: same importer. ROE classes it ACTIVE/injection (state_changing).
+    "nuclei_dast": "nuclei",
     "httpx": "httpx",
+    #: Bulk DNS through the dnsx library: A/AAAA/CNAME/PTR/NS/TXT with
+    #: CNAME-chain following and wildcard filtering. `None` because it is
+    #: not a scan FILE — it emits the same per-query JSON `nslookup` does,
+    #: so the forward-lookup review adds its addresses to existing in-scope
+    #: targets (never out of scope) and `app/dnsrecords` stores its records.
+    #: See LOOKUP_KINDS and the nslookup DNS-record path in submit_result.
+    "dnsx": None,
+    #: TLS/SSL posture, probed natively in the agent with crypto/tls (no
+    #: binary): weak protocols, ciphers and certificates. Each weak thing
+    #: becomes a Vuln through its own importer. read-only in ROE — it only
+    #: negotiates TLS and reads the certificate, sending no payload.
+    "testssl": "testssl",
     #: Source code analysis: SAST (semgrep), secret scanning (trufflehog),
     #: and SCA (osv-scanner). All output SARIF or native JSON that the
     #: corresponding importers parse into findings with file:line.
@@ -1237,6 +1256,11 @@ KIND_TOOL: dict[str, str] = {
     "nuclei": "nuclei",
     "nuclei_tech": "nuclei",
     "nuclei_confirm": "nuclei",
+    # Also nuclei, in DAST mode — the same binary. dnsx and testssl are
+    # deliberately absent: dnsx is linked into the agent as a library and
+    # testssl probes natively with crypto/tls, so neither needs a binary,
+    # exactly like amass/katana above and portscan.
+    "nuclei_dast": "nuclei",
     # `httpx` is absent for the reason `katana` is: linked into the
     # agent. Requiring the binary would have the fleet report httpx
     # missing on every agent built since, and refuse it the work.
@@ -1285,7 +1309,8 @@ _UNSET = object()
 #: nslookup and reverse_ip are DNS. Listing them would mean passing an
 #: argument the runner ignores, which reads to anyone later as though
 #: the setting applies there when it does not.
-UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "httpx", "screenshot")
+UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "nuclei_dast", "httpx",
+            "screenshot")
 
 
 def nmap_skip_discovery(args: dict) -> dict:
@@ -5006,8 +5031,12 @@ async def submit_result(task_id: int, body: ResultIn,
     # because "we could not test" is a result and must not be
     # mistaken for "it did not reproduce". A `failed` means the ghost
     # could not carry out the instruction at all.
-    if t.status == "done" and t.kind == "nslookup" and (t.output or "").strip():
+    if (t.status == "done" and t.kind in ("nslookup", "dnsx")
+            and (t.output or "").strip()):
         # Every record type the lookup answered, kept on the target.
+        # dnsx emits the same per-query JSON nslookup does, so one path
+        # stores both. app/dnsrecords reads `records` (and the legacy
+        # per-type fields) off each entry.
         # Never fatal to the import: the addresses still flow through
         # the lookup review either way. app/dnsrecords.py.
         from .. import dnsrecords

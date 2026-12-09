@@ -14,9 +14,11 @@ require (
 	github.com/owasp-amass/config v0.1.5
 	github.com/owasp-amass/open-asset-model v0.3.2
 	github.com/praetorian-inc/titus v1.2.0
+	github.com/projectdiscovery/dnsx v1.3.0
 	github.com/projectdiscovery/goflags v0.2.4
 	github.com/projectdiscovery/httpx v1.12.0
 	github.com/projectdiscovery/katana v1.8.0
+	github.com/projectdiscovery/retryabledns v1.0.117
 	github.com/projectdiscovery/wappalyzergo v0.3.13
 	github.com/refraction-networking/utls v1.8.2
 	github.com/weppos/publicsuffix-go v0.50.4
@@ -185,7 +187,6 @@ require (
 	github.com/projectdiscovery/networkpolicy v0.1.56 // indirect
 	github.com/projectdiscovery/ratelimit v0.0.94 // indirect
 	github.com/projectdiscovery/rawhttp v0.1.92 // indirect
-	github.com/projectdiscovery/retryabledns v1.0.117 // indirect
 	github.com/projectdiscovery/retryablehttp-go v1.3.31 // indirect
 	github.com/projectdiscovery/tlsx v1.4.0 // indirect
 	github.com/projectdiscovery/useragent v0.0.109 // indirect

@@ -2245,5 +2245,47 @@ if _items:
 st, r = imp("KSEC", KCRAWL, fmt="crawl")
 check("re-importing the crawl does not duplicate the secret",
       (r or {}).get("vulns_created") == 0, str(r)[:200])
+# ======================================================== testssl (TLS posture)
+print("== testssl ==")
+from app.importers import testssl as _tls  # noqa: E402
+
+_tls_doc = json.dumps([
+    {"host": "tls.acme.example", "port": 443, "reachable": True,
+     "protocols": ["TLS 1.0", "TLS 1.2"],
+     "note": "native crypto/tls probe: SSLv2, SSLv3 … not assessed",
+     "findings": [
+         {"id": "tls-proto-TLS10", "title": "Weak TLS protocol supported: TLS 1.0",
+          "severity": "medium", "detail": "deprecated (RFC 8996)"},
+         {"id": "tls-cert-expired", "title": "Expired TLS certificate",
+          "severity": "high", "detail": "expired on 2020-01-01"},
+     ]},
+    {"host": "clean.acme.example", "port": 443, "reachable": True,
+     "protocols": ["TLS 1.3"], "findings": []},
+])
+check("testssl is detected from its JSON", _tls.looks_like(_tls_doc))
+_tscan = _tls.parse(_tls_doc)
+check("one vuln per weak finding", len(_tscan.vulns) == 2,
+      [v.title for v in _tscan.vulns])
+_by_title = {v.title: v for v in _tscan.vulns}
+check("expired cert is high severity",
+      _by_title["Expired TLS certificate"].severity == "high")
+check("weak protocol is medium severity",
+      _by_title["Weak TLS protocol supported: TLS 1.0"].severity == "medium")
+check("the finding carries host and port",
+      all(v.host == "tls.acme.example" and v.port == 443 for v in _tscan.vulns))
+check("the probe's 'not assessed' note travels into the description",
+      "not assessed" in (_by_title["Expired TLS certificate"].description or ""))
+check("a reachable endpoint records an ssl service",
+      any(s.port == 443 and s.tunnel == "ssl"
+          for h in _tscan.hosts for s in h.services))
+
+# End to end: imported through the same path as every other scan, with
+# the format named the way the agent's import_as does.
+_r = imp("TLSPROJ", _tls_doc, fmt="testssl")
+check("testssl import accepted", _r[0] == 200, _r)
+_d = detail("TLSPROJ", "tls.acme.example")
+check("findings reached the database",
+      bool(_d) and len(_d.get("vulns") or []) >= 2,
+      len(_d.get("vulns") or []) if _d else "no detail")
 
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
