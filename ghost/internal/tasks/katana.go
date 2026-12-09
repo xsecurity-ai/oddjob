@@ -8,17 +8,24 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	kengine "github.com/projectdiscovery/katana/pkg/engine"
+	"github.com/projectdiscovery/katana/pkg/engine/headless"
+	"github.com/projectdiscovery/katana/pkg/engine/hybrid"
 	"github.com/projectdiscovery/katana/pkg/engine/standard"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
+	kutils "github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/weppos/publicsuffix-go/publicsuffix"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
@@ -61,15 +68,17 @@ import (
 // that in milliseconds without anybody watching.
 
 // runKatana crawls one or more sites.
-func runKatana(ctx context.Context, args map[string]any, _ string) Result {
+func runKatana(ctx context.Context, args map[string]any, workDir string) Result {
 	us := subjects(args, "url", "urls", "site", "sites")
 	if len(us) == 0 {
 		return failed("katana needs `targets` (or `url`)")
 	}
-
-	depth := intOr(args, "depth", 2)
-	conc := intOr(args, "concurrency", 5)
-	limit := intOr(args, "max_urls", 5000)
+	cfg, err := parseKatanaConfig(args)
+	if err != nil {
+		return failed("katana: %v", err)
+	}
+	depth := cfg.Depth
+	limit := cfg.MaxURLs
 
 	// How much of one response to carry, and how much in total.
 	//
@@ -92,6 +101,15 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 	maxBody := intOr(args, "max_body", 1024*1024)
 	budget := intOr(args, "body_budget", 32*1024*1024)
 
+	// Bounded, like every other task that touches a client. A crawler
+	// with no deadline on a site that generates URLs -- a calendar, a
+	// faceted search -- does not finish on its own. Handed to katana
+	// as its Context and CrawlDuration too, so the crawl actually
+	// STOPS at the deadline rather than this function returning while
+	// it carries on in the background.
+	cctx, cancel := context.WithTimeout(ctx, cfg.Deadline)
+	defer cancel()
+
 	var (
 		mu        sync.Mutex
 		seen      = map[string]bool{}
@@ -103,133 +121,187 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 		spent     int
 		trunc     int
 		skipped   int
+		binary    int
 		captured  int
+		capHit    bool
+		classed   int
+		specs     []specEndpoint
+		specSeen  = map[string]bool{}
+		// Said in the result rather than logged: every one of these is
+		// a feature that was asked for and did not run, and the
+		// operator reading the crawl is the person who needs to know.
+		notes []string
 	)
 
-	opts := &types.Options{
-		MaxDepth:          depth,
-		FieldScope:        "rdn",
-		Timeout:           intOr(args, "timeout_s", 10),
-		Concurrency:       conc,
-		Parallelism:       conc,
-		RateLimit:         intOr(args, "rate", 150),
-		Strategy:          "depth-first",
-		ScrapeJSResponses: true,
-		// Wappalyzer fingerprinting, which is what fills
-		// `Response.Technologies` and therefore the Tech column.
-		//
-		// It was off, and everything downstream of it was already
-		// built: the agent reads `Technologies`, `crawl.py` parses
-		// `tech`, `scans.py` writes the column, and the Web view has
-		// a Tech column that renders the list. All of it ran against
-		// an array katana never filled, so the column was empty on
-		// 122,542 rows -- the same empty-column symptom as `server`,
-		// but with a cause that is one boolean rather than a gap in
-		// the data.
-		//
-		// Costs no requests. It fingerprints the headers and body
-		// katana has already fetched, so the only price is CPU on
-		// the agent, and nothing extra reaches the client.
-		TechDetect: true,
-		// Without this katana reads NO response body, so it finds no
-		// links and returns only the url it was handed -- a crawl that
-		// reports "done, 1 url" against a site with hundreds, and says
-		// nothing about why.
-		//
-		// katana's CLI defaults it to 4 MB and its own library example
-		// sets it explicitly; building Options directly leaves it at
-		// zero. That is the trap, and it is invisible: nothing errors.
-		// Caught by a test that asserts the crawl FOLLOWED LINKS rather
-		// than that it ran.
-		BodyReadSize: 4 * 1024 * 1024,
-		// Said on every request, so the target's own logs can attribute
-		// this without anybody having to ask us who was crawling them.
-		CustomHeaders: headerList(args),
-		Silent:        true,
-		OnResult: func(r output.Result) {
-			if r.Request == nil {
-				return
-			}
-			u := strings.TrimSpace(r.Request.URL)
-			if u == "" {
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			byType[strings.ToLower(r.Request.Method)]++
-			if seen[u] || len(urls) >= limit {
-				return
-			}
-			seen[u] = true
-			urls = append(urls, u)
-
-			// The response, not just the address.
-			//
-			// This reported a list of URL strings and threw the rest
-			// away, which left the Web view with a Verb column, a
-			// Status column and a Title column that were empty on
-			// every one of 24,937 imported rows. katana had all of
-			// it -- it is a crawler, it made the request -- and the
-			// server had no way to know that because the agent did
-			// not send it.
-			p := page{URL: u, Method: r.Request.Method}
-			p.Request = redactAuth(r.Request.Raw)
-			if r.Response != nil {
-				p.Status = r.Response.StatusCode
-				p.Length = r.Response.ContentLength
-				p.Tech = r.Response.Technologies
-				p.Server = r.Response.Headers["server"]
-				p.ContentType = r.Response.Headers["content_type"]
-				if r.Response.Reader != nil {
-					p.Title = strings.TrimSpace(
-						r.Response.Reader.Find("title").First().Text())
-					if len(p.Title) > 400 {
-						p.Title = p.Title[:400]
-					}
-				}
-				// The exchange, within the budget.
-				raw := r.Response.Raw
-				if raw == "" {
-					raw = r.Response.Body
-				}
-				switch {
-				case raw == "":
-					// Nothing to carry. Not a skip and not a
-					// truncation; the response genuinely had no body.
-				case spent >= budget:
-					p.BodySkipped = true
-					skipped++
-				default:
-					if len(raw) > maxBody {
-						raw = raw[:maxBody]
-						p.Truncated = true
-						trunc++
-					}
-					p.Response = raw
-					spent += len(raw)
-					captured++
-				}
-				if p.Length == 0 {
-					p.Length = int64(len(r.Response.Body))
-				}
-				// What this page pulls in. Read from the document
-				// katana already parsed -- no request is made.
-				for _, a := range assetsFrom(r.Response.Reader, u) {
-					if assetSeen[a.URL] {
-						continue
-					}
-					assetSeen[a.URL] = true
-					a.Page = u
-					assets = append(assets, a)
-				}
-			}
-			pages = append(pages, p)
-		},
+	opts := cfg.options()
+	opts.Context = cctx
+	// Said on every request, so the target's own logs can attribute
+	// this without anybody having to ask us who was crawling them.
+	opts.CustomHeaders = headerList(args)
+	// Wappalyzer fingerprinting (`cfg.TechDetect`, on by default) is
+	// what fills `Response.Technologies` and therefore the Tech
+	// column. It costs no requests: it reads headers and bodies katana
+	// already fetched.
+	if cfg.FormFill {
+		// Placeholders that cannot be mistaken for a person or used as
+		// anything: a reserved `.invalid` address, a 555-01xx number,
+		// and text that names the tool. katana's own defaults include
+		// a random-looking address at example.org and a realistic
+		// password; neither belongs in a client's database.
+		kutils.FormData = benignFormData
 	}
-	// Known hosts only, unless the task says otherwise. See the note
-	// on scope above.
-	if b, ok := args["subdomains"].(bool); ok && b {
-		opts.FieldScope = "dn"
+
+	// A browser, only when asked for and only one already on this
+	// host -- the one the screenshot task uses. katana's own fallback
+	// is to download Chromium, which a ghost must never do on its own
+	// inside somebody else's estate.
+	engineUsed := "standard"
+	if cfg.Headless != "off" {
+		if exe, asked := browserPath(args); exe == "" {
+			notes = append(notes, fmt.Sprintf("%s mode asked for but no browser "+
+				"is installed on this ghost (tried %s); crawled in standard mode",
+				cfg.Headless, map[bool]string{true: asked,
+					false: strings.Join(browserNames, ", ")}[asked != ""]))
+			opts.Headless, opts.HeadlessHybrid = false, false
+		} else {
+			opts.SystemChromePath = exe
+			opts.UseInstalledChrome = true
+			// See the sandbox note in screenshot.go: the ghost runs as
+			// root in a container that cannot build the sandbox.
+			opts.HeadlessNoSandbox = true
+			opts.HeadlessOptionalArguments = []string{"disable-dev-shm-usage=true"}
+			if dir, err := os.MkdirTemp(workDir, "katana-chrome-*"); err == nil {
+				// The profile lives in the work dir, not $TMPDIR or
+				// $HOME, and goes when the task does.
+				// Held, so the workdir janitor does not take it out
+				// from under a crawl that runs past its hour.
+				opts.ChromeDataDir = Hold(dir)
+				defer func() { Release(dir); _ = os.RemoveAll(dir) }()
+			}
+			engineUsed = cfg.Headless
+		}
+	}
+
+	opts.OnResult = func(r output.Result) {
+		if r.Request == nil {
+			return
+		}
+		u := strings.TrimSpace(r.Request.URL)
+		if u == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		byType[strings.ToLower(r.Request.Method)]++
+		if seen[u] {
+			return
+		}
+		if len(urls) >= limit {
+			// The cap is a cap on the CRAWL, not only on what is
+			// reported: with depth 10 by default, a site that keeps
+			// producing links would otherwise be walked to the
+			// deadline with every result after the limit discarded.
+			if !capHit {
+				capHit = true
+				cancel()
+			}
+			return
+		}
+		seen[u] = true
+		urls = append(urls, u)
+
+		// The response, not just the address.
+		//
+		// This reported a list of URL strings and threw the rest
+		// away, which left the Web view with a Verb column, a
+		// Status column and a Title column that were empty on
+		// every one of 24,937 imported rows. katana had all of
+		// it -- it is a crawler, it made the request -- and the
+		// server had no way to know that because the agent did
+		// not send it.
+		p := page{URL: u, Method: r.Request.Method,
+			Source: r.Request.Source, Tag: r.Request.Tag,
+			Attribute: r.Request.Attribute}
+		p.Request = redactAuth(r.Request.Raw)
+		if r.Response != nil {
+			p.Status = r.Response.StatusCode
+			p.Length = r.Response.ContentLength
+			p.Tech = r.Response.Technologies
+			p.Server = r.Response.Headers["server"]
+			p.ContentType = r.Response.Headers["content_type"]
+			if r.Response.Reader != nil {
+				p.Title = strings.TrimSpace(
+					r.Response.Reader.Find("title").First().Text())
+				if len(p.Title) > 400 {
+					p.Title = p.Title[:400]
+				}
+			}
+			p.Forms = r.Response.Forms
+			for _, x := range r.Response.XhrRequests {
+				p.XHR = append(p.XHR, xhrCall{Method: x.Method, URL: x.URL})
+			}
+			if kb := r.Response.KnowledgeBase; kb != nil {
+				if t, ok := kb["PageType"].(string); ok {
+					p.PageType = t
+					classed++
+				}
+				p.FormTypes = kb["Forms"]
+				if e, ok := kb["endpoints"].(map[string]any); ok {
+					p.Endpoint, _ = e["class"].(string)
+				}
+			}
+			// The exchange, within the budget.
+			raw := r.Response.Raw
+			if raw == "" {
+				raw = r.Response.Body
+			}
+			if binaryType(p.ContentType) && raw != "" {
+				// The headers, not the bytes. An image or an archive
+				// decoded as text is neither readable nor searchable,
+				// and it is the fastest way through the body budget.
+				raw = headerBlock(raw)
+				p.BodyBinary = true
+				binary++
+			}
+			switch {
+			case raw == "":
+				// Nothing to carry. Not a skip and not a
+				// truncation; the response genuinely had no body.
+			case spent >= budget:
+				p.BodySkipped = true
+				skipped++
+			default:
+				if len(raw) > maxBody {
+					raw = raw[:maxBody]
+					p.Truncated = true
+					trunc++
+				}
+				p.Response = raw
+				spent += len(raw)
+				captured++
+			}
+			if p.Length == 0 {
+				p.Length = int64(len(r.Response.Body))
+			}
+			// What this page pulls in. Read from the document
+			// katana already parsed -- no request is made.
+			for _, a := range assetsFrom(r.Response.Reader, u) {
+				if assetSeen[a.URL] {
+					continue
+				}
+				assetSeen[a.URL] = true
+				a.Page = u
+				assets = append(assets, a)
+			}
+			if cfg.OpenAPI && !specSeen[u] {
+				if eps, ok := parseSpec(u, p.ContentType, r.Response.Body); ok {
+					specSeen[u] = true
+					p.Spec = true
+					specs = append(specs, eps...)
+				}
+			}
+		}
+		pages = append(pages, p)
 	}
 
 	co, err := types.NewCrawlerOptions(opts)
@@ -237,6 +309,30 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 		return failed("katana setup: %v", err)
 	}
 	defer func() { _ = co.Close() }()
+
+	// The knowledge base, from the ghost's own copy of the model. See
+	// katana_kb.go for why katana is not left to find it.
+	kbStatus := "off"
+	if cfg.KnowledgeBase {
+		if c, err := katanaClassifier(workDir); err != nil {
+			kbStatus = "unavailable"
+			notes = append(notes, "knowledge base: "+err.Error()+
+				"; crawled without page and form classification")
+		} else {
+			co.DitClassifier = c
+			kbStatus = "on"
+		}
+	}
+	var secrets *katanaSecrets
+	if cfg.Secrets {
+		if s, err := newKatanaSecrets(); err != nil {
+			notes = append(notes, "secret detection did not start: "+err.Error())
+		} else {
+			secrets = s
+			// Closed by co.Close, which closes every extractor.
+			co.Extractors = append(co.Extractors, s)
+		}
+	}
 
 	fetchAssetsWanted, _ := args["fetch_assets"].(bool)
 	// Off by default: a re-crawl pulls back only the bundles the
@@ -251,20 +347,25 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 	assetsSkipped := 0
 	assetsHeld := 0
 
-	crawler, err := standard.New(co)
+	crawler, err := newKatanaEngine(engineUsed, co)
+	if err != nil && engineUsed != "standard" {
+		notes = append(notes, fmt.Sprintf("%s engine did not start (%v); "+
+			"crawled in standard mode", engineUsed, err))
+		engineUsed = "standard"
+		crawler, err = newKatanaEngine(engineUsed, co)
+	}
 	if err != nil {
 		return failed("katana setup: %v", err)
 	}
 	defer func() { _ = crawler.Close() }()
 
-	// Bounded, like every other task that touches a client. A crawler
-	// with no deadline on a site that generates URLs -- a calendar, a
-	// faceted search -- does not finish on its own.
-	deadline := timeout(args, 45*time.Minute)
-	cctx, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
-
 	var failures []string
+	addFailure := func(s string) {
+		mu.Lock()
+		failures = append(failures, s)
+		mu.Unlock()
+	}
+	var specQueued atomic.Int64
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -273,8 +374,46 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 				return
 			}
 			if err := crawler.Crawl(u); err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %v", u, err))
+				addFailure(fmt.Sprintf("%s: %v", u, err))
 			}
+		}
+		// The GET endpoints of any spec the crawl fetched, through the
+		// same crawler. Rounds, because a spec endpoint can itself
+		// link to another spec; three is more than any real API needs.
+		next := 0
+		for round := 0; round < 3 && cctx.Err() == nil; round++ {
+			mu.Lock()
+			batch := append([]specEndpoint(nil), specs[next:]...)
+			start := next
+			next = len(specs)
+			mu.Unlock()
+			if len(batch) == 0 {
+				return
+			}
+			for i := range batch {
+				e := &batch[i]
+				if e.Method != "GET" || e.URL == "" {
+					continue
+				}
+				switch {
+				case cctx.Err() != nil:
+					e.Why = "not requested: the crawl's deadline or URL cap was reached"
+				case specQueued.Load() >= int64(cfg.MaxSpecEndpoints):
+					e.Why = fmt.Sprintf("not requested: past max_spec_endpoints (%d)",
+						cfg.MaxSpecEndpoints)
+				case !specInScope(co, e):
+					e.Why = "not requested: outside the crawl's scope"
+				default:
+					specQueued.Add(1)
+					e.Requested = true
+					if err := crawler.Crawl(e.URL); err != nil {
+						addFailure(fmt.Sprintf("%s: %v", e.URL, err))
+					}
+				}
+			}
+			mu.Lock()
+			copy(specs[start:], batch)
+			mu.Unlock()
 		}
 	}()
 	select {
@@ -282,9 +421,16 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 	case <-cctx.Done():
 		// Whatever was found before the deadline is kept. A crawl that
 		// ran for 45 minutes and found 4,000 urls has not failed just
-		// because it had not finished.
-		failures = append(failures,
-			fmt.Sprintf("stopped after %s", deadline))
+		// because it had not finished. katana was handed the same
+		// context, so it is winding down; give it a moment to do so
+		// before reading what it found.
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+		}
+		if !capHit {
+			addFailure(fmt.Sprintf("stopped after %s", cfg.Deadline))
+		}
 	}
 
 	mu.Lock()
@@ -293,8 +439,29 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 	for k, v := range byType {
 		types_[k] = v
 	}
+	failures = append([]string(nil), failures...)
+	specsOut := append([]specEndpoint(nil), specs...)
 	mu.Unlock()
 	sort.Strings(out)
+	if capHit {
+		notes = append(notes, fmt.Sprintf("stopped at max_urls (%d)", limit))
+	}
+
+	var secretHits []*secretHit
+	if secrets != nil {
+		secretHits = secrets.results()
+		if cfg.ValidateSecrets && len(secretHits) > 0 {
+			if vs, err := allowedValidators(); err != nil {
+				notes = append(notes, "secret validation did not start: "+err.Error())
+			} else {
+				// The task's context, not the crawl's: a crawl that ran
+				// to its deadline still gets its findings checked.
+				vctx, vcancel := context.WithTimeout(ctx, 5*time.Minute)
+				validateSecrets(vctx, secretHits, vs, 15*time.Second)
+				vcancel()
+			}
+		}
+	}
 
 	// Pulled back only when asked. See fetchAssets.
 	if fetchAssetsWanted && len(assets) > 0 {
@@ -380,6 +547,12 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 	if len(out) >= limit {
 		capped = fmt.Sprintf(", capped at %d", limit)
 	}
+	requested := 0
+	for _, e := range specsOut {
+		if e.Requested {
+			requested++
+		}
+	}
 	return Result{
 		Status: "done",
 		// The same shape gospider produced, so the importer and
@@ -391,13 +564,22 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 			// it would strand them.
 			"sites": us, "depth": depth, "urls": out,
 			"pages": pages, "assets": assets, "by_type": types_,
+			// What this run was configured to do, and which engine
+			// actually ran -- `headless` asked for on a ghost with no
+			// browser is a standard crawl, and says so.
+			"config": cfg.summary(), "engine": engineUsed,
+			"knowledge_base": map[string]any{"status": kbStatus,
+				"classified": classed},
+			"notes":          notes,
+			"secrets":        secretHits,
+			"spec_endpoints": specsOut,
 			// Said out loud. A body that was too large or arrived
 			// after the budget ran out is a gap in the evidence, and
 			// a gap nobody is told about is one nobody accounts for.
 			"bodies": map[string]any{
 				"captured": captured, "truncated": trunc,
-				"skipped_over_budget": skipped,
-				"bytes":               spent, "max_body": maxBody, "budget": budget,
+				"skipped_over_budget": skipped, "binary_headers_only": binary,
+				"bytes": spent, "max_body": maxBody, "budget": budget,
 			},
 			// Recorded but deliberately not fetched, because they
 			// are on somebody else's host. A gap in the bundles,
@@ -411,13 +593,89 @@ func runKatana(ctx context.Context, args map[string]any, _ string) Result {
 			"assets_scope":        assetScope(args)}),
 		Stderr: tail(strings.Join(failures, "\n"), 4000),
 		Summary: fmt.Sprintf(
-			"katana: %d url(s) across %d site(s)%s; %d exchange(s) kept"+
-				"%s%s",
-			len(out), len(us), capped, captured,
+			"katana (%s): %d url(s) across %d site(s)%s; %d exchange(s) kept"+
+				"%s%s%s%s",
+			engineUsed, len(out), len(us), capped, captured,
 			map[bool]string{true: fmt.Sprintf(", %d truncated", trunc)}[trunc > 0],
 			map[bool]string{true: fmt.Sprintf(
-				", %d past the body budget", skipped)}[skipped > 0]),
+				", %d past the body budget", skipped)}[skipped > 0],
+			map[bool]string{true: fmt.Sprintf(
+				"; %d spec endpoint(s), %d requested", len(specsOut),
+				requested)}[len(specsOut) > 0],
+			secretSummary(secretHits)),
 	}
+}
+
+// benignFormData is what automatic form filling types into a client's
+// forms. See runKatana.
+var benignFormData = kutils.FormFillData{
+	Email:       "oddjob-formfill@example.invalid",
+	Color:       "#000000",
+	Password:    "OddjobPlaceholder-1",
+	PhoneNumber: "5555550100",
+	Placeholder: "oddjob-test",
+}
+
+// newKatanaEngine builds the named katana engine from the library.
+func newKatanaEngine(name string, co *types.CrawlerOptions) (kengine.Engine, error) {
+	switch name {
+	case "headless":
+		return headless.New(co)
+	case "hybrid":
+		return hybrid.New(co)
+	default:
+		return standard.New(co)
+	}
+}
+
+// specInScope asks katana's own scope manager about a spec endpoint,
+// rooted at the host that served the spec. A spec's `servers` entry is
+// text on the client's site and may name anywhere; it gets no further
+// than a link would.
+func specInScope(co *types.CrawlerOptions, e *specEndpoint) bool {
+	su, err := neturl.Parse(e.Spec)
+	if err != nil {
+		return false
+	}
+	ok, err := co.ValidateScope(e.URL, su.Hostname())
+	return err == nil && ok
+}
+
+// binaryType reports a content type whose body is not text.
+func binaryType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	switch {
+	case ct == "":
+		return false
+	case strings.HasPrefix(ct, "image/") && ct != "image/svg+xml",
+		strings.HasPrefix(ct, "audio/"), strings.HasPrefix(ct, "video/"),
+		strings.HasPrefix(ct, "font/"):
+		return true
+	}
+	switch ct {
+	case "application/octet-stream", "application/pdf", "application/zip",
+		"application/gzip", "application/x-gzip", "application/x-tar",
+		"application/x-7z-compressed", "application/x-rar-compressed",
+		"application/vnd.ms-fontobject", "application/font-woff",
+		"application/x-font-ttf", "application/wasm",
+		"application/x-shockwave-flash", "application/java-archive":
+		return true
+	}
+	return false
+}
+
+// headerBlock is the status line and headers of a raw response.
+func headerBlock(raw string) string {
+	for _, sep := range []string{"\r\n\r\n", "\n\n"} {
+		if i := strings.Index(raw, sep); i >= 0 {
+			return raw[:i+len(sep)]
+		}
+	}
+	// No separator: katana gave us a bare body. Nothing of it is kept.
+	if strings.HasPrefix(raw, "HTTP/") {
+		return raw
+	}
+	return ""
 }
 
 // headerList builds katana's custom headers.
@@ -473,6 +731,35 @@ type page struct {
 	// exchange is missing, and it says so rather than looking like a
 	// page that returned nothing.
 	BodySkipped bool `json:"body_skipped,omitempty"`
+	// The body was binary (an image, an archive, a font), so only the
+	// status line and headers were carried.
+	BodyBinary bool `json:"body_binary,omitempty"`
+
+	// How katana came to request it: the page it was found on, the
+	// element and attribute, or the extractor -- `jsluice-*` for an
+	// endpoint read out of JavaScript rather than linked.
+	Source    string `json:"source,omitempty"`
+	Tag       string `json:"tag,omitempty"`
+	Attribute string `json:"attribute,omitempty"`
+
+	// The page's forms and their fields (form extraction), and what
+	// the knowledge base made of the page and of each form: a login
+	// page, a registration form, a search box.
+	Forms     []navigation.Form `json:"forms,omitempty"`
+	PageType  string            `json:"page_type,omitempty"`
+	FormTypes any               `json:"form_types,omitempty"`
+	// rest | graphql | soap | xhr, where katana's endpoint
+	// classifier recognised the exchange as an API call.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Requests the page made from script, in hybrid mode.
+	XHR []xhrCall `json:"xhr,omitempty"`
+	// The response was an OpenAPI or Swagger document.
+	Spec bool `json:"spec,omitempty"`
+}
+
+type xhrCall struct {
+	Method string `json:"method,omitempty"`
+	URL    string `json:"url"`
 }
 
 // redactAuth strips the credentials out of a captured request.

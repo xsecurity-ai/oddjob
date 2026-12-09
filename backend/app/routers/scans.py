@@ -51,6 +51,7 @@ from ..importers.model import (
 from ..importers.policy import Decision, Policy, survey
 from ..models import (
     Credential,
+    FindingSecret,
     Implant,
     ImportJob,
     PortScanCoverage,
@@ -452,6 +453,30 @@ async def _host(session: AsyncSession, project: Project, ph: ParsedHost,
 
 
 # ----------------------------------------------------------------- vulns
+async def _keep_secret(session: AsyncSession, vuln_id: int,
+                       pv: ParsedVuln) -> None:
+    """Store a finding's credential beside it, never inside it.
+
+    One row per finding, upserted, the same rule `assetwork._file_vuln`
+    applies to the secrets it finds: re-importing a crawl must not
+    accumulate copies of a key. The value is then behind the reveal
+    endpoint's role check and audit entry, and available to the proof
+    flow, like every other secret Oddjob holds.
+    """
+    row = (await session.execute(select(FindingSecret).where(
+        FindingSecret.vuln_id == vuln_id))).scalar_one_or_none()
+    secret = (pv.secret or "")[:8000]
+    detector = (pv.secret_detector or "")[:128] or None
+    url = (pv.secret_url or "")[:2000] or None
+    if row is None:
+        session.add(FindingSecret(vuln_id=vuln_id, secret=secret,
+                                  detector=detector, asset_url=url,
+                                  path=url, line=pv.line_number))
+    else:
+        row.secret, row.detector = secret, detector
+        row.asset_url, row.path, row.line = url, url, pv.line_number
+
+
 async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
                 scan: ParsedScan, res: ImportResult, source: str,
                 announce: list | None = None,
@@ -509,6 +534,10 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
                  found_by_manifest=run_manifest)
         session.add(v)
         res.vulns_created += 1
+        if pv.secret:
+            # Flushed for the id the secret hangs off.
+            await session.flush()
+            await _keep_secret(session, v.id, pv)
         # Findings are one of only two things that reach Slack. Gathered
         # here and posted after the commit: a finding announced and then
         # rolled back is worse than one announced late. The id in the
@@ -554,6 +583,8 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
         changed.append(f"location: {pv.file_path}:{pv.line_number or '?'}")
         row.file_path = pv.file_path
         row.line_number = pv.line_number
+    if pv.secret:
+        await _keep_secret(session, row.id, pv)
     if changed:
         res.vulns_updated += 1
         await record(session, target.id, "vuln", f"{pv.title}: {'; '.join(changed)}"[:400],

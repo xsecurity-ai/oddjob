@@ -27,9 +27,17 @@ from __future__ import annotations
 import json
 import re
 
+from ..assetscan import fingerprint, redact
 from ..weburl import BadUrl
 from ..weburl import parse as parse_url
-from .model import ImportError_, ParsedAsset, ParsedScan, ParsedWebAddress
+from .model import (
+    ImportError_,
+    ParsedAsset,
+    ParsedScan,
+    ParsedVuln,
+    ParsedWebAddress,
+    norm_severity,
+)
 
 #: Anything of the form `scheme:`, which is how a non-web URL in the
 #: markup announces itself.
@@ -64,10 +72,16 @@ def parse(text: str) -> ParsedScan:
     # agent reported the detail are still in the database and their
     # results are still worth having.
     _assets(scan, doc.get("assets"))
+    _secrets(scan, doc.get("secrets"))
 
     pages = doc.get("pages")
     if isinstance(pages, list) and pages:
-        return _from_pages(scan, pages)
+        _from_pages(scan, pages)
+        # After the pages, so an address the crawler actually fetched
+        # keeps its response and a spec's or a script's mention of the
+        # same address does not add a weaker second row for it.
+        _references(scan, pages, doc.get("spec_endpoints"))
+        return scan
 
     urls = doc.get("urls")
     if not isinstance(urls, list):
@@ -174,10 +188,7 @@ def _from_pages(scan: ParsedScan, pages: list) -> ParsedScan:
             request=(str(rec["request"])[:200000] if rec.get("request") else None),
             response=(str(rec["response"])[:2000000]
                       if rec.get("response") else None),
-            notes=("found by crawling"
-                   + (" (response truncated)" if rec.get("truncated") else "")
-                   + (" (body not carried: past the task's budget)"
-                      if rec.get("body_skipped") else ""))))
+            notes=_page_notes(rec)))
     if not scan.web:
         raise ImportError_("the crawl returned no usable URLs")
     return scan
@@ -225,3 +236,179 @@ def _assets(scan: ParsedScan, raw) -> None:
             content_type=(str(rec.get("content_type") or "")[:128] or None),
             status_code=(int(status) if isinstance(status, int) and status else None),
             body=(str(rec["body"]) if rec.get("body") else None)))
+
+
+def _page_notes(rec: dict) -> str:
+    """What the crawler knew about a page beyond its response.
+
+    Carried as the row's notes because each is a sentence about the
+    page rather than a value anything filters on: how it was found
+    (a link, or an endpoint read out of JavaScript), what the
+    knowledge base took it for, the forms on it and what each form
+    is for. Dropping them is what the importer did before, and the
+    agent had sent them.
+    """
+    bits = ["found by crawling"]
+    src = str(rec.get("attribute") or "")
+    if src.startswith("jsluice") or rec.get("tag") == "script":
+        bits.append("endpoint read from JavaScript"
+                    + (f" ({src})" if src else ""))
+    if rec.get("spec"):
+        bits.append("an OpenAPI/Swagger document")
+    if rec.get("page_type"):
+        bits.append(f"page type: {str(rec['page_type'])[:40]}")
+    if rec.get("endpoint"):
+        bits.append(f"API call: {str(rec['endpoint'])[:16]}")
+    kinds = rec.get("form_types")
+    kinds = kinds if isinstance(kinds, list) else []
+    forms = rec.get("forms")
+    for i, f in enumerate(forms[:5] if isinstance(forms, list) else []):
+        if not isinstance(f, dict):
+            continue
+        params = [str(p)[:40] for p in (f.get("parameters") or [])][:12]
+        kind = kinds[i].get("type") if i < len(kinds) and isinstance(
+            kinds[i], dict) else None
+        bits.append(f"form: {str(f.get('method') or 'GET').upper()[:8]} "
+                    f"{str(f.get('action') or '')[:200]}"
+                    + (f" ({', '.join(params)})" if params else "")
+                    + (f" [{str(kind)[:30]}]" if kind else ""))
+    if rec.get("truncated"):
+        bits.append("response truncated")
+    if rec.get("body_skipped"):
+        bits.append("body not carried: past the task's budget")
+    if rec.get("body_binary"):
+        bits.append("binary body: headers only")
+    return "; ".join(bits)[:4000]
+
+
+def _web_ref(u: str, method: str | None, notes: str) -> ParsedWebAddress | None:
+    """A URL the crawl learned of without fetching it, or None."""
+    u = (u or "").strip()
+    if not u:
+        return None
+    if (m := _SCHEME.match(u)) and m.group(1).lower() not in ("http", "https"):
+        return None
+    try:
+        parsed = parse_url(u)
+    except BadUrl:
+        return None
+    return ParsedWebAddress(
+        url=parsed.url, host=parsed.host, scheme=parsed.scheme,
+        port=parsed.port, method=(method or "").upper()[:12] or None,
+        # Named, not fetched. See the module docstring.
+        crawled=False, notes=notes[:4000])
+
+
+def _references(scan: ParsedScan, pages: list, specs) -> None:
+    """Addresses named by an API spec or requested by a page's script.
+
+    `crawled=False`: the crawl did not request these (or, for a spec
+    GET it did request, the page record above already carries the
+    response). A spec listing `DELETE /users/{id}` is a fact about
+    the API worth having in the inventory, and it is exactly the
+    request a crawler must never send -- so it is recorded here, with
+    the method, and nothing was sent.
+
+    Scope is not decided here: the import is strict, so a reference
+    to a host the project does not hold is reported for a decision
+    rather than written.
+    """
+    have = {(w.method or "GET", w.url) for w in scan.web}
+    added = 0
+
+    def add(w: ParsedWebAddress | None) -> None:
+        nonlocal added
+        if w is None or added >= MAX_URLS:
+            return
+        key = (w.method or "GET", w.url)
+        if key in have:
+            return
+        have.add(key)
+        scan.web.append(w)
+        added += 1
+
+    for e in specs if isinstance(specs, list) else []:
+        if not isinstance(e, dict) or not e.get("url"):
+            continue
+        why = str(e.get("why") or "")
+        add(_web_ref(str(e["url"]), str(e.get("method") or "GET"),
+                     f"listed in the API spec {str(e.get('spec') or '')[:500]}"
+                     f" as {str(e.get('method') or 'GET').upper()} "
+                     f"{str(e.get('path') or '')[:500]}"
+                     + (f"; {why}" if why else "")))
+    for rec in pages[:MAX_URLS]:
+        if not isinstance(rec, dict):
+            continue
+        for x in rec.get("xhr") or []:
+            if isinstance(x, dict) and x.get("url"):
+                add(_web_ref(str(x["url"]), str(x.get("method") or "GET"),
+                             "requested by script on "
+                             f"{str(rec.get('url') or '')[:500]} "
+                             "(headless crawl)"))
+
+
+#: A secret the crawl found, by how far it was confirmed.
+_LIVE = {"valid": "high", "invalid": "low"}
+
+
+def _secrets(scan: ParsedScan, raw) -> None:
+    """Credentials the crawl found in what it fetched.
+
+    One finding per distinct (rule, value) per host, keyed on a
+    fingerprint of the two so a re-crawl amends rather than
+    duplicates. The value goes to `finding_secrets` through
+    ParsedVuln.secret, where the reveal endpoint and the proof flow
+    already read it; the description carries a redaction and never
+    the value.
+
+    Severity is the scanner's own suggestion, raised to high when the
+    Ghost confirmed the key live and lowered to low when the issuer
+    rejected it -- "this key was found and is dead" is still worth
+    recording, since it was published, but it is not urgent.
+    """
+    if not isinstance(raw, list):
+        return
+    for rec in raw[:MAX_URLS]:
+        if not isinstance(rec, dict):
+            continue
+        value = str(rec.get("secret") or "")
+        u = str(rec.get("url") or "").strip()
+        rule = str(rec.get("rule") or "")[:120]
+        if not value or not u or not rule:
+            continue
+        try:
+            host = parse_url(u).host
+        except BadUrl:
+            continue
+        if not host:
+            continue
+        kind = str(rec.get("kind") or rule)[:200]
+        val = rec.get("validation") if isinstance(rec.get("validation"), dict) else {}
+        status = str(val.get("status") or "")
+        sev = _LIVE.get(status) or norm_severity(rec.get("severity"),
+                                                 default="medium")
+        also = [str(x) for x in (rec.get("also_at") or [])][:20]
+        line = rec.get("line") if isinstance(rec.get("line"), int) else None
+        desc = [f"Detector: {kind} ({rule}), found by the crawler's "
+                f"secret scanner in a response from {u}"
+                + (f", line {line}" if line else "") + ".",
+                f"Value: {redact(value)}. The full value is stored against "
+                "this finding and is shown by the Reveal button, which is "
+                "recorded in the audit log."]
+        if also:
+            desc.append("Also served by: " + ", ".join(also))
+        if status:
+            contacted = ", ".join(str(c) for c in (val.get("contacted") or []))
+            desc.append(
+                f"Validation: {status}"
+                + (f" by {val.get('validator')}" if val.get("validator") else "")
+                + (f", contacting {contacted}" if contacted else "")
+                + (f" -- {str(val.get('message'))[:300]}"
+                   if val.get("message") else ""))
+        title = f"{kind} in {u}" + (" (confirmed live)" if status == "valid" else "")
+        scan.vulns.append(ParsedVuln(
+            host=host, title=title[:1000], severity=sev,
+            description="\n\n".join(desc)[:8000],
+            external_id=f"katana-secrets:{fingerprint('titus', rule, value)}"[:128],
+            line_number=line,
+            secret=value[:8000], secret_detector=rule, secret_url=u[:2000]))

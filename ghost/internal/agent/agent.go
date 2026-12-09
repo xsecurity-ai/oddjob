@@ -1129,7 +1129,8 @@ func (a *Agent) cleanupTask() {
 		}
 		if e.IsDir() && name != "spool" {
 			// Remove orphaned task directories (e.g. poc-*).
-			if strings.HasPrefix(name, "poc-") {
+			// katana-chrome-* is a headless crawl's browser profile.
+			if strings.HasPrefix(name, "poc-") || strings.HasPrefix(name, "katana-chrome-") {
 				_ = os.RemoveAll(filepath.Join(dir, name))
 			}
 			continue
@@ -1173,9 +1174,12 @@ func (a *Agent) janitor(ctx context.Context) {
 				if info.ModTime().After(cutoff) {
 					continue
 				}
-				// Constant-name files survive the janitor too.
+				// Constant-name files survive the janitor too. `dit`
+				// holds katana's page classifier model: fetched once
+				// per host, and deleting it hourly would mean fetching
+				// it again from a third party every hour.
 				switch name {
-				case "gobuster-builtin.txt", "gobuster-wordlist.txt", "identity.json":
+				case "gobuster-builtin.txt", "gobuster-wordlist.txt", "identity.json", "dit":
 					continue
 				}
 				p := filepath.Join(dir, name)

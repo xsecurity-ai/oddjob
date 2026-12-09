@@ -389,6 +389,26 @@ class Project(Base, TimestampMixin):
     max_impact: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="destructive",
         default="destructive")
+    #: Whether a secret found on the client's estate may be sent to the
+    #: service that issued it, to ask whether it is live. A GitHub token
+    #: checked against api.github.com, say.
+    #:
+    #: A separate authorisation from `max_impact`, because it is a
+    #: request to a THIRD PARTY rather than to the client: the issuer
+    #: logs it against the credential's owner, and no technique
+    #: ceiling written about the client's systems covers it. Asked
+    #: once, per engagement, and recorded, rather than left to whoever
+    #: ticks a box on one crawl.
+    #:
+    #: The task still has to ask (`validate_secrets` on a katana task,
+    #: off by default); this is what permits it. Off here, the argument
+    #: is refused at queue time and stripped at hand-over. See
+    #: app/roe.py.
+    #:
+    #: Defaults to permitted: the operator's decision, matching the
+    #: checkbox's default, and nothing runs without the task asking.
+    validate_secrets: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="true", default=True)
 
     name: Mapped[str] = mapped_column(String(255))
     client: Mapped[str | None] = mapped_column(String(255))

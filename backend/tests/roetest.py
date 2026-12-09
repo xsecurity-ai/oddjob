@@ -254,6 +254,77 @@ check("clearing the window is audited",
 check("changing the ceiling is audited too",
       "project.max_impact" in _acts, _acts[:8])
 
+print("\n-- secret validation is the engagement's to permit --")
+# Sending a found key to its issuer is a request to a third party,
+# so it is its own authorisation. Default on (the operator's choice);
+# off, a katana task that asks for it is refused with the reason.
+st, p5 = call("/api/projects/ROE", token=admin)
+_p5 = (p5 or {}).get("project", p5) or {}
+check("a project permits secret validation by default",
+      _p5.get("validate_secrets") is True, _p5.get("validate_secrets"))
+_KSUB = {"kind": "katana", "subjects": ["https://acme.example/"],
+         "args": {"validate_secrets": True}}
+st, r = call("/api/ghosts/tasks/bulk?project=ROE", "POST", _KSUB, token=admin)
+check("ROE on + the task asks: the katana task is queued",
+      st in (200, 201), (st, r))
+st, _ = call("/api/projects/ROE", "PATCH", {"validate_secrets": False},
+             token=admin)
+st, p6 = call("/api/projects/ROE", token=admin)
+check("the permission can be withdrawn, and round-trips through the API",
+      ((p6 or {}).get("project", p6) or {}).get("validate_secrets") is False,
+      p6)
+st, _ = call("/api/projects/ROE", "PATCH", {"validate_secrets": None},
+             token=admin)
+st, p6 = call("/api/projects/ROE", token=admin)
+check("a null in a PATCH leaves it alone",
+      ((p6 or {}).get("project", p6) or {}).get("validate_secrets") is False,
+      p6)
+st, r = call("/api/ghosts/tasks/bulk?project=ROE", "POST", _KSUB, token=admin)
+check("ROE off: a katana task asking to validate is refused",
+      st == 422, (st, r))
+check("...and the refusal names the rules of engagement",
+      "rules of engagement" in str(r) and "validate_secrets" in str(r), r)
+st, r = call("/api/ghosts/tasks/bulk?project=ROE", "POST",
+             {"kind": "katana", "subjects": ["https://acme.example/b"]},
+             token=admin)
+check("ROE off: a katana task that does not ask still runs",
+      st in (200, 201), (st, r))
+st, a2 = call("/audit/json?limit=500", token=admin)
+check("withdrawing the permission is audited",
+      "project.validate_secrets" in [e.get("action") for e in
+                                     ((a2 or {}).get("entries") or [])])
+st, _ = call("/api/projects/ROE", "PATCH", {"validate_secrets": True},
+             token=admin)
+st, r = call("/api/ghosts/tasks/bulk?project=ROE", "POST",
+             {**_KSUB, "subjects": ["https://acme.example/c"]}, token=admin)
+check("ROE back on: the task is permitted again", st in (200, 201), (st, r))
+
+# Hand-over re-reads the permission: a task queued while it was given
+# and claimed after it was withdrawn must not validate.
+from types import SimpleNamespace as _NS
+
+from app import katanaargs as _ka
+
+_on, _off = _NS(validate_secrets=True), _NS(validate_secrets=False)
+check("hand-over keeps validation when the engagement permits it",
+      _ka.for_handover("katana", {"validate_secrets": True}, _on)
+      ["validate_secrets"] is True)
+check("hand-over strips it when the engagement no longer does",
+      _ka.for_handover("katana", {"validate_secrets": True}, _off)
+      ["validate_secrets"] is False)
+check("...and when the project cannot be read",
+      _ka.for_handover("katana", {"validate_secrets": True}, None)
+      ["validate_secrets"] is False)
+check("hand-over leaves other kinds alone",
+      _ka.for_handover("nuclei", {"validate_secrets": True}, _off)
+      == {"validate_secrets": True})
+import inspect as _insp2
+
+from app.routers import agents as _ag2
+
+check("heartbeat() applies the hand-over gate",
+      "katanaargs.for_handover" in _insp2.getsource(_ag2.heartbeat))
+
 print("\n-- the dispatch gate, not only the queue gate --")
 # A task queued inside the window and handed out a week later runs
 # OUTSIDE it, and nothing at queue time could have seen that coming.

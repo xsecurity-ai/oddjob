@@ -1144,6 +1144,24 @@ async def webpolicy():
                 AgentTask.kind.in_(("katana", "gobuster"))))).scalars().all())
         check("...one task per tool, because neither covers the other",
               kinds == ["gobuster", "katana"], kinds)
+        # The crawl profile a hand-queued katana task gets, on the
+        # standing order's tasks too (app/katanaargs.py).
+        kt = (await s.execute(select(AgentTask).where(
+            AgentTask.project_id == pr.id,
+            AgentTask.kind == "katana"))).scalars().first()
+        ka = json.loads(kt.args) if kt else {}
+        check("an auto_web crawl carries the katana defaults",
+              ka.get("depth") == 10 and ka.get("jsluice") is True
+              and ka.get("knowledge_base") is True
+              and ka.get("form_extraction") is True, ka)
+        check("...with form filling and secret validation off",
+              ka.get("form_fill") is False
+              and ka.get("validate_secrets") is False, ka)
+        gt = (await s.execute(select(AgentTask).where(
+            AgentTask.project_id == pr.id,
+            AgentTask.kind == "gobuster"))).scalars().first()
+        check("...and gobuster gets none of them",
+              gt is not None and "jsluice" not in json.loads(gt.args))
 
         # And it does not run away: the second cycle sees the same
         # estate with the work already attempted.

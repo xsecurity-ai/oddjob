@@ -2167,4 +2167,83 @@ check("an unrelated critical on 443 is untouched",
       [v.title for v in _nuc.parse(_other).vulns])
 
 
+print("== a crawl's secrets, specs and page analysis reach the server ==")
+# The Ghost's katana task reports secrets (with the value), the
+# endpoints an OpenAPI spec lists, and what the knowledge base made
+# of each page. An importer that read only `pages` dropped all three.
+# Not a credential: shaped like one, and only in this test.
+_TOK = "ghp_" + "Ab3dE" * 7 + "x"
+KCRAWL = json.dumps({
+    "sites": ["https://app.acme.example/"], "depth": 10,
+    "urls": ["https://app.acme.example/"], "by_type": {"get": 3},
+    "pages": [
+        {"url": "https://app.acme.example/", "method": "GET", "status": 200,
+         "page_type": "login",
+         "forms": [{"method": "POST", "action": "/session",
+                    "parameters": ["user", "pass"]}],
+         "form_types": [{"type": "login"}]},
+        {"url": "https://app.acme.example/api/items/7", "method": "GET",
+         "status": 200, "endpoint": "xhr", "attribute": "jsluice-fetch",
+         "tag": "script"},
+        {"url": "https://app.acme.example/openapi.json", "method": "GET",
+         "status": 200, "spec": True}],
+    "spec_endpoints": [
+        {"spec": "https://app.acme.example/openapi.json", "method": "GET",
+         "path": "/items/{id}", "url": "https://app.acme.example/api/items/7",
+         "requested": True},
+        {"spec": "https://app.acme.example/openapi.json", "method": "DELETE",
+         "path": "/items/{id}", "url": "https://app.acme.example/api/items/7",
+         "requested": False, "why": "recorded, not requested: only GET is sent"},
+        {"spec": "https://app.acme.example/openapi.json", "method": "GET",
+         "path": "/users/{uid}", "requested": False, "why": "no example"}],
+    "secrets": [{"rule": "np.github.1", "kind": "GitHub Personal Access Token",
+                 "secret": _TOK, "url": "https://app.acme.example/",
+                 "line": 4, "severity": "high",
+                 "also_at": ["https://app.acme.example/about"]}],
+})
+_ks = REGISTRY["crawl"][1](KCRAWL)
+_by = {(w.method, w.url): w for w in _ks.web}
+check("the spec's DELETE is recorded, with its method",
+      ("DELETE", "https://app.acme.example/api/items/7") in _by, sorted(_by))
+check("...as named, not fetched",
+      _by.get(("DELETE", "https://app.acme.example/api/items/7")) is not None
+      and _by[("DELETE", "https://app.acme.example/api/items/7")].crawled is False)
+check("the fetched GET is not duplicated by the spec's mention of it",
+      sum(1 for w in _ks.web if w.url.endswith("/api/items/7")
+          and w.method == "GET") == 1)
+check("an endpoint with no usable address is not invented",
+      not any("/users/" in w.url for w in _ks.web))
+_root = _by.get(("GET", "https://app.acme.example/"))
+check("page type and forms are carried in the notes",
+      _root is not None and "page type: login" in (_root.notes or "")
+      and "POST /session (user, pass) [login]" in (_root.notes or ""),
+      (_root.notes if _root else None))
+_js = _by.get(("GET", "https://app.acme.example/api/items/7"))
+check("a JavaScript-found endpoint says so",
+      _js is not None and "read from JavaScript" in (_js.notes or ""),
+      (_js.notes if _js else None))
+check("one secret finding", len(_ks.vulns) == 1, [v.title for v in _ks.vulns])
+_sv = _ks.vulns[0] if _ks.vulns else None
+check("...carrying the value for finding_secrets",
+      _sv is not None and _sv.secret == _TOK)
+check("...and never in its description or title",
+      _sv is not None and _TOK not in (_sv.description or "")
+      and _TOK not in _sv.title)
+
+st, r = imp("KSEC", KCRAWL, fmt="crawl")
+check("a crawl with a secret imports", st == 200 and (r or {}).get("vulns_created") == 1,
+      f"{st} {str(r)[:200]}")
+st, v = call("/api/vulns?project=KSEC&limit=5", token=admin)
+_items = (v or {}).get("items") or []
+check("the finding is listed", len(_items) == 1, str(v)[:200])
+if _items:
+    st, sec = call(f"/api/vulns/{_items[0]['id']}/secret", token=admin)
+    check("the value is behind the reveal endpoint",
+          st == 200 and (sec or {}).get("secret") == _TOK, f"{st}")
+    check("...with the rule as its detector",
+          (sec or {}).get("detector") == "np.github.1", str(sec)[:120])
+st, r = imp("KSEC", KCRAWL, fmt="crawl")
+check("re-importing the crawl does not duplicate the secret",
+      (r or {}).get("vulns_created") == 0, str(r)[:200])
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
