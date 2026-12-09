@@ -9,7 +9,7 @@ refused by a host, which both excludes it from being handed that work again
 and is the signal to cycle an address.
 
 Revision ID: a9f31c7e52b8
-Revises: c8d91b7e4a02
+Revises: e8b2d6f4a913
 """
 from typing import Sequence, Union
 
@@ -17,7 +17,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'a9f31c7e52b8'
-down_revision: Union[str, Sequence[str], None] = 'c8d91b7e4a02'
+down_revision: Union[str, Sequence[str], None] = 'e8b2d6f4a913'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
