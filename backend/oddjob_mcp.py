@@ -1442,6 +1442,14 @@ async def list_ghosts(project: str) -> Any:
     * `proxy_enabled`, `proxy_connected` — whether this ghost may carry
       SOCKS traffic, and whether its tunnel is up right now. See
       ghost_proxy_status for the whole picture.
+    * `last_dispatch` — why an online ghost is idle. What its last
+      heartbeat said (`ready`, `slots_free`, `unaffordable`), how many
+      tasks it was handed, the pooled candidates it passed over by reason
+      (`skipped`), and `why_idle` when it got none. `capacity_reason` is
+      the ghost's own account of its limit, and says "holding off: ..."
+      while it is refusing work on memory or CPU; `mem_free` and
+      `cpu_idle` are the readings behind that. `max_parallel` does not
+      change while a ghost holds off, so read these, not it.
     """
     rows = await _req("GET", "/api/ghosts", params={"project": project})
     if _failed(rows):
@@ -1483,9 +1491,16 @@ async def list_ghosts(project: str) -> Any:
                        ("address_source", "outbound_ip_source"),
                        ("address_note", "outbound_ip_note"),
                        ("retired_at", "retired_at"),
-                       ("retired_reason", "retired_reason")):
+                       ("retired_reason", "retired_reason"),
+                       ("capacity_reason", "capacity_reason"),
+                       ("last_dispatch", "last_dispatch")):
             if a.get(src):
                 rec[k] = a[src]
+        # Fractions where 0.0 is a real and alarming reading, so tested
+        # against None rather than for truth. -1 is "could not measure".
+        for k in ("mem_free", "cpu_idle"):
+            if a.get(k) is not None:
+                rec[k] = a[k]
         out.append(rec)
     return {"agents": out, "count": len(out),
             "note": "status is derived from the last heartbeat; offline means "

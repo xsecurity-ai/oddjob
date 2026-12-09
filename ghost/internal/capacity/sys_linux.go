@@ -22,13 +22,9 @@ import (
 // figure there would report plenty of room right up to the OOM kill,
 // which is the failure this whole file exists to prevent.
 func memFreeFraction() float64 {
-	// The container's own limit first, for the reason above.
-	if lim, ok := readCgroupBytes(cgroup2Max); ok {
-		used, _ := readCgroupBytes(cgroup2Current)
-		return fractionU(freeBytes(lim, used), lim)
-	}
-	if lim, ok := readCgroupBytes(cgroup1Limit); ok {
-		used, _ := readCgroupBytes(cgroup1Usage)
+	// The container's own limit first, for the reason above, and its
+	// usage less reclaimable page cache -- see cgroupMem.
+	if lim, used, ok := cgroupMem(); ok {
 		return fractionU(freeBytes(lim, used), lim)
 	}
 	// No cgroup limit: the machine's own figures.

@@ -94,3 +94,86 @@ func TestAvailableMemIsSane(t *testing.T) {
 		t.Log("MemAvailable unreadable here; sizing will fall back to cores")
 	}
 }
+
+// A container whose limit is mostly page cache is not out of memory.
+// The raw usage counters include every file the agent has read or
+// written -- its installed tools, unpacked templates, scan output --
+// and on an idle box nothing makes the kernel give that back. Read as
+// "used", it held a freshly-enrolled ghost under the 20% pressure line
+// with a deep queue waiting, and it never came back.
+func TestCgroupMemSubtractsReclaimableCache(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	maxP := write("memory.max", "1073741824\n")    // 1 GB
+	curP := write("memory.current", "966367641\n") // ~90% of it
+	// Trimmed from a real cgroup v2 memory.stat; 700 MB of it is
+	// inactive file cache.
+	statP := write("memory.stat", "anon 188743680\nfile 775946240\n"+
+		"active_file 41943040\ninactive_file 734003200\n"+
+		"inactive_anon 0\n")
+
+	lim, used, ok := cgroupMemAt(maxP, curP, statP, "inactive_file")
+	if !ok || lim != 1<<30 {
+		t.Fatalf("limit: got (%d, %v)", lim, ok)
+	}
+	if want := uint64(966367641 - 734003200); used != want {
+		t.Fatalf("used = %d, want %d (usage less inactive_file)", used, want)
+	}
+	free := fractionU(freeBytes(lim, used), lim)
+	if free < resumeFraction {
+		t.Fatalf("an idle container full of page cache reads %.2f free, "+
+			"under the %.2f it needs to take work", free, resumeFraction)
+	}
+	if blocked, _, _ := assess(free, Unknown, true); blocked {
+		t.Fatal("a ghost holding off would never resume on this reading")
+	}
+	// Same reading without the subtraction, which is what it used to
+	// be: blocked, and stuck there.
+	raw := fractionU(freeBytes(lim, 966367641), lim)
+	if blocked, _, _ := assess(raw, Unknown, true); !blocked {
+		t.Fatalf("fixture does not reproduce the bug: raw free %.2f", raw)
+	}
+	if got := headroomMB(lim, used); got < 700 {
+		t.Fatalf("headroom %d MB; nuclei's 256 MB would be refused", got)
+	}
+
+	// No stat file: the old, pessimistic figure, not an error.
+	_, used, ok = cgroupMemAt(maxP, curP, filepath.Join(dir, "absent"), "inactive_file")
+	if !ok || used != 966367641 {
+		t.Fatalf("without memory.stat: got (%d, %v)", used, ok)
+	}
+	// Cache larger than usage (counters read at different instants)
+	// floors at zero rather than wrapping.
+	big := write("big.stat", "inactive_file 2000000000\n")
+	if _, used, _ = cgroupMemAt(maxP, curP, big, "inactive_file"); used != 0 {
+		t.Fatalf("cache over usage: used = %d, want 0", used)
+	}
+	// No limit at all is still "no cgroup figure".
+	unl := write("unlimited.max", "max\n")
+	if _, _, ok = cgroupMemAt(unl, curP, statP, "inactive_file"); ok {
+		t.Fatal("an unlimited cgroup reported a limit")
+	}
+}
+
+func TestParseStatKey(t *testing.T) {
+	body := "total_cache 10\ninactive_file 5\ntotal_inactive_file 7\nbad\n"
+	if v, ok := parseStatKey(body, "inactive_file"); !ok || v != 5 {
+		t.Errorf("inactive_file: (%d, %v)", v, ok)
+	}
+	// The v1 hierarchical key is a different line, not a prefix match.
+	if v, ok := parseStatKey(body, "total_inactive_file"); !ok || v != 7 {
+		t.Errorf("total_inactive_file: (%d, %v)", v, ok)
+	}
+	if _, ok := parseStatKey(body, "file"); ok {
+		t.Error("a key that is not present was found")
+	}
+	if _, ok := parseStatKey("inactive_file lots\n", "inactive_file"); ok {
+		t.Error("a non-number was read")
+	}
+}

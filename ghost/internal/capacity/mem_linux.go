@@ -67,17 +67,86 @@ func procMemAvailableMB() int {
 // have every unconstrained host report an absurd amount of headroom
 // and then be ignored anyway for being larger than MemAvailable.
 func cgroupAvailableMB() int {
-	// v2
-	if lim, ok := readCgroupBytes(cgroup2Max); ok {
-		used, _ := readCgroupBytes(cgroup2Current)
-		return headroomMB(lim, used)
-	}
-	// v1
-	if lim, ok := readCgroupBytes(cgroup1Limit); ok {
-		used, _ := readCgroupBytes(cgroup1Usage)
+	if lim, used, ok := cgroupMem(); ok {
 		return headroomMB(lim, used)
 	}
 	return 0
+}
+
+// cgroupMem is the container's memory limit and what it is using that
+// cannot simply be reclaimed, v2 first. ok is false with no limit.
+//
+// NOT the raw `memory.current` / `memory.usage_in_bytes`. Those count
+// the page cache the cgroup has touched -- every file this agent has
+// read or written, every tool it installed, every template set it
+// unpacked -- and the kernel does not give that back until something
+// needs the memory. On a container with a limit, the raw figure
+// therefore climbs towards the limit and stays there on a box doing
+// nothing. Read as "used", it made a freshly-enrolled ghost report
+// under 20% free after installing its tools and veto all work with
+// `ready: false`; it needs 25% to resume, and an idle agent creates
+// no pressure that would make the kernel reclaim the cache, so it
+// never did. Its siblings sat either side of the line and took a few
+// tasks between vetoes.
+//
+// So `inactive_file` is taken off, which is the reclaimable cache and
+// the same subtraction `docker stats` and the kubelet's working set
+// make. It is the cgroup equivalent of reading MemAvailable rather
+// than MemFree from /proc/meminfo, which `availableMemMB` already does
+// for exactly this reason. Active file pages stay counted: they can be
+// reclaimed too, but not cheaply, and erring towards "used" is the
+// direction that keeps the OOM killer away.
+func cgroupMem() (limit, used uint64, ok bool) {
+	if lim, used, ok := cgroupMemAt(cgroup2Max, cgroup2Current,
+		cgroup2Stat, "inactive_file"); ok {
+		return lim, used, true
+	}
+	// v1 names the hierarchical figure `total_inactive_file`; the bare
+	// `inactive_file` there excludes child cgroups.
+	return cgroupMemAt(cgroup1Limit, cgroup1Usage, cgroup1Stat,
+		"total_inactive_file")
+}
+
+// cgroupMemAt is cgroupMem against named files, so the test can point
+// it at a temp directory.
+func cgroupMemAt(maxPath, usagePath, statPath, key string) (limit, used uint64, ok bool) {
+	lim, ok := readCgroupBytes(maxPath)
+	if !ok {
+		return 0, 0, false
+	}
+	used, _ = readCgroupBytes(usagePath)
+	// An unreadable stat file subtracts nothing: the old, pessimistic
+	// reading, which is the safe side to be wrong on.
+	if cache, ok := readStatKey(statPath, key); ok {
+		used = freeBytes(used, cache)
+	}
+	return lim, used, true
+}
+
+// readStatKey reads one "name value" line out of a cgroup memory.stat.
+func readStatKey(path, key string) (uint64, bool) {
+	// #nosec G304 -- one of the stat paths named below, or a test's
+	// temp file; nothing reaches it from a request.
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	return parseStatKey(string(b), key)
+}
+
+func parseStatKey(body, key string) (uint64, bool) {
+	for _, line := range strings.Split(body, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || f[0] != key {
+			continue
+		}
+		v, err := strconv.ParseUint(f[1], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return v, true
+	}
+	return 0, false
 }
 
 // The files, named once. Passing them as arguments is what lets the
@@ -87,6 +156,8 @@ const (
 	cgroup2Current = "/sys/fs/cgroup/memory.current"
 	cgroup1Limit   = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
 	cgroup1Usage   = "/sys/fs/cgroup/memory/memory.usage_in_bytes"
+	cgroup2Stat    = "/sys/fs/cgroup/memory.stat"
+	cgroup1Stat    = "/sys/fs/cgroup/memory/memory.stat"
 )
 
 // headroomMB is limit-minus-used in megabytes, clamped into an int.

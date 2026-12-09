@@ -3170,6 +3170,13 @@ class Agent(Base, TimestampMixin):
     #: JSON array of recent readings for the charts, newest last.
     #: Each entry: {"t": "2026-11-07T15:56:48Z", "cpu": 0.3, "mem": 0.7, "disk": 0.85}
     pressure_history: Mapped[str | None] = mapped_column(Text)
+    #: JSON: what the last heartbeat asked for and what the dispatcher
+    #: did with it -- `ready`, `slots_free`, `unaffordable`, how many
+    #: it was handed, and how many pooled candidates it passed over and
+    #: why. None of those inputs was kept anywhere, so a ghost the
+    #: server would not feed and a ghost that would not ask looked
+    #: identical: idle, with a deep queue and no reason on record.
+    last_dispatch: Mapped[str | None] = mapped_column(Text)
 
     #: What an OPERATOR says this one ghost may run at once, overriding
     #: the agent's own assessment. NULL means "let the agent decide",
