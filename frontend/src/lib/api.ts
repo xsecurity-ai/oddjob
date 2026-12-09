@@ -1589,6 +1589,11 @@ export const api = {
    *  `host` and nothing else. */
   targetHosts: (project: string) =>
     req<{ hosts: string[] }>('/api/targets/hosts' + qs({ project })),
+  /** The values a target column holds in this project, most common
+   *  first: what a filter's picker offers. */
+  targetValues: (project: string, field: 'geo_country' | 'kind' | 'color' | 'os') =>
+    req<{ field: string; values: { value: string; count: number }[] }>(
+      '/api/targets/values' + qs({ project, field })),
   /** One page of targets, ordered and filtered in the database. */
   targetPage: (o: {
     project?: string; q?: string; sort?: string; order?: 'asc' | 'desc'

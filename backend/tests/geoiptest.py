@@ -469,6 +469,19 @@ check("...with its long name alongside",
       (g2row or {}).get("geo_country_name") == "Japan",
       (g2row or {}).get("geo_country_name"))
 
+# The Country filter's picker offers the countries actually present.
+st, vals = call("/api/targets/values?project=GEO&field=geo_country", token=admin)
+got = {v["value"]: v["count"] for v in (vals or {}).get("values", [])}
+check("known countries are listed for the filter picker",
+      st == 200 and got.get("JP", 0) >= 1 and got.get("SG", 0) >= 1, f"{st} {vals}")
+st, _ = call("/api/targets/values?project=GEO&field=notes", token=admin)
+check("...only for the columns the picker exists for", st == 422, st)
+st, flt = call('/api/targets?project=GEO&filters=[{"field":"geo_country","op":"isAnyOf",'
+               '"value":["SG","ZZ"]}]', token=admin)
+check("...and picking several filters to any of them",
+      st == 200 and any(t.get("host") == "geo2.example" for t in (flt or {}).get("items", [])),
+      f"{st}")
+
 
 # --- the databases have to outlive the container ---------------------
 #
