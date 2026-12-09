@@ -1,8 +1,10 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -23,7 +25,9 @@ import (
 // # The placeholders
 //
 // Anywhere in the task's other arguments -- a raw request body, a
-// nuclei variable, a header, a URL -- these are replaced:
+// nuclei variable, a header, a URL -- these are replaced. That
+// includes inside replay's base64 `raw_b64`, which is decoded,
+// substituted and re-encoded:
 //
 //	{{callback}}        host:port, which is what a payload usually wants
 //	{{callback_host}}   the address on its own
@@ -79,6 +83,9 @@ type callbackRun struct {
 	probed  bool
 	why     string
 	skipped string
+	// How many placeholders were replaced. Zero means the payload
+	// never named this listener.
+	substituted int
 }
 
 // wantsCallback reads the `callback` argument. "" means no.
@@ -133,30 +140,63 @@ func openCallback(ctx context.Context, args map[string]any) *callbackRun {
 			skipped: "no port could be bound for a callback: " + err.Error()}
 	}
 	r := &callbackRun{l: l, proto: proto, token: randToken(10)}
-	substituteCallback(args, l.Address(), host, l.Port, r.token)
+	r.substituted = substituteCallback(args, l.Address(), host, l.Port, r.token)
 	return r
 }
 
-// substituteCallback rewrites every string in `args`, in place.
+// The placeholders, in one list so substituting and counting cannot
+// disagree about what one is.
+var callbackPlaceholders = []string{
+	"{{callback}}", "{{callback_host}}", "{{callback_port}}", "{{callback_url}}",
+}
+
+// substituteCallback rewrites every string in `args`, in place, and
+// returns how many placeholders it replaced.
 //
 // Walks maps and slices because a task's arguments are arbitrary
-// JSON: a replay's bytes are one string, nuclei's variables are a
-// map, and a header list is a slice. Replacing only top-level strings
-// would silently leave `{{callback}}` in the one place it was
-// actually written.
-func substituteCallback(args map[string]any, addr, host string, port int, token string) {
-	rep := strings.NewReplacer(
+// JSON: nuclei's variables are a map, and a header list is a slice.
+// Replacing only top-level strings would silently leave `{{callback}}`
+// in the one place it was actually written.
+//
+// The count is returned because zero is a result in itself: a task
+// that asked for a callback and named it nowhere sends a payload that
+// cannot reach the listener, and the silence that follows is not
+// `absent`. See `report`.
+func substituteCallback(args map[string]any, addr, host string, port int, token string) int {
+	pairs := []string{
 		"{{callback}}", addr,
 		"{{callback_host}}", host,
 		"{{callback_port}}", strconv.Itoa(port),
-		"{{callback_url}}", "http://"+addr+"/"+token,
-	)
+		"{{callback_url}}", "http://" + addr + "/" + token,
+	}
+	rep := strings.NewReplacer(pairs...)
+	n := 0
+	f := func(s string) string {
+		for _, p := range callbackPlaceholders {
+			n += strings.Count(s, p)
+		}
+		return rep.Replace(s)
+	}
 	for k, v := range args {
 		if k == "callback" {
 			continue
 		}
-		args[k] = walkStrings(v, rep.Replace)
+		if k == "raw_b64" {
+			// A replay's request travels base64-encoded (see replay.go
+			// and the server's note on why), so the placeholder is not
+			// in any string this walk can see -- it was, until this
+			// branch, sent to the target as the literal bytes
+			// `{{callback_url}}` and reported as a clean `absent`.
+			if s, ok := v.(string); ok {
+				var c int
+				args[k], c = substituteRawB64(s, rep.Replace)
+				n += c
+				continue
+			}
+		}
+		args[k] = walkStrings(v, f)
 	}
+	return n
 }
 
 func walkStrings(v any, f func(string) string) any {
@@ -175,6 +215,100 @@ func walkStrings(v any, f func(string) string) any {
 		return t
 	}
 	return v
+}
+
+// substituteRawB64 substitutes inside a base64-encoded raw HTTP
+// request and re-encodes it.
+//
+// Binary-safe: the request is handled as bytes, and the placeholders
+// are ASCII, so a body holding NUL or invalid UTF-8 is untouched
+// outside the placeholders themselves. A request with no placeholder
+// -- or one that is not valid base64, which replay then refuses in
+// its own words -- is returned exactly as it came, encoding and all.
+//
+// One header is corrected, and only when it was already right. The
+// operator cannot know the substituted length when they write the
+// request: the port and the token do not exist until the listener is
+// bound. So a `Content-Length` that matched the body before
+// substitution is updated to match it after, or the target reads a
+// truncated callback URL (or waits for bytes that never come). A
+// Content-Length that did NOT match was written that way on purpose
+// -- replay exists to send requests a parser would correct -- and is
+// left exactly as it was, as is any request with more than one.
+func substituteRawB64(s string, f func(string) string) (string, int) {
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return s, 0
+	}
+	n := 0
+	for _, p := range callbackPlaceholders {
+		n += bytes.Count(raw, []byte(p))
+	}
+	if n == 0 {
+		return s, 0
+	}
+	head, sep, body := splitRawRequest(raw)
+	newHead := []byte(f(string(head)))
+	newBody := []byte(f(string(body)))
+	if len(newBody) != len(body) {
+		newHead = fixContentLength(newHead, len(body), len(newBody))
+	}
+	out := make([]byte, 0, len(newHead)+len(sep)+len(newBody))
+	out = append(append(append(out, newHead...), sep...), newBody...)
+	return base64.StdEncoding.EncodeToString(out), n
+}
+
+// splitRawRequest splits at the first blank line, CRLF or bare LF,
+// whichever comes first. No blank line means it is all head.
+func splitRawRequest(raw []byte) (head, sep, body []byte) {
+	i, w := bytes.Index(raw, []byte("\r\n\r\n")), 4
+	if j := bytes.Index(raw, []byte("\n\n")); j >= 0 && (i < 0 || j < i) {
+		i, w = j, 2
+	}
+	if i < 0 {
+		return raw, nil, nil
+	}
+	return raw[:i], raw[i : i+w], raw[i+w:]
+}
+
+// fixContentLength rewrites the request's single Content-Length from
+// `was` to `now`, if and only if it said `was`. Anything else -- no
+// header, two of them, a value that already disagreed -- is left
+// alone, because then it is the operator's, not ours.
+func fixContentLength(head []byte, was, now int) []byte {
+	lines := bytes.Split(head, []byte("\n"))
+	at := -1
+	for i, ln := range lines {
+		if i == 0 {
+			continue // the request line
+		}
+		name, _, ok := bytes.Cut(ln, []byte(":"))
+		if ok && strings.EqualFold(string(name), "content-length") {
+			if at >= 0 {
+				return head
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		return head
+	}
+	ln := lines[at]
+	cr := bytes.HasSuffix(ln, []byte("\r"))
+	name, val, _ := bytes.Cut(bytes.TrimSuffix(ln, []byte("\r")), []byte(":"))
+	if v, err := strconv.Atoi(strings.TrimSpace(string(val))); err != nil || v != was {
+		return head
+	}
+	// Keep the operator's spelling of the name and the space after the
+	// colon, if there was one.
+	lead := val[:len(val)-len(bytes.TrimLeft(val, " \t"))]
+	nl := append(append(append([]byte{}, name...), ':'), lead...)
+	nl = append(nl, strconv.Itoa(now)...)
+	if cr {
+		nl = append(nl, '\r')
+	}
+	lines[at] = nl
+	return bytes.Join(lines, []byte("\n"))
 }
 
 // A per-task path, so two tests running at once on one Ghost can be
@@ -261,6 +395,14 @@ func (r *callbackRun) report(ctx context.Context, window time.Duration) map[stri
 	switch {
 	case len(hits) > 0:
 		state, why = "found", "a connection arrived on the callback port"
+	case r.substituted == 0:
+		// Checked before reachability: a port the world can reach is
+		// still a port the payload never pointed at, and the silence
+		// is then a fact about the task, not about the target.
+		state = "unknown"
+		why = "no {{callback}} placeholder was found in the task's " +
+			"arguments, so the payload never named this listener and " +
+			"this test measured nothing"
 	case !r.probed:
 		// The important one. Silence on a port nothing could reach is
 		// not evidence, and reporting it as `absent` would be the
