@@ -4,14 +4,14 @@ Nullable Text, no default: an agent that has not beaten since this
 landed has no decision on record, and NULL says exactly that.
 
 Revision ID: e8b2d6f4a913
-Revises: d3a8e5f17c42
+Revises: c8d91b7e4a02
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "e8b2d6f4a913"
-down_revision = "d3a8e5f17c42"
+down_revision = "c8d91b7e4a02"
 branch_labels = None
 depends_on = None
 
