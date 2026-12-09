@@ -395,3 +395,22 @@ async def site_health(_: User = Depends(require_site_admin),
             "retain_days": cfg.get("audit.retain_days"),
         },
     }
+
+
+@router.get("/profile", response_model=dict)
+async def profile(seconds: float = 30, _: User = Depends(require_site_admin)):
+    """Sample this server's own stacks for `seconds` (max 120). Site admins.
+
+    For finding what holds the single server process when the app is
+    slow: background loops included, which request timings cannot see.
+    Read-only. See app/sampler.py.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from .. import sampler
+    try:
+        return await asyncio.to_thread(sampler.sample, seconds)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e

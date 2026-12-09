@@ -49,6 +49,7 @@ SUITES = [
     ("tests/poctest.py",      TMP / "ms-poc.db"),
     ("tests/pocbuildtest.py", TMP / "ms-pocb.db"),
     ("tests/projecttest.py",  TMP / "ms-proj.db"),
+    ("tests/profiletest.py",  TMP / "ms-profile.db"),
     ("tests/scantest.py",     TMP / "ms-scan.db"),
     ("tests/importtest.py",   TMP / "ms-imp.db"),
     ("tests/webtest.py",      TMP / "ms-web.db"),
@@ -146,6 +147,10 @@ def run(suite: str, db: pathlib.Path) -> tuple[int, int, str]:
            # in the digest rather than in the test. `start()`/`stop()` and
            # every tick are still exercised; only the timer is silenced.
            "ODDJOB_SLACK_DIGEST": "0",
+           # The lost-agent sweep is throttled per project in production
+           # (agents.REAP_EVERY). Suites beat twice in a row and expect
+           # the second beat to sweep, so the throttle is off here.
+           "ODDJOB_REAP_EVERY": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under
