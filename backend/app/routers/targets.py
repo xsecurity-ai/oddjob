@@ -1,6 +1,8 @@
 """Targets: the asset table, scoped to a project, with live counts."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
@@ -1468,3 +1470,26 @@ async def add_timeline_note(project: str, host: str, body: EventCreate,
     await session.refresh(ev)
     await broker.publish("targets", action="timeline", host=t.host, project=project)
     return EventOut.model_validate(ev)
+
+
+class DnsRecordOut(BaseModel):
+    rtype: str
+    name: str
+    value: str
+    ttl: int | None = None
+    first_seen: datetime
+    last_seen: datetime
+
+
+@router.get("/{project}/{host}/dns", response_model=list[DnsRecordOut])
+async def dns_records(project: str, host: str,
+                      _: Project = Depends(require_project("readonly")),
+                      session: AsyncSession = Depends(get_session)):
+    """Every DNS record seen at this target's name: A through URI, SOA,
+    CAA, HTTPS/SVCB, DNSSEC, and TXT at _dmarc. From `nslookup` tasks;
+    see app/dnsrecords.py. Empty until a lookup has run."""
+    from .. import dnsrecords
+    t = await _find(session, project, host)
+    return [DnsRecordOut(rtype=r.rtype, name=r.name, value=r.value, ttl=r.ttl,
+                         first_seen=r.first_seen, last_seen=r.last_seen)
+            for r in await dnsrecords.for_target(session, t.id)]
