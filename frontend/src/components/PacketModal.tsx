@@ -11,6 +11,7 @@ import WrapIcon from '@mui/icons-material/WrapText'
 import SendIcon from '@mui/icons-material/Send'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, screenshotUrl, type ReplayResult, type WebShot } from '../lib/api'
+import { drawBody, renderable, split } from '../lib/httpPacket'
 import { neon, glow } from '../theme'
 
 /**
@@ -30,26 +31,6 @@ const STATUS_COLOR = (c: number | null | undefined): string => {
   if (c >= 400) return c === 401 || c === 403 ? neon.orange : neon.muted
   if (c >= 300) return neon.yellow
   return neon.green
-}
-
-/** HTTP separates headers from body with a blank line. */
-function split(raw: string | null | undefined): [string, string] {
-  if (!raw) return ['', '']
-  const i = raw.search(/\r?\n\r?\n/)
-  if (i === -1) return [raw, '']
-  const gap = raw.slice(i).match(/^\r?\n\r?\n/)?.[0].length ?? 2
-  return [raw.slice(0, i), raw.slice(i + gap)]
-}
-
-/** Is this response something a browser would have drawn? */
-function renderable(headers: string, body: string): boolean {
-  if (!body.trim()) return false
-  const ct = headers.match(/^content-type:\s*(.*)$/im)?.[1] ?? ''
-  if (ct) return /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(ct)
-  // A capture whose headers were not kept. Judged on the bytes
-  // instead, because "we did not store the content type" is not a
-  // reason to refuse to show somebody their own evidence.
-  return /^\s*(?:<!doctype html|<html|<head|<body)/i.test(body)
 }
 
 /** The captured response, drawn.
@@ -90,10 +71,21 @@ function Rendered({ raw }: { raw: string | null | undefined }) {
     // capture may have no head at all, and a CSP that depends on the
     // page being well formed is a CSP that fails on exactly the
     // malformed pages worth looking at.
-    return '<meta http-equiv="Content-Security-Policy" '
+    //
+    // The charset is declared first and ours. The bytes reached us as a
+    // decoded Unicode string, so the frame must read them back as UTF-8;
+    // a `<meta charset=iso-8859-1>` the capture carries would otherwise
+    // win and mojibake the page. The first declaration is the one a
+    // browser honours, so ours leads.
+    //
+    // `drawBody` is what keeps headers out of the picture: it renders
+    // from the first HTML landmark, so even a response the split left
+    // with a stray header line on top draws the page and not the bytes.
+    return '<meta charset="utf-8">'
+      + '<meta http-equiv="Content-Security-Policy" '
       + `content="default-src 'none'; style-src 'unsafe-inline'; `
       + `img-src data:">`
-      + body
+      + drawBody(body)
   }, [ok, body])
 
   return (
