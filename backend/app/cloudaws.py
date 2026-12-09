@@ -232,6 +232,10 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
             agent.outbound_ip_source = "cloud-provision"
             agent.cloud_state = "running"
             agent.cloud_note = None
+            # Start the rotation clock at provision, so the first
+            # scheduled rotation is a full interval away rather than
+            # immediate on the next sweep.
+            agent.cloud_ip_cycled_at = datetime.now(UTC)
         except Exception as e:       # noqa: BLE001 — provider errors are opaque
             agent.cloud_state = "error"
             agent.cloud_note = f"launch failed: {e}"[:500]

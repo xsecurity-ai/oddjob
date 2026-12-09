@@ -38,6 +38,10 @@ class CloudAccountIn(BaseModel):
     ghost_image: str = "cr0n1cx/ghost:develop"
     server_url: str | None = None
     max_instances: int = Field(default=10, ge=1, le=100)
+    #: Minutes between automatic IP rotations of each running Ghost; 0
+    #: turns scheduled rotation off (an on-demand cycle on a block still
+    #: works). Default 10.
+    rotate_minutes: int = Field(default=10, ge=0, le=1440)
 
 
 class CloudAccountOut(BaseModel):
@@ -55,6 +59,7 @@ class CloudAccountOut(BaseModel):
     ghost_image: str
     server_url: str | None
     max_instances: int
+    rotate_minutes: int
     #: How many Ghosts this account currently has launched.
     live_instances: int
 
@@ -71,7 +76,8 @@ def _out(acct: CloudAccount, live: int) -> CloudAccountOut:
         ami_id=acct.ami_id, subnet_id=acct.subnet_id,
         security_group_id=acct.security_group_id, key_name=acct.key_name,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
-        max_instances=acct.max_instances, live_instances=live)
+        max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
+        live_instances=live)
 
 
 async def _get_account(session: AsyncSession, project_id: int) -> CloudAccount | None:
@@ -124,6 +130,7 @@ async def set_account(body: CloudAccountIn, request: Request,
     acct.ghost_image = body.ghost_image
     acct.server_url = body.server_url or None
     acct.max_instances = body.max_instances
+    acct.rotate_minutes = body.rotate_minutes
     # The access key id is an identifier; it is safe (and useful) in the log.
     # The secret never is, and is not touched here.
     await audit.record(session, "ui", "cloud.account", user=user,

@@ -275,6 +275,58 @@ async def lifespan(app: FastAPI):
 
     nse_task = asyncio.create_task(_nse_backlog())
 
+    # Scheduled IP rotation for cloud-provisioned Ghosts. A target that
+    # fingerprints an address should not get to watch the same one for
+    # long, so each running cloud Ghost is handed a fresh public IP every
+    # `account.rotate_minutes` (0 = off). Independent of the on-demand
+    # cycle a block triggers -- both stamp `cloud_ip_cycled_at`, so a
+    # block cycle also resets this clock and the two never double up.
+    async def _cloud_ip_rotation():
+        from datetime import UTC, datetime, timedelta
+
+        from sqlalchemy import or_, select
+
+        from . import cloudaws
+        from .db import SessionLocal as _Sess
+        from .events import broker
+        from .models import Agent, CloudAccount, Project
+
+        await asyncio.sleep(120)      # after the readiness window
+        while True:
+            try:
+                async with _Sess() as s:
+                    accts = (await s.execute(select(CloudAccount).where(
+                        CloudAccount.rotate_minutes > 0))).scalars().all()
+                    now = datetime.now(UTC)
+                    for acct in accts:
+                        cutoff = now - timedelta(minutes=acct.rotate_minutes)
+                        due = (await s.execute(select(Agent).where(
+                            Agent.cloud_account_id == acct.id,
+                            Agent.cloud_state == "running",
+                            Agent.retired_at.is_(None),
+                            or_(Agent.cloud_ip_cycled_at.is_(None),
+                                Agent.cloud_ip_cycled_at <= cutoff),
+                        ))).scalars().all()
+                        for a in due:
+                            try:
+                                ip = await cloudaws.cycle_ip(s, a, acct)
+                                pr = await s.get(Project, a.project_id)
+                                await broker.publish(
+                                    "agents", action="update",
+                                    project=pr.code if pr else None)
+                                print(f"cloud: rotated {a.name} -> {ip}")
+                            except cloudaws.CloudError as e:
+                                print(f"cloud: rotate {a.name} failed: {e}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                       # noqa: BLE001
+                print(f"cloud: rotation sweep failed: {e}")
+            # Re-check each minute; the per-Ghost interval is enforced by
+            # the cutoff above, not by this cadence.
+            await asyncio.sleep(60)
+
+    cloud_rotate_task = asyncio.create_task(_cloud_ip_rotation())
+
     # A restart is the explanation for a lot of things an operator will
     # otherwise spend an hour on — a gap in the log, an agent that went
     # quiet, a setting that reverted. One line costs nothing.
@@ -340,6 +392,7 @@ async def lifespan(app: FastAPI):
     audit_task.cancel()
     vulnfeed_task.cancel()
     nse_task.cancel()
+    cloud_rotate_task.cancel()
     await worker.stop()
     await slack_worker.stop()
     await slack_digest.stop()

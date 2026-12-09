@@ -3392,6 +3392,13 @@ class CloudAccount(Base, TimestampMixin):
     #: account into the ground. Enforced on every launch.
     max_instances: Mapped[int] = mapped_column(
         Integer, default=10, server_default="10", nullable=False)
+    #: Rotate each running Ghost's public IP this often, in MINUTES, so a
+    #: target that fingerprints an address never watches the same one for
+    #: long. 0 turns scheduled rotation off (a block still cycles on
+    #: demand). Default 10. Enforced by the background rotation loop in
+    #: main.py against each Ghost's `cloud_ip_cycled_at`.
+    rotate_minutes: Mapped[int] = mapped_column(
+        Integer, default=10, server_default="10", nullable=False)
 
 
 class GhostBlock(Base, TimestampMixin):

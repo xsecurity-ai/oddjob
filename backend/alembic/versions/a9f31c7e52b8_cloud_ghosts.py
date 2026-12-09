@@ -50,6 +50,8 @@ def upgrade() -> None:
         sa.Column("server_url", sa.String(300)),
         sa.Column("max_instances", sa.Integer(), server_default="10",
                   nullable=False),
+        sa.Column("rotate_minutes", sa.Integer(), server_default="10",
+                  nullable=False),
         sa.UniqueConstraint("project_id", name="uq_cloud_account_project"),
     )
     op.create_index("ix_cloud_accounts_project_id", "cloud_accounts",
