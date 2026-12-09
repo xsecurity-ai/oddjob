@@ -27,7 +27,7 @@ import { NewUserDialog, ROLES } from '../components/NewUserDialog'
  * `adminProjects` is what the dialog offers; `invite_user` on the server is
  * what decides.
  */
-const ROLE_COLOUR: Record<string, string> = {
+const ROLE_COLOR: Record<string, string> = {
   admin: neon.pink, user: neon.cyan, readonly: neon.muted,
 }
 
@@ -358,7 +358,7 @@ export function UsersView() {
                   </Typography>
                 )}
                 {(acl.data ?? []).map((a) => {
-                  const c = ROLE_COLOUR[a.role] ?? neon.muted
+                  const c = ROLE_COLOR[a.role] ?? neon.muted
                   // A negative id marks a virtual entry: the user administers
                   // this project through site-admins membership, not an ACL
                   // row, so there is nothing to revoke here. Removing them

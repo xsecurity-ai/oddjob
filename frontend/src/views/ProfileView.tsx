@@ -100,7 +100,7 @@ function AppearanceCard() {
   );
 }
 
-/** Four dots: surface, primary, secondary, and the critical colour. Enough
+/** Four dots: surface, primary, secondary, and the critical color. Enough
  *  to recognise a scheme without applying it. */
 function Swatch({ def }: { def: ThemeDef }) {
   return (

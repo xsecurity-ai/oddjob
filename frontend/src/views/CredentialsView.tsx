@@ -10,7 +10,7 @@ import { DataTable } from '../components/DataTable'
 import { useHostModal } from '../components/HostModal'
 import { neon, glow } from '../theme'
 
-const VALID_COLOUR: Record<string, string> = {
+const VALID_COLOR: Record<string, string> = {
   works: neon.green, failed: neon.red, none: neon.muted,
 }
 
@@ -91,7 +91,7 @@ export function CredentialsView({ project }: { project: string | null }) {
     { field: 'validated', headerName: 'Validated', width: 112,
       type: 'singleSelect', valueOptions: ['works', 'failed', 'none'],
       renderCell: (p) => {
-        const c = VALID_COLOUR[p.value] ?? neon.muted
+        const c = VALID_COLOR[p.value] ?? neon.muted
         const label = p.value === 'none' ? 'not tried' : p.value
         return <Box sx={{ color: c, textShadow: p.value === 'none' ? undefined : glow(c, 0.4) }}>
           {label}

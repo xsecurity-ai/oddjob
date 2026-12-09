@@ -48,23 +48,23 @@ function toLocalInput(iso: string | null): string {
 }
 
 /** How the window reads to somebody who has to decide if a scan is legal. */
-function windowState(p: Project): { text: string; colour: string } {
+function windowState(p: Project): { text: string; color: string } {
   const now = Date.now()
   const s = p.engagement_starts_at ? Date.parse(p.engagement_starts_at) : null
   const e = p.engagement_ends_at ? Date.parse(p.engagement_ends_at) : null
   if (e !== null && now > e) {
-    return { text: 'EXPIRED — nothing will run', colour: neon.red }
+    return { text: 'EXPIRED — nothing will run', color: neon.red }
   }
   if (s !== null && now < s) {
-    return { text: 'NOT STARTED — nothing will run yet', colour: neon.yellow }
+    return { text: 'NOT STARTED — nothing will run yet', color: neon.yellow }
   }
   // "Unbounded" and "within the window" are different answers and the
   // card says which. Collapsing them into a green tick would hide the
   // fact that nobody has set a date at all.
   if (s === null && e === null) {
-    return { text: 'Unbounded — no dates set', colour: neon.muted }
+    return { text: 'Unbounded — no dates set', color: neon.muted }
   }
-  return { text: 'Within the authorised window', colour: neon.green }
+  return { text: 'Within the authorised window', color: neon.green }
 }
 
 export function RulesOfEngagementCard({ project }: { project: Project }) {
@@ -137,8 +137,8 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
           Rules of engagement
         </Typography>
         <Chip size="small" label={state.text} sx={{
-          height: 19, fontSize: 10, bgcolor: alpha(state.colour, 0.15),
-          color: state.colour, border: `1px solid ${alpha(state.colour, 0.5)}` }} />
+          height: 19, fontSize: 10, bgcolor: alpha(state.color, 0.15),
+          color: state.color, border: `1px solid ${alpha(state.color, 0.5)}` }} />
       </Stack>
 
       <Typography sx={{ fontSize: 11.5, color: alpha(neon.muted, 0.95), mb: 1.5 }}>

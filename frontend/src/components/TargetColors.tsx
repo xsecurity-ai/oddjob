@@ -8,13 +8,13 @@ import { api, type TargetColors } from '../lib/api'
 import { neon } from '../theme'
 
 /* --------------------------------------------------------------------------
-   Operator colour tags on targets.
+   Operator color tags on targets.
 
    A dot next to each row's checkbox: click it, pick one of sixteen. What
-   a colour MEANS is the engagement's legend, shown across the top of the
+   a color MEANS is the engagement's legend, shown across the top of the
    grid and editable in place -- red for "hacked", green for "nothing
-   found", whatever the team decides. With rows selected, picking a colour
-   on one of them colours the whole selection, the way the other bulk
+   found", whatever the team decides. With rows selected, picking a color
+   on one of them colors the whole selection, the way the other bulk
    actions on this grid work.
    -------------------------------------------------------------------------- */
 
@@ -47,8 +47,8 @@ function Swatches({ colors, current, onPick }: {
                   outlineOffset: 2 }} />
         </Tooltip>
       ))}
-      <Tooltip title="No colour" placement="top" enterDelay={150}>
-        <ButtonBase onClick={() => onPick(null)} aria-label="no colour"
+      <Tooltip title="No color" placement="top" enterDelay={150}>
+        <ButtonBase onClick={() => onPick(null)} aria-label="no color"
           sx={{ gridColumn: 'span 4', height: 24, borderRadius: 1, fontSize: 11,
                 color: neon.muted, border: `1px dashed ${alpha(neon.muted, 0.6)}` }}>
           none
@@ -63,7 +63,7 @@ export function TargetColorCell({ project, id, color, selected, canWrite }: {
   project: string | null
   id: number
   color: string | null | undefined
-  /** The grid's current selection. A pick on a selected row colours them all. */
+  /** The grid's current selection. A pick on a selected row colors them all. */
   selected: number[]
   canWrite: boolean
 }) {
@@ -78,7 +78,7 @@ export function TargetColorCell({ project, id, color, selected, canWrite }: {
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['targets'] }) },
   })
   const hex = hexOf(colors.data, color)
-  const label = color ? (colors.data?.legend[color] ?? color) : 'No colour'
+  const label = color ? (colors.data?.legend[color] ?? color) : 'No color'
   const many = selected.includes(id) && selected.length > 1
   return (
     <>
@@ -87,7 +87,7 @@ export function TargetColorCell({ project, id, color, selected, canWrite }: {
         <ButtonBase
           disabled={!canWrite || !project}
           onClick={(e) => { e.stopPropagation(); setAnchor(e.currentTarget) }}
-          aria-label="target colour"
+          aria-label="target color"
           sx={{ width: 14, height: 14, borderRadius: '50%',
                 bgcolor: hex ?? 'transparent',
                 border: hex ? 'none' : `1px dashed ${alpha(neon.muted, 0.55)}`,
@@ -100,7 +100,7 @@ export function TargetColorCell({ project, id, color, selected, canWrite }: {
                                     border: `1px solid ${alpha(neon.purple, 0.35)}` } } }}>
         {many && (
           <Typography sx={{ fontSize: 11, color: neon.muted, mb: 1 }}>
-            Colours all {selected.length} selected
+            Colors all {selected.length} selected
           </Typography>
         )}
         {colors.data && (
@@ -116,9 +116,9 @@ export function TargetColorCell({ project, id, color, selected, canWrite }: {
 export function TargetColorLegend({ project, canWrite, active, onFilter }: {
   project: string | null
   canWrite: boolean
-  /** The colour the grid is filtered to, if any. */
+  /** The color the grid is filtered to, if any. */
   active?: string | null
-  /** Click a legend entry to show only that colour; again to clear. */
+  /** Click a legend entry to show only that color; again to clear. */
   onFilter?: (key: string | null) => void
 }) {
   const qc = useQueryClient()
@@ -137,10 +137,10 @@ export function TargetColorLegend({ project, canWrite, active, onFilter }: {
     <Stack direction="row" spacing={1.25}
       sx={{ alignItems: 'center', px: 2, py: 0.6, flexWrap: 'wrap', rowGap: 0.5,
             borderBottom: `1px solid ${alpha(neon.purple, 0.15)}` }}>
-      <Typography sx={{ fontSize: 11, color: neon.muted }}>Colours</Typography>
+      <Typography sx={{ fontSize: 11, color: neon.muted }}>Colors</Typography>
       {named.length === 0 && (
         <Typography sx={{ fontSize: 11, color: alpha(neon.muted, 0.7), fontStyle: 'italic' }}>
-          {canWrite ? 'none named yet — edit to say what each colour means'
+          {canWrite ? 'none named yet — edit to say what each color means'
                     : 'none named yet'}
         </Typography>
       )}
@@ -166,7 +166,7 @@ export function TargetColorLegend({ project, canWrite, active, onFilter }: {
         slotProps={{ paper: { sx: { p: 1.5, bgcolor: neon.paper, width: 360,
                                     border: `1px solid ${alpha(neon.purple, 0.35)}` } } }}>
         <Typography sx={{ fontSize: 12, mb: 1 }}>
-          What each colour means on {project}. Leave a colour blank to hide it.
+          What each color means on {project}. Leave a color blank to hide it.
         </Typography>
         <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.75,
                    maxHeight: 360, overflowY: 'auto', pr: 0.5 }}>

@@ -4,13 +4,13 @@ import { DEFAULT_THEME, byId, type ThemeDef } from './palettes'
 /**
  * The active palette.
  *
- * The rule applied throughout: the accent colours are for CHROME, not for
- * DATA. Headers, borders, counts and accents are coloured; the actual cell
+ * The rule applied throughout: the accent colors are for CHROME, not for
+ * DATA. Headers, borders, counts and accents are colored; the actual cell
  * text stays at full contrast. A table where every row glows is unreadable
  * after about ten seconds, which defeats the point of the tool.
  *
  * `neon` is a MUTABLE object, deliberately. Twenty-three components call
- * `alpha(neon.pink, 0.2)` at render time, and `alpha()` needs a real colour
+ * `alpha(neon.pink, 0.2)` at render time, and `alpha()` needs a real color
  * — it cannot take a CSS variable. So switching themes rewrites this
  * object in place and remounts the tree, which re-runs every one of those
  * calls with the new values. The alternative was threading a palette prop
@@ -21,7 +21,7 @@ import { DEFAULT_THEME, byId, type ThemeDef } from './palettes'
  */
 export const neon = { ...byId(DEFAULT_THEME).palette }
 
-/** The whole active theme definition, not just its colours. */
+/** The whole active theme definition, not just its colors. */
 export let active: ThemeDef = byId(DEFAULT_THEME)
 
 /** Accent halo. Kept subtle — two layers, not five.
@@ -40,7 +40,7 @@ export const glow = (c: string, strength = 1) =>
  *  reads as a rendering fault, and an operator's first instinct is to
  *  reload rather than to look.
  *
- *  Reduced motion gets the colour and the halo with no animation. The
+ *  Reduced motion gets the color and the halo with no animation. The
  *  point is that the item stands out from the ones around it, and
  *  that survives holding it still -- dropping the signal entirely
  *  would mean an operator who asked for less motion is simply not

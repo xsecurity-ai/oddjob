@@ -27,7 +27,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import SearchIcon from '@mui/icons-material/Search'
 import { useQuery } from '@tanstack/react-query'
 import { api, type WebAsset } from '../lib/api'
-import { SEVERITY_COLOUR as SEV } from '../lib/severity'
+import { SEVERITY_COLOR as SEV } from '../lib/severity'
 import type { ColumnDef } from '../lib/columns'
 import { AssetModal } from './AssetModal'
 import { DataTable } from './DataTable'
@@ -37,7 +37,7 @@ import { useExpand, useRouteParam, useTab } from '../lib/route'
 /** The groupings the Assets tab renders. */
 const ASSET_BY = ['library', 'page', 'inside'] as const
 
-/** Colour by what the thing is, so the shape of a page's dependency
+/** Color by what the thing is, so the shape of a page's dependency
  *  list is readable without reading every row. */
 const KIND: Record<string, string> = {
   script: neon.cyan,

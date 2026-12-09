@@ -548,7 +548,7 @@ class TargetOut(_TargetFields):
     host: str
     project_id: int
     project_code: str
-    #: The operator's colour tag (app/targetcolors.py), or null.
+    #: The operator's color tag (app/targetcolors.py), or null.
     color: str | None = None
     #: Every engagement this target belongs to, holder first, when it is
     #: SHARED -- empty for the ordinary one-project target. The same row

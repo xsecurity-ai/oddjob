@@ -248,7 +248,7 @@ export function SecretSourceModal({ vulnId, triage, onClose }: {
           sx={{ minWidth: 210 }}>
           {TRIAGE.map((t) => (
             <MenuItem key={t.value} value={t.value}
-              sx={{ fontSize: 12.5, color: t.colour }}>{t.label}</MenuItem>
+              sx={{ fontSize: 12.5, color: t.color }}>{t.label}</MenuItem>
           ))}
         </TextField>
         {mark.isError && (

@@ -40,7 +40,7 @@ export function useExplore(): Ctx {
   return c
 }
 
-const SEV_COLOUR: Record<string, string> = {
+const SEV_COLOR: Record<string, string> = {
   critical: neon.red, high: neon.orange, medium: neon.yellow,
   low: neon.cyan, info: neon.muted,
 }
@@ -52,7 +52,7 @@ function Label({ children }: { children: ReactNode }) {
   }}>{children}</Typography>
 }
 
-function Distribution({ title, rows, colour }: { title: string; rows: NameCount[]; colour: string }) {
+function Distribution({ title, rows, color }: { title: string; rows: NameCount[]; color: string }) {
   if (!rows.length) return null
   const max = Math.max(...rows.map((r) => r.count))
   return (
@@ -66,14 +66,14 @@ function Distribution({ title, rows, colour }: { title: string; rows: NameCount[
                 on top of it rather than being pushed out of the row. */}
             <Box sx={{
               position: 'absolute', inset: 0, width: `${(r.count / max) * 100}%`,
-              background: alpha(colour, 0.18), borderRight: `1px solid ${alpha(colour, 0.5)}`,
+              background: alpha(color, 0.18), borderRight: `1px solid ${alpha(color, 0.5)}`,
             }} />
             <Stack direction="row" spacing={1} sx={{ position: 'relative' }}>
               <Box sx={{ flex: 1, fontSize: 12, color: neon.text, whiteSpace: 'nowrap',
                          overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.name}>
                 {r.name}
               </Box>
-              <Box sx={{ fontSize: 12, fontWeight: 700, color: colour }}>{r.count}</Box>
+              <Box sx={{ fontSize: 12, fontWeight: 700, color: color }}>{r.count}</Box>
             </Stack>
           </Box>
         ))}
@@ -224,7 +224,7 @@ function ExploreBody({ subject }: { subject: Subject }) {
         }}>
           {(['critical', 'high', 'medium', 'low', 'info'] as const).map((k) => {
             const n = data.vulns_by_severity[k] ?? 0
-            const c = SEV_COLOUR[k]
+            const c = SEV_COLOR[k]
             return <Chip key={k} size="small" label={`${k} ${n}`} sx={{
               height: 21, fontSize: 10.5, letterSpacing: '0.06em',
               bgcolor: alpha(c, n ? 0.18 : 0.05), color: n ? c : alpha(neon.muted, 0.5),
@@ -238,10 +238,10 @@ function ExploreBody({ subject }: { subject: Subject }) {
         flexWrap: "wrap"
       }}>
         {data.dimension === 'port'
-          ? <Distribution title="What is listening" rows={data.service_names} colour={neon.green} />
-          : <Distribution title="Ports in use" rows={data.ports} colour={neon.cyan} />}
-        <Distribution title="Products" rows={data.products} colour={neon.purple} />
-        <Distribution title="Banners" rows={data.banners} colour={neon.yellow} />
+          ? <Distribution title="What is listening" rows={data.service_names} color={neon.green} />
+          : <Distribution title="Ports in use" rows={data.ports} color={neon.cyan} />}
+        <Distribution title="Products" rows={data.products} color={neon.purple} />
+        <Distribution title="Banners" rows={data.banners} color={neon.yellow} />
       </Stack>
 
       <Box sx={{ flex: 1, minHeight: 320, display: 'flex', flexDirection: 'column' }}>

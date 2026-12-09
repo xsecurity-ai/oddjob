@@ -54,7 +54,7 @@ export function useHostModal(): Ctx {
   return c
 }
 
-const SEV_COLOUR: Record<string, string> = {
+const SEV_COLOR: Record<string, string> = {
   critical: neon.red, high: neon.orange, medium: neon.yellow,
   low: neon.cyan, info: neon.muted,
 }
@@ -476,7 +476,7 @@ function Body({ project, host, onVuln }: {
           }}>
             {(['critical', 'high'] as const).map((k) => {
               const n = k === 'critical' ? t.total_criticals : t.total_highs
-              const c = SEV_COLOUR[k]
+              const c = SEV_COLOR[k]
               return <Chip key={k} size="small" label={`${k.slice(0, 4)} ${n}`} sx={{
                 height: 19, fontSize: 10, bgcolor: alpha(c, n ? 0.18 : 0.05),
                 color: n ? c : alpha(neon.muted, 0.5),
@@ -651,7 +651,7 @@ function Body({ project, host, onVuln }: {
           </TableRow></TableHead>
           <TableBody>
             {vulns.map((v) => {
-              const c = SEV_COLOUR[v.severity] ?? neon.muted
+              const c = SEV_COLOR[v.severity] ?? neon.muted
               return (
                 <TableRow key={v.id} hover
                   onClick={() => onVuln(v.id)}

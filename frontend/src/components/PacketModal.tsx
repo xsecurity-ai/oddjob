@@ -24,7 +24,7 @@ import { neon, glow } from '../theme'
  * one — the status line and the headers are scanned, the body is skimmed.
  */
 
-const STATUS_COLOUR = (c: number | null | undefined): string => {
+const STATUS_COLOR = (c: number | null | undefined): string => {
   if (c == null) return neon.muted
   if (c >= 500) return neon.red
   if (c >= 400) return c === 401 || c === 403 ? neon.orange : neon.muted
@@ -189,8 +189,8 @@ function EditablePane({ value, onChange, error }: {
   )
 }
 
-function Pane({ title, colour, raw, wrap }: {
-  title: string; colour: string; raw: string | null | undefined; wrap: boolean
+function Pane({ title, color, raw, wrap }: {
+  title: string; color: string; raw: string | null | undefined; wrap: boolean
 }) {
   const [headers, body] = useMemo(() => split(raw), [raw])
   const copy = () => { if (raw) navigator.clipboard?.writeText(raw) }
@@ -198,7 +198,7 @@ function Pane({ title, colour, raw, wrap }: {
   return (
     <Box sx={{
       flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column',
-      border: `1px solid ${alpha(colour, 0.35)}`, borderRadius: 1,
+      border: `1px solid ${alpha(color, 0.35)}`, borderRadius: 1,
       background: alpha(neon.bgDeep, 0.55), overflow: 'hidden',
     }}>
       <Stack
@@ -208,12 +208,12 @@ function Pane({ title, colour, raw, wrap }: {
           alignItems: "center",
           px: 1.2,
           py: 0.6,
-          borderBottom: `1px solid ${alpha(colour, 0.3)}`,
-          background: alpha(colour, 0.08)
+          borderBottom: `1px solid ${alpha(color, 0.3)}`,
+          background: alpha(color, 0.08)
         }}>
         <Typography sx={{
           fontFamily: `'Orbitron', sans-serif`, fontSize: 10,
-          letterSpacing: '0.16em', color: colour, textShadow: glow(colour, 0.4),
+          letterSpacing: '0.16em', color: color, textShadow: glow(color, 0.4),
         }}>{title}</Typography>
         <Box sx={{ flex: 1 }} />
         {raw && (
@@ -223,7 +223,7 @@ function Pane({ title, colour, raw, wrap }: {
             </Typography>
             <Tooltip title="Copy">
               <IconButton size="small" onClick={copy}
-                sx={{ color: alpha(neon.muted, 0.8), '&:hover': { color: colour } }}>
+                sx={{ color: alpha(neon.muted, 0.8), '&:hover': { color: color } }}>
                 <ContentCopyIcon sx={{ fontSize: 13 }} />
               </IconButton>
             </Tooltip>
@@ -253,7 +253,7 @@ function Pane({ title, colour, raw, wrap }: {
           <>
             <Box component="pre" sx={{
               m: 0, fontFamily: `'Share Tech Mono', monospace`, fontSize: 11,
-              lineHeight: 1.6, color: alpha(colour, 0.95),
+              lineHeight: 1.6, color: alpha(color, 0.95),
               whiteSpace: wrap ? 'pre-wrap' : 'pre',
               wordBreak: wrap ? 'break-all' : 'normal',
             }}>{headers}</Box>
@@ -470,9 +470,9 @@ export function PacketModal({ id, onClose, onReplay }: {
           {data?.status_code != null && (
             <Chip size="small" label={data.status_code} sx={{
               height: 21, fontSize: 11, fontWeight: 700,
-              bgcolor: alpha(STATUS_COLOUR(data.status_code), 0.16),
-              color: STATUS_COLOUR(data.status_code),
-              border: `1px solid ${alpha(STATUS_COLOUR(data.status_code), 0.5)}` }} />
+              bgcolor: alpha(STATUS_COLOR(data.status_code), 0.16),
+              color: STATUS_COLOR(data.status_code),
+              border: `1px solid ${alpha(STATUS_COLOR(data.status_code), 0.5)}` }} />
           )}
           <Typography sx={{
             fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5,
@@ -580,10 +580,10 @@ export function PacketModal({ id, onClose, onReplay }: {
                 <EditablePane value={draft ?? ''} onChange={setDraft}
                   error={send.error as Error | null} />
               ) : (
-                <Pane title="REQUEST" colour={neon.pink} raw={data.request}
+                <Pane title="REQUEST" color={neon.pink} raw={data.request}
                   wrap={wrap} />
               )}
-              <Pane title="RESPONSE" colour={neon.green} raw={data.response} wrap={wrap} />
+              <Pane title="RESPONSE" color={neon.green} raw={data.response} wrap={wrap} />
               {/* Far right, and for every packet that has a body —
                   no button, nothing to ask for. The rendering IS the
                   screenshot: it is produced from the bytes already

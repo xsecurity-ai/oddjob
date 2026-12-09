@@ -102,13 +102,13 @@ export function ImportScanDialog({ project, onClose }: {
     } finally { setBusy(false); setSent(null) }
   }
 
-  const row = (label: string, value: number, colour: string = neon.text) => (
+  const row = (label: string, value: number, color: string = neon.text) => (
     value === 0 ? null : (
       <Stack key={label} direction="row" spacing={1} sx={{
         justifyContent: "space-between"
       }}>
         <Typography sx={{ fontSize: 12, color: neon.muted }}>{label}</Typography>
-        <Typography sx={{ fontSize: 12, color: colour, fontWeight: 600 }}>{value}</Typography>
+        <Typography sx={{ fontSize: 12, color: color, fontWeight: 600 }}>{value}</Typography>
       </Stack>
     )
   )

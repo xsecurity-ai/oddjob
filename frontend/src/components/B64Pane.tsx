@@ -14,7 +14,7 @@ import { Box, Chip, Stack, Typography, alpha } from '@mui/material'
 import type { Decoded } from '../lib/b64'
 import { neon, glow } from '../theme'
 
-const KIND_COLOUR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = {
   pem: neon.red,
   json: neon.yellow,
   url: neon.yellow,
@@ -28,7 +28,7 @@ const KIND_COLOUR: Record<string, string> = {
 const SHOWN = 4000
 
 export function B64Pane({ decoded }: { decoded: Decoded }) {
-  const c = KIND_COLOUR[decoded.kind] ?? neon.muted
+  const c = KIND_COLOR[decoded.kind] ?? neon.muted
   const body = decoded.text ?? ''
   const clipped = body.length > SHOWN
 

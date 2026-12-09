@@ -199,7 +199,7 @@ export function TargetsView({ project }: { project: string | null }) {
     placeholderData: (prev) => prev,
   })
   const { setTotal, setPage } = table
-  // The colour the grid is filtered to by a legend click, if any.
+  // The color the grid is filtered to by a legend click, if any.
   const colorFilter = (table.filterModel.items.find(
     (i) => i.field === 'color' && i.operator === 'equals')?.value as string) ?? null
   useEffect(() => { setTotal(data?.total ?? 0) }, [setTotal, data?.total])
@@ -440,7 +440,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const columns: ColumnDef<Target>[] = useMemo(() => [
     {
       // Right beside the checkbox. The operator's own mark on the row;
-      // the legend above the grid says what each colour means here.
+      // the legend above the grid says what each color means here.
       field: 'color', headerName: '', width: 34, minWidth: 34,
       renderCell: (p) => {
         const r = p.row as Target

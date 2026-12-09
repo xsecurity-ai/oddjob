@@ -552,7 +552,7 @@ drawer and a narrower overlay would gain nothing.
 
 **Neon Dreams** (the sparkle button in the header) is the Synthwave '84 bloom,
 opt-in exactly as it is in the editor theme. It works off `currentColor`, so
-each element blooms in its own colour rather than having a blur laid over the
+each element blooms in its own color rather than having a blur laid over the
 top. Chrome and headings get the full multi-layer bloom; cell text gets a
 single tight halo, because several thousand rows of glowing data stops being
 readable almost immediately.
@@ -633,16 +633,16 @@ Windows 95 set in Orbitron is just Synthwave with grey boxes.
 
 Stored per browser, not on the account: the same person wants dark on a
 laptop at night and light on a projector, and a round trip to learn which
-colours to paint means a flash of the wrong theme on every load.
+colors to paint means a flash of the wrong theme on every load.
 
 Every palette fills the same thirteen slots, which are read as **semantic
-roles** rather than literal colours — `neon.pink` is "primary accent", so
+roles** rather than literal colors — `neon.pink` is "primary accent", so
 in Windows 95 it is navy. Renaming them across 23 components would be
 churn for no behavioural gain.
 
 Switching themes **remounts the tree**. `alpha(neon.pink, 0.2)` is
 evaluated during render in those 23 components and `alpha()` cannot take a
-CSS variable, so new colours only reach the screen when those functions
+CSS variable, so new colors only reach the screen when those functions
 run again.
 
 The grid horizon and scanlines are drawn only under Synthwave '84; over
