@@ -1257,6 +1257,13 @@ async def list_ghosts(project: str) -> Any:
       in their logs" cannot be answered from the address alone.
     * `max_parallel`, `work_in_flight`, `running` — how much it is already
       carrying before you add to it.
+    * `boot_count`, `unclean_exits`, `last_exit`, `interrupted_tasks` —
+      whether it is staying up. A ghost in an OOM crash loop re-registers
+      within seconds and otherwise just looks online; a climbing
+      `unclean_exits` and `last_exit` (its own account of how the last
+      process ended: memory, limit, what was in flight) say it is not.
+      Tasks it was running when it died are requeued without spending an
+      attempt, so `interrupted_tasks` is work redone, not work lost.
     """
     rows = await _req("GET", "/api/ghosts", params={"project": project})
     if _failed(rows):
@@ -1284,6 +1291,9 @@ async def list_ghosts(project: str) -> Any:
             "sealed": a.get("sealed"),
             "enrolled_pending": a.get("enrolled_pending"),
             "last_seen": a.get("last_seen"),
+            "boot_count": a.get("boot_count") or 0,
+            "unclean_exits": a.get("unclean_exits") or 0,
+            "interrupted_tasks": a.get("interrupted_tasks") or 0,
         }
         # Omitted rather than sent as null. A key that is absent reads as
         # "the ghost could not tell us"; a key present and null reads to a
@@ -1294,7 +1304,11 @@ async def list_ghosts(project: str) -> Any:
                        ("address_source", "outbound_ip_source"),
                        ("address_note", "outbound_ip_note"),
                        ("retired_at", "retired_at"),
-                       ("retired_reason", "retired_reason")):
+                       ("retired_reason", "retired_reason"),
+                       ("last_boot_at", "last_boot_at"),
+                       ("last_exit", "last_exit"),
+                       ("last_interrupted_at", "last_interrupted_at"),
+                       ("parallel_override", "parallel_override")):
             if a.get(src):
                 rec[k] = a[src]
         out.append(rec)
@@ -1548,6 +1562,69 @@ async def retry_ghost_task(project: str, task_id: int) -> Any:
     """
     return await _req("POST", f"/api/ghosts/tasks/{task_id}/retry",
                       params={"project": project})
+
+
+@tool(writes=True, agent_equivalent="retry_ghost_tasks")
+async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
+                            kind: str = "", agent_id: int | None = None,
+                            error_contains: str = "",
+                            all_failed: bool = False,
+                            limit: int = 1000) -> Any:
+    """Put many FAILED Ghost tasks back in the queue at once.
+
+    Name them in `ids`, or choose by filter: `kind`, `agent_id` (the ghost
+    each last failed on), `error_contains` (case-insensitive, e.g. "the
+    agent stopped" for everything lost to agent crashes), or `all_failed`
+    for every failure on the engagement. Filters combine. At least one is
+    required. Only failed tasks move; a named task in any other state is
+    listed under `skipped` with why. Each returns to the pool with its
+    attempt and interruption counters reset. At most `limit` (<= 5000)
+    per call; `limited` true means there may be more.
+    """
+    return await _req("POST", "/api/ghosts/tasks/retry",
+                      params={"project": project},
+                      json={"ids": list(ids or []), "kind": kind or None,
+                            "agent_id": agent_id,
+                            "error_contains": error_contains or None,
+                            "all_failed": bool(all_failed),
+                            "limit": max(1, min(int(limit), 5000))})
+
+
+@tool(writes=True, agent_equivalent="set_ghost_parallel")
+async def set_ghost_parallel(project: str, agent_id: int, n: int) -> Any:
+    """Set how many tasks one Ghost may run at once. Admin on the project.
+
+    Overrides the ghost's own assessment of its host; 0 clears the
+    override and hands the decision back to the ghost. The project ceiling
+    (set_ghost_routing) still applies on top, and the ghost itself still
+    refuses work while its host or its own memory is under pressure, so
+    this is an upper bound, not a promise. 0-64.
+    """
+    return await _req("PATCH", f"/api/ghosts/{agent_id}",
+                      params={"project": project},
+                      json={"parallel_override": int(n)})
+
+
+@tool(writes=True, agent_equivalent="set_ghost_routing")
+async def set_ghost_routing(project: str, max_parallel: int | None = None,
+                            mode: str = "") -> Any:
+    """Set the engagement's ceiling on tasks per Ghost, and/or its routing mode.
+
+    Admin on the project. `max_parallel` caps every ghost on the
+    engagement (0 = no ceiling; each ghost's own assessment decides); the
+    lower of this and a ghost's own limit wins. `mode` is mesh, primary or
+    geo (see ghost_routing). Omit either to leave it unchanged. Returns
+    the routing as it now stands.
+    """
+    body: dict[str, Any] = {}
+    if max_parallel is not None:
+        body["max_parallel"] = int(max_parallel)
+    if mode:
+        body["mode"] = mode
+    if not body:
+        return {"error": "nothing to change: give max_parallel and/or mode"}
+    return await _req("PUT", "/api/ghosts/routing",
+                      params={"project": project}, json=body)
 
 
 @tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_task")

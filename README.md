@@ -489,8 +489,8 @@ project" may mean "not yours".
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
-| **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `ghost_task_kinds` |
+| **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Leads** | `list_leads` `propose_leads` |

@@ -491,6 +491,21 @@ class AgentOut(BaseModel):
     retired_reason: str | None = None
     #: {removed, kept, failed}. `failed` is cleanup still owed by hand.
     retired_cleanup: dict | None = None
+    #: Process starts, by the ghost's per-process boot id. A ghost in
+    #: an OOM crash loop re-registers within seconds and otherwise
+    #: looks merely online; a climbing count is what gives it away.
+    boot_count: int = 0
+    last_boot_at: datetime | None = None
+    #: Starts that followed an unclean stop, and the ghost's own account
+    #: of the latest one (memory, limit, what was in flight). None when
+    #: the last start followed a clean stop, or from a build too old to
+    #: say -- which is not "it is fine".
+    unclean_exits: int = 0
+    last_exit: str | None = None
+    #: Tasks it reported as interrupted by its own stop. Requeued
+    #: without spending an attempt; see MAX_INTERRUPTIONS.
+    interrupted_tasks: int = 0
+    last_interrupted_at: datetime | None = None
     capacity_reason: str | None = None
     #: Live pressure fractions in [0,1]. -1 means unmeasurable.
     cpu_idle: float | None = None
@@ -610,6 +625,13 @@ class RegisterIn(BaseModel):
     host_platform_source: str | None = None
     container: str | None = Field(None, max_length=32)
     call_in_url: str | None = None
+    #: A random id per ghost PROCESS. A change is a restart; the same id
+    #: again is the second registration of one start. None from a build
+    #: too old to send it, which counts nothing.
+    boot_id: str | None = Field(None, max_length=64)
+    #: How the previous process ended, in the ghost's words; empty when
+    #: it stopped cleanly.
+    last_exit: str | None = Field(None, max_length=2000)
 
 
 class AgentPatch(BaseModel):
@@ -813,6 +835,10 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         call_in_url=a.call_in_url, last_seen=a.last_seen, last_ip=a.last_ip,
         retired_at=a.retired_at, retired_reason=a.retired_reason,
         retired_cleanup=_json_or_none(a.retired_cleanup),
+        boot_count=a.boot_count or 0, last_boot_at=a.last_boot_at,
+        unclean_exits=a.unclean_exits or 0, last_exit=a.last_exit,
+        interrupted_tasks=a.interrupted_tasks or 0,
+        last_interrupted_at=a.last_interrupted_at,
         outbound_ip=a.outbound_ip, geo=_geo(a.outbound_ip),
         interfaces=_jlist(a.interfaces),
         outbound_ip_source=a.outbound_ip_source,
@@ -1559,6 +1585,27 @@ def _retryable(error: str) -> bool:
 #: edited POST twice because the first ghost's report was lost is a
 #: second real request at a client.
 NO_REQUEUE_KINDS = ("replay",)
+
+#: How a ghost reports a task that was in flight when the ghost ITSELF
+#: stopped (ghost/internal/agent/runstate.go, `interruptedMark`). Every
+#: build in the field already opens the error with exactly this, which
+#: is why it is matched as text rather than added as a field.
+INTERRUPTED_MARK = "the agent stopped while this task was running"
+
+#: How many times a task may be interrupted by its agent dying before
+#: it is failed. Counted apart from attempts and set well above
+#: MAX_RETRIES: an OOM kill takes every task in the process, so most
+#: interruptions say nothing about the task -- but a task that is
+#: itself what kills the agent would otherwise be requeued, and kill
+#: the next agent, for ever. Five deaths with it in flight is enough
+#: to say it is the likely cause.
+MAX_INTERRUPTIONS = 5
+
+
+def _interrupted(status: str, error: str | None) -> bool:
+    """Is this result an agent reporting its own death under the task?"""
+    return (status != "done"
+            and (error or "").lstrip().lower().startswith(INTERRUPTED_MARK))
 
 
 #: Task kinds whose output is a list of hostnames rather than a scan
@@ -3487,14 +3534,7 @@ async def retry_task(task_id: int,
             409, f"task {task_id} is {_STATE.get(t.status, t.status)}, not "
                  f"failed. Only a failed task can be restarted — this one is "
                  f"either going to run or running now.")
-    was = t.error
-    t.status = "queued"
-    t.agent_id = None
-    t.attempts = 0
-    t.claimed_at = t.started_at = t.finished_at = None
-    t.output = t.stderr = t.summary = None
-    t.exit_code = None
-    t.error = f"restarted by {user.username}; previously: {was or 'failed'}"[:4000]
+    _restart(t, user)
     await session.commit()
     await audit.record(session, "ui", "ghost.task.retry", user=user,
                        project_code=pr.code,
@@ -3505,6 +3545,101 @@ async def retry_task(task_id: int,
         subject=_subject(t.kind, json.loads(t.args) if t.args else {}),
         state="awaiting", raw_status="queued", attempts=0,
         created_at=t.created_at, notes=t.error)
+
+
+def _restart(t: AgentTask, user: User) -> None:
+    """Back to the pool with both counters reset: whoever restarts it
+    has made the judgement the counters were standing in for."""
+    was = t.error
+    t.status = "queued"
+    t.agent_id = None
+    t.attempts = 0
+    t.interruptions = 0
+    t.claimed_at = t.started_at = t.finished_at = None
+    t.output = t.stderr = t.summary = None
+    t.exit_code = None
+    t.error = f"restarted by {user.username}; previously: {was or 'failed'}"[:4000]
+
+
+class BulkRetryIn(BaseModel):
+    """Which failed tasks to restart: named, or chosen by filter.
+
+    At least one of `ids`, `kind`, `agent_id`, `error_contains` or
+    `all_failed` -- an empty body restarting every failure on the
+    engagement would be too easy to send by accident.
+    """
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    kind: str | None = None
+    #: The ghost the task last failed on.
+    agent_id: int | None = None
+    #: Case-insensitive substring of the failure, e.g. "the agent
+    #: stopped" for everything lost to agent crashes.
+    error_contains: str | None = Field(None, max_length=500)
+    all_failed: bool = False
+    limit: int = Field(1000, ge=1, le=5000)
+
+
+@router.post("/tasks/retry", response_model=dict)
+async def retry_tasks(body: BulkRetryIn,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Restart many failed tasks at once.
+
+    The one-at-a-time route was the only way back for a backlog lost to
+    an agent crash loop -- 213 tasks, one request each. Same rules as
+    that route: only FAILED tasks move (a named task in any other state
+    is reported, not touched), each returns to the pool, and both of
+    its counters reset.
+    """
+    if not (body.ids or body.kind or body.agent_id is not None
+            or body.error_contains or body.all_failed):
+        raise HTTPException(
+            422, "name tasks in `ids`, or filter by `kind`, `agent_id` or "
+                 "`error_contains`, or set `all_failed` to restart every "
+                 "failed task on the engagement")
+    q = select(AgentTask).where(AgentTask.project_id == pr.id,
+                                AgentTask.status == "failed")
+    if body.ids:
+        q = q.where(AgentTask.id.in_(body.ids))
+    if body.kind:
+        q = q.where(AgentTask.kind == body.kind)
+    if body.agent_id is not None:
+        q = q.where(AgentTask.agent_id == body.agent_id)
+    if body.error_contains:
+        q = q.where(func.lower(AgentTask.error).contains(
+            body.error_contains.lower(), autoescape=True))
+    rows = (await session.execute(
+        q.order_by(AgentTask.id).limit(body.limit))).scalars().all()
+    for t in rows:
+        _restart(t, user)
+    done = [t.id for t in rows]
+    # Named but not restarted, and why: a task that is already queued
+    # or running is fine where it is, and one on another engagement or
+    # gone is simply not there -- the caller asked about each by name.
+    skipped: dict[str, str] = {}
+    if body.ids:
+        rest = sorted(set(body.ids) - set(done))
+        if rest:
+            found = {t.id: t for t in (await session.execute(
+                select(AgentTask).where(AgentTask.project_id == pr.id,
+                                        AgentTask.id.in_(rest))))
+                .scalars().all()}
+            for i in rest:
+                t = found.get(i)
+                skipped[str(i)] = ("no such task" if t is None else
+                                   f"{_STATE.get(t.status, t.status)}, not "
+                                   f"failed" if t.status != "failed" else
+                                   "did not match the filter")
+    await session.commit()
+    if done:
+        await audit.record(session, "ui", "ghost.task.retry", user=user,
+                           project_code=pr.code,
+                           detail=f"restarted {len(done)} failed task(s) "
+                                  f"in bulk", commit=True)
+        await broker.publish("agents", action="task", project=pr.code)
+    return {"restarted": len(done), "ids": done, "skipped": skipped,
+            "limited": len(rows) >= body.limit}
 
 
 @router.post("/tasks/{task_id}/order")
@@ -3889,6 +4024,17 @@ async def register(body: RegisterIn, request: Request,
     a.container = body.container or None
     a.call_in_url = body.call_in_url
     a.last_seen = datetime.now(UTC)
+    # A new process. Counted on the id changing, not on registration:
+    # one start announces twice (before and after installing tools),
+    # and a ghost too old to send an id counts nothing rather than
+    # every reconnect.
+    if body.boot_id and body.boot_id != a.boot_id:
+        a.boot_id = body.boot_id
+        a.boot_count = (a.boot_count or 0) + 1
+        a.last_boot_at = a.last_seen
+        a.last_exit = (body.last_exit or "").strip()[:2000] or None
+        if a.last_exit:
+            a.unclean_exits = (a.unclean_exits or 0) + 1
     a.last_ip = request.client.host if request.client else None
     if a.status == "disabled":
         # A killed agent that comes back -- a restarted service, a
@@ -4921,9 +5067,37 @@ async def submit_result(task_id: int, body: ResultIn,
     a.last_seen = now
 
     requeued = False
+    interrupted = (_interrupted(body.status, body.error)
+                   and t.kind not in NO_REQUEUE_KINDS)
     if body.status == "done":
         t.status = "done"
         t.finished_at = now
+    elif interrupted:
+        # The agent died with this task in flight and is reporting it
+        # from its next start. Not an attempt: an OOM kill takes every
+        # task in the process, and charging each one is how a shared
+        # host failed 213 tasks in 35 minutes, almost none of which
+        # were the cause. Counted on its own and bounded more loosely,
+        # so a task that is itself what kills agents still stops.
+        t.interruptions = (t.interruptions or 0) + 1
+        a.interrupted_tasks = (a.interrupted_tasks or 0) + 1
+        a.last_interrupted_at = now
+        if t.interruptions <= MAX_INTERRUPTIONS:
+            t.status = "queued"
+            t.agent_id = None
+            t.claimed_at = t.started_at = t.finished_at = None
+            t.error = (f"interrupted on {a.name} (the agent stopped; "
+                       f"{t.interruptions} of {MAX_INTERRUPTIONS} allowed), "
+                       f"requeued without spending an attempt: "
+                       f"{body.error or ''}")[:4000]
+            requeued = True
+        else:
+            t.status = "failed"
+            t.finished_at = now
+            t.error = (f"{body.error or INTERRUPTED_MARK} [the agent running "
+                       f"it stopped {t.interruptions} times with this task in "
+                       f"flight -- it may be what is killing them; restart "
+                       f"it by hand to try again]")[:4000]
     else:
         t.attempts = (t.attempts or 0) + 1
         if (t.attempts <= MAX_RETRIES and _retryable(body.error or "")
@@ -4954,7 +5128,9 @@ async def submit_result(task_id: int, body: ResultIn,
                        project_code=(await session.get(Project, t.project_id)).code
                        if t.project_id else None,
                        detail=f"task {t.id} {t.status}"
-                              + (f" (requeued, attempt {t.attempts})"
+                              + ((f" (requeued after interruption "
+                                  f"{t.interruptions})" if interrupted
+                                  else f" (requeued, attempt {t.attempts})")
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))

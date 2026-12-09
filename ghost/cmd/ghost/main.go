@@ -15,6 +15,7 @@ import (
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/agent"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/callin"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/capacity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/retire"
@@ -36,6 +37,7 @@ is how to keep them out of the process list on a shared host:
 
   GHOST_SERVER  GHOST_KEY  GHOST_CALL_IN_KEY  GHOST_ADVERTISE
   GHOST_ENROLL_TOKEN  GHOST_WORKDIR  GHOST_PUBLIC_IP_URL
+  GOMEMLIMIT  GHOST_MEM_SHARE (ghosts sharing a host with no cgroup limit; default 4)
 `
 
 func main() {
@@ -96,6 +98,19 @@ func cmdRun(argv []string) int {
 	_ = fs.Parse(argv)
 
 	cfg.FromEnv()
+
+	// The Go runtime's soft memory limit, from the container's cgroup
+	// or the host's size, unless GOMEMLIMIT already says. First,
+	// before anything allocates in earnest: katana and httpx run IN
+	// this process, and without a limit the collector lets the heap
+	// double between cycles -- on a shared host the kernel's OOM
+	// killer got there first, every couple of minutes, taking every
+	// task in flight with it. See capacity/memlimit.go for the figures.
+	if lim, why := capacity.ApplyMemoryLimit(); lim > 0 {
+		log.Printf("memory limit: %d MB — %s", lim>>20, why)
+	} else {
+		log.Printf("memory limit: none — %s", why)
+	}
 
 	// Before the credential check, and before touching the network:
 	// has this Ghost already been retired?

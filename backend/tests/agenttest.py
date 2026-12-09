@@ -835,6 +835,112 @@ check("and the note keeps what went before",
 st, err = call(f"/api/ghosts/tasks/{FT}/retry?project=AGENT", "POST", {}, token=admin)
 check("restarting one that is already queued is refused", st == 409,
       f"status={st}")
+# Out of the way, so the pool below holds only the task under test.
+call(f"/api/ghosts/tasks/{FT}?project=AGENT", "DELETE", token=admin)
+
+print("-- the agent dying under a task does not spend its attempts --")
+# What a ghost sends, from its next start, for each task the last
+# process was running when the kernel killed it. An OOM kill takes
+# every task in the process; charging each an attempt is how a shared
+# host failed 213 tasks in 35 minutes.
+INTERRUPTED = ("the agent stopped while this task was running; it did not "
+               "complete and produced no output (previous run did not shut "
+               "down cleanly)")
+st, it = call(f"/api/ghosts/{FID}/tasks?project=AGENT", "POST",
+              {"kind": "nslookup", "args": {"targets": ["crash.acme.example"]}},
+              token=admin)
+IT = (it or {}).get("id")
+
+
+def interrupt_once():
+    st, hb = call("/api/ghosts/heartbeat", "POST",
+                  {"ready": True, "running_tasks": [], "slots_free": 1},
+                  key=FKEY)
+    handed = IT in [t["id"] for t in (hb or {}).get("tasks", [])]
+    st, _ = call(f"/api/ghosts/tasks/{IT}/result", "POST",
+                 {"status": "failed", "output": "", "stderr": "",
+                  "summary": "", "exit_code": -1, "error": INTERRUPTED},
+                 key=FKEY)
+    row = next((r for r in call("/api/ghosts/tasks?project=AGENT",
+                                token=admin)[1] if r["id"] == IT), {})
+    return handed and st == 200, row
+
+
+ok, row = interrupt_once()
+check("an interrupted task was handed out and reported", ok, str(row)[:140])
+check("it goes back in the queue", row.get("state") == "awaiting",
+      str(row)[:160])
+check("WITHOUT an attempt spent on it", (row.get("attempts") or 0) == 0,
+      str(row.get("attempts")))
+check("and says it was interrupted, not that it failed",
+      "interrupted" in (row.get("notes") or "")
+      and "without spending an attempt" in (row.get("notes") or ""),
+      str(row.get("notes"))[:160])
+st, ags = call("/api/ghosts?project=AGENT", token=admin)
+fa = next((x for x in (ags or []) if x["id"] == FID), {})
+check("the ghost's interrupted count shows it",
+      fa.get("interrupted_tasks") == 1 and fa.get("last_interrupted_at"),
+      str({k: fa.get(k) for k in ("interrupted_tasks",
+                                  "last_interrupted_at")}))
+# Bounded, though: a task that is ITSELF what kills the agent would
+# otherwise kill the next one, and the next, for ever.
+for _ in range(4):
+    ok, row = interrupt_once()
+check("five interruptions are all forgiven",
+      ok and row.get("state") == "awaiting"
+      and (row.get("attempts") or 0) == 0, str(row)[:160])
+ok, row = interrupt_once()
+check("the sixth stops it: it may be the cause",
+      ok and row.get("state") == "failed", str(row)[:160])
+check("and says so", "may be what is killing them" in (row.get("notes") or ""),
+      str(row.get("notes"))[:200])
+
+print("-- restarting many by hand --")
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST", {}, token=admin)
+check("an empty bulk restart is refused rather than restarting everything",
+      st == 422, f"status={st}")
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST",
+              {"error_contains": "THE AGENT STOPPED"}, token=admin)
+check("failed tasks can be restarted by filter",
+      st == 200 and IT in (br or {}).get("ids", []), f"{st} {str(br)[:160]}")
+row = next((r for r in call("/api/ghosts/tasks?project=AGENT",
+                            token=admin)[1] if r["id"] == IT), {})
+check("...back in the queue", row.get("state") == "awaiting", str(row)[:140])
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST",
+              {"ids": [IT, 99999999]}, token=admin)
+check("a named task that is not failed is reported, not touched",
+      st == 200 and (br or {}).get("restarted") == 0
+      and "not failed" in (br or {}).get("skipped", {}).get(str(IT), "")
+      and (br or {}).get("skipped", {}).get("99999999") == "no such task",
+      str(br)[:200])
+call(f"/api/ghosts/tasks/{IT}?project=AGENT", "DELETE", token=admin)
+
+print("-- restarts are counted, and an unclean one is described --")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-one"}, key=FKEY)
+# One start announces twice; that is one boot, not two.
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-one"}, key=FKEY)
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-two",
+      "last_exit": "previous run did not shut down cleanly (agent at 640 MB "
+                   "of a 680 MB limit)"}, key=FKEY)
+st, ags = call("/api/ghosts?project=AGENT", token=admin)
+fa = next((x for x in (ags or []) if x["id"] == FID), {})
+check("two starts, counted by boot id rather than by registration",
+      fa.get("boot_count") == 2, str(fa.get("boot_count")))
+check("one of them after an unclean stop, in the ghost's words",
+      fa.get("unclean_exits") == 1 and "640 MB" in (fa.get("last_exit") or ""),
+      str({k: fa.get(k) for k in ("unclean_exits", "last_exit")}))
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-three"},
+     key=FKEY)
+fa = next((x for x in call("/api/ghosts?project=AGENT", token=admin)[1]
+           if x["id"] == FID), {})
+check("a clean start clears the last-exit account but not the count",
+      fa.get("last_exit") is None and fa.get("unclean_exits") == 1
+      and fa.get("boot_count") == 3, str(fa)[:10] + str(
+          {k: fa.get(k) for k in ("boot_count", "unclean_exits", "last_exit")}))
 call(f"/api/ghosts/{FID}/kill?project=AGENT", "POST", {}, token=admin)
 
 print("== the queue can be looked at and taken back out ==")
@@ -1659,6 +1765,42 @@ check("writes really do add the mutating ones",
       str(sorted(set(_rw) - set(_ro))))
 check("applying lookup results is a WRITE and is not offered without them",
       "apply_lookup_results" not in _ro, "")
+
+
+# The fleet throttles and the bulk restart, through the in-product
+# agent: the same router functions the MCP tools reach over HTTP.
+async def _fleet_tools():
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).limit(1))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        was = int(pr.ghost_max_parallel or 0)
+        t = {x.name: x for x in _build(s, pr, u, True, role="admin")}
+        out = {
+            "routing": await t["set_ghost_routing"].fn(max_parallel=3),
+            "routing_none": await t["set_ghost_routing"].fn(),
+            "parallel": await t["set_ghost_parallel"].fn(agent_id=99999999,
+                                                         n=2),
+            "retry_none": await t["retry_ghost_tasks"].fn(),
+            "retry_kind": await t["retry_ghost_tasks"].fn(kind="nmap",
+                                                          limit=5),
+        }
+        await t["set_ghost_routing"].fn(max_parallel=was)
+        return out
+
+
+_ft = _aio.run(_fleet_tools())
+check("the agent can set the project ceiling",
+      _ft["routing"].get("max_parallel") == 3, str(_ft["routing"])[:140])
+check("...and is told when it asked to change nothing",
+      "error" in _ft["routing_none"], str(_ft["routing_none"]))
+check("set_ghost_parallel reaches the endpoint (an unknown ghost is a 404)",
+      _ft["parallel"].get("status") == 404, str(_ft["parallel"]))
+check("a bulk restart with no selection is refused through the agent too",
+      _ft["retry_none"].get("status") == 422, str(_ft["retry_none"])[:140])
+check("...and one with a filter runs",
+      "restarted" in _ft["retry_kind"], str(_ft["retry_kind"])[:140])
+for _n in ("set_ghost_routing", "set_ghost_parallel", "retry_ghost_tasks"):
+    check(f"{_n} is a write, not offered read-only", _n not in _ro, "")
 # Discoverability is half the bug being fixed. The operator asked the
 # agent to "add all the lookup results" and it said it did not know
 # what was meant — there was no tool, and a tool nobody's phrasing

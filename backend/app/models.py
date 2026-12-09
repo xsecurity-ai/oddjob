@@ -3130,6 +3130,30 @@ class Agent(Base, TimestampMixin):
     #: that host and somebody has to deal with it.
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_reason: Mapped[str | None] = mapped_column(String(300))
+    #: Restarts, counted by the random id each ghost PROCESS sends at
+    #: registration (one start registers twice, so registrations are
+    #: not the count). A ghost being OOM-killed every two minutes
+    #: re-registers within seconds and otherwise just looks online;
+    #: this is the number that says it is not.
+    boot_id: Mapped[str | None] = mapped_column(String(64))
+    boot_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_boot_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Starts that followed a process which did NOT exit cleanly, and
+    #: the ghost's own account of the latest one (its last snapshot:
+    #: memory, limit, what was in flight). NULL last_exit is "the
+    #: last start followed a clean stop, or a ghost too old to say".
+    unclean_exits: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_exit: Mapped[str | None] = mapped_column(Text)
+    #: Tasks this ghost reported as interrupted by its own stop, and
+    #: when the latest was. Each was requeued without spending an
+    #: attempt -- see `AgentTask.interruptions`.
+    interrupted_tasks: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_interrupted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
     #: JSON {removed: [], kept: [], failed: []}. `failed` is the list
     #: that matters: it is the cleanup still owed on someone's machine.
     retired_cleanup: Mapped[str | None] = mapped_column(Text)
@@ -3467,6 +3491,16 @@ class AgentTask(Base, TimestampMixin):
     #: request that is simply wrong fails identically on every agent
     #: and an unbounded retry would grind the queue on it forever.
     attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    #: How many times the AGENT running this died under it -- reported
+    #: on its next start as "the agent stopped while this task was
+    #: running". Counted apart from `attempts` because it is usually
+    #: not about this task: an OOM kill takes every task in the
+    #: process, and charging each an attempt failed 213 tasks in 35
+    #: minutes for sharing a process with one heavy crawl. Bounded
+    #: separately and more loosely (MAX_INTERRUPTIONS), because a task
+    #: that is itself what kills the agent must still stop eventually.
+    interruptions: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued", index=True)

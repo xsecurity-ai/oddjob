@@ -287,10 +287,37 @@ ghost run --server https://oddjob.internal --enroll-token ghost_...
 | `--regions` | | comma-separated, for `geo` routing |
 | `--heartbeat` | | default 15s |
 | `--parallel` | `GHOST_PARALLEL` | tasks at once; `0` (the default) sizes from the host |
+| | `GOMEMLIMIT` | the Go soft memory limit; when unset the Ghost derives one (below) |
+| | `GHOST_MEM_SHARE` | ghosts sharing this host with no container memory limit; default 4 |
 
 Prefer the environment over flags for anything secret: process lists are
 readable by every user on the box, which on an engagement host is
 precisely the point.
+
+### Memory
+
+katana, httpx, gobuster, vhost, amass and dnsx run inside the Ghost's own
+process, so a crawl's memory is the agent's. Left to the default collector
+the heap doubles between cycles, and on hosts shared by several Ghosts the
+kernel OOM-killed the agent, and every task in flight with it. So at
+startup, unless `GOMEMLIMIT` is set, the Ghost sets a soft limit: 70% of
+the container's cgroup limit, or with none, 70% of the host's memory
+divided by `GHOST_MEM_SHARE` (default 4; set 1 on a host that runs one
+Ghost), never below 128 MB. It is soft: the collector works harder near
+it, nothing is refused.
+
+The same limit gates claiming. In-process kinds are charged a per-kind
+cost (katana 384 MB, httpx 160 MB, ...) against the agent's limit while
+another in-process task is running, crawls that are still growing are
+charged against the host's free memory, and above 85% of its limit the
+Ghost takes nothing new until it is back under 75%.
+
+A task the Ghost was running when it was killed is reported on the next
+start and requeued without spending one of its attempts (up to five such
+interruptions). The Ghost leaves `ghost-run.json` in its work directory
+on every heartbeat and removes it on a clean exit; finding it at startup
+is how the next process knows, and says at registration, how the last
+one ended. `list_ghosts` shows the restart count and that account.
 
 ### How many tasks at once
 
