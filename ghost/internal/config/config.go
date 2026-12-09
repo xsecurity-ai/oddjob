@@ -286,4 +286,20 @@ func (c *Config) FromEnv() {
 				"sizing from the host instead", v)
 		}
 	}
+	// GHOST_INSECURE only ever turns verification OFF on top of a flag
+	// left at its default; it cannot turn an explicit --insecure back
+	// on. A provisioned cloud Ghost gets it this way, from user-data,
+	// so the run line stays the same as every other deployment. An
+	// unrecognised value is reported and verification stays ON: a typo
+	// must fail closed, not open.
+	if !c.Insecure {
+		switch v := strings.ToLower(strings.TrimSpace(env("INSECURE"))); v {
+		case "1", "true", "yes", "on":
+			c.Insecure = true
+		case "", "0", "false", "no", "off":
+		default:
+			log.Printf("WARNING: GHOST_INSECURE=%q is not true or false — "+
+				"keeping TLS verification on", v)
+		}
+	}
 }

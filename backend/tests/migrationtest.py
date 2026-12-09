@@ -319,5 +319,41 @@ check("a URL quoted inside the detail is not mistaken for the origin",
 check("a description with no origin block does not match",
       _mig._ORIGIN.search("Detector: Base64. Nothing else here.") is None)
 
+# ================================ cloud_accounts.ghost_insecure, populated
+# NOT NULL on a table that already has rows: the server default is what
+# lets it land, and every existing account has to come out VERIFYING --
+# a column that defaulted the other way would silently turn TLS
+# verification off on every operator's next provision.
+with scratch("ghostinsecure") as (url, env):
+    print("\n== cloud_accounts.ghost_insecure, over an existing account ==")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "b3e8d51f0a27"],
+                   cwd=BACKEND, env=env, capture_output=True, text=True,
+                   timeout=300)
+    con = connect(url)
+    con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
+                "created_at,updated_at) VALUES ('ACME','Acme','active',"
+                "'site','2026-01-01','2026-01-01')")
+    pid = con.execute("SELECT id FROM projects").fetchone()[0]
+    con.execute("INSERT INTO cloud_accounts (project_id,provider,region,"
+                "instance_type,ghost_image,max_instances,rotate_minutes,"
+                "created_at,updated_at) VALUES (%s,'aws','us-east-1','t3.small',"
+                "'example/ghost:test',10,10,'2026-01-01','2026-01-01')", (pid,))
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "f2c9a4d81e36"],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("the upgrade completes over an existing account", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+    con = connect(url)
+    got = con.execute("SELECT ghost_insecure FROM cloud_accounts").fetchall()
+    con.close()
+    check("...which keeps verifying TLS (ghost_insecure false)",
+          got == [(False,)], str(got))
+    r = subprocess.run([sys.executable, "-m", "alembic", "downgrade", "b3e8d51f0a27"],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("and it downgrades cleanly with the row in place", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)

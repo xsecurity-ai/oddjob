@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 import time
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import cloudcrypto
@@ -50,7 +52,7 @@ class CloudError(Exception):
 
 
 def build_user_data(server_url: str, enroll_token: str, agent_name: str,
-                    image: str) -> str:
+                    image: str, insecure: bool = False) -> str:
     """The cloud-init script that turns a bare instance into a Ghost.
 
     Installs Docker and runs the Ghost container exactly as the deploy docs
@@ -63,10 +65,17 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     the token is single-use, good for two hours, and buys one identity on one
     engagement -- and IMDSv2 is required on the instance (see `launch`) so a
     stray SSRF on the Ghost cannot reach it without a signed PUT first.
+
+    `insecure` appends `--insecure` to the `run` line (it is a flag of that
+    subcommand's FlagSet, so it goes after `run`). The flag rather than
+    GHOST_INSECURE because every Ghost image ever published understands the
+    flag; an operator pinned to an older image would have the env var
+    silently ignored and be back to a Ghost that never connects.
     """
     # The agent name is ours (unique_agent_name) and the token is base64url;
     # neither can carry a shell metacharacter, but they are still single-
     # quoted so a future caller passing something richer cannot break out.
+    extra = " --insecure" if insecure else ""
     return f"""#!/bin/bash
 set -euxo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
@@ -78,8 +87,66 @@ docker run -d --name ghost --restart unless-stopped \\
   -e GHOST_ENROLL_TOKEN='{enroll_token}' \\
   -v ghost-state:/var/lib/ghost/work \\
   '{image}' \\
-  run --name '{agent_name}' --workdir /var/lib/ghost/work
+  run --name '{agent_name}' --workdir /var/lib/ghost/work{extra}
 """
+
+
+#: Where `probe_server` knocks. Not a public health check -- there is none
+#: -- but any HTTP answer at all, a 401 included, proves the scheme, port,
+#: name and (when verified) certificate a Ghost would use all work.
+PROBE_PATH = "/api/health/site"
+PROBE_TIMEOUT = 3.0
+
+
+def _cert_failure(e: BaseException) -> bool:
+    """Whether this transport error is a certificate that did not verify
+    (as opposed to a refused connection, a timeout, a bad name)."""
+    seen: BaseException | None = e
+    for _ in range(6):
+        if seen is None:
+            break
+        if isinstance(seen, ssl.SSLCertVerificationError) or \
+                "CERTIFICATE_VERIFY_FAILED" in str(seen):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+async def probe_server(url: str, insecure: bool) -> dict:
+    """Can this server reach `url` the way a provisioned Ghost would?
+
+    `server_reachable` / `server_error` / `server_status` answer that, with
+    TLS verified unless `insecure` (the Ghost's own setting). For https,
+    `cert_verifies` says whether the certificate passes verification: True,
+    False, or None when it could not be determined (nothing answered). That
+    is what suggests turning `ghost_insecure` on, or off again."""
+    target = url.rstrip("/") + PROBE_PATH
+
+    async def get(verify: bool) -> int:
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT, verify=verify,
+                                     follow_redirects=False) as c:
+            return (await c.get(target)).status_code
+
+    out: dict = {"server_reachable": False, "server_error": None}
+    https = url.lower().startswith("https://")
+    try:
+        out.update(server_reachable=True, server_status=await get(not insecure))
+    except httpx.HTTPError as e:
+        out["server_error"] = (f"{type(e).__name__}: {e}" if str(e)
+                               else type(e).__name__)[:300]
+        if https and not insecure:
+            out["cert_verifies"] = False if _cert_failure(e) else None
+        return out
+    if https:
+        if not insecure:
+            out["cert_verifies"] = True
+        else:
+            try:
+                await get(True)
+                out["cert_verifies"] = True
+            except httpx.HTTPError as e:
+                out["cert_verifies"] = False if _cert_failure(e) else None
+    return out
 
 
 #: How long `wait_running` waits for a launched instance to leave `pending`:
@@ -484,7 +551,8 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
         await session.flush()        # for a stable name; id not needed by AWS
 
         user_data = build_user_data(server_url, tok_raw, name,
-                                    account.ghost_image)
+                                    account.ghost_image,
+                                    insecure=bool(account.ghost_insecure))
         try:
             iid = await asyncio.to_thread(
                 fleet.launch, ami=ami, instance_type=account.instance_type,

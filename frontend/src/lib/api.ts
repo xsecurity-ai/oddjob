@@ -1238,11 +1238,17 @@ export interface CloudAccount {
   key_name: string | null
   ghost_image: string
   server_url: string | null
+  /** Provisioned ghosts skip TLS verification (self-signed Oddjob). */
+  ghost_insecure: boolean
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
   rotate_minutes: number
   /** Ghosts this account currently has launched. */
   live_instances: number
+  /** The URL a provision made now would hand its ghosts. */
+  effective_server_url?: string | null
+  /** Why a provision made now would be refused over that URL, or null. */
+  server_url_problem?: string | null
 }
 /** What a PUT sends. `secret_key` is write-only: omit to keep the one
  *  on file, send a value to replace it. */
@@ -1257,6 +1263,7 @@ export interface CloudAccountIn {
   key_name?: string | null
   ghost_image?: string
   server_url?: string | null
+  ghost_insecure?: boolean
   max_instances?: number
   rotate_minutes?: number
 }
@@ -1274,12 +1281,26 @@ export interface CloudAccessTest {
   eip_in_use?: number
   eip_room?: number
   eip_note?: string
+  /** The server URL ghosts would dial, probed from this server with TLS
+   *  verified as the ghosts would (per ghost_insecure). Absent with no
+   *  saved account. */
+  server_url?: string
+  server_url_explicit?: boolean
+  ghost_insecure?: boolean
+  server_reachable?: boolean
+  server_error?: string | null
+  server_status?: number
+  /** https only: whether the certificate verifies. null = undetermined. */
+  cert_verifies?: boolean | null
 }
 
 export interface CloudProvisionResult {
   ok: boolean
   launched: number
   failed: number
+  /** What the launched ghosts were told to dial, and whether they verify. */
+  server_url: string
+  ghost_insecure: boolean
   agents: Array<{ id: number; name: string; state: string | null
                   ip: string | null; note: string | null }>
 }
