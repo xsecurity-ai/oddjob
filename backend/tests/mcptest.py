@@ -218,6 +218,30 @@ for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "cancel_ghost_task", "import_ghost_task", "kill_ghost"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
+print("\n--- the ghost SOCKS proxy is reachable over MCP ---")
+# The ticket: routing web calls through a ghost was possible over HTTP
+# and invisible over MCP. Named one by one, as above.
+_PROXY_TOOLS = ("ghost_proxy_status", "set_ghost_proxy",
+                "create_proxy_grant", "revoke_proxy_grant")
+for n in _PROXY_TOOLS:
+    check(f"proxy tool present: {n}", n in MANIFEST)
+    check(f"...{n} is a recorded MCP-only decision, not drift",
+          n in MCP_ONLY and MANIFEST[n].agent_equivalent is None)
+check("status is read-only, the other three write",
+      not MANIFEST["ghost_proxy_status"].writes
+      and all(MANIFEST[n].writes for n in _PROXY_TOOLS[1:]))
+check("revoking is marked destructive: it cuts live connections",
+      MANIFEST["revoke_proxy_grant"].destructive)
+_cg = MANIFEST["create_proxy_grant"].description
+# The description is how a model learns to route through it, so the
+# DNS-correct forms have to be in it, not just somewhere in the README.
+check("create_proxy_grant says how to route HTTP through the proxy",
+      all(w in _cg for w in ("socks5h", "--socks5-hostname", "httpx")), _cg[:200])
+check("...and that the password is shown once",
+      "ONCE" in _cg)
+check("grants minted over MCP expire in a day by default",
+      inspect.signature(M.create_proxy_grant).parameters["expires_days"].default == 1)
+
 print("\n--- work merged recently is represented ---")
 for n, why in (("enumerate_domains", "Kitchen Sink Lookup"),
                ("domain_roots", "registrable domains"),
@@ -653,6 +677,96 @@ check("...nor task one of its ghosts",
       run(M.task_ghost("MCPT", "nmap", "web.acme.example")).get("error")
       == "HTTP 404")
 os.environ["ODDJOB_API_KEY"] = key["key"]
+
+print("\n--- routing through a ghost: the SOCKS proxy ---")
+pst = run(M.ghost_proxy_status("MCPT", aid))
+check("ghost_proxy_status reads a ghost", pst.get("agent_id") == aid, pst)
+check("...reports the site listener without touching /api/settings",
+      pst["site_listener"]["state"] == "off", pst["site_listener"])
+check("...and that this ghost is not enabled",
+      pst["proxy_enabled"] is False and pst["ready"] is False, pst)
+check("...and names each thing still in the way",
+      any("site listener" in b for b in pst["blockers"])
+      and any("set_ghost_proxy" in b for b in pst["blockers"]), pst["blockers"])
+check("...and the endpoint, defaulting to a loopback tunnel",
+      pst["endpoint"]["host"] == "127.0.0.1"
+      and pst["endpoint"]["scheme"] == "socks5h", pst["endpoint"])
+check("an unknown ghost is an error, not an empty status",
+      "error" in run(M.ghost_proxy_status("MCPT", 999999)))
+
+on = run(M.set_ghost_proxy("MCPT", aid, True))
+check("set_ghost_proxy enables the ghost", on.get("proxy_enabled") is True, on)
+check("...and does not pretend a tunnel is up",
+      on.get("proxy_connected") is False, on)
+check("list_ghosts now carries the proxy switches",
+      next(g for g in run(M.list_ghosts("MCPT"))["agents"]
+           if g["id"] == aid).get("proxy_enabled") is True)
+
+gr = run(M.create_proxy_grant("MCPT", aid, note="mcptest"))
+check("create_proxy_grant issues a credential",
+      gr.get("username", "").strip() != "" and len(gr.get("password", "")) > 20,
+      {k: v for k, v in gr.items() if k != "password"})
+check("...with a proxy URL that carries it, over socks5h",
+      gr["proxy_url"].startswith("socks5h://" + gr["username"] + ":")
+      and gr["proxy_url"].endswith("@127.0.0.1:8443"), gr["endpoint"])
+check("...and the commands to use it",
+      "--socks5-hostname" in gr["how_to_route"]["curl_alt"]
+      and "proxy=" in gr["how_to_route"]["httpx"], gr["how_to_route"])
+check("...expiring in a day, not the UI's fortnight",
+      gr["grant"]["expires_at"] is not None, gr["grant"])
+check("...and marked as having been through MCP",
+      "via MCP" in (gr["grant"]["note"] or "") and "mcptest" in gr["grant"]["note"],
+      gr["grant"])
+os.environ["ODDJOB_PROXY_URL"] = "socks5://127.0.0.1:1080"
+gr_env = run(M.create_proxy_grant("MCPT", aid))
+del os.environ["ODDJOB_PROXY_URL"]
+check("ODDJOB_PROXY_URL overrides the endpoint, upgraded to socks5h",
+      gr_env["proxy_url"].startswith("socks5h://")
+      and gr_env["proxy_url"].endswith("@127.0.0.1:1080")
+      and gr_env["endpoint"]["source"] == "$ODDJOB_PROXY_URL", gr_env["endpoint"])
+
+pst2 = run(M.ghost_proxy_status("MCPT", aid))
+check("status lists the grants", pst2["live_grants"] == 2, pst2.get("grants"))
+check("...and never a password",
+      gr["password"] not in json.dumps(pst2)
+      and gr_env["password"] not in json.dumps(pst2))
+check("...and still says the tunnel is down, not ready",
+      pst2["ready"] is False
+      and any("tunnel" in b for b in pst2["blockers"]), pst2["blockers"])
+
+rv = run(M.revoke_proxy_grant("MCPT", aid, gr["grant"]["id"]))
+check("revoke_proxy_grant revokes", rv.get("revoked_at") is not None, rv)
+run(M.revoke_proxy_grant("MCPT", aid, gr_env["grant"]["id"]))
+check("...and the status sees no live grant",
+      run(M.ghost_proxy_status("MCPT", aid))["live_grants"] == 0)
+
+# The API's gate is admin, and it is the server's gate, not ours: a
+# `user` key gets the server's own 403 back, not a tool-side refusal.
+st_acl, _ = call("/api/projects/MCPT/acl", "POST",
+                 {"username": "reader", "role": "user"}, token=admin)
+check("reader granted `user` on the project", st_acl in (200, 201), st_acl)
+os.environ["ODDJOB_API_KEY"] = k2
+check("a `user` key cannot switch proxying on",
+      run(M.set_ghost_proxy("MCPT", aid, True)).get("error") == "HTTP 403")
+check("...nor mint a credential",
+      run(M.create_proxy_grant("MCPT", aid)).get("error") == "HTTP 403")
+us = run(M.ghost_proxy_status("MCPT", aid))
+check("...but can read the status, without the grant list",
+      us.get("proxy_enabled") is True and us.get("grants") is None
+      and us["grants_error"]["error"] == "HTTP 403", us)
+os.environ["ODDJOB_API_KEY"] = key["key"]
+
+# The site switch, thrown by the TEST as a site admin over HTTP -- the
+# MCP server has no tool for it and must not grow one.
+call("/api/settings", "PATCH", {"values": {"proxy.enabled": True}}, token=admin)
+lst = run(M.ghost_proxy_status("MCPT", aid))["site_listener"]
+check("with the site switch on, the listener reads on (SOCKS, no TLS)",
+      lst.get("state") == "on" and lst.get("tls_connect") is False
+      and lst.get("port") == 8443, lst)
+call("/api/settings", "PATCH", {"values": {"proxy.enabled": False}}, token=admin)
+
+off = run(M.set_ghost_proxy("MCPT", aid, False))
+check("set_ghost_proxy switches it off again", off.get("proxy_enabled") is False, off)
 
 print("\n--- exploits keep the host out of the lookup ---")
 check("service_leads has no host parameter",
