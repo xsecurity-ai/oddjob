@@ -1326,6 +1326,10 @@ async def ghost_routing(project: str) -> Any:
     return await _req("GET", "/api/ghosts/routing", params={"project": project})
 
 
+#: The most rows GET /api/ghosts/queue will return (its `le=1000`).
+QUEUE_PAGE_MAX = 1000
+
+
 @tool(agent_equivalent="ghost_queue")
 async def ghost_queue(project: str, limit: int = 100) -> Any:
     """Work waiting to start, oldest first.
@@ -1334,11 +1338,36 @@ async def ghost_queue(project: str, limit: int = 100) -> Any:
     has claimed it. A queue that is not draining with ghosts online is
     usually a routing mismatch — a geo project with tasks carrying no
     region, or a kind no online ghost has the tool for.
+
+    `total` is the real queue depth and `by_kind` counts it per kind;
+    pass limit=0 for just those counts, without rows. The API lists at
+    most 1,000 rows, so a larger limit is clamped and `limit_applied`
+    says so.
     """
-    return _bare(await _req("GET", "/api/ghosts/queue",
-                            params={"project": project, "limit": 1000}),
-                 ("id", "kind", "subject", "agent_id", "agent_name", "region",
-                  "requested_by", "created_at"), limit)
+    # `total` cannot come from the list: /queue caps it at 1,000 rows and
+    # answers with a bare array, so _bare's len(rows) is the page size.
+    # That reported 1,000 / truncated:false against a pool of 1,499.
+    summary = await _req("GET", "/api/ghosts/queue/summary",
+                         params={"project": project})
+    if _failed(summary):
+        return summary
+    want = max(0, int(limit))
+    applied = min(want, QUEUE_PAGE_MAX)
+    rows: Any = []
+    if applied:
+        rows = await _req("GET", "/api/ghosts/queue",
+                          params={"project": project, "limit": applied})
+    out = _bare(rows, ("id", "kind", "subject", "agent_id", "agent_name",
+                       "region", "requested_by", "created_at"), applied)
+    if _failed(out) or not isinstance(out, dict):
+        return out
+    out["total"] = max(int(summary.get("total", 0)), out["returned"])
+    out["truncated"] = out["returned"] < out["total"]
+    out["pooled"] = summary.get("pooled")
+    out["by_kind"] = summary.get("by_kind", {})
+    if applied != want:
+        out["limit_applied"] = applied
+    return out
 
 
 @tool(agent_equivalent="list_ghost_tasks")

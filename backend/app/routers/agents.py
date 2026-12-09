@@ -3273,6 +3273,40 @@ async def list_queue(limit: int = Query(200, le=1000),
     return out
 
 
+class QueueSummaryOut(BaseModel):
+    """How much is waiting, counted rather than listed."""
+    #: Every queued task on the project -- the depth /queue cannot
+    #: report, because it answers with a capped bare list.
+    total: int
+    #: Of those, how many sit in the project pool with no agent yet.
+    #: The same number /routing calls `unassigned_tasks`.
+    pooled: int
+    by_kind: dict[str, int] = {}
+
+
+@router.get("/queue/summary", response_model=QueueSummaryOut)
+async def queue_summary(pr: Project = Depends(require_project("readonly")),
+                        _: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """The queue's true depth, and what kind of work it is.
+
+    `/queue` returns at most 1,000 rows as a plain array, so its length
+    is the size of the page, not of the queue: a caller counting it saw
+    1,000 against a pool of 1,499 and was told nothing was missing.
+    This is the count, without the rows -- 1,500 rows is ~250 KB, and
+    "how many of each kind" was usually the question anyway.
+    """
+    waiting = (AgentTask.project_id == pr.id, AgentTask.status == "queued")
+    by_kind = {k: int(n) for k, n in (await session.execute(
+        select(AgentTask.kind, func.count(AgentTask.id)).where(*waiting)
+        .group_by(AgentTask.kind).order_by(AgentTask.kind))).all()}
+    pooled = (await session.execute(
+        select(func.count(AgentTask.id)).where(
+            *waiting, AgentTask.agent_id.is_(None)))).scalar_one()
+    return QueueSummaryOut(total=sum(by_kind.values()), pooled=int(pooled),
+                           by_kind=by_kind)
+
+
 class TaskRow(BaseModel):
     """One task, as the tasks table on the Ghost page shows it."""
     id: int

@@ -1059,12 +1059,30 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           pr=project, session=session)
 
     async def ghost_queue(limit: int = 100) -> dict:
-        from ..routers.agents import list_queue
+        from ..routers.agents import list_queue, queue_summary
         if (bad := _need_project()):
             return bad
-        return {"queued": await _via(
-            list_queue, limit=max(1, min(int(limit), 1000)), pr=project,
-            _=user, session=session)}
+        # The list is capped at 1,000, so its length is not the depth;
+        # the summary counts it. Without `total` a model shown 1,000 rows
+        # has no way to know 499 more are waiting.
+        summary = await _via(queue_summary, pr=project, _=user,
+                             session=session)
+        if "error" in summary:
+            return summary
+        want = max(1, int(limit))
+        applied = min(want, 1000)
+        rows = await _via(list_queue, limit=applied, pr=project, _=user,
+                          session=session)
+        if isinstance(rows, dict) and "error" in rows:
+            return rows
+        total = max(int(summary.get("total", 0)), len(rows))
+        out = {"queued": rows, "total": total, "returned": len(rows),
+               "truncated": len(rows) < total,
+               "pooled": summary.get("pooled"),
+               "by_kind": summary.get("by_kind", {})}
+        if applied != want:
+            out["limit_applied"] = applied
+        return out
 
     async def ghost_routing() -> dict:
         from ..routers.agents import read_routing
@@ -1547,7 +1565,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"state": {"type": "string"}, "root": {"type": "string"}}),
              domain_candidates),
         Tool("ghost_queue", "Work waiting to run on this engagement, oldest "
-             "first — both the project pool and work addressed to one agent.",
+             "first — both the project pool and work addressed to one agent. "
+             "`total` is the real depth and `by_kind` counts it; at most "
+             "1,000 rows are listed, and `truncated` says when more wait.",
              _obj({"limit": {"type": "integer"}}), ghost_queue),
         Tool("ghost_routing", "Which agents are eligible for this project's "
              "work, and how much is waiting for one.",
