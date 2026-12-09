@@ -490,6 +490,7 @@ project" may mean "not yours".
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
+| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` |
 | **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
@@ -515,6 +516,24 @@ reveal button and a human clicking it is the point; a model's context is
 shipped to a third party and may be logged there, and a captured
 password is still live on the client's estate after the engagement ends.
 `secret_captured` says whether there is one to go and look at.
+
+The proxy tools let a model route its own HTTP out of a Ghost:
+`set_ghost_proxy` (the per-Ghost switch), `create_proxy_grant` (a
+credential plus the exact `curl --proxy socks5h://…` / `httpx` proxy URL),
+`ghost_proxy_status` (site listener, Ghost switch, tunnel, grants — and
+what is still blocking) and `revoke_proxy_grant`. All four need **admin**
+on the project, as the API does. The site listener (`proxy.enabled`) is
+reported but never switched: it lives under `/api/settings`, which this
+server does not call. The endpoint defaults to `127.0.0.1:8443`, an SSH
+tunnel to the Oddjob host; set `ODDJOB_PROXY_URL` to point elsewhere.
+
+`create_proxy_grant` **does** return the password, unlike
+`list_credentials`. That one is the client's secret, live after the
+engagement and not ours to revoke; a grant is Oddjob's own, opens one
+scope-gated route through one Ghost, is revocable at once, and is minted
+here with a **one-day** expiry and a `via MCP` note so you can see which
+credentials have been in a model's context. Without it the model cannot
+send a single request, which is the point of asking.
 
 `port_summary` counts in the MCP process rather than in the model's
 context. The row caps that make a model answer "the top ports are
