@@ -20,7 +20,6 @@ an agent reading them is being fed untrusted input all day.
 """
 from __future__ import annotations
 
-import collections
 import json
 import re
 from collections.abc import Callable
@@ -38,7 +37,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords
+from .. import assetsearch, dnsrecords, ranking
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..models import (
     ROLE_ORDER,
@@ -402,15 +401,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "not_known": gaps,
         }
 
-    async def rank_targets(limit: int = 10) -> dict:
+    async def rank_targets(limit: int = 10, kind: str = "all") -> dict:
         """Which hosts are worth going after first, and WHY.
 
-        Ranked, not scored into a single number nobody can argue with:
-        the reasons are returned so an operator can disagree with the
-        order. A host at the top because it has one critical finding is
-        a different proposition from one there because it exposes
-        fifteen unversioned services, and collapsing both into "87"
-        hides exactly the thing being decided.
+        The rule itself is app/ranking.py, shared with
+        `GET /api/targets/rank` and so with the MCP server: one copy of
+        the weights, two doors. This only supplies the scope.
         """
         # `scoped()`, not `if project:`. The conditional looked
         # equivalent and was not: with no engagement in view it dropped
@@ -420,62 +416,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # — one client's hosts in another client's answer — and it was
         # reachable from the ordinary "which hosts anywhere are worth
         # attacking" question the all-projects mode exists for.
-        rows = (await session.execute(
-            select(Target).where(tscoped()))).scalars().all()
-        if not rows:
-            return {"targets": [], "note": "this engagement has no targets yet"}
-
-        ids = [t.id for t in rows]
-        svc = {}
-        for sv in (await session.execute(
-                select(Service).where(Service.target_id.in_(ids)))).scalars():
-            svc.setdefault(sv.target_id, []).append(sv)
-        vul = {}
-        for v in (await session.execute(
-                select(Vuln).where(Vuln.target_id.in_(ids)))).scalars():
-            vul.setdefault(v.target_id, []).append(v)
-
-        WEIGHT = {"critical": 100, "high": 40, "medium": 10, "low": 2, "info": 0}
-        out = []
-        for t in rows:
-            vs, ss = vul.get(t.id, []), svc.get(t.id, [])
-            score, why = 0, []
-            for sev, n in sorted(collections.Counter(
-                    (v.severity or "info").lower() for v in vs).items()):
-                score += WEIGHT.get(sev, 0) * n
-                if WEIGHT.get(sev, 0):
-                    why.append(f"{n} {sev} finding{'' if n == 1 else 's'}")
-            if t.hacked:
-                # Already in. Ranked high because it is a foothold, and
-                # said plainly so nobody reads it as "still to do".
-                score += 60
-                why.append("already compromised — this is a foothold, not a target")
-            remote = [x for x in ss if x.port in (21, 22, 23, 445, 3389, 5985, 1433,
-                                                  3306, 5432, 6379, 27017)]
-            if remote:
-                score += 8 * len(remote)
-                why.append("remote-access or database ports: "
-                           + ", ".join(f"{x.port}/{x.protocol}" for x in remote[:6]))
-            versioned = [x for x in ss if x.product and x.version]
-            if versioned:
-                score += 3 * len(versioned)
-                why.append(f"{len(versioned)} service(s) with an identified "
-                           f"version, which is what exploit matching needs")
-            if ss and not versioned:
-                why.append("ports open but unversioned — a -sV pass would "
-                           "say more than this ranking can")
-            if not ss:
-                why.append("nothing scanned here yet, so this ranking knows "
-                           "almost nothing about it")
-            out.append({"host": t.host, "ip": t.ip_address, "score": score,
-                        "compromised": t.hacked, "open_ports": len(ss),
-                        "findings": len(vs), "why": why})
-        out.sort(key=lambda r: (-r["score"], r["host"]))
-        return {"targets": out[:max(1, min(limit, 100))],
-                "ranked_of": len(out),
-                "caveat": "Ordered by what this engagement has RECORDED. A "
-                          "host nothing has scanned scores low because it is "
-                          "unknown, not because it is safe."}
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        res = await ranking.rank(session, tscoped(), kind=k)
+        res["targets"] = res["targets"][:max(1, min(limit, 100))]
+        return res
 
     async def find_by_technology(technology: str, limit: int = 50) -> dict:
         """Hosts running a given technology — php, wordpress, nginx, jboss.
@@ -1640,10 +1586,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "limit": {"type": "integer"}}),
              project_timeline),
         Tool("rank_targets",
-             "Which hosts are worth going after first, with the reason for "
-             "each. Ranked rather than scored: the reasons come back so the "
-             "order can be argued with.",
-             _obj({"limit": {"type": "integer"}}), rank_targets),
+             "Which hosts are worth going after first — the highest-value "
+             "targets, where to start — with the reason for each: findings "
+             "weighted by severity, a foothold, remote-access/database "
+             "ports, versioned services and web surface. Ranked rather than "
+             "scored: the reasons come back so the order can be argued with. "
+             "`kind=web` keeps only hosts with an open web service or a "
+             "captured URL.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]}}),
+             rank_targets),
         Tool("find_by_technology",
              "Hosts running a given technology — php, wordpress, nginx, "
              "jboss. Matches service product, version and banner, and "

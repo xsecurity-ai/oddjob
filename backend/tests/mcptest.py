@@ -191,6 +191,30 @@ check("every waiver gives a reason worth reading",
 eq = [r.agent_equivalent for r in MANIFEST.values() if r.agent_equivalent]
 check("no two MCP tools claim the same agent tool", len(eq) == len(set(eq)))
 
+print("\n--- ranking is one rule, reached from both doors ---")
+# rank_targets was AGENT_ONLY because its weights lived in the agent and
+# a second copy in this process would be the one nobody updates. The
+# rule moved to app/ranking.py behind GET /api/targets/rank; these
+# keep it there. A copy reappearing in either tool file fails here.
+check("rank_targets is covered over MCP",
+      claimed.get("rank_targets") == "rank_targets", claimed.get("rank_targets"))
+check("...and is no longer waived", "rank_targets" not in M.AGENT_ONLY)
+_mcp_src = _pathlib.Path(M.__file__).read_text()
+_agent_src = (_pathlib.Path(M.__file__).parent / "app" / "agent" / "tools.py").read_text()
+for _where, _txt in (("the MCP server", _mcp_src), ("the agent", _agent_src)):
+    check(f"no copy of the severity weights in {_where}",
+          not re.search(r'"critical"\s*:\s*\d', _txt))
+check("the MCP tool calls the server's ranking, not its own",
+      '"/api/targets/rank"' in _mcp_src)
+check("the agent calls the shared rule", "ranking.rank(" in _agent_src)
+check("the MCP tool offers the web view the ticket asked for",
+      "kind" in MANIFEST["rank_targets"].params
+      and "web" in MANIFEST["rank_targets"].description)
+check("the agent tool offers it too",
+      "kind" in AGENT["rank_targets"].schema.get("properties", {}),
+      AGENT["rank_targets"].schema)
+
+
 print("\n--- the manifest describes what is actually registered ---")
 registered = {t.name: t for t in asyncio.run(M.mcp.list_tools())}
 check("manifest and MCP registry hold the same names",
@@ -477,6 +501,36 @@ check("...counting the hits", adm["hits"] == 2, adm)
 check("...and listing what was seen across them",
       sorted(adm["methods"]) == ["GET", "POST"]
       and sorted(adm["statuses"]) == [401, 403], adm)
+
+print("\n--- rank_targets: project-wide, over the shared rule ---")
+run(M.add_target("MCPT", "198.51.100.25"))
+run(M.bulk_import("MCPT", services=[
+    {"host": "198.51.100.25", "port": 25, "protocol": "tcp",
+     "state": "open", "name": "smtp"}]))
+rk = run(M.rank_targets("MCPT"))
+# Three, not two: `acme.example` is in MCPT's scope, and an in-scope
+# FQDN becomes a target on its own (#296), unscanned so it ranks last.
+check("rank_targets ranks the whole project", rk.get("total") == 3, rk)
+check("...an unscanned scope target ranks last, said as unknown",
+      rk["items"][-1]["host"] == "acme.example"
+      and rk["items"][-1]["score"] == 0
+      and "nothing scanned" in " ".join(rk["items"][-1]["why"]),
+      rk.get("items"))
+check("...highest value first",
+      rk["items"][0]["host"] == "web.acme.example", rk.get("items"))
+check("...with the reasons, web surface among them",
+      any("web surface" in w for w in rk["items"][0]["why"]), rk["items"][0])
+check("...and the caveat that unknown is not safe", "unknown" in rk.get("caveat", ""))
+rw = run(M.rank_targets("MCPT", kind="web"))
+check("kind=web keeps only hosts with web surface",
+      [i["host"] for i in rw["items"]] == ["web.acme.example"], rw)
+check("...scoring them the same as the full view",
+      rw["items"][0]["score"] == rk["items"][0]["score"])
+_p2 = run(M.rank_targets("MCPT", limit=1, offset=1))
+check("limit and offset page after ranking",
+      [i["host"] for i in _p2.get("items", [])] == ["198.51.100.25"], _p2)
+check("an unreadable project is the server's 404",
+      run(M.rank_targets("NOSUCH")).get("error") == "HTTP 404")
 
 print("\n--- find_by_technology unions services and web ---")
 ft = run(M.find_by_technology("nginx", project="MCPT"))
