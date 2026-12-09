@@ -170,7 +170,15 @@ async def import_inventory(project: str = Query(...),
 async def software_guide(user: User = Depends(get_current_user)):
     """Load the shipped Known Software skill before working with row Intel."""
     path = Path(__file__).resolve().parents[2] / "skills/oddjob-software/SKILL.md"
-    return {"skill": "oddjob-software", "instructions": path.read_text(),
+    try:
+        text = path.read_text()
+    except OSError:
+        # Said plainly rather than a 500: this is a packaging fault (the
+        # file is shipped data the image has to carry), not a bad call.
+        raise HTTPException(
+            503, "the Known Software skill is not in this build "
+            "(backend/skills/oddjob-software/SKILL.md is missing)") from None
+    return {"skill": "oddjob-software", "instructions": text,
             "nuclei_execution_available": False}
 
 

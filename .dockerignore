@@ -23,6 +23,10 @@ docs/
 .github/
 **/*.md
 !README.md
+# Shipped skills ARE runtime data: GET /api/software/guide reads
+# backend/skills/oddjob-software/SKILL.md from disk, and with only the
+# blanket rule above the image held the directory but not the file.
+!backend/skills/**/*.md
 
 # Tests do not run in the image and nothing imports them. Not for
 # size — measured, and it is 105.1 MB either way, because they are
