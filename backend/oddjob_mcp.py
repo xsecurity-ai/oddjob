@@ -433,6 +433,15 @@ MCP_ONLY: dict[str, str] = {
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
                     _PROXY_MCP_ONLY),
+    "list_proxy_connections":
+        "The proxy connection log is the audit trail of the four tools "
+        "above, and admin-only on the API for the same reason the grant "
+        "list is: refused rows carry the credential usernames that were "
+        "tried. The in-product assistant has no proxy tools at all -- it "
+        "can neither mint a grant nor route through one -- so a log of "
+        "what grants were used for answers a question it cannot act on. "
+        "An operator reads it in the Ghosts page proxy dialog, "
+        "Connections tab, which is where the follow-up (revoke) lives.",
 }
 
 
@@ -2149,6 +2158,48 @@ async def revoke_proxy_grant(project: str, agent_id: int, grant_id: int) -> Any:
     """
     return await _req("DELETE", f"/api/ghosts/{agent_id}/proxy/grants/{grant_id}",
                       params={"project": project})
+
+
+@tool(agent_equivalent=None)
+async def list_proxy_connections(project: str, agent_id: int | None = None,
+                                 grant_id: int | None = None,
+                                 outcome: str | None = None,
+                                 host: str | None = None,
+                                 limit: int = 100) -> Any:
+    """What went through (or was refused by) the Ghost SOCKS/CONNECT proxy. ADMIN.
+
+    One row per connection, newest first: `at`, `agent_name`,
+    `grant_username` / `grant_note` (whose credential), `host`:`port` as
+    the client asked for it, `outcome` (allowed, refused_auth,
+    refused_agent, refused_scope, refused_command) and `reason`. Once the
+    relay has ended: `closed_at`, `duration_ms`, `bytes_up`,
+    `bytes_down`, and `tls_sni` -- the server name in the client's TLS
+    ClientHello, read in the clear. `sni_mismatch` true means the TLS
+    name differs from the host the scope gate ruled on; worth a look.
+    All of those are null on a refusal and on a connection still open:
+    null is "no answer", not zero. An `allowed` row whose reason starts
+    "not relayed" never carried a byte (Ghost offline, or it could not
+    reach the target).
+
+    HTTPS contents are NOT captured -- only this metadata. Plain-HTTP
+    exchanges through the proxy are captured in full and are in the web
+    tools with source "proxy". `note` says so on every answer.
+
+    Filters: `agent_id`, `grant_id` (from ghost_proxy_status), `outcome`,
+    `host` (substring of the host OR the SNI). `limit` caps at 500;
+    `total` is the full match count. Failed credential attempts belong
+    to no project and are not here -- a site admin sees those in the UI.
+    """
+    page = await _req("GET", "/api/ghosts/proxy/connections",
+                      params={"project": project, "agent_id": agent_id,
+                              "grant_id": grant_id, "outcome": outcome,
+                              "host": host,
+                              "limit": max(1, min(int(limit), 500))})
+    if _failed(page):
+        return page
+    rows = page.get("rows", [])
+    return {"total": page.get("total", len(rows)), "returned": len(rows),
+            "connections": rows, "note": page.get("note")}
 
 
 # ================================================================ domain names

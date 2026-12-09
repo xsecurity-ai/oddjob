@@ -99,6 +99,21 @@ _REQUEST = re.compile(
 _STATUS = re.compile(rb"^HTTP/1\.[01] (\d{3})")
 
 
+#: What the UI and the API say about an HTTPS connection's missing
+#: contents, in one place so the two cannot drift. Shown beside the
+#: proxy connection log rather than left to be discovered.
+TLS_OPAQUE_NOTE = (
+    "HTTPS through the proxy is an end-to-end TLS session between your "
+    "browser and the target; Oddjob holds no key for it, so only its "
+    "metadata is recorded here -- who, which Ghost, where, when, how many "
+    "bytes, and the TLS server name (SNI) the client sent in the clear. "
+    "Its requests and responses are NOT captured. Plain-HTTP exchanges "
+    "through the proxy are captured in full and appear in the Web view, "
+    "marked with source 'proxy'. Seeing HTTPS contents would need TLS "
+    "interception (a CA of Oddjob's installed in your browser); that is "
+    "a product decision and has not been made.")
+
+
 def tls_opaque(port: int | None) -> bool:
     """Is this destination one whose contents we cannot see?
 

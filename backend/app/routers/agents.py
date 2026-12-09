@@ -64,6 +64,7 @@ from .. import (
     lookuphistory,
     pocscript,
     proxyauth,
+    proxycapture,
     proxyhub,
     proxytunnel,
     roe,
@@ -86,6 +87,7 @@ from ..models import (
     FindingSecret,
     Poc,
     Project,
+    ProxyConnection,
     ProxyGrant,
     Setting,
     Target,
@@ -5525,6 +5527,177 @@ async def proxy_pac(request: Request,
         "function FindProxyForURL(url, host) {\n"
         f'  return "HTTPS {host}:{port}";\n'
         "}\n")
+
+
+# ------------------------------------------- proxy connections, read
+#: What the four refusal outcomes and the one success are called.
+#: Validated, so a typo is a 422 and not an empty page that reads as
+#: "nobody tried".
+PROXY_OUTCOMES = ("allowed", "refused_auth", "refused_agent",
+                  "refused_scope", "refused_command")
+PROXY_CONN_MAX = 500
+
+
+class ProxyConnOut(BaseModel):
+    id: int
+    at: str
+    closed_at: str | None = None
+    #: closed_at - at. NULL while open, and on a refusal.
+    duration_ms: int | None = None
+    agent_id: int | None = None
+    agent_name: str | None = None
+    grant_id: int | None = None
+    grant_username: str | None = None
+    grant_note: str | None = None
+    host: str
+    port: int
+    outcome: str
+    reason: str | None = None
+    bytes_up: int | None = None
+    bytes_down: int | None = None
+    tls_sni: str | None = None
+    #: The ClientHello named a different host than the CONNECT did.
+    #: The scope gate ruled on `host`; this is the name the TLS
+    #: server actually saw. Recorded, not acted on.
+    sni_mismatch: bool = False
+    #: Best knowledge of whether the contents were ciphertext: an SNI
+    #: was seen, or the port is a TLS one. Explains a missing capture
+    #: in the Web view; it does not decide anything.
+    encrypted: bool = False
+
+
+class ProxyConnPage(BaseModel):
+    rows: list[ProxyConnOut]
+    total: int
+    limit: int
+    offset: int
+    #: Said with every page so no reader has to discover it.
+    note: str
+
+
+def _proxy_conn_out(c: ProxyConnection, agent_name: str | None,
+                    username: str | None, note: str | None) -> ProxyConnOut:
+    def iso(d):
+        return d.isoformat() if d else None
+    dur = None
+    if c.closed_at is not None and c.at is not None:
+        dur = max(0, int((c.closed_at - c.at).total_seconds() * 1000))
+    sni = c.tls_sni
+    asked = (c.host or "").strip().lower().rstrip(".").strip("[]")
+    return ProxyConnOut(
+        id=c.id, at=iso(c.at), closed_at=iso(c.closed_at), duration_ms=dur,
+        agent_id=c.agent_id, agent_name=agent_name, grant_id=c.grant_id,
+        grant_username=username, grant_note=note, host=c.host, port=c.port,
+        outcome=c.outcome, reason=c.reason, bytes_up=c.bytes_up,
+        bytes_down=c.bytes_down, tls_sni=sni,
+        sni_mismatch=bool(sni) and sni != asked,
+        encrypted=bool(sni) or proxycapture.tls_opaque(c.port))
+
+
+async def _proxy_conn_page(session: AsyncSession, where: list, *,
+                           agent_id: int | None, grant_id: int | None,
+                           outcome: str | None, host: str | None,
+                           since: datetime | None, until: datetime | None,
+                           limit: int, offset: int) -> ProxyConnPage:
+    PC = ProxyConnection
+
+    if outcome is not None and outcome not in PROXY_OUTCOMES:
+        raise HTTPException(422, f"outcome must be one of {', '.join(PROXY_OUTCOMES)}")
+    w = list(where)
+    if agent_id is not None:
+        w.append(PC.agent_id == agent_id)
+    if grant_id is not None:
+        w.append(PC.grant_id == grant_id)
+    if outcome is not None:
+        w.append(PC.outcome == outcome)
+    if host:
+        # Either name: the one asked for, or the one the TLS hello
+        # carried. Somebody looking for a vhost does not care which
+        # field it turned up in.
+        pat = "%" + (host.strip().lower().replace("\\", "\\\\")
+                     .replace("%", "\\%").replace("_", "\\_")) + "%"
+        w.append(or_(PC.host.ilike(pat, escape="\\"),
+                     PC.tls_sni.ilike(pat, escape="\\")))
+    # A bare timestamp is read as UTC, which is what every `at` the
+    # UI shows is written in.
+    if since is not None:
+        w.append(PC.at >= (since if since.tzinfo else since.replace(tzinfo=UTC)))
+    if until is not None:
+        w.append(PC.at <= (until if until.tzinfo else until.replace(tzinfo=UTC)))
+    total = (await session.execute(
+        select(func.count()).select_from(PC).where(*w))).scalar_one()
+    rows = (await session.execute(
+        select(PC, Agent.name, ProxyGrant.username, ProxyGrant.note)
+        .outerjoin(Agent, Agent.id == PC.agent_id)
+        .outerjoin(ProxyGrant, ProxyGrant.id == PC.grant_id)
+        .where(*w)
+        .order_by(PC.at.desc(), PC.id.desc())
+        .limit(limit).offset(offset))).all()
+    return ProxyConnPage(
+        rows=[_proxy_conn_out(c, an, un, nt) for c, an, un, nt in rows],
+        total=int(total), limit=limit, offset=offset,
+        note=proxycapture.TLS_OPAQUE_NOTE)
+
+
+@router.get("/proxy/connections", response_model=ProxyConnPage)
+async def list_proxy_connections(
+        agent_id: int | None = None, grant_id: int | None = None,
+        outcome: str | None = None,
+        host: str | None = Query(None, max_length=253),
+        since: datetime | None = None, until: datetime | None = None,
+        limit: int = Query(100, ge=1, le=PROXY_CONN_MAX),
+        offset: int = Query(0, ge=0),
+        pr: Project = Depends(require_project("admin")),
+        _: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Every connection the proxy allowed or refused on this project.
+
+    Newest first. Each row is one CONNECT: who held the credential,
+    which Ghost, where to, the decision, and -- once the relay has
+    ended -- how long it lasted, how many bytes each way and the TLS
+    server name the client sent.
+
+    **Admin, like the grants.** This is the audit trail of a
+    capability only a project admin can switch on or hand out, and a
+    refused row carries the credential username that was tried. The
+    same people who can see and mint the credentials can see what
+    they were used for; a `user` who cannot see the grants does not
+    get to read their use back through here.
+
+    Rows with no project -- credentials that resolved to nothing --
+    are NOT here, by construction: they belong to no engagement, so
+    no project role can be the right to read them. A site admin reads
+    them at `/proxy/connections/unscoped`.
+    """
+    return await _proxy_conn_page(
+        session, [ProxyConnection.project_id == pr.id], agent_id=agent_id,
+        grant_id=grant_id, outcome=outcome, host=host, since=since,
+        until=until, limit=limit, offset=offset)
+
+
+@router.get("/proxy/connections/unscoped", response_model=ProxyConnPage)
+async def list_unscoped_proxy_connections(
+        outcome: str | None = None,
+        host: str | None = Query(None, max_length=253),
+        since: datetime | None = None, until: datetime | None = None,
+        limit: int = Query(100, ge=1, le=PROXY_CONN_MAX),
+        offset: int = Query(0, ge=0),
+        _: User = Depends(require_site_admin),
+        session: AsyncSession = Depends(get_session)):
+    """Proxy attempts that belong to no project. SITE ADMIN only.
+
+    A credential that did not resolve (unknown username, wrong
+    password) and a SOCKS command refused before any credential was
+    read have no engagement to be filed against, so `project_id` is
+    NULL. They are the brute-force and probing half of the record, and
+    they are installation-wide: showing them to a project's users
+    would show every engagement's operators one another's typos and
+    whoever is hammering the port.
+    """
+    return await _proxy_conn_page(
+        session, [ProxyConnection.project_id.is_(None)], agent_id=None, grant_id=None,
+        outcome=outcome, host=host, since=since, until=until,
+        limit=limit, offset=offset)
 
 
 @router.get("/{agent_id}/proxy/grants", response_model=list[GrantOut])

@@ -519,7 +519,7 @@ project" may mean "not yours".
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
-| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` |
+| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
 | **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
@@ -550,7 +550,10 @@ The proxy tools let a model route its own HTTP out of a Ghost:
 `set_ghost_proxy` (the per-Ghost switch), `create_proxy_grant` (a
 credential plus the exact `curl --proxy socks5h://…` / `httpx` proxy URL),
 `ghost_proxy_status` (site listener, Ghost switch, tunnel, grants — and
-what is still blocking) and `revoke_proxy_grant`. All four need **admin**
+what is still blocking), `revoke_proxy_grant`, and
+`list_proxy_connections` (every connection allowed or refused: who,
+which Ghost, where, bytes each way, duration and the TLS server name the
+client sent; HTTPS contents are never captured). All five need **admin**
 on the project, as the API does. The site listener (`proxy.enabled`) is
 reported but never switched: it lives under `/api/settings`, which this
 server does not call. The endpoint defaults to `127.0.0.1:8443`, an SSH

@@ -20,6 +20,7 @@ feature that is the question somebody will eventually ask.
 """
 from __future__ import annotations
 
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .db import SessionLocal
 from .models import Agent, ProxyConnection, ProxyGrant
 from .security import _hash_key
 from .socks import NOT_ALLOWED, OK
@@ -34,6 +36,8 @@ from .socks import NOT_ALLOWED, OK
 #: Prefix so a leaked credential is recognisable for what it is in a
 #: log or a paste, the way `ghost_` does for agent keys.
 GRANT_PREFIX = "oddsocks_"
+
+log = logging.getLogger("oddjob.proxy")
 
 
 @dataclass(frozen=True)
@@ -143,12 +147,15 @@ async def decide(session: AsyncSession, username: str, password: str,
 
 
 async def record(session: AsyncSession, d: Decision, host: str,
-                 port: int) -> None:
-    """Write the connection down, allowed or not.
+                 port: int) -> int:
+    """Write the connection down, allowed or not. -> the row's id.
 
     Called for every decision. The destination is stored as the client
     asked for it and no body or byte content is kept -- the traffic is
     the client's and does not belong in this database.
+
+    The id is what `finish` updates when the relay ends; a refusal
+    never reaches `finish`, so its volume columns stay NULL.
     """
     # A credential nobody could resolve has no engagement to file the
     # attempt against, and the project stays NULL rather than being
@@ -162,12 +169,51 @@ async def record(session: AsyncSession, d: Decision, host: str,
     # said refusals were the more interesting half. `refused_command`
     # went the same way, so an unauthenticated client probing BIND
     # and UDP-ASSOCIATE was invisible too.
-    session.add(ProxyConnection(
+    row = ProxyConnection(
         project_id=d.project_id, agent_id=d.agent_id, grant_id=d.grant_id,
         host=host[:253], port=port, outcome=d.outcome,
-        reason=(d.reason or None), at=datetime.now(UTC)))
+        reason=(d.reason or None), at=datetime.now(UTC))
+    session.add(row)
     if d.allowed and d.grant_id is not None:
         g = await session.get(ProxyGrant, d.grant_id)
         if g is not None:
             g.last_used_at = datetime.now(UTC)
     await session.flush()
+    return row.id
+
+
+async def finish(conn_id: int | None, *, bytes_up: int, bytes_down: int,
+                 sni: str | None = None, note: str | None = None) -> None:
+    """Close out an allowed connection's row: when, how much, which name.
+
+    Its own short session, opened AFTER the relay is over. The relay
+    itself never holds a database session -- a connection can stay
+    open for hours, and a pool slot held that long per browser tab is
+    how the API stops answering.
+
+    `note` is for an allowed connection that never relayed at all --
+    the Ghost was not connected, or could not reach the target. The
+    row said `allowed` with no reason, which read as success; the
+    note says what actually happened.
+
+    Never raises. A failure here loses three numbers about a
+    connection that is already over, and must not turn into an error
+    on the socket path that called it.
+    """
+    if conn_id is None:
+        return
+    try:
+        async with SessionLocal() as session:
+            row = await session.get(ProxyConnection, conn_id)
+            if row is None:
+                return
+            row.closed_at = datetime.now(UTC)
+            row.bytes_up = int(bytes_up)
+            row.bytes_down = int(bytes_down)
+            row.tls_sni = sni[:253] if sni else None
+            if note and not row.reason:
+                row.reason = note[:300]
+            await session.commit()
+    except Exception as e:                               # noqa: BLE001
+        log.warning(
+            "proxy: could not close out connection %s: %s", conn_id, e)
