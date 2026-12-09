@@ -1525,8 +1525,7 @@ class WebAddress(Base, TimestampMixin):
         # shrinks as they are done. Measured on 168,231 rows / 1.7 GB
         # -- see migration 9c2e1f4ab7d3.
         Index("ix_web_addresses_unscanned", "id",
-              postgresql_where=text("scanned_at IS NULL"),
-              sqlite_where=text("scanned_at IS NULL")),
+              postgresql_where=text("scanned_at IS NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -2737,8 +2736,8 @@ class Credential(Base, TimestampMixin):
     STORED IN PLAINTEXT. There is no encryption at rest: doing it properly
     needs a key that does not live beside the database, and a half-built
     scheme would be worse than an honest one because it reads as protection.
-    Treat oddjob.db as secret material — file permissions, full-disk
-    encryption, and do not copy it around.
+    Treat the database, its volume and its dumps as secret material —
+    access control, full-disk encryption, and do not copy them around.
 
     `host` is a free-text reference rather than a FK to Target: credentials
     are routinely found for a system that is not yet an inventory row, and a
@@ -3649,8 +3648,8 @@ class CveRecord(Base):
     #
     # The trigram indexes that DO serve those queries are created in
     # migration `e7a3f92c81d4` and are deliberately not declared here:
-    # `gin_trgm_ops` is Postgres-only, SQLAlchemy would emit it
-    # against SQLite as well, and the test suites run on SQLite.
+    # see `_MIGRATION_ONLY_INDEXES` in alembic/env.py for why they
+    # stay owned by the migration.
     #
     # If a query here ever needs ordering by score or triage again,
     # measure first: `pg_stat_user_indexes.idx_scan` is what says

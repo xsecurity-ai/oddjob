@@ -24,14 +24,14 @@ def say(line: str) -> None:
 
 
 def main() -> None:
-    if os.environ.get("ODDJOB_DATABASE_URL"):
-        say("oddjob: database is PostgreSQL")
-    else:
-        db = os.environ.get("ODDJOB_DB", "backend/oddjob.db")
-        say(f"oddjob: no ODDJOB_DATABASE_URL set — using SQLite at {db}")
-        say("        SQLite takes one writer at a time; a long import and the")
-        say("        background workers will contend. Use the compose file's")
-        say("        Postgres for anything beyond a look around.")
+    # PostgreSQL only. Without a URL, app.db exits with the message that
+    # says how to get one; saying it here first keeps it the last line
+    # in `docker logs` rather than buried under alembic's.
+    if not os.environ.get("ODDJOB_DATABASE_URL", "").strip():
+        say("oddjob: ODDJOB_DATABASE_URL is not set. Oddjob needs PostgreSQL;")
+        say("        the compose file's `db` service provides one and sets it.")
+        sys.exit(1)
+    say("oddjob: database is PostgreSQL")
 
     say("oddjob: applying migrations")
     # In-process rather than spawning `alembic`: there is no shell to

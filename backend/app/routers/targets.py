@@ -543,9 +543,9 @@ async def _cloud_ids(session: AsyncSession, project_id: int | None,
     **Classified in Python, by the same `cloudnames.classify` the API
     exposes as `cloud_family`.** The families are regexes, and the
     obvious alternative -- generating `host ~ pattern` from them --
-    would be a different filter on SQLite, which has no regex and is
-    what the suites run on. One rule that behaves identically
-    everywhere beats two that agree most of the time.
+    would be a second implementation of the same rules in Postgres
+    regex syntax, and two rules that agree most of the time are worse
+    than one.
 
     It costs a scan of one column: 4 ms over 10,338 hosts, measured.
     That is cheaper than the thing it replaces, which was sending all

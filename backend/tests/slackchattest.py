@@ -11,7 +11,7 @@ and that the rules about roles are the rules that actually run.
 Almost none of it needs Slack. `app/slackchat.py` is deliberately split
 so the decisions are plain functions and the authorisation chain takes a
 session — so this drives them directly, in process, against the same
-SQLite file the server is using. The two cheap things that DO need the
+database the server is using. The two cheap things that DO need the
 HTTP API (making users and projects) are done over it.
 
 The adversarial cases are the point. The happy path is checked once;
@@ -61,8 +61,14 @@ def call(path, method="GET", body=None, token=None):
             return e.code, {"raw": raw[:300].decode("utf-8", "replace")}
 
 
+#: One loop for the whole suite. The tools a section builds hold a
+#: session, and an asyncpg connection belongs to the loop that opened
+#: it, so invoking them later on a fresh loop fails.
+_LOOP = asyncio.new_event_loop()
+
+
 def run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    return _LOOP.run_until_complete(coro)
 
 
 import app.slackchat as sc  # noqa: E402

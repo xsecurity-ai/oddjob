@@ -283,10 +283,7 @@ async def lifespan(app: FastAPI):
                                 commit=True)
     except Exception as e:                       # noqa: BLE001
         print(f"audit: could not record startup: {e}")
-    # display_url(), not DB_PATH: DB_PATH is the SQLite file path and is
-    # computed whether or not SQLite is in use, so this line claimed the
-    # app was on SQLite while it was actually talking to Postgres. The
-    # masked DSN is the honest answer and never shows the password.
+    # The masked DSN: names the database without ever showing the password.
     from .db import display_url
     print(f"Oddjob API ready — db: {display_url()}")
     # The SOCKS listener, if somebody switched it on. Started here

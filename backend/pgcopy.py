@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Copy a Oddjob database into the customer's Postgres.
+"""Copy a Oddjob database into another Postgres, e.g. the customer's.
 
     uv run python pgcopy.py --to 'postgresql://user:pw@host:5432/db' [--dry-run]
     uv run python pgcopy.py --from-settings            # use the stored DSN
+
+The source is the database ODDJOB_DATABASE_URL points at, or `--source`.
+`--source sqlite:///path/to/oddjob.db` still reads a database file from
+before Oddjob became Postgres-only (through Python's own sqlite3; the
+application itself no longer runs on SQLite), which is the way off it.
 
 Then set `ODDJOB_DATABASE_URL` to the same string and restart. The switch
 is a startup decision, not a runtime one: the settings table lives inside
@@ -54,17 +59,27 @@ def resolve_target(args) -> str:
 
 
 def source_url(args) -> str:
-    if args.source:
-        return args.source
-    path = Path(os.environ.get(
-        "ODDJOB_DB", Path(__file__).resolve().parent / "oddjob.db"))
-    if not path.exists():
-        sys.exit(f"no source database at {path}")
-    return f"sqlite:///{path}"
+    """A synchronous SQLAlchemy URL for the database to copy from."""
+    raw = (args.source or os.environ.get("ODDJOB_DATABASE_URL") or "").strip()
+    if not raw:
+        sys.exit("give --source URL, or set ODDJOB_DATABASE_URL to the "
+                 "database to copy from")
+    if raw.startswith("sqlite:"):
+        # A pre-Postgres database file. Read-only, via the stdlib driver.
+        path = raw.split(":///", 1)[-1]
+        if not Path(path).exists():
+            sys.exit(f"no source database at {path}")
+        return raw
+    from app.dsn import BadDsn
+    from app.dsn import parse as parse_dsn
+    try:
+        return parse_dsn(raw).url.replace("+asyncpg", "")
+    except BadDsn as e:
+        sys.exit(f"source: {e}")
 
 
 
-#: Rows already in SQLite can hold things Postgres will not take. The
+#: Rows from an old SQLite file can hold things Postgres will not take. The
 #: importers scrub on the way in now, but a database that predates that
 #: still carries them, and the copy is the last chance to notice.
 _NUL_FIXED = 0
@@ -92,7 +107,7 @@ def main() -> int:
     ap.add_argument("--to", help="destination Postgres URL")
     ap.add_argument("--from-settings", action="store_true",
                     help="read the destination from Site Config")
-    ap.add_argument("--source", help="source URL; defaults to the app's SQLite")
+    ap.add_argument("--source", help="source URL; defaults to ODDJOB_DATABASE_URL")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--allow-nonempty", action="store_true",
                     help="copy even though the destination already has rows")
@@ -108,7 +123,7 @@ def main() -> int:
         sys.exit(f"destination: {e}")
 
     src_url = source_url(args)
-    print(f"source     : {src_url}")
+    print(f"source     : {mask(src_url) if src_url.startswith('postgresql') else src_url}")
     print(f"destination: {mask(raw_dest)}")
 
     src = create_engine(src_url, future=True)

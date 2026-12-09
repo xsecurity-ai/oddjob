@@ -1170,9 +1170,8 @@ async def _claim(session: AsyncSession, agent_id: int, task: AgentTask,
     either unaddressed or addressed to THIS agent, in the WHERE clause.
     On Postgres a second claimant blocks on the first's row lock, then
     re-checks the WHERE against the committed row, finds it claimed,
-    and updates nothing. On SQLite writers are serialised on the file,
-    so the second sees the first's commit outright. Either way exactly
-    one heartbeat gets a rowcount of 1, and only that one hands it out.
+    and updates nothing. Exactly one heartbeat gets a rowcount of 1,
+    and only that one hands it out.
 
     Called as each task is chosen rather than once at the end, so a
     heartbeat that loses a row carries on down the queue and fills its
@@ -2070,13 +2069,11 @@ async def agent_even_if_killed(request: Request,
 
 
 def _aware(dt: datetime | None) -> datetime | None:
-    """Treat a stored timestamp as UTC when the driver returns it naive.
+    """Treat a stored timestamp as UTC when it arrives naive.
 
     Postgres hands back tz-aware values for a `DateTime(timezone=True)`
-    column; SQLite hands back naive ones for the same column. Comparing
-    the two raises, so an expiry check that works against the real
-    database fails only on the one the tests use -- or the reverse,
-    which is worse.
+    column, but a value built in Python before it was ever stored, or
+    read from a naive column, is not. Comparing the two raises.
     """
     if dt is not None and dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
@@ -4928,8 +4925,8 @@ async def submit_result(task_id: int, body: ResultIn,
             .where(TaskResourceSample.task_id == t.id))).scalars().first()
         if existing is not None:
             await session.delete(existing)
-        # _aware on both: SQLite hands back naive datetimes for the same
-        # column Postgres returns aware, and subtracting the two raises.
+        # _aware on both: subtracting a naive datetime from an aware
+        # one raises.
         sa = _aware(t.started_at)
         fa = _aware(t.finished_at)
         dur = (fa - sa) if (sa and fa) else None

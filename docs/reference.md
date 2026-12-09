@@ -7,11 +7,11 @@ here when you need the detail.
 ---
 
 Engagement data store — projects, targets, ports/services, vulns and PoCs.
-FastAPI + SQLite behind a React/MUI UI, with an MCP server so Claude can read
+FastAPI + PostgreSQL behind a React/MUI UI, with an MCP server so Claude can read
 and write it directly.
 
 ```
-backend/    FastAPI, SQLAlchemy 2, SQLite      → http://127.0.0.1:8000
+backend/    FastAPI, SQLAlchemy 2, PostgreSQL  → http://127.0.0.1:8000
 frontend/   React 19, Vite 7, MUI 7 + DataGrid → http://127.0.0.1:5173 (dev)
 backend/oddjob_mcp.py   MCP server (stdio)
 ```
@@ -19,6 +19,10 @@ backend/oddjob_mcp.py   MCP server (stdio)
 ## Run it
 
 ```bash
+# PostgreSQL, from the compose file (needs POSTGRES_PASSWORD in .env)
+docker compose up -d db
+export ODDJOB_DATABASE_URL=postgresql://oddjob:<password>@127.0.0.1:5433/oddjob
+
 # API (serves the built UI too, if frontend/dist exists)
 cd backend && uv run uvicorn app.main:app --reload --port 8000
 
@@ -567,7 +571,10 @@ All grids sort, filter and full-search client-side.
 ## Running on the customer's Postgres
 
 Site Config holds a connection string under **Database**, tests it live,
-and masks the password. `uv run python pgcopy.py` moves the data across.
+and masks the password. `uv run python pgcopy.py` moves the data across,
+from the database `ODDJOB_DATABASE_URL` points at now (or `--source URL`;
+`--source sqlite:///…/oddjob.db` reads a file from before Oddjob became
+Postgres-only).
 
 **Site Config cannot switch the database over, and that is structural, not
 an omission.** The settings table lives *inside* the database, so a
@@ -715,13 +722,10 @@ without a migration generated for it, so startup still compares
 names and the two commands that fix it. Belt and braces, because the
 failure it prevents is a 500 on every request that touches the new field.
 
-**`render_as_batch` on SQLite.** SQLite cannot ALTER a column — no type
-change, no added constraint, and no `DROP COLUMN` before 3.35. Batch mode
-makes Alembic rebuild the table instead: create, copy, swap. Without it,
-anything beyond a plain ADD COLUMN works on Postgres and fails on SQLite,
-which is the worst possible place for the two to diverge. Both engines were
-round-tripped — baseline, add a column, downgrade — before this was
-written.
+**PostgreSQL only.** Some older revisions still carry `if sqlite:`
+branches from when SQLite was supported. They are dead and deliberately
+left alone: production has run those revisions, and a migration is
+history rather than code to tidy.
 
 `alembic.ini` deliberately carries **no** `sqlalchemy.url`: `env.py` takes
 it from `app.db`, so the migration runner and the application can never be
@@ -734,7 +738,8 @@ startup upgrade and makes a pending migration a refusal to start instead.
 
 `migrationtest.py` builds a database from nothing but the migrations and
 compares it to `Base.metadata` — every table, every column, and whether
-NOT NULL matches. It runs first in the suite and needs no server.
+NOT NULL matches. It runs first in the suite, needs no server, and makes
+its own scratch databases on the test Postgres.
 
 It exists because of a real failure. `alembic revision --autogenerate`
 diffs against *whatever database it is pointed at*, so a column that had
@@ -747,7 +752,7 @@ caught.
 
 A related trap worth naming: `default=0` on a model column is applied in
 Python, so the generated DDL is `ADD COLUMN … NOT NULL` with no default,
-which neither SQLite nor Postgres accepts against a populated table. A
+which Postgres does not accept against a populated table. A
 non-null column added to an existing model needs `server_default`.
 
 ## Tables remember how you left them
@@ -846,7 +851,7 @@ excluded from the quick filter so they cannot be found by typing fragments.
 
 They are stored **in plaintext**. Encrypting properly needs a key that does
 not live beside the database, and a half-built scheme reads as protection
-without being any. Treat `oddjob.db` as secret material.
+without being any. Treat the database, and its backups, as secret material.
 
 ## Service actions
 

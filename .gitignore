@@ -1,8 +1,10 @@
 # Engagement data and secrets. This repository is PUBLIC; everything in
 # this first block would be a breach, not an inconvenience.
 #
-# The SQLite database holds real findings, credentials and captured
-# HTTP exchanges — session cookies included — for live engagements.
+# A database file holds real findings, credentials and captured HTTP
+# exchanges — session cookies included — for live engagements. Oddjob
+# runs on Postgres now, but a database file from the SQLite days (or a
+# dump) can still be lying around in a checkout.
 *.db
 *.db-shm
 *.db-wal

@@ -84,13 +84,10 @@ async def note(service: str, ok: bool, detail: str = "",
 
 
 def _aware(dt: datetime | None) -> datetime | None:
-    """UTC-stamp a timestamp the driver handed back naive.
+    """UTC-stamp a timestamp that arrived naive.
 
-    Postgres returns these aware and SQLite returns them naive, from the
-    same column and the same model. Comparing a naive one to `now()`
-    raises, so the health page worked against Postgres and crashed
-    against the default deployment — which is the wrong way round for a
-    page whose whole job is to be available when things are broken.
+    Comparing a naive one to `now()` raises, and this page's whole job
+    is to be available when things are broken.
     """
     if dt is not None and dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
