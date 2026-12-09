@@ -1,7 +1,7 @@
 """dns_records: every DNS record type seen at a target's name
 
 Revision ID: b7c4d2e9f1a3
-Revises: d4e1f2a3b5c6
+Revises: 695a8a0740b1
 Create Date: 2026-12-09
 """
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "b7c4d2e9f1a3"
-down_revision = "d4e1f2a3b5c6"
+down_revision = "695a8a0740b1"
 branch_labels = None
 depends_on = None
 
