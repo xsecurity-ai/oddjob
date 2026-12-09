@@ -27,6 +27,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -908,6 +909,19 @@ def announces_online(was: str, now: str) -> bool:
     status is touched at all.
     """
     return was in _DOWN and now in _HEALTHY
+
+
+REAP_EVERY = float(os.environ.get("ODDJOB_REAP_EVERY", "20"))  # seconds, per project
+_reaped_at: dict[int, float] = {}
+
+
+def _reap_due(project_id: int) -> bool:
+    """Is it time to look for lost agents in this project again?"""
+    now = time.monotonic()
+    if now - _reaped_at.get(project_id, 0.0) < REAP_EVERY:
+        return False
+    _reaped_at[project_id] = now
+    return True
 
 
 async def reap_lost(session: AsyncSession, project_id: int,
@@ -4013,7 +4027,12 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # one takes. `except_agent` because this agent's own held work is
     # decided below on its own word, which is better evidence than any
     # clock -- and it has just beaten, so it could not be lost anyway.
-    await reap_lost(session, a.project_id, except_agent=a.id)
+    # Throttled per project: with thirty agents beating every few
+    # seconds this ran dozens of times a minute to find, almost always,
+    # nothing. A lost holder is defined by minutes of silence, so a
+    # check every REAP_EVERY loses nothing.
+    if _reap_due(a.project_id):
+        await reap_lost(session, a.project_id, except_agent=a.id)
 
     # Scope is re-checked here, not only at queue time. A task may sit
     # in the queue for hours, and the list can move under it — a host
@@ -4021,7 +4040,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # exactly the case a one-time check at queue time misses, and the
     # cost of missing it is packets on a host the client told us to
     # leave alone.
-    idx = await index_for(session, a.project_id)
+    # Loaded on first use: most beats hand out nothing and never ask.
+    idx = None
 
     # The CNAME carve-out has to hold HERE as well as at queue time,
     # and it did not: 35 lookups queued cleanly and then every one
@@ -4067,6 +4087,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         why = roe.refusal(await engagement(), task.kind)
         if why is not None:
             return why
+        nonlocal idx
+        if idx is None:
+            idx = await index_for(session, a.project_id)
         if not idx.defined:
             return None
         try:
