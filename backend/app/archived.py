@@ -62,6 +62,8 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from .weburl import has_control
+
 #: Where a lookup may be sent. Named rather than defaulted, so
 #: turning this on is a choice about a specific third party.
 #:
@@ -178,7 +180,11 @@ def clean(raw, domain: str) -> tuple[list[str], int, bool]:
             skipped += 1
             return
         u = unquote(u).strip()
-        if len(u) > 2000:
+        # After the unquote, because the unquote is what makes them:
+        # archives keep junk like `/OOPU%08%09**IS`, and decoding it
+        # put a literal backspace and tab into a stored URL. Skipped
+        # rather than re-encoded -- see `weburl.has_control`.
+        if has_control(u) or len(u) > 2000:
             skipped += 1
             return
         if u not in seen:

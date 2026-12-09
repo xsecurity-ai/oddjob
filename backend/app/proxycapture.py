@@ -67,7 +67,7 @@ from .db import SessionLocal
 from .hosts import canonical_ip, host_port, normalise_host
 from .models import Target, WebAddress
 from .targetshare import in_project
-from .weburl import exchange_key, merge_sources, url_key
+from .weburl import exchange_key, has_control, merge_sources, url_key
 
 #: Hard ceiling on what one exchange may contribute, per direction.
 #: A proxied browser will happily pull a 40 MB bundle, and the
@@ -311,6 +311,12 @@ async def store(project_id: int, ex: Exchange) -> bool:
     keep-alive session that outlives the list which permitted it.
     """
     if not ex.worth_storing():
+        return False
+    if has_control(ex.url):
+        # A request target with a control character in it is not a URL
+        # any server could have served. Relayed as typed -- a tester may
+        # be sending it on purpose -- but not filed as a web address.
+        log.info("proxy capture discarded: control characters in the URL")
         return False
     from .scopegate import index_for  # late: avoids a cycle
 

@@ -36,6 +36,30 @@ class BadUrl(ValueError):
     pass
 
 
+#: C0 controls, DEL and the C1 block. None of them can appear in a URL
+#: on the wire -- RFC 3986 has no production for them, and a server that
+#: received one would refuse the request line -- so a "URL" carrying one
+#: is binary or garbled text that some tool reported as a path. The
+#: archive importer produced `http://api.acme.example/OOPU\b\t**IS` by
+#: percent-DEcoding `%08%09`. NUL is in the class too, though Postgres
+#: would refuse to store that one anyway.
+#:
+#: The pattern is also the read-path filter (`CONTROL_SQL`), so a row
+#: stored before this check existed is hidden by the same rule that
+#: now refuses it.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+#: The same class as a Postgres regular expression. NUL is left out: it
+#: cannot be in a text column, and a bind parameter holding one is
+#: itself refused by the driver.
+CONTROL_SQL = "[\x01-\x1f\x7f-\x9f]"
+
+
+def has_control(s: str | None) -> bool:
+    """True if `s` holds a character no URL on the wire can contain."""
+    return bool(s) and _CONTROL.search(s) is not None
+
+
 def parse(raw: str, *, base_host: str | None = None,
           base_scheme: str = "http", base_port: int | None = None) -> Url:
     """-> Url, or raise BadUrl.
@@ -47,6 +71,15 @@ def parse(raw: str, *, base_host: str | None = None,
     s = (raw or "").strip()
     if not s:
         raise BadUrl("empty URL")
+    # Refused, not repaired, and checked BEFORE urlsplit. urlsplit
+    # silently deletes tab, CR and LF (bpo-43882), so `/a\tb` would come
+    # out as a clean-looking `/ab` -- a URL nobody reported and no server
+    # was asked for. Percent-encoding instead would store a path that is
+    # equally invented. A control character means the input was not a
+    # URL, and the honest answer is to say so.
+    if has_control(s):
+        raise BadUrl(f"{raw[:200]!r} contains control characters; "
+                     f"not a URL")
 
     if s.startswith("//"):
         s = f"{base_scheme}:{s}"

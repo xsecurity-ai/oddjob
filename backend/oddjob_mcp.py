@@ -1130,18 +1130,38 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
 
 @tool(agent_equivalent="list_web_urls")
 async def list_web_urls(project: str | None = None, host: str | None = None,
-                        search: str | None = None, limit: int = 100) -> Any:
+                        search: str | None = None,
+                        has_params: bool | None = None,
+                        param: str | None = None,
+                        compact: bool = False,
+                        limit: int = 100) -> Any:
     """The same web addresses, collapsed to one row per URL.
 
     `hits` is how many exchanges were captured against it, and `methods`
     and `statuses` are what was seen across them. Use this to answer
     "what is there", and list_web_addresses to look at the evidence.
+
+    For DAST: `has_params=true` keeps only URLs with a query string --
+    the ones nuclei_dast can put input into -- and `param="id"` narrows
+    to URLs carrying that parameter name (case-insensitive).
+    `has_params=false` is the complement. A POST endpoint with no query
+    string is not matched by either; look for "POST" in `methods`.
+
+    `search` is a literal substring of the URL, title, server, notes or
+    host -- `?`, `%` and `_` mean themselves.
+
+    `compact=true` returns host, url, methods and statuses only, which
+    keeps a few hundred rows inside the output limit.
     """
+    fields = (("host", "url", "methods", "statuses") if compact else
+              ("host", "url", "hits", "methods", "statuses", "title",
+               "webserver", "project_code"))
     return _rows(await _req("GET", "/api/web/grouped",
                             params={"limit": 2000, "project": project,
-                                    "host": host, "q": search}),
-                 ("host", "url", "hits", "methods", "statuses", "title",
-                  "webserver", "project_code"), limit)
+                                    "host": host, "q": search,
+                                    "has_params": has_params,
+                                    "param": param}),
+                 fields, limit)
 
 
 @tool(agent_equivalent="list_credentials")
