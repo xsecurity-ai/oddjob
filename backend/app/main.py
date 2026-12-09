@@ -203,6 +203,18 @@ async def lifespan(app: FastAPI):
         # not spend its first minute fetching.
         await asyncio.sleep(90)
         while True:
+            # Daily, measured from the last SUCCESS, not from this
+            # process starting. A restart used to mean a full resync of
+            # every feed ninety seconds later, so a day of deploys was a
+            # day of resyncs.
+            try:
+                async with _Sess() as s:
+                    wait = await vulnfeed.seconds_until_due(s)
+            except Exception:                        # noqa: BLE001
+                wait = 0
+            if wait > 0:
+                await asyncio.sleep(wait)
+                continue
             try:
                 async with _Sess() as s:
                     cfg = await load_all(s)
@@ -225,7 +237,10 @@ async def lifespan(app: FastAPI):
                 # Never fatal. Losing a feed costs freshness, which is
                 # reported; losing the process costs the engagement.
                 print(f"vulnfeed: sync loop failed: {e}")
-            await asyncio.sleep(24 * 60 * 60)
+            # A failed or disabled run is retried in an hour rather than
+            # a day; a successful one makes seconds_until_due wait out
+            # the rest of its 24 hours.
+            await asyncio.sleep(60 * 60)
 
     vulnfeed_task = asyncio.create_task(_vulnfeeds())
 

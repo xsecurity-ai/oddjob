@@ -115,6 +115,21 @@ def new_api_key() -> tuple[str, str, str]:
     return raw, raw[:12], _ph.hash(raw)
 
 
+# A verified API key, remembered briefly. argon2 is slow on purpose, and
+# it ran on every request from every API-key client (MCP, scripts),
+# on the one thread the whole server shares. The key's row is still
+# read on every request, so a revoked key stops working at once; what
+# is skipped for KEY_CACHE_SECONDS is only the re-hash.
+KEY_CACHE_SECONDS = 60.0
+_key_ok: dict[str, tuple[int, float]] = {}      # sha256(token) -> (key id, until)
+_KEY_CACHE_MAX = 1000
+
+
+def _token_digest(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 # ------------------------------------------------------------ current user
 async def get_current_user(request: Request,
                            session: AsyncSession = Depends(get_session)) -> User:
@@ -127,16 +142,33 @@ async def get_current_user(request: Request,
                             headers={"WWW-Authenticate": "Bearer"})
 
     if token.startswith(API_KEY_PREFIX):
+        import time as _time
+        digest = _token_digest(token)
+        now_m = _time.monotonic()
         rows = (await session.execute(
             select(ApiKey).where(ApiKey.prefix == token[:12],
                                  ApiKey.revoked.is_(False)))).scalars().all()
+        hit = _key_ok.get(digest)
+        if hit and hit[1] > now_m:
+            rows = [k for k in rows if k.id == hit[0]] or rows
         for k in rows:
-            try:
-                _ph.verify(k.key_hash, token)
-            except Exception:
-                continue
-            k.last_used_at = datetime.now(UTC)
-            await session.commit()
+            cached = bool(hit and hit[1] > now_m and hit[0] == k.id)
+            if not cached:
+                try:
+                    _ph.verify(k.key_hash, token)
+                except Exception:
+                    continue
+                if len(_key_ok) >= _KEY_CACHE_MAX:
+                    _key_ok.clear()
+                _key_ok[digest] = (k.id, now_m + KEY_CACHE_SECONDS)
+            # Written at most once a minute per key, not per request.
+            now = datetime.now(UTC)
+            last = k.last_used_at
+            if last is not None and last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            if last is None or (now - last).total_seconds() >= 60:
+                k.last_used_at = now
+                await session.commit()
             u = await session.get(User, k.user_id)
             if u and u.is_active:
                 request.state.auth_user = u      # see the note below

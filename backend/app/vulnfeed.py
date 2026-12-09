@@ -91,6 +91,28 @@ async def _count_cves(session: AsyncSession) -> int:
         select(func.count()).select_from(CveRecord))).scalar_one())
 
 
+SOURCES = ("exploitdb", "nvd", "kev", "epss")
+EVERY = timedelta(hours=24)
+
+
+async def seconds_until_due(session: AsyncSession) -> float:
+    """How long until the daily sync is due: 0 if any feed has never
+    succeeded or last succeeded over 24 hours ago."""
+    now = datetime.now(UTC)
+    rows = {st.source: st for st in (await session.execute(
+        select(FeedState).where(FeedState.source.in_(SOURCES)))).scalars()}
+    waits = []
+    for src in SOURCES:
+        st = rows.get(src)
+        last = st.last_success_at if st else None
+        if last is None:
+            return 0
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        waits.append((last + EVERY - now).total_seconds())
+    return max(0.0, min(waits))
+
+
 async def _state(session: AsyncSession, source: str) -> FeedState:
     st = await session.get(FeedState, source)
     if st is None:
@@ -303,28 +325,51 @@ async def sync_kev(session: AsyncSession) -> dict:
         # False rather than NULL: "synced, and not on the list" is a
         # different answer from "never synced", which is the
         # distinction the column exists for.
-        await session.execute(
-            CveRecord.__table__.update().values(
-                kev=False, kev_added=None, kev_due=None))
-
-        marked = 0
-        ids = sorted(found)
-        for i in range(0, len(ids), 500):
-            batch = ids[i:i + 500]
-            res = await session.execute(
+        #
+        # Only rows whose answer CHANGES are written. This used to set
+        # every row in the table to False and then mark the listed ones
+        # one at a time -- a rewrite of ~300k rows on every run, and a
+        # run on every restart, which on a busy deploy day was the
+        # largest single load on the server and its database.
+        listed = set(found)
+        cur = {cid: (kev, added, due) for cid, kev, added, due in (await session.execute(
+            select(CveRecord.id, CveRecord.kev, CveRecord.kev_added, CveRecord.kev_due)
+            .where(sa.or_(CveRecord.kev.is_(True), CveRecord.id.in_(listed))))).all()}
+        # Off the list now, or never synced: False. The NULL rows are new
+        # CVEs since the last run; the True ones not listed were withdrawn.
+        withdrawn = [c for c, (kev, _a, _d) in cur.items() if kev and c not in listed]
+        for i in range(0, len(withdrawn), 1000):
+            await session.execute(
                 CveRecord.__table__.update()
-                .where(CveRecord.id.in_(batch))
-                .values(kev=True))
-            marked += res.rowcount or 0
-            # The dates differ per CVE, so they go one at a time --
-            # only over the ~1,300 that are actually listed.
-            for cve in batch:
-                f = found[cve]
-                await session.execute(
-                    CveRecord.__table__.update()
-                    .where(CveRecord.id == cve)
-                    .values(kev_added=f["kev_added"], kev_due=f["kev_due"]))
-            await session.flush()
+                .where(CveRecord.id.in_(withdrawn[i:i + 1000]))
+                .values(kev=False, kev_added=None, kev_due=None))
+        await session.execute(
+            CveRecord.__table__.update().where(CveRecord.kev.is_(None))
+            .values(kev=False))
+
+        def _same(a, b) -> bool:
+            if a is None or b is None:
+                return a is b
+            if a.tzinfo is None:
+                a = a.replace(tzinfo=UTC)
+            if b.tzinfo is None:
+                b = b.replace(tzinfo=UTC)
+            return a == b
+
+        changes = [
+            {"b_id": c, "b_added": found[c]["kev_added"], "b_due": found[c]["kev_due"]}
+            for c in sorted(listed & set(cur))
+            if not (cur[c][0] is True and _same(cur[c][1], found[c]["kev_added"])
+                    and _same(cur[c][2], found[c]["kev_due"]))]
+        marked = len(listed & set(cur))
+        if changes:
+            stmt = (CveRecord.__table__.update()
+                    .where(CveRecord.id == sa.bindparam("b_id"))
+                    .values(kev=True, kev_added=sa.bindparam("b_added"),
+                            kev_due=sa.bindparam("b_due")))
+            for i in range(0, len(changes), 1000):
+                await session.execute(stmt, changes[i:i + 1000])
+        await session.flush()
 
         st.records = len(found)
         st.last_success_at = datetime.now(UTC)
@@ -366,11 +411,15 @@ async def sync_epss(session: AsyncSession) -> dict:
         # Served gzipped; httpx transparently decodes a
         # `Content-Encoding: gzip` but NOT a body that is simply a
         # .gz file, which this is. Try both rather than assume.
-        try:
-            text = gzip.decompress(raw).decode("utf-8", "replace")
-        except (OSError, EOFError):
-            text = raw.decode("utf-8", "replace")
-        scores = parse_epss(text)
+        def _decode(raw: bytes) -> dict:
+            try:
+                text = gzip.decompress(raw).decode("utf-8", "replace")
+            except (OSError, EOFError):
+                text = raw.decode("utf-8", "replace")
+            return parse_epss(text)
+        # Off the event loop: a few hundred thousand lines of CSV is
+        # seconds of CPU, and every request waits behind it otherwise.
+        scores = await asyncio.to_thread(_decode, raw)
 
         if not scores:
             raise ValueError("the EPSS feed parsed to zero rows — the "
@@ -380,9 +429,17 @@ async def sync_epss(session: AsyncSession) -> dict:
         # Only CVEs we hold. EPSS scores everything; writing rows for
         # CVEs this mirror has never seen would be inventing records
         # with no summary, no CPE and nothing to match a service on.
-        held = {c for (c,) in (await session.execute(
-            select(CveRecord.id))).all()}
-        touch = sorted(held & set(scores))
+        # Only scores that CHANGED are written (most do not, day to day).
+        cur = {c: (e, p) for c, e, p in (await session.execute(
+            select(CveRecord.id, CveRecord.epss, CveRecord.epss_percentile))).all()}
+        matched = [c for c in cur if c in scores]
+
+        def _differs(old, new) -> bool:
+            return old is None or abs(float(old) - float(new)) > 1e-9
+
+        touch = sorted(c for c in matched
+                       if _differs(cur[c][0], scores[c][0])
+                       or _differs(cur[c][1], scores[c][1]))
         # ONE statement per chunk, not one per CVE.
         #
         # This loop used to issue an UPDATE per row: 418,608 of them
@@ -406,14 +463,14 @@ async def sync_epss(session: AsyncSession) -> dict:
                 for c in chunk])
             await session.flush()
 
-        st.records = len(touch)
+        st.records = len(matched)
         st.last_success_at = datetime.now(UTC)
         st.error = None
         st.running = False
         await session.commit()
-        log.info("epss: %d scored, %d matched a CVE we hold",
-                 len(scores), len(touch))
-        return {"source": "epss", "ok": True, "records": len(touch),
+        log.info("epss: %d scored, %d matched a CVE we hold, %d changed",
+                 len(scores), len(matched), len(touch))
+        return {"source": "epss", "ok": True, "records": len(matched), "changed": len(touch),
                 "scored": len(scores)}
     except Exception as e:                       # noqa: BLE001
         await session.rollback()

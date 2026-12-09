@@ -500,5 +500,93 @@ check("an HTTP status is returned once, not retried",
       _r3 == "403-RESPONSE" and _c3.calls == 1, f"{_c3.calls} calls")
 
 
+print("\n== KEV and EPSS write only what changed ==")
+import gzip as _gz  # noqa: E402
+
+from app.models import CveRecord as _Cve  # noqa: E402
+
+
+def _client_for(payload):
+    class _R:
+        status_code = 200
+        content = payload if isinstance(payload, bytes) else b""
+        def raise_for_status(self): pass
+        def json(self): return payload
+
+    class _C:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, params=None): return _R()
+    return lambda *a, **k: _C()
+
+
+_KEV = {"vulnerabilities": [
+    {"cveID": "CVE-2099-0001", "dateAdded": "2099-01-02", "dueDate": "2099-01-20"},
+    {"cveID": "CVE-2099-0002", "dateAdded": "2099-01-03", "dueDate": "2099-01-21"},
+    {"cveID": "CVE-2099-9999", "dateAdded": "2099-01-03", "dueDate": "2099-01-21"}]}
+
+
+async def _kev_epss():
+    out = {}
+    real = _vf.httpx.AsyncClient
+    try:
+        async with _SL() as s:
+            for i in range(1, 5):
+                cid = f"CVE-2099-000{i}"
+                if await s.get(_Cve, cid) is None:
+                    s.add(_Cve(id=cid))
+            await s.commit()
+            # 0004 was listed once and has since been withdrawn.
+            r4 = await s.get(_Cve, "CVE-2099-0004")
+            r4.kev = True
+            await s.commit()
+            _vf.httpx.AsyncClient = _client_for(_KEV)
+            out["kev1"] = await _vf.sync_kev(s)
+            s.expire_all()
+            out["rows"] = {c: (r.kev, r.kev_added) for c in
+                           ("CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003",
+                            "CVE-2099-0004")
+                           for r in [await s.get(_Cve, c)]}
+            out["kev2"] = await _vf.sync_kev(s)
+            csv_ = ("#model_version:v,score_date:2099-01-01\ncve,epss,percentile\n"
+                    "CVE-2099-0001,0.5,0.9\nCVE-2099-0002,0.1,0.2\n")
+            _vf.httpx.AsyncClient = _client_for(_gz.compress(csv_.encode()))
+            out["epss1"] = await _vf.sync_epss(s)
+            out["epss2"] = await _vf.sync_epss(s)
+            s.expire_all()
+            r1 = await s.get(_Cve, "CVE-2099-0001")
+            out["epss_row"] = (r1.epss, r1.epss_percentile)
+    finally:
+        _vf.httpx.AsyncClient = real
+    return out
+
+
+_o = _aio.run(_kev_epss())
+check("KEV sync succeeds", _o["kev1"].get("ok"), _o["kev1"])
+check("listed CVEs we hold are marked, with their dates",
+      _o["rows"]["CVE-2099-0001"][0] is True and _o["rows"]["CVE-2099-0001"][1] is not None
+      and _o["rows"]["CVE-2099-0002"][0] is True, _o["rows"])
+check("an unlisted CVE reads False (synced, not listed), not NULL",
+      _o["rows"]["CVE-2099-0003"][0] is False, _o["rows"])
+check("a withdrawn CVE is unmarked", _o["rows"]["CVE-2099-0004"][0] is False, _o["rows"])
+check("matched counts only CVEs we hold", _o["kev1"].get("matched") == 2, _o["kev1"])
+check("a second KEV run still succeeds and matches the same", _o["kev2"].get("ok")
+      and _o["kev2"].get("matched") == 2, _o["kev2"])
+check("EPSS sync stores the score", _o["epss_row"] == (0.5, 0.9), _o["epss_row"])
+check("EPSS first run writes the two changed rows", _o["epss1"].get("changed") == 2, _o["epss1"])
+check("EPSS rerun with the same scores writes nothing",
+      _o["epss2"].get("ok") and _o["epss2"].get("changed") == 0, _o["epss2"])
+
+
+async def _due():
+    async with _SL() as s:
+        return await _vf.seconds_until_due(s)
+
+
+# nvd failed above (on purpose) and exploitdb never ran, so a sync is due.
+check("a feed that has never succeeded makes the daily sync due now",
+      _aio.run(_due()) == 0)
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 _sys.exit(1 if fail else 0)
