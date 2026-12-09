@@ -283,7 +283,9 @@ def origin_of(url: str) -> str | None:
     except BadUrl:
         return None
     default = 443 if u.scheme == "https" else 80
-    netloc = u.host if u.port == default else f"{u.host}:{u.port}"
+    # host_port brackets an IPv6 literal; `u.host` is bare, and
+    # "http://2001:db8::80/" is not a URL.
+    netloc = host_port(u.host, None if u.port == default else u.port)
     return f"{u.scheme}://{netloc}/".lower()
 
 
