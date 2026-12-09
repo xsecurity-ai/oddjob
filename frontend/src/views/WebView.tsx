@@ -15,6 +15,7 @@ import CircularProgress from '@mui/material/CircularProgress'
 import IconButton from '@mui/material/IconButton'
 import type { ColumnDef } from '../lib/columns'
 import { useQuery } from '@tanstack/react-query'
+import { humanBytes, parsePageNotes } from '../lib/evidence'
 import { useServerTable } from '../lib/useServerTable'
 import { api, type WebAddress, type WebGroup } from '../lib/api'
 import { DataTable } from '../components/DataTable'
@@ -413,6 +414,39 @@ export function WebView({ project }: { project: string | null }) {
     // the only thing on the row claiming anything, which is how 24,937
     // rows came to show a column of dashes. The field is still stored
     // and still drives the "Fetched" filter in the toolbar.
+    // Derived from the crawler's notes sentences (see parsePageNotes).
+    // Not a server column, so neither sortable nor filterable: the API
+    // would reject a sort or condition on a field it does not own.
+    {
+      field: '__page', headerName: 'Page', width: 190,
+      sortable: false, filterable: false,
+      renderCell: (p) => {
+        let b: ReturnType<typeof parsePageNotes>
+        try { b = parsePageNotes((p.row as WebAddress)?.notes) } catch { return null }
+        const chips: [string, string, string][] = []
+        if (b.pageType) chips.push(['type', b.pageType, neon.pink])
+        if (b.form) chips.push(['form',
+          b.formKinds.length ? `form: ${b.formKinds.join('/')}` : 'form', neon.yellow])
+        if (b.spec) chips.push(['spec', 'spec', neon.cyan])
+        if (b.api) chips.push(['api', 'API', neon.cyan])
+        if (b.js) chips.push(['js', 'JS', neon.purple])
+        if (!chips.length) return null
+        return (
+          <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {chips.map(([k, label, c]) => (
+              <Chip key={k} size="small" label={label} sx={{
+                height: 17, fontSize: 9.5, bgcolor: alpha(c, 0.16), color: c,
+                border: `1px solid ${alpha(c, 0.45)}` }} />
+            ))}
+          </Stack>
+        )
+      },
+    },
+    {
+      field: 'content_length', headerName: 'Size', width: 90,
+      sortable: false, filterable: false, align: 'right',
+      valueGetter: (v) => humanBytes(v),
+    },
     {
       field: 'sources', headerName: 'Found by', flex: 1, minWidth: 130,
       renderCell: (p) => (

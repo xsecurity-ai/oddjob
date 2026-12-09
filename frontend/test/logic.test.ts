@@ -39,6 +39,8 @@ import { POC_COLOR, POC_LABEL, POC_RANK, POC_STATES } from '../src/lib/lifecycle
 import { claimTime, decodeJwt, looksLikeJwt } from '../src/lib/jwt'
 import { clean, dropEcho, render } from '../src/lib/terminal'
 import { decodeB64 } from '../src/lib/b64'
+import { altHostnames, asnLabel, expiryNote, humanBytes, packetFacts,
+         parsePageNotes, resolvedAddresses } from '../src/lib/evidence'
 import { drawBody, renderable, split } from '../src/lib/httpPacket'
 import { anyUnseen, key, readingSession, reset as resetUnseen,
          sessionSpoke, snapshot } from '../src/lib/c2unseen'
@@ -1623,6 +1625,44 @@ console.log('\n== reading a captured HTTP exchange (AS DRAWN) ==')
         eq(split(leading), ['HTTP/1.1 200 OK\r\nContent-Type: text/html',
                             '<html>x</html>']),
         JSON.stringify(split(leading)))
+}
+
+// ---- evidence helpers (crawl notes, TLS, httpx fingerprints) -----------
+{
+  const n = parsePageNotes('found by crawling; endpoint read from JavaScript (jsluice); '
+    + 'an OpenAPI/Swagger document; page type: login; API call: POST; '
+    + 'form: POST /session (user, pass) [login]; form: GET /q')
+  check('notes: page type', n.pageType === 'login')
+  check('notes: form + kind', n.form && eq(n.formKinds, ['login']))
+  check('notes: spec, api, js', n.spec && n.api && n.js)
+  const none = parsePageNotes('found by crawling')
+  check('notes: plain crawl has no badges',
+        !none.form && !none.spec && !none.api && !none.js && none.pageType === null)
+  check('notes: null / non-string never throw',
+        parsePageNotes(null).pageType === null && parsePageNotes(42).form === false)
+  check('humanBytes', humanBytes(0) === '0 B' && humanBytes(1536) === '1.5 KB'
+        && humanBytes(null) === '' && humanBytes(5 * 1024 * 1024) === '5 MB')
+  const now = Date.parse('2026-01-10T00:00:00Z')
+  check('expiry: future', expiryNote({ not_after: '2026-01-20T00:00:00Z' }, now) === 'expires in 10 days')
+  check('expiry: past', expiryNote({ not_after: '2026-01-07T00:00:00Z', expired: true }, now)
+        === 'EXPIRED 3 days ago')
+  check('expiry: unparseable', expiryNote({ not_after: 'nope' }, now) === '')
+  check('addresses deduped across a/aaaa',
+        eq(resolvedAddresses({ a: ['192.0.2.1', '192.0.2.2'], aaaa: ['2001:db8::1', '192.0.2.1'] }),
+           ['192.0.2.1', '192.0.2.2', '2001:db8::1']))
+  check('alt hostnames drop primary and dupes',
+        eq(altHostnames('www.acme.example', ['WWW.acme.example', 'a.acme.example', 'A.acme.example']),
+           ['a.acme.example']))
+  check('asn label', asnLabel({ as_number: '64500', as_name: 'Acme Net', as_country: 'US' })
+        === 'AS64500 Acme Net (US)')
+  const f = packetFacts('https://a.acme.example/',
+    'HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Length: 2048\r\n\r\nbody',
+    { final_url: 'https://a.acme.example/home', chain_status_codes: [301, 200], http2: true,
+      cpe: ['cpe:/a:nginx:nginx'] })
+  check('packet facts', f.webserver === 'nginx' && f.contentLength === '2 KB'
+        && f.finalUrl === 'https://a.acme.example/home' && f.http2 && eq(f.chain, ['301', '200']))
+  check('packet facts: same final_url suppressed',
+        packetFacts('https://a/', null, { final_url: 'https://a/' }).finalUrl === null)
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

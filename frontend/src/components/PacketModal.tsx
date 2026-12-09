@@ -11,6 +11,7 @@ import WrapIcon from '@mui/icons-material/WrapText'
 import SendIcon from '@mui/icons-material/Send'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, screenshotUrl, type ReplayResult, type WebShot } from '../lib/api'
+import { packetFacts } from '../lib/evidence'
 import { drawBody, renderable, split } from '../lib/httpPacket'
 import { neon, glow } from '../theme'
 
@@ -356,6 +357,44 @@ function Shot({ shot }: { shot: WebShot }) {
   )
 }
 
+/** What the probe learned about this exchange, as small labels. Renders
+ *  nothing when none of it is present. */
+function PacketFactsStrip({ url, response, extra }: {
+  url: string; response: string | null; extra?: Record<string, unknown>
+}) {
+  const f = packetFacts(url, response, extra)
+  const chip = (key: string, label: string, color: string = neon.purple, title?: string) => (
+    <Tooltip key={key} title={title ?? ''}>
+      <Chip size="small" label={label} sx={{
+        height: 18, fontSize: 10, maxWidth: 360, bgcolor: alpha(color, 0.14), color,
+        border: `1px solid ${alpha(color, 0.45)}` }} />
+    </Tooltip>
+  )
+  const chips = [
+    f.webserver && chip('srv', `server ${f.webserver}`),
+    f.contentLength && chip('len', f.contentLength, neon.cyan, 'Content-Length'),
+    f.chain.length > 0 && chip('chain', `redirects ${f.chain.join(' → ')}`, neon.yellow),
+    f.http2 && chip('h2', 'HTTP/2', neon.green),
+    f.websocket && chip('ws', 'WebSocket', neon.green),
+    f.favicon && chip('fav', `favicon ${f.favicon}`, neon.purple, 'Favicon hash'),
+    ...f.cpe.map((c) => chip(`cpe:${c}`, c, neon.cyan)),
+    ...f.bodyFqdn.slice(0, 8).map((n) => chip(`fq:${n}`, n, neon.muted, 'Named in the body')),
+    f.bodyFqdn.length > 8 && chip('fqmore', `+${f.bodyFqdn.length - 8} names`, neon.muted),
+  ].filter(Boolean)
+  if (!chips.length && !f.finalUrl) return null
+  return (
+    <Stack direction="row" spacing={0.6} useFlexGap sx={{
+      alignItems: 'center', flexWrap: 'wrap', mt: 0.8 }}>
+      {f.finalUrl && (
+        <Typography sx={{ fontSize: 11, color: neon.muted, wordBreak: 'break-all' }}>
+          final URL <Box component="span" sx={{ color: neon.yellow }}>{f.finalUrl}</Box>
+        </Typography>
+      )}
+      {chips}
+    </Stack>
+  )
+}
+
 export function PacketModal({ id, onClose, onReplay }: {
   id: number
   onClose: () => void
@@ -534,6 +573,8 @@ export function PacketModal({ id, onClose, onReplay }: {
             <CloseIcon sx={{ fontSize: 17 }} />
           </IconButton>
         </Stack>
+        {data && <PacketFactsStrip url={data.url} response={data.response}
+                                   extra={data.extra} />}
       </DialogTitle>
 
       <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.2, pt: 2 }}>
