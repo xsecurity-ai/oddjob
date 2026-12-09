@@ -1,0 +1,356 @@
+"""Project-scoped software dossiers, inventory intake, and agent handoffs."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import get_session
+from ..events import broker
+from ..models import ROLE_ORDER, KnownSoftware, Project, User, utcnow
+from ..security import effective_role, get_current_user, require_project, visible_project_ids
+from ..software import (
+    README_GUIDANCE,
+    Deployment,
+    Dossier,
+    ResearchArtifact,
+    SoftwareIntelWrite,
+    SoftwareRegistration,
+    SoftwareWrite,
+    add_observation,
+    deployment_summary,
+    intel_summary,
+    inventory,
+    name_key,
+)
+
+router = APIRouter(prefix="/api/software", tags=["known software"])
+
+
+def _out(row: KnownSoftware, code: str):
+    return {"id": row.id, "project_code": code, "revision": row.revision,
+                "created_at": row.created_at, "updated_at": row.updated_at,
+                "dossier": Dossier.model_validate_json(row.document)}
+
+
+async def _get(s: AsyncSession, user: User, sid: int, write: bool = False):
+    row = await s.get(KnownSoftware, sid)
+    role = await effective_role(s, user, row.project_id) if row else None
+    if not row or not role:
+        raise HTTPException(404, "software record not found")
+    if write and ROLE_ORDER[role] < ROLE_ORDER["user"]:
+        raise HTTPException(403, "user access required to edit software")
+    return row, (await s.get(Project, row.project_id)).code
+
+
+async def _commit(s: AsyncSession):
+    try:
+        await s.commit()
+    except IntegrityError as e:
+        await s.rollback()
+        raise HTTPException(409, "This software name already exists; refresh the catalog.") from e
+
+
+async def _visible_rows(session: AsyncSession, user: User, project: str | None):
+    vis = await visible_project_ids(session, user)
+    stmt = select(KnownSoftware, Project.code).join(Project)
+    if vis is not None:
+        stmt = stmt.where(KnownSoftware.project_id.in_(vis))
+    if project:
+        pr = (await session.execute(select(Project).where(
+            Project.code == project.upper()))).scalar_one_or_none()
+        if not pr or (vis is not None and pr.id not in vis):
+            raise HTTPException(404, "project not found")
+        stmt = stmt.where(KnownSoftware.project_id == pr.id)
+    return await session.execute(stmt.order_by(KnownSoftware.name, KnownSoftware.id))
+
+
+@router.get("")
+async def list_software(project: str | None = None,
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    items = []
+    for row, code in await _visible_rows(session, user, project):
+        doc = Dossier.model_validate_json(row.document)
+        versions = []
+        for deployment in doc.deployments:
+            summary = deployment_summary(deployment)
+            version, confidence = summary["version"], summary["confidence"]
+            versions.append(f"{version} ({confidence}% estimate)"
+                            if confidence is not None else version)
+        items.append({"id": row.id, "project_code": code, "name": doc.name, "vendor": doc.vendor,
+                          "deployments": len(doc.deployments), "evidence": len(doc.evidence),
+                          "attempts": len(doc.attempts), "fingerprints": len(doc.fingerprints),
+                          "version_assessments": "; ".join(dict.fromkeys(versions)),
+                          "research_question": doc.research_question,
+                          "sample": doc.sample, "updated_at": row.updated_at})
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/deployments")
+async def list_deployments(project: str | None = None,
+                           search: str = "", limit: int = Query(10000, ge=1, le=10000),
+                           offset: int = Query(0, ge=0),
+                           user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    """Software deployments and stable IDs; search software or endpoint, then read row Intel."""
+    items = []
+    for row, code in await _visible_rows(session, user, project):
+        doc = Dossier.model_validate_json(row.document)
+        for deployment in doc.deployments:
+            label = (doc.name + " " + deployment.endpoint).casefold()
+            if search and search.casefold() not in label:
+                continue
+            items.append({"id": f"{row.id}:{deployment.id}", "software": doc.name,
+                          "software_id": row.id, "deployment_id": deployment.id,
+                          **deployment_summary(deployment),
+                          "target": deployment.endpoint,
+                          "project_code": code})
+    page = items[offset:offset + limit]
+    return {"items": page, "total": len(items), "returned": len(page),
+            "next_offset": offset + len(page) if offset + len(page) < len(items) else None}
+
+
+@router.post("", status_code=201)
+async def create_software(body: Dossier, project: str = Query(...),
+                          pr: Project = Depends(require_project("user")),
+                          session: AsyncSession = Depends(get_session)):
+    row = KnownSoftware(project_id=pr.id, name=body.name, name_key=name_key(body.name),
+                        document=body.model_dump_json())
+    session.add(row)
+    await _commit(session)
+    await broker.publish("software", action="create", project=pr.code)
+    return _out(row, pr.code)
+
+
+@router.post("/import-inventory")
+async def import_inventory(project: str = Query(...),
+                            pr: Project = Depends(require_project("user")),
+                            session: AsyncSession = Depends(get_session)):
+    rows = {r.name_key: r for r in (await session.scalars(select(KnownSoftware).where(
+        KnownSoftware.project_id == pr.id))).all()}
+    docs = {key: Dossier.model_validate_json(row.document) for key, row in rows.items()}
+    changed: set[str] = set()
+    observations = 0
+    async for name, endpoint, version, source, observed, detail in inventory(session, pr.id):
+        key = name_key(name)
+        if key not in docs:
+            docs[key] = Dossier(name=name.strip())
+        if add_observation(docs[key], endpoint, version, source, observed, detail):
+            changed.add(key)
+            observations += 1
+    created = 0
+    for key in changed:
+        doc = Dossier.model_validate(docs[key].model_dump())
+        if key not in rows:
+            session.add(KnownSoftware(project_id=pr.id, name=doc.name, name_key=key,
+                                      document=doc.model_dump_json()))
+            created += 1
+        else:
+            row = rows[key]
+            result = await session.execute(update(KnownSoftware).where(
+                KnownSoftware.id == row.id, KnownSoftware.revision == row.revision).values(
+                    document=doc.model_dump_json(), revision=row.revision + 1,
+                    updated_at=utcnow()))
+            if result.rowcount != 1:
+                await session.rollback()
+                raise HTTPException(409, "Dossier changed during import; retry.")
+    await _commit(session)
+    if changed:
+        await broker.publish("software", action="import", project=pr.code)
+    return {"created": created, "updated": len(changed) - created, "observations": observations}
+
+
+@router.get("/guide")
+async def software_guide(user: User = Depends(get_current_user)):
+    """Load the shipped Known Software skill before working with row Intel."""
+    path = Path(__file__).resolve().parents[2] / "skills/oddjob-software/SKILL.md"
+    return {"skill": "oddjob-software", "instructions": path.read_text(),
+            "nuclei_execution_available": False}
+
+
+def _deployment(doc: Dossier, deployment_id: str):
+    deployment = next((d for d in doc.deployments if d.id == deployment_id), None)
+    if deployment is None:
+        raise HTTPException(404, "software deployment not found")
+    return deployment
+
+
+@router.post("/register")
+async def register_software(body: SoftwareRegistration,
+                            project: str = Query(...),
+                            pr: Project = Depends(require_project("user")),
+                            session: AsyncSession = Depends(get_session)):
+    """Register one product on one endpoint without claiming a version or issuing a probe."""
+    row = await session.scalar(select(KnownSoftware).where(
+        KnownSoftware.project_id == pr.id, KnownSoftware.name_key == name_key(body.name)))
+    if row:
+        doc = Dossier.model_validate_json(row.document)
+        deployment = next((d for d in doc.deployments if d.endpoint == body.endpoint), None)
+        if deployment:
+            return intel_summary(row.id, pr.code, row.revision, doc, deployment)
+    else:
+        doc = Dossier(name=body.name)
+    deployment = Deployment(id="dep-" + uuid4().hex, endpoint=body.endpoint)
+    doc.deployments.append(deployment)
+    if row:
+        result = await session.execute(update(KnownSoftware).where(
+            KnownSoftware.id == row.id, KnownSoftware.revision == row.revision).values(
+                document=doc.model_dump_json(), revision=row.revision + 1, updated_at=utcnow()))
+        if result.rowcount != 1:
+            raise HTTPException(409, "Software changed; retry registration.")
+    else:
+        row = KnownSoftware(project_id=pr.id, name=doc.name, name_key=name_key(doc.name),
+                            document=doc.model_dump_json())
+        session.add(row)
+    await _commit(session)
+    await session.refresh(row)
+    await broker.publish("software", action="register", project=pr.code)
+    return intel_summary(row.id, pr.code, row.revision, doc, deployment)
+
+
+@router.get("/{software_id}/intel")
+async def get_software_intel(software_id: int, deployment_id: str,
+                             user: User = Depends(get_current_user),
+                             session: AsyncSession = Depends(get_session)):
+    """Read README.md, assessment and artifact indexes; fetch detailed content on demand."""
+    row, code = await _get(session, user, software_id)
+    doc = Dossier.model_validate_json(row.document)
+    return intel_summary(row.id, code, row.revision, doc, _deployment(doc, deployment_id))
+
+
+@router.get("/{software_id}/artifacts/{kind}/{artifact_id}")
+async def read_software_artifact(software_id: int, deployment_id: str,
+                                 kind: Literal["file", "template", "evidence", "run"],
+                                 artifact_id: str,
+                                 user: User = Depends(get_current_user),
+                                 session: AsyncSession = Depends(get_session)):
+    """Read one file, template, observation, or run indexed by get_software_intel."""
+    row, code = await _get(session, user, software_id)
+    doc = Dossier.model_validate_json(row.document)
+    deployment = _deployment(doc, deployment_id)
+    intel = deployment.intelligence
+    if kind == "evidence":
+        entries = [e for e in doc.evidence if e.id in deployment.evidence_ids]
+    elif kind == "run":
+        entries = intel.runs
+    else:
+        entries = intel.artifacts if kind == "file" else intel.templates
+    item = next((a for a in entries if a.id == artifact_id), None)
+    if item is None:
+        raise HTTPException(404, "software artifact not found")
+    return {"software_id": row.id, "project_code": code, "revision": row.revision,
+            "deployment_id": deployment_id, "kind": kind, "artifact": item.model_dump(mode="json")}
+
+
+@router.patch("/{software_id}/intel")
+async def update_software_intel(software_id: int, body: SoftwareIntelWrite,
+                                user: User = Depends(get_current_user),
+                                session: AsyncSession = Depends(get_session)):
+    """Change one file, link, template, or agent confidence; 409 requires rereading the revision.
+
+    File writes upsert by filename. Links upsert by id. Template revisions are appended;
+    use a new id for a changed revision. This operation never modifies scanner runs or version.
+    """
+    row, code = await _get(session, user, software_id, write=True)
+    if row.revision != body.revision:
+        raise HTTPException(409, "Software changed; reread Intel and retry your intended change.")
+    doc = Dossier.model_validate_json(row.document)
+    deployment = _deployment(doc, body.deployment_id)
+    intel, change = deployment.intelligence, body.change
+    if change.kind == "file":
+        existing = next((a for a in intel.artifacts if a.filename == change.filename), None)
+        artifact = ResearchArtifact(
+            id=existing.id if existing else "file-" + uuid4().hex,
+            filename=change.filename, content=change.content, description=change.description,
+            added_by=user.username)
+        intel.artifacts = [artifact if a.id == artifact.id else a for a in intel.artifacts]
+        if not existing:
+            intel.artifacts.append(artifact)
+    elif change.kind == "link":
+        intel.related_links = [link for link in intel.related_links if link.id != change.link.id]
+        intel.related_links.append(change.link)
+    elif change.kind == "template":
+        if any(t.id == change.template.id for t in intel.templates):
+            raise HTTPException(409, "Template id exists; attach a new revision with a new id.")
+        intel.templates.append(change.template.model_copy(update={
+            "submitted_by": user.username, "submitted_at": utcnow()}))
+    elif change.kind == "confidence":
+        deployment.confidence = change.confidence
+        deployment.reasoning = change.reasoning
+        deployment.assessed_by = user.username
+        deployment.assessed_at = utcnow()
+    # Revalidate collection bounds and cross-references before writing.
+    from pydantic import ValidationError
+    try:
+        doc = Dossier.model_validate(doc.model_dump())
+    except ValidationError as e:
+        raise HTTPException(422, str(e)) from e
+    result = await session.execute(update(KnownSoftware).where(
+        KnownSoftware.id == row.id, KnownSoftware.revision == body.revision).values(
+            document=doc.model_dump_json(), revision=body.revision + 1, updated_at=utcnow()))
+    if result.rowcount != 1:
+        raise HTTPException(409, "Software changed; reread Intel and retry your intended change.")
+    await _commit(session)
+    await broker.publish("software", action="update", project=code)
+    return intel_summary(row.id, code, body.revision + 1, doc,
+                         _deployment(doc, body.deployment_id))
+
+
+@router.get("/{software_id}")
+async def get_software(software_id: int, user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    return _out(*(await _get(session, user, software_id)))
+
+
+@router.put("/{software_id}")
+async def update_software(software_id: int, body: SoftwareWrite,
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    row, code = await _get(session, user, software_id, write=True)
+    try:
+        result = await session.execute(update(KnownSoftware).where(
+            KnownSoftware.id == row.id, KnownSoftware.revision == body.revision).values(
+                name=body.dossier.name, name_key=name_key(body.dossier.name),
+                document=body.dossier.model_dump_json(), revision=body.revision + 1,
+                updated_at=utcnow()))
+    except IntegrityError as e:
+        await session.rollback()
+        raise HTTPException(409, "This software name already exists in this project.") from e
+    if result.rowcount != 1:
+        raise HTTPException(409, "This dossier has changed. Close the editor and review it again.")
+    await _commit(session)
+    await session.refresh(row)
+    await broker.publish("software", action="update", project=code)
+    return _out(row, code)
+
+
+@router.delete("/{software_id}", status_code=204)
+async def delete_software(software_id: int, revision: int = Query(..., ge=1),
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    row, code = await _get(session, user, software_id, write=True)
+    result = await session.execute(delete(KnownSoftware).where(
+        KnownSoftware.id == row.id, KnownSoftware.revision == revision))
+    if result.rowcount != 1:
+        raise HTTPException(409, "This dossier has changed; refresh before deleting.")
+    await session.commit()
+    await broker.publish("software", action="delete", project=code)
+
+
+@router.get("/{software_id}/handoff")
+async def software_handoff(software_id: int, user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    row, code = await _get(session, user, software_id)
+    return {"schema_version": 1, "target_type": "software", "software": _out(row, code),
+                "generated_at": utcnow(),
+            "guidance": "Version is derived from a matched Nuclei template run. Confidence is "
+                        "written independently by the research agent, with its reasoning and "
+                        "author on the deployment. Keep deployment claims separate. "
+                        "Read previous attempts and conflicting evidence. " + README_GUIDANCE +
+                        " This handoff does not dispatch a task."}

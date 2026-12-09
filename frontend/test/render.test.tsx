@@ -32,6 +32,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TableGrid, EmptyRows } from '../src/components/TableGrid'
 import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentPanel } from '../src/components/AgentPanel'
+import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
+import { KnownSoftwareView } from '../src/views/KnownSoftwareView'
+import type { SoftwareDeploymentRow } from '../src/lib/software'
+import softwareFixture from '../../scripts/fixtures/known-software.json'
 import { AuthProvider } from '../src/lib/auth'
 import type { AgentSession, AgentSessionBrief } from '../src/lib/api'
 import type { ColumnDef, FilterModel } from '../src/lib/columns'
@@ -266,6 +270,69 @@ check('docked, it is the side column it has always been',
       panel.includes('width:480px'))
 check('and popping out changes the width, not the threads under it',
       threads(popped) === 2, String(threads(popped)))
+
+// Review the actual intelligence panels with cached API data. This catches
+// missing provenance and empty tabs without pretending to click in a browser.
+const software = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+software.setQueryData(['software-detail', 4], {
+  id: 4, project_code: 'ACME', revision: 1,
+  dossier: softwareFixture.find(d => d.name === 'Drupal'),
+})
+software.setQueryData(['setup-required', 0], { setup_required: false })
+software.setQueryData(['me', 0], { user: { username: 'researcher' }, projects: { ACME: 'user' } })
+const softwareRow: SoftwareDeploymentRow = { id: '4:DRUPAL-1', software_id: 4, deployment_id: 'DRUPAL-1',
+  software: 'Drupal', version: '≥10.1.0, <10.3.0', confidence: 50, confidence_by: 'Example research agent',
+  target: 'www.acme.example', project_code: 'ACME', template_id: 'TPL-DRUPAL-2', template_revision: '2',
+  template_has_result: true, source_count: 1, binary_count: 1 }
+function intelligence(tab: string, section = '') {
+  window.location.pathname = '/projects/ACME/software'
+  window.location.search = `?expand=4:DRUPAL-1&tab=${tab}&section=${section}`
+  return renderToString(<QueryClientProvider client={software}><AuthProvider>
+    <SoftwareIntelligence row={softwareRow} />
+  </AuthProvider></QueryClientProvider>)
+}
+const removedTab = intelligence('version')
+check('removed version tab falls back to related links', removedTab.includes('aria-label="Related links"')
+      && !removedTab.includes('Version &amp; confidence'))
+check('sample evidence is explicitly illustrative', removedTab.includes('Illustrative data'))
+const files = intelligence('files')
+check('folder contains downloadable research artifacts and attachment control',
+      files.includes('research.md') && files.includes('response.http') && files.includes('Add file'))
+check('Intel keeps a file explorer, README entrypoint and separate preview', files.includes('README.md')
+      && files.includes('aria-label="Intel files"') && files.includes('aria-label="Intel file preview"')
+      && files.includes('aria-current="page"') && files.includes('progressive disclosure')
+      && files.includes('Research and next steps'))
+const templates = intelligence('templates')
+check('template list has compact descriptions and a source column',
+      templates.includes('aria-label="Nuclei templates"') && templates.includes('Source')
+      && templates.includes('artificial header') && templates.includes('Attach template'))
+check('only the version-generating template is starred',
+      (templates.match(/aria-label="Primary version template"/g) ?? []).length === 1
+      && /Primary version template[^]*?drupal-demo-fingerprint[^]*?r<!-- -->2/.test(templates))
+check('code is not expanded into the template table', !templates.includes('id: oddjob-drupal-demo-r2'))
+const malformedSourceRecord = structuredClone(software.getQueryData(['software-detail', 4])) as {
+  dossier: { deployments: { intelligence: { templates: { source_url: string }[] } }[] }
+}
+malformedSourceRecord.dossier.deployments[0].intelligence.templates[0].source_url = 'https://example.com:bad'
+software.setQueryData(['software-detail', 4], malformedSourceRecord)
+check('an old malformed template source cannot crash the template pane',
+      intelligence('templates').includes('https://example.com:bad'))
+const references = intelligence('links')
+check('related links use one two-column table', (references.match(/<th\b/g) ?? []).length === 2
+      && references.includes('>Link<') && references.includes('>Details<')
+      && references.includes('Drupal release packages') && references.includes('Drupal security advisories'))
+
+software.setQueryData(['software-deployments', 'ACME'], { items: [softwareRow, {
+  ...softwareRow, id: '5:EMPTY', software: 'nginx', template_id: null, source_count: 0, binary_count: 0,
+}], total: 2 })
+const split = renderToString(<QueryClientProvider client={software}><AuthProvider>
+  <KnownSoftwareView project="ACME" />
+</AuthProvider></QueryClientProvider>)
+check('selection opens a separate resizable pane with no inline dropdown',
+      split.includes('aria-label="Resize software details"') && split.includes('aria-label="Software details"')
+      && !split.includes('class="detail"') && !split.includes('class="chev"'))
+check('missing template is disabled and selected row is highlighted',
+      /disabled=""[^>]*>No template/.test(split) && split.includes('aria-selected="true"'))
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

@@ -1682,6 +1682,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                             "enum": ["", "target", "vuln", "service"]},
                    "limit": {"type": "integer"}}, ["tag"]), tagged_items),
     ]
+    from .softwaretools import build_software_tools
+    reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
     if not allow_writes:
         return reads
 

@@ -1,0 +1,534 @@
+[
+  {
+    "name": "F5 BIG-IP",
+    "vendor": "F5",
+    "sample": true,
+    "summary": "BIG-IP family supported by response evidence",
+    "components": "LTM suspected; modules unverified. HTTPS front doors; management plane unknown",
+    "references": "15.1 and 16.1 fixtures available; no firmware image. All references in this dossier are illustrative placeholders.",
+    "research_question": "Resolve the release-family uncertainty on the gateway. Improve and validate the custom fingerprint, and record why each version hypothesis is supported or rejected.",
+    "completion_criteria": "A repeatable fingerprint, its validation results, and an updated assessment for each deployment—or a documented reason the available evidence cannot narrow the version.",
+    "deployments": [
+      {
+        "id": "DEP-01",
+        "endpoint": "gateway.acme.example:443",
+        "version": "15.1.x–16.1.x",
+        "confidence": 50,
+        "basis": "Custom fingerprint · partial match",
+        "reasoning": "The sample comparison fits both reference families. The cookie supports product identity; it does not establish a version.",
+        "unknowns": "Exact release, hotfix, and active modules.",
+        "assessed_by": "Researcher A · Dec 9, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-01",
+          "EV-02",
+          "EV-03"
+        ]
+      },
+      {
+        "id": "DEP-02",
+        "endpoint": "sso.acme.example:443",
+        "version": "Unknown",
+        "confidence": null,
+        "basis": "Product indicators only",
+        "reasoning": "Response indicators suggest BIG-IP, but the version probe was refused. Shared naming does not establish that this is the same appliance as the gateway.",
+        "unknowns": "Release family and whether this is a separate deployment.",
+        "assessed_by": "Researcher A · Dec 9, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-03"
+        ]
+      },
+      {
+        "id": "DEP-03",
+        "endpoint": "edge.acme.example:443",
+        "version": "17.1.1",
+        "confidence": null,
+        "basis": "Operator inventory · unverified",
+        "reasoning": "An operator supplied this version from an inventory export. No observation here verifies that the exported device is the one serving this endpoint.",
+        "unknowns": "Inventory-to-endpoint match and hotfix status.",
+        "assessed_by": "Operator · Dec 8, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-04"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "id": "EV-01",
+        "title": "Gateway response capture",
+        "kind": "observation",
+        "source": "httpx · task 218",
+        "applies_to": "gateway.acme.example:443",
+        "claim": "Supports BIG-IP product attribution. No version disclosed.",
+        "detail": "Illustrative capture excerpt\nHTTP/1.1 200 OK\nSet-Cookie: BIGipServer[pool]=[redacted]\n\nInterpretation: a family indicator; no release claim follows from this header.",
+        "artifact": "gateway-response.http (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      },
+      {
+        "id": "EV-02",
+        "title": "Release-family comparison",
+        "kind": "inference",
+        "source": "Researcher A · custom fingerprint v2",
+        "applies_to": "gateway.acme.example:443",
+        "claim": "Candidate range: 15.1.x–16.1.x, at 50% researcher confidence.",
+        "detail": "Illustrative comparison, not a real BIG-IP signature.\nReference coverage: one 15.1 fixture; one 16.1 fixture.\nCandidate response shape matches both.\nMissing controls: 14.x, 17.x, and non-BIG-IP responses.\nThe overlap and missing controls limit the assessment.",
+        "artifact": "family-comparison-v2.json (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      },
+      {
+        "id": "EV-03",
+        "title": "Version probes were inconclusive",
+        "kind": "observation",
+        "source": "Nmap + HTTP probe · attempts FP-01 / FP-03",
+        "applies_to": "gateway.acme.example:443; sso.acme.example:443",
+        "claim": "No usable version returned. This does not rule out any candidate release.",
+        "detail": "Nmap: HTTPS service identified; no product version extracted.\nHTTP probe: 403 response.\nResult: version unknown from these methods.\nNo version range was eliminated by this attempt.",
+        "artifact": "version-probe-results.json (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      },
+      {
+        "id": "EV-04",
+        "title": "Operator inventory excerpt",
+        "kind": "operator_report",
+        "source": "Operator attachment",
+        "applies_to": "edge.acme.example:443",
+        "claim": "Inventory reports BIG-IP 17.1.1; endpoint association remains unverified.",
+        "detail": "Illustrative inventory record\nDevice label: edge\nProduct: BIG-IP\nRelease: 17.1.1\nHotfix: not recorded\n\nRequired follow-up: verify that this device serves the observed endpoint.",
+        "artifact": "operator-inventory.csv (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      }
+    ],
+    "attempts": [
+      {
+        "id": "FP-01",
+        "method": "Standard service fingerprint",
+        "endpoint": "See linked evidence",
+        "outcome": "inconclusive",
+        "result": "HTTPS identified. No release or hotfix returned.",
+        "source": "Nmap · gateway · Dec 9, 09:20 UTC",
+        "recorded_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-03"
+        ]
+      },
+      {
+        "id": "FP-02",
+        "method": "Custom release-family fingerprint v2",
+        "endpoint": "See linked evidence",
+        "outcome": "partial",
+        "result": "Two candidate families remain. Current estimate is 50%; no negative controls have been evaluated.",
+        "source": "Researcher A · gateway · Dec 9, 10:05 UTC",
+        "recorded_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-02"
+        ]
+      },
+      {
+        "id": "FP-03",
+        "method": "Direct version probe",
+        "endpoint": "See linked evidence",
+        "outcome": "refused",
+        "result": "403 response. The result adds no version evidence.",
+        "source": "HTTP probe · sso · Dec 9, 10:22 UTC",
+        "recorded_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-03"
+        ]
+      }
+    ],
+    "fingerprints": [
+      {
+        "id": "CUSTOM-1",
+        "name": "bigip-family-v2.yaml",
+        "revision": "v2",
+        "status": "prototype",
+        "purpose": "Separate release families using response features.",
+        "artifact": "bigip-family-v2.yaml (illustrative; not an attached file)",
+        "validation": "2 reference fixtures; 0 negative controls. No measured accuracy.",
+        "gaps": "Add 14.x and 17.x samples, negative controls, and document which features are version-specific.",
+        "history": "v1: family attribution only. v2: added a release-family hypothesis; overlapping matches remain.",
+        "owner": "Researcher A",
+        "evidence_ids": [
+          "EV-02"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "nginx",
+    "vendor": "nginx",
+    "sample": true,
+    "summary": "nginx reported by both deployments",
+    "components": "Modules and build flags unknown. HTTPS reverse proxies",
+    "references": "Captured headers; no package inventory. All references in this dossier are illustrative placeholders.",
+    "research_question": "Validate the reported nginx versions and investigate build and module differences between the two deployments.",
+    "completion_criteria": "Build and module differences documented, with evidence and any remaining uncertainty attached to each deployment.",
+    "deployments": [
+      {
+        "id": "DEP-04",
+        "endpoint": "api.acme.example:443",
+        "version": "1.24.0",
+        "confidence": null,
+        "basis": "Server header · reported",
+        "reasoning": "The response banner names nginx/1.24.0. It does not identify distribution patches or loaded modules.",
+        "unknowns": "Build flags, modules, and backported patches.",
+        "assessed_by": "httpx · Dec 9, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-05"
+        ]
+      },
+      {
+        "id": "DEP-05",
+        "endpoint": "static.acme.example:443",
+        "version": "1.26.2",
+        "confidence": null,
+        "basis": "Nmap service detection",
+        "reasoning": "The service probe extracted nginx 1.26.2. No independent package or build evidence is available.",
+        "unknowns": "Package origin and exact build.",
+        "assessed_by": "Nmap · Dec 9, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-06"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "id": "EV-05",
+        "title": "API response header",
+        "kind": "observation",
+        "source": "httpx",
+        "applies_to": "api.acme.example:443",
+        "claim": "The service reports nginx/1.24.0.",
+        "detail": "Illustrative capture excerpt\nServer: nginx/1.24.0\n\nNo build or patch metadata present.",
+        "artifact": "api-response.http (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      },
+      {
+        "id": "EV-06",
+        "title": "Static host service probe",
+        "kind": "observation",
+        "source": "Nmap",
+        "applies_to": "static.acme.example:443",
+        "claim": "Service detection reports nginx 1.26.2.",
+        "detail": "Illustrative parsed result\nProduct: nginx\nVersion: 1.26.2\nMethod: probed",
+        "artifact": "static-service.json (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      }
+    ],
+    "attempts": [
+      {
+        "id": "FP-04",
+        "method": "Standard service and header probes",
+        "endpoint": "See linked evidence",
+        "outcome": "identified",
+        "result": "Two deployments report different releases. Build details remain unknown.",
+        "source": "httpx + Nmap · Dec 9",
+        "recorded_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-05"
+        ]
+      }
+    ],
+    "fingerprints": []
+  },
+  {
+    "name": "WordPress",
+    "vendor": "WordPress",
+    "sample": true,
+    "summary": "WordPress detected on the public site",
+    "components": "Core suspected; plugin inventory incomplete. Public website",
+    "references": "One captured page and asset references. All references in this dossier are illustrative placeholders.",
+    "research_question": "Identify WordPress core, plugin, and theme versions separately. Preserve unknowns and attach evidence to each attribution.",
+    "completion_criteria": "Core and component identities separated, with evidence-linked version assessments and explicit unknowns.",
+    "deployments": [
+      {
+        "id": "DEP-06",
+        "endpoint": "www.acme.example:443",
+        "version": "Unknown",
+        "confidence": null,
+        "basis": "Page technology detection",
+        "reasoning": "Page paths and technology detection support WordPress. Asset query values have not been tied to a particular component.",
+        "unknowns": "Core release, plugins, themes, and their separate versions.",
+        "assessed_by": "Katana · Dec 9, 2026",
+        "assessed_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-07"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "id": "EV-07",
+        "title": "Page technology and asset references",
+        "kind": "observation",
+        "source": "Katana",
+        "applies_to": "www.acme.example:443",
+        "claim": "WordPress indicators present; core version remains unknown.",
+        "detail": "Illustrative crawl result\nTechnology: WordPress\nAsset paths: /wp-content/…\n\nAsset versions have not been attributed to core, plugins, or themes.",
+        "artifact": "website-crawl.json (illustrative; not an attached file)",
+        "recorded_at": "2026-12-09T10:30:00Z"
+      }
+    ],
+    "attempts": [
+      {
+        "id": "FP-05",
+        "method": "Page technology detection",
+        "endpoint": "See linked evidence",
+        "outcome": "identified",
+        "result": "WordPress indicators found. No reliable core release extracted.",
+        "source": "Katana · Dec 9",
+        "recorded_at": "2026-12-09T10:30:00Z",
+        "evidence_ids": [
+          "EV-07"
+        ]
+      }
+    ],
+    "fingerprints": []
+  },
+  {
+    "name": "Drupal",
+    "sample": true,
+    "deployments": [
+      {
+        "id": "DRUPAL-1",
+        "endpoint": "www.acme.example",
+        "version": "10",
+        "intelligence": {
+          "artifacts": [
+            {
+              "id": "FILE-README",
+              "filename": "README.md",
+              "description": "Start here: brief handoff and links to the detailed research.",
+              "added_by": "Example research agent",
+              "added_at": "2026-12-09T15:30:00Z",
+              "content": "# Drupal on www.acme.example\n\nIllustrative UI example; no live scan was performed.\n\n## What we know\nThe sample Nuclei result supports at least 10.1.0 and below 10.3.0.\nThe research agent separately estimates 50% confidence. The exact patch is unresolved.\n\n## Read next\n- [Research and next steps](research.md): fingerprint development, uncertainty, and follow-up checks.\n- [Reference comparison](reference-comparison.csv): the synthetic fixtures behind the range.\n- [Response evidence](response.http): the illustrative matching response.\n\nSource, release packages, and security references are in Related links. Template revisions and their YAML are in Nuclei templates.\n\nKeep this entrypoint short. Put detailed evidence in other files and link to it here.\n"
+            },
+            {
+              "id": "FILE-NOTES",
+              "filename": "research.md",
+              "description": "Handoff: current hypothesis, fingerprint work, uncertainty, and next checks.",
+              "content": "# Drupal on www.acme.example — illustrative handoff\n\nThis entire example is synthetic. No requests were sent and no real Drupal fingerprint was validated.\n\n## Current knowledge\nAt least 10.1.0 and below 10.3.0, with a 50% researcher confidence estimate.\nThis means confidence in the whole range claim, not a 50% probability for every release in it.\nThe exact patch release and vendor backports remain unknown.\n\n## Work so far\n- Revision 1: an artificial family marker suggested 10.x.\n- Revision 2: an artificial comparison feature narrowed the example to 10.1 / 10.2.\n- Revision 3: a patch-specific check did not match. That does not prove the patch is absent.\n- A later revision 2 attempt timed out. It does not replace the earlier observation.\n- Revision 4 is attached but unrun; it demonstrates two separate candidate versions.\n\n## Confidence and gaps\n50% is an illustrative judgment, not calibrated scanner accuracy.\nThe comparison CSV contains invented reference results, not actual Drupal measurements.\nNo negative controls, distributions, custom themes, or backported builds were tested.\n\n## Next researcher handoff\nCollect authorized reference builds, record reproducible feature comparisons, and replace the demo matcher with a validated fingerprint. Keep the YAML revision, raw response, outcome, and interpretation together.\n",
+              "added_by": "Example research agent",
+              "added_at": "2026-12-09T15:30:00Z"
+            },
+            {
+              "id": "FILE-COMPARISON",
+              "filename": "reference-comparison.csv",
+              "description": "Invented reference comparison; shows why a range remains.",
+              "content": "fixture,artificial_feature,match,source\n10.1.0,range-a,yes,synthetic UI fixture\n10.2.2,range-a,yes,synthetic UI fixture\n10.3.0,range-b,no,synthetic UI fixture\nother products,not tested,unknown,not measured\n",
+              "added_by": "Example research agent",
+              "added_at": "2026-12-09T15:30:00Z"
+            },
+            {
+              "id": "FILE-RESPONSE",
+              "filename": "response.http",
+              "description": "Synthetic response excerpt behind the current sample range.",
+              "content": "HTTP/1.1 200 OK\nX-Oddjob-Demo-Feature: range-a\nContent-Type: text/plain\n\nIllustrative fixture. This response was not captured from a target.\n",
+              "added_by": "Example research agent",
+              "added_at": "2026-12-09T15:30:00Z"
+            }
+          ],
+          "templates": [
+            {
+              "id": "TPL-DRUPAL-1",
+              "name": "drupal-demo-fingerprint",
+              "revision": "1",
+              "yaml": "id: oddjob-drupal-demo-r1\ninfo:\n  name: Illustrative Drupal fingerprint revision 1\n  author: oddjob-demo\n  severity: info\n  description: UI example only. The artificial header is not a Drupal signature.\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        name: family-10\n        part: header\n        words:\n          - \"X-Oddjob-Demo-Feature: family-10\"\n",
+              "interpretations": [
+                {
+                  "matcher": "family-10",
+                  "knowledge": {
+                    "kind": "family",
+                    "values": [
+                      "10.x"
+                    ]
+                  },
+                  "confidence": 70,
+                  "reasoning": "The synthetic family marker supports Drupal 10.x in this example, without narrowing the minor release.",
+                  "confidence_basis": "Illustrative researcher estimate. Coverage is incomplete; this percentage is not measured accuracy."
+                }
+              ],
+              "validation": "Synthetic UI fixtures only. No actual Drupal builds or negative controls have been tested.",
+              "submitted_by": "Example research agent",
+              "submitted_at": "2026-12-09T15:30:00Z",
+              "description": "Checks an artificial header for the Drupal 10.x family marker in this synthetic example.",
+              "source_url": ""
+            },
+            {
+              "id": "TPL-DRUPAL-2",
+              "name": "drupal-demo-fingerprint",
+              "revision": "2",
+              "yaml": "id: oddjob-drupal-demo-r2\ninfo:\n  name: Illustrative Drupal fingerprint revision 2\n  author: oddjob-demo\n  severity: info\n  description: UI example only. The artificial header is not a Drupal signature.\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        name: range-10-1-to-10-3\n        part: header\n        words:\n          - \"X-Oddjob-Demo-Feature: range-a\"\n",
+              "interpretations": [
+                {
+                  "matcher": "range-10-1-to-10-3",
+                  "knowledge": {
+                    "kind": "range",
+                    "minimum": "10.1.0",
+                    "maximum": "10.3.0",
+                    "minimum_inclusive": true,
+                    "maximum_inclusive": false
+                  },
+                  "confidence": 50,
+                  "reasoning": "The sample response matches the artificial feature assigned to the 10.1 and 10.2 reference fixtures. This supports a range, not an exact patch version.",
+                  "confidence_basis": "Illustrative researcher estimate. Coverage is incomplete; this percentage is not measured accuracy."
+                }
+              ],
+              "validation": "Synthetic UI fixtures only. No actual Drupal builds or negative controls have been tested.",
+              "submitted_by": "Example research agent",
+              "submitted_at": "2026-12-09T15:30:00Z",
+              "description": "Checks an artificial header for the feature supporting versions from 10.1.0 up to, but below, 10.3.0.",
+              "source_url": ""
+            },
+            {
+              "id": "TPL-DRUPAL-3",
+              "name": "drupal-demo-fingerprint",
+              "revision": "3",
+              "yaml": "id: oddjob-drupal-demo-r3\ninfo:\n  name: Illustrative Drupal fingerprint revision 3\n  author: oddjob-demo\n  severity: info\n  description: UI example only. The artificial header is not a Drupal signature.\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        name: patch-10-2-2\n        part: header\n        words:\n          - \"X-Oddjob-Demo-Feature: patch-10-2-2\"\n",
+              "interpretations": [
+                {
+                  "matcher": "patch-10-2-2",
+                  "knowledge": {
+                    "kind": "exact",
+                    "values": [
+                      "10.2.2"
+                    ]
+                  },
+                  "confidence": 80,
+                  "reasoning": "A matching artificial patch marker would support 10.2.2. This template has not produced a match.",
+                  "confidence_basis": "Illustrative researcher estimate. Coverage is incomplete; this percentage is not measured accuracy."
+                }
+              ],
+              "validation": "Synthetic UI fixtures only. No actual Drupal builds or negative controls have been tested.",
+              "submitted_by": "Example research agent",
+              "submitted_at": "2026-12-09T15:30:00Z",
+              "description": "Checks an artificial header for a patch marker associated with 10.2.2 in this synthetic example.",
+              "source_url": ""
+            },
+            {
+              "id": "TPL-DRUPAL-4",
+              "name": "drupal-demo-fingerprint",
+              "revision": "4",
+              "yaml": "id: oddjob-drupal-demo-r4\ninfo:\n  name: Illustrative Drupal fingerprint revision 4\n  author: oddjob-demo\n  severity: info\n  description: UI example only. The artificial header is not a Drupal signature.\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        name: two-candidates\n        part: header\n        words:\n          - \"X-Oddjob-Demo-Feature: candidate-pair\"\n",
+              "interpretations": [
+                {
+                  "matcher": "two-candidates",
+                  "knowledge": {
+                    "kind": "candidates",
+                    "values": [
+                      "10.1.8",
+                      "10.2.2"
+                    ]
+                  },
+                  "confidence": null,
+                  "reasoning": "A match would leave these two separate candidates. Versions between them would not be implied. This revision has not been run.",
+                  "confidence_basis": "Illustrative researcher estimate. Coverage is incomplete; this percentage is not measured accuracy."
+                }
+              ],
+              "validation": "Synthetic UI fixtures only. No actual Drupal builds or negative controls have been tested.",
+              "submitted_by": "Example research agent",
+              "submitted_at": "2026-12-09T15:30:00Z",
+              "description": "Checks an artificial header for a feature shared by the two synthetic candidates 10.1.8 and 10.2.2.",
+              "source_url": ""
+            }
+          ],
+          "runs": [
+            {
+              "id": "RUN-01",
+              "template_id": "TPL-DRUPAL-1",
+              "outcome": "matched",
+              "matchers": [
+                "family-10"
+              ],
+              "ran_at": "2026-12-09T14:00:00Z",
+              "conclusion": "Illustrative family match: 10.x. Later narrowed by revision 2.",
+              "output": "SYNTHETIC RESULT — no scanner was executed.\nmatcher-name: family-10\n",
+              "artifact_ids": [
+                "FILE-NOTES"
+              ]
+            },
+            {
+              "id": "RUN-02",
+              "template_id": "TPL-DRUPAL-2",
+              "outcome": "matched",
+              "matchers": [
+                "range-10-1-to-10-3"
+              ],
+              "ran_at": "2026-12-09T14:15:00Z",
+              "conclusion": "Illustrative range match: at least 10.1.0, below 10.3.0. Current assessment.",
+              "output": "SYNTHETIC RESULT — no scanner was executed.\nmatcher-name: range-10-1-to-10-3\nmatched-at: https://www.acme.example/\n",
+              "artifact_ids": [
+                "FILE-RESPONSE",
+                "FILE-COMPARISON"
+              ]
+            },
+            {
+              "id": "RUN-03",
+              "template_id": "TPL-DRUPAL-3",
+              "outcome": "no_match",
+              "matchers": [],
+              "ran_at": "2026-12-09T14:30:00Z",
+              "conclusion": "No patch marker matched. The existing range remains; 10.2.2 is not ruled out.",
+              "output": "SYNTHETIC RESULT — no scanner was executed.\nrequests-completed: 1\nmatches: 0\n"
+            },
+            {
+              "id": "RUN-04",
+              "template_id": "TPL-DRUPAL-2",
+              "outcome": "could_not_test",
+              "matchers": [],
+              "ran_at": "2026-12-09T14:45:00Z",
+              "conclusion": "Illustrative timeout. No new version evidence; existing range retained.",
+              "output": "SYNTHETIC RESULT — no scanner was executed.\nerror: response timeout\n"
+            }
+          ],
+          "assessments": [
+            {
+              "id": "ASSESS-01",
+              "run_id": "RUN-01",
+              "matcher": "family-10",
+              "limitations": "Earlier broad estimate; minor and patch release unresolved."
+            },
+            {
+              "id": "ASSESS-02",
+              "run_id": "RUN-02",
+              "matcher": "range-10-1-to-10-3",
+              "limitations": "Exact patch, backports, and installed modules remain unknown. All supporting data is synthetic."
+            }
+          ],
+          "current_assessment_id": "ASSESS-02",
+          "related_links": [
+            {
+              "id": "LINK-SOURCE",
+              "kind": "source",
+              "title": "Drupal source repository",
+              "url": "https://git.drupalcode.org/project/drupal",
+              "description": "Upstream Drupal source; the commit deployed on this example target is unverified."
+            },
+            {
+              "id": "LINK-BUILDS",
+              "kind": "binary",
+              "title": "Drupal release packages",
+              "url": "https://www.drupal.org/project/drupal/releases",
+              "description": "Source distribution archives for related releases; no package-to-target match is established."
+            },
+            {
+              "id": "LINK-ADVISORIES",
+              "kind": "intel",
+              "title": "Drupal security advisories",
+              "url": "https://www.drupal.org/security",
+              "description": "Drupal advisories and CVEs for research; applicability to this example target is unverified."
+            }
+          ]
+        },
+        "confidence": 50,
+        "assessed_by": "Example research agent",
+        "assessed_at": "2026-12-09T15:30:00Z",
+        "reasoning": "Illustrative agent judgment: the matched feature is consistent with the proposed range, but reference coverage and negative controls are incomplete. 50% is not measured scanner accuracy."
+      }
+    ]
+  }
+]

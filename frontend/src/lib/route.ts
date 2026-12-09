@@ -113,7 +113,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  screen and is global: `/projects/ACME/config` would read as a
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
-export const SCOPED_VIEWS = ['targets', 'services', 'web', 'vulns',
+export const SCOPED_VIEWS = ['targets', 'services', 'web', 'software', 'vulns',
                              'credentials', 'leads', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,

@@ -449,6 +449,34 @@ lives for ever is one nobody remembers to take away.
 
 ---
 
+## Known Software and agent handoffs
+
+Known Software lists one product deployment per endpoint. Select a row for
+Related links, Nuclei templates, and Intel files. A star marks the exact
+stored template revision behind the displayed version. Confidence is an
+independent agent assessment. Version knowledge can be a family, range,
+exact version, or separate candidates; a missing match establishes none.
+
+**Template execution is not connected in this increment.** Attaching YAML
+stores the template and its interpretation; it does not queue a scan or
+change the version. Local review fixtures are explicitly synthetic and
+are never loaded at startup or into deployed installations.
+
+Agents can use the HTTP API, MCP, or the in-product assistant. Start with
+`software_guide`, then `list_known_software` and `get_software_intel`.
+The latter returns `README.md`, the current assessment, and indexes of files,
+templates, imported evidence, and runs. Use `read_software_artifact` to read
+individual records, including the original observations and run output.
+`register_software` adds a product deployment and `import_software_inventory` imports existing
+observations. `update_software_intel` applies one typed change with a
+revision guard; a 409 means reread and merge the intended change.
+
+The shipped [oddjob-software skill](backend/skills/oddjob-software/SKILL.md)
+contains the workflow and API examples. MCP exposes that same text through
+`software_guide`, so installed agents do not depend on finding a checkout.
+To install the skill in a Codex client's normal skill directory, copy
+`backend/skills/oddjob-software` to `~/.codex/skills/oddjob-software`.
+
 ## Driving it from outside: the MCP server
 
 Oddjob ships an MCP server, so a model in Claude Code, Claude Desktop or
@@ -487,6 +515,7 @@ project" may mean "not yours".
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
 | **Findings & web** | `list_vulns` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
+| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |

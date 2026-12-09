@@ -8,6 +8,7 @@ import TuneIcon from '@mui/icons-material/TuneOutlined'
 import FolderIcon from '@mui/icons-material/FolderOutlined'
 import DnsIcon from '@mui/icons-material/DnsOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
+import SoftwareIcon from '@mui/icons-material/Inventory2Outlined'
 import BugReportIcon from '@mui/icons-material/BugReportOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
 import LightbulbIcon from '@mui/icons-material/LightbulbOutlined'
@@ -40,6 +41,7 @@ import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
 const TargetsView = lazy(() => import('./views/TargetsView').then((m) => ({ default: m.TargetsView })))
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
+const KnownSoftwareView = lazy(() => import('./views/KnownSoftwareView').then((m) => ({ default: m.KnownSoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
 const LeadsView = lazy(() => import('./views/LeadsView').then((m) => ({ default: m.LeadsView })))
@@ -326,6 +328,7 @@ export default function App() {
           : []),
       ],
     },
+    { key: 'software', label: 'Known Software', icon: <SoftwareIcon fontSize="small" /> },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
     // What later stages learned that earlier ones can use. See LeadsView.
@@ -390,6 +393,7 @@ export default function App() {
       }} />,
     targets: <TargetsView project={scope} />,
     services: <ServicesView project={scope} />,
+    software: <KnownSoftwareView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,
     credentials: <CredentialsView project={scope} />,
     leads: <LeadsView project={project === ALL ? null : project} />,
