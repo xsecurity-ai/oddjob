@@ -154,6 +154,7 @@ func TestReachableAndQuietIsAbsent(t *testing.T) {
 	// A short window so the test does not sit out the real one.
 	res := runWithWindow(t, map[string]any{
 		"callback": "tcp", "callback_host": "127.0.0.1",
+		"url": "https://acme.example/?u={{callback_url}}",
 	})
 	var doc map[string]any
 	_ = json.Unmarshal([]byte(res.Output), &doc)
