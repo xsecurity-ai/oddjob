@@ -1946,6 +1946,49 @@ h4 = _nmap(NOCERT).hosts[0]
 check("a scan with no certificate gains no tls key and no names",
       "tls" not in h4.extra and h4.hostnames == [], (h4.extra, h4.hostnames))
 
+# SIP over TLS: the shape `nmap -p 5060,5061 -sV -sS` gives for a video
+# gateway. The ticket said such a scan created no services. An open port
+# with no product -- `ssl/sip` that -sV could name but not version, or
+# `ssl/unknown` it could not name at all -- is still inventory and must
+# land; only the non-open states are dropped, by design.
+SIPTLS = '''<?xml version="1.0"?><nmaprun scanner="nmap" version="7.94"
+ args="nmap -oX /t -p 5060,5061 -sV -sS sip1.acme.example sip2.acme.example">
+<scaninfo type="syn" protocol="tcp" numservices="2" services="5060-5061"/>
+<host><status state="up" reason="syn-ack"/>
+<address addr="203.0.113.61" addrtype="ipv4"/>
+<hostnames><hostname name="sip1.acme.example" type="user"/></hostnames>
+<ports>
+<port protocol="tcp" portid="5060"><state state="filtered" reason="no-response"/>
+<service name="sip" method="table" conf="3"/></port>
+<port protocol="tcp" portid="5061"><state state="open" reason="syn-ack"/>
+<service name="sip" tunnel="ssl" method="probed" conf="10"/></port>
+</ports></host>
+<host><status state="up" reason="syn-ack"/>
+<address addr="203.0.113.62" addrtype="ipv4"/>
+<hostnames><hostname name="sip2.acme.example" type="user"/></hostnames>
+<ports>
+<port protocol="tcp" portid="5061"><state state="open" reason="syn-ack"/>
+<service name="unknown" tunnel="ssl" method="probed" conf="10"/></port>
+</ports></host>
+<runstats><finished summary="2 IP addresses (2 hosts up)"/></runstats></nmaprun>'''
+_sip = {h.host: h for h in _nmap(SIPTLS).hosts}
+_s1 = {s.port: s for s in _sip["sip1.acme.example"].services}
+check("ssl/sip with no product is kept as a service",
+      5061 in _s1 and _s1[5061].name == "sip" and _s1[5061].tunnel == "ssl"
+      and _s1[5061].product is None, _s1)
+check("...while the filtered 5060 is not", 5060 not in _s1, sorted(_s1))
+_s2 = _sip["sip2.acme.example"].services
+check("ssl/unknown is kept as UNKNOWN with its tunnel",
+      len(_s2) == 1 and _s2[0].name == "UNKNOWN" and _s2[0].tunnel == "ssl", _s2)
+_r = imp("SIPTLS", SIPTLS, fmt="nmap")
+check("SIP-over-TLS import accepted", _r[0] == 200, _r)
+check("...and both open TLS ports became services",
+      (_r[1] or {}).get("services_created") == 2, _r[1])
+_d1 = detail("SIPTLS", "sip1.acme.example")
+check("...stored with the name and tunnel nmap gave",
+      any(s["port"] == 5061 and s["name"] == "sip" and s["tunnel"] == "ssl"
+          for s in (_d1 or {}).get("services", [])), (_d1 or {}).get("services"))
+
 # The two importers share `certnames` so they cannot disagree about
 # what a hostname is. Asserted, because the point of sharing it is
 # lost the moment one of them grows its own copy.

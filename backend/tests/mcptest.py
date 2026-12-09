@@ -932,6 +932,98 @@ check("a host with no ports is a scanning gap, not an absence of exposure",
       "gap in what has been scanned" in
       run(M.exploit_leads("MCPT", "dark.acme.example"))["note"], empty)
 
+print("\n--- add_service: software fingerprinted by hand ---")
+# The ticket: an exact appliance build confirmed over SIP-over-TLS had no
+# structured home -- only a target note, which no lead engine reads.
+run(M.add_target("MCPT", "voip.acme.example", ip_address="198.51.100.20"))
+# What a -sV that could not name the port leaves behind.
+run(M.bulk_import("MCPT", services=[
+    {"host": "voip.acme.example", "port": 5061, "protocol": "tcp",
+     "state": "open", "name": "UNKNOWN", "product": "Apache httpd",
+     "version": "2.4.1"}]))
+up = run(M.add_service("MCPT", "voip.acme.example", 5061,
+                       "Cisco Expressway", version="X15.5.21", name="sip-tls",
+                       cpe="cpe:/a:cisco:expressway:x15.5.21",
+                       evidence="Server: TANDBERG/4145 (X15.5.21)",
+                       source="SIP OPTIONS over TLS from the operator node"))
+check("an existing port is updated in place, not refused with 409",
+      up.get("action") == "updated", up)
+_s = up.get("service") or {}
+check("...product, version and name replace the scanner's guess",
+      (_s.get("product"), _s.get("version"), _s.get("name"))
+      == ("Cisco Expressway", "X15.5.21", "sip-tls"), _s)
+check("...the CPE is stored as a list", _s.get("cpe") == ["cpe:/a:cisco:expressway:x15.5.21"],
+      _s.get("cpe"))
+check("...evidence is the banner, source is the notes",
+      "TANDBERG" in (_s.get("banner") or "")
+      and "SIP OPTIONS" in (_s.get("notes") or ""), _s)
+check("...and the detection method says it was manual",
+      _s.get("method") == "manual", _s.get("method"))
+check("...and the change is spelled out",
+      any("product" in c and "Cisco Expressway" in c for c in up.get("changed", [])),
+      up.get("changed"))
+
+cr = run(M.add_service("MCPT", "voip.acme.example", 5060, "Cisco Expressway",
+                       proto="udp", version="X15.5.21", name="sip"))
+check("a new port is created", cr.get("action") == "created"
+      and cr["service"]["protocol"] == "udp" and cr["service"]["state"] == "open", cr)
+again = run(M.add_service("MCPT", "voip.acme.example", 5060, "Cisco Expressway",
+                          proto="udp", version="X15.5.21"))
+check("...and recording it again is an update that changes nothing",
+      again.get("action") == "updated" and again.get("changed") == [], again)
+swap = run(M.add_service("MCPT", "voip.acme.example", 5060, "Kamailio", proto="udp"))
+check("a new product without a version clears the old version",
+      swap["service"]["version"] is None and swap["service"]["name"] == "sip", swap)
+
+nohost = run(M.add_service("MCPT", "nobody.acme.example", 443, "nginx"))
+check("a host that is not a target is refused, not created",
+      nohost.get("error") == "HTTP 404" and "add it first" in nohost.get("detail", ""),
+      nohost)
+check("...and no target was made behind the scope gate's back",
+      run(M.get_target("MCPT", "nobody.acme.example")).get("error") == "HTTP 404")
+oos = run(M.add_service("MCPT", "web.corp.com", 443, "nginx"))
+check("an out-of-scope host is refused", "error" in oos, oos)
+_bt = run(M.add_target("MCPT", "barred.acme.example", ip_address="198.51.100.30"))
+check("a target that will be barred", _bt.get("host") == "barred.acme.example", _bt)
+run(M.add_scope("MCPT", ["!barred.acme.example"]))
+bar = run(M.add_service("MCPT", "barred.acme.example", 443, "nginx"))
+check("a target on the out-of-scope list is refused even though it exists",
+      bar.get("error") == "HTTP 403", bar)
+bad = run(M.add_service("MCPT", "voip.acme.example", 5061, "x", cpe="not-a-cpe"))
+check("a malformed CPE is a 422", bad.get("error") == "HTTP 422", bad)
+
+call("/api/users", "POST",
+     {"username": "svcro", "password": "svcro-password-1"}, token=admin)
+call("/api/projects/MCPT/acl", "POST", {"username": "svcro", "role": "readonly"},
+     token=admin)
+_rotok = call("/api/auth/login", "POST",
+              {"username": "svcro", "password": "svcro-password-1"})[1]["access_token"]
+os.environ["ODDJOB_API_KEY"] = call("/api/auth/keys?name=ro", "POST",
+                                    token=_rotok)[1]["key"]
+ro = run(M.add_service("MCPT", "voip.acme.example", 5061, "nginx"))
+check("a readonly key cannot record a service", ro.get("error") == "HTTP 403", ro)
+os.environ["ODDJOB_API_KEY"] = key["key"]
+
+# The point of the tool: everything that reads services now sees it.
+fb = run(M.find_by_technology("expressway", project="MCPT"))
+check("find_by_technology finds the hand-recorded service",
+      any(h["host"] == "voip.acme.example" for h in fb.get("hosts", [])), fb)
+el2 = run(M.exploit_leads("MCPT", "voip.acme.example"))
+check("exploit_leads looks it up by product and version",
+      any(s.get("port") == 5061 and s.get("product") == "Cisco Expressway"
+          and s.get("version") == "X15.5.21" for s in el2.get("services", [])),
+      el2.get("services"))
+sl = run(M.service_leads(product="Cisco Expressway", version="X15.5.21"))
+check("service_leads answers for the recorded product", "error" not in sl, sl)
+inv = run(M.import_software_inventory("MCPT"))
+check("Known Software intake takes it in", "error" not in inv, inv)
+ks = run(M.list_known_software("MCPT", search="Expressway"))
+check("...and lists it against the endpoint",
+      "voip.acme.example:5061/tcp" in json.dumps(ks), str(ks)[:300])
+tl = run(M.target_timeline("MCPT", "voip.acme.example", kind="service"))
+check("the host's timeline records who changed what",
+      any("by hand" in (i.get("summary") or "") for i in tl.get("items", [])), tl)
+
 print("\n--- which of the API's surfaces the server can reach ---")
 # "Make sure the MCP is working on all API endpoints" has a wrong
 # answer, and it is "all of them". Some prefixes hold site
