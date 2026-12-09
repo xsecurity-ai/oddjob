@@ -505,11 +505,11 @@ async def get_target(project: str, host: str) -> Any:
         # service_leads matches on, and without them the obvious next
         # question — "is anything known about what this is running?" —
         # needs another round trip to find out what it is running.
-        "services": [{k: s.get(k) for k in ("port", "protocol", "state",
+        "services": [{k: s.get(k) for k in ("id", "port", "protocol", "state",
                                             "name", "product", "version",
                                             "banner")}
                      for s in detail.get("services", [])],
-        "vulns": [{k: v.get(k) for k in ("title", "severity", "status", "port",
+        "vulns": [{k: v.get(k) for k in ("id", "title", "severity", "status", "port",
                                          "external_id")}
                   for v in detail.get("vulns", [])],
         "pocs": [{k: p.get(k) for k in ("title", "status", "exit_code", "path")}
@@ -697,7 +697,7 @@ async def list_vulns(project: str | None = None, host: str | None = None,
                             params={"limit": 20000, "project": project,
                                     "host": host, "severity": severity,
                                     "q": search}),
-                 ("host", "title", "severity", "status", "port", "external_id"), limit)
+                 ("id", "host", "title", "severity", "status", "port", "external_id"), limit)
 
 
 @tool(agent_equivalent="add_finding", writes=True)
@@ -716,6 +716,45 @@ async def add_finding(project: str, host: str, title: str,
                       json={"host": host, "title": title, "severity": severity,
                             "description": description, "remediation": remediation,
                             "port": port, "external_id": external_id})
+
+
+@tool(agent_equivalent="edit_finding", writes=True)
+async def edit_finding(finding_id: int, title: str | None = None,
+                       description: str | None = None,
+                       remediation: str | None = None,
+                       severity: str | None = None, status: str | None = None,
+                       port: int | None = None, protocol: str | None = None,
+                       external_id: str | None = None) -> Any:
+    """Edit a finding. Only the fields given change. Needs `user`.
+
+    `finding_id` is the `id` from list_vulns or get_target. A remediation
+    written here is kept as manual and never overwritten automatically.
+    """
+    body = {k: v for k, v in (("title", title), ("description", description),
+                              ("remediation", remediation), ("severity", severity),
+                              ("status", status), ("port", port),
+                              ("protocol", protocol), ("external_id", external_id))
+            if v is not None}
+    if not body:
+        return {"error": "nothing to change"}
+    return await _req("PATCH", f"/api/vulns/{int(finding_id)}", json=body)
+
+
+@tool(agent_equivalent="edit_service", writes=True)
+async def edit_service(service_id: int, name: str | None = None,
+                       product: str | None = None, version: str | None = None,
+                       banner: str | None = None, state: str | None = None,
+                       notes: str | None = None) -> Any:
+    """Edit a service. Only the fields given change. Needs `user`.
+
+    `service_id` is the `id` from get_target's services.
+    """
+    body = {k: v for k, v in (("name", name), ("product", product),
+                              ("version", version), ("banner", banner),
+                              ("state", state), ("notes", notes)) if v is not None}
+    if not body:
+        return {"error": "nothing to change"}
+    return await _req("PATCH", f"/api/services/{int(service_id)}", json=body)
 
 
 @tool(agent_equivalent="add_secret_finding", writes=True)
