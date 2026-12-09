@@ -696,5 +696,37 @@ check("...and nothing withheld has crept back in",
       else "none of the withheld prefixes are called")
 
 
+# --------------------------------------------------------------- TLS trust
+# A self-signed engagement instance used to kill the server on the first
+# tool call: httpx raised out of the handler and the client saw only
+# "Error executing tool". Verification stays on by default; the operator
+# opts out explicitly, and a failure comes back as a readable result.
+_saved = {k: os.environ.pop(k, None)
+          for k in ("ODDJOB_TLS_VERIFY", "ODDJOB_CA_BUNDLE")}
+check("TLS is verified by default", M._tls_verify() is True)
+os.environ["ODDJOB_TLS_VERIFY"] = "0"
+check("ODDJOB_TLS_VERIFY=0 turns verification off", M._tls_verify() is False)
+os.environ["ODDJOB_CA_BUNDLE"] = "/tmp/pinned.pem"
+check("a CA bundle wins over the opt-out",
+      M._tls_verify() == "/tmp/pinned.pem")
+for k, v in _saved.items():
+    os.environ.pop(k, None)
+    if v is not None:
+        os.environ[k] = v
+
+# Unreachable server: an error RESULT, not an exception out of the tool.
+_url = os.environ["ODDJOB_URL"]
+os.environ["ODDJOB_URL"] = "http://127.0.0.1:9"     # discard; nothing listens
+try:
+    _r = run(M._req("GET", "/api/health/site"))
+    check("a connection failure is returned, not raised",
+          isinstance(_r, dict) and "cannot reach" in str(_r.get("error")),
+          str(_r)[:160])
+except Exception as _e:                                  # noqa: BLE001
+    check("a connection failure is returned, not raised", False, repr(_e))
+finally:
+    os.environ["ODDJOB_URL"] = _url
+
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
