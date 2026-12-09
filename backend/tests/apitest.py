@@ -398,4 +398,101 @@ st, r = call("/api/credentials/targets/APITEST/web01.example.com", "PUT",
              {"credential_ids": [999999]})
 check("an unknown credential id is refused", st == 404, st)
 
+print("\n== target ranking (GET /api/targets/rank) ==")
+# The one ranking rule (app/ranking.py), behind the endpoint the MCP
+# server wraps. A project of its own: the sections above delete and
+# re-add APITEST hosts. Relative order rather than exact scores, so a
+# weight tweak does not mean rewriting this -- what must hold is that
+# the rule's evidence is honoured.
+st, _ = call("/api/bulk", "POST", {
+    "project": "RANKAPI", "project_name": "Ranking",
+    "targets": [
+        {"host": "web.acme.example", "ip_address": "198.51.100.20", "hacked": True},
+        {"host": "db.acme.example", "ip_address": "198.51.100.21"},
+        {"host": "quiet.acme.example", "ip_address": "198.51.100.22"},
+    ],
+    "services": [
+        {"host": "web.acme.example", "port": 443, "protocol": "tcp",
+         "state": "open", "name": "https"},
+        {"host": "web.acme.example", "port": 22, "protocol": "tcp",
+         "state": "open", "name": "ssh"},
+        {"host": "db.acme.example", "port": 5432, "protocol": "tcp",
+         "state": "open", "name": "postgresql"},
+    ],
+    "vulns": [
+        {"host": "web.acme.example", "title": "RCE", "severity": "critical",
+         "external_id": "R-1"},
+        {"host": "web.acme.example", "title": "Old TLS", "severity": "high",
+         "external_id": "R-2"},
+        {"host": "db.acme.example", "title": "Default creds",
+         "severity": "critical", "external_id": "R-3"},
+    ],
+})
+check("ranking fixture imported", st == 200, st)
+st, rk = call("/api/targets/rank?project=RANKAPI&limit=500")
+check("rank returns 200", st == 200, st)
+_hosts = [i["host"] for i in rk["items"]] if st == 200 else []
+check("total is the number ranked, before paging",
+      st == 200 and rk["total"] == len(_hosts) == 3, rk.get("total"))
+_by = {i["host"]: i for i in rk.get("items", [])}
+check("two criticals and a foothold outrank one critical",
+      _hosts.index("web.acme.example") < _hosts.index("db.acme.example"), _hosts)
+check("one critical outranks nothing recorded",
+      _hosts.index("db.acme.example") < _hosts.index("quiet.acme.example"), _hosts)
+_w = _by.get("web.acme.example", {})
+check("every row says why", all(i["why"] for i in rk["items"]))
+check("the foothold is said plainly",
+      any("foothold" in x for x in _w.get("why", [])), _w.get("why"))
+check("findings are broken down by severity",
+      _w.get("findings_by_severity", {}).get("critical", 0) >= 1, _w)
+check("web surface is counted", _w.get("web_services", 0) >= 1, _w)
+check("scores are non-increasing down the list",
+      all(a["score"] >= b["score"] for a, b in zip(rk["items"], rk["items"][1:], strict=False)))
+
+st, p1 = call("/api/targets/rank?project=RANKAPI&limit=1&offset=1")
+check("paging is applied AFTER ranking",
+      st == 200 and len(p1["items"]) == 1 and p1["items"][0]["host"] == _hosts[1]
+      and p1["total"] == rk["total"], p1)
+
+st, rw = call("/api/targets/rank?project=RANKAPI&kind=web&limit=500")
+_wh = [i["host"] for i in rw["items"]] if st == 200 else []
+check("kind=web keeps hosts with web surface", "web.acme.example" in _wh, _wh)
+check("...and drops ones with none", "db.acme.example" not in _wh, _wh)
+check("...without re-weighting them",
+      st == 200 and all(i["score"] == _by[i["host"]]["score"] for i in rw["items"]))
+check("an unknown kind is refused",
+      call("/api/targets/rank?project=RANKAPI&kind=bogus")[0] == 422)
+check("a project is required",
+      call("/api/targets/rank")[0] == 422)
+check("an unknown project is a 404",
+      call("/api/targets/rank?project=NOSUCH")[0] == 404)
+
+# Parity: the in-process agent tool and the endpoint are one rule, so
+# they must produce the same order. This is the drift the old
+# AGENT_ONLY waiver warned about, asserted rather than promised.
+import asyncio as _aio  # noqa: E402
+
+from sqlalchemy import select as _sel  # noqa: E402
+
+from app.agent.tools import build as _build  # noqa: E402
+from app.db import SessionLocal as _SL  # noqa: E402
+from app.models import Project as _P  # noqa: E402
+from app.models import User as _U  # noqa: E402
+
+
+async def _agent_rank(kind):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "RANKAPI"))).scalar_one()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tool = {t.name: t for t in _build(s, pr, u, False)}["rank_targets"]
+        return await tool.fn(limit=100, kind=kind)
+
+_ar = _aio.run(_agent_rank("all"))
+check("the agent's rank_targets gives the endpoint's order",
+      [(i["host"], i["score"]) for i in _ar["targets"]]
+      == [(i["host"], i["score"]) for i in rk["items"]][:100],
+      [i["host"] for i in _ar["targets"]][:5])
+_aw = _aio.run(_agent_rank("web"))
+check("...and the same web view", [i["host"] for i in _aw["targets"]] == _wh[:100])
+
 print(f"\n{'='*52}\n  {ok} passed, {fail} failed\n{'='*52}")

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, lifecycle, pocwork, webtargets
+from .. import addresses, audit, lifecycle, pocwork, ranking, webtargets
 from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
@@ -603,6 +603,51 @@ async def host_names(pr: Project = Depends(require_project("readonly")),
         .where(in_project(pr.id), Target.host.is_not(None))
         .order_by(Target.host))).scalars().all()
     return {"hosts": [h for h in rows if h]}
+
+
+class RankedTarget(BaseModel):
+    host: str
+    ip: str | None = None
+    kind: str | None = None
+    score: int
+    compromised: bool
+    open_ports: int
+    findings: int
+    findings_by_severity: dict[str, int]
+    web_services: int
+    web_urls: int
+    #: The reasons, in words. The order is meant to be argued with.
+    why: list[str]
+
+
+class RankedPage(Page[RankedTarget]):
+    kind: str
+    caveat: str
+    note: str | None = None
+
+
+@router.get("/rank", response_model=RankedPage)
+async def rank_targets(kind: str = Query("all", pattern="^(all|web)$"),
+                       limit: int = Query(25, ge=1, le=500),
+                       offset: int = Query(0, ge=0),
+                       pr: Project = Depends(require_project("readonly")),
+                       _: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """The project's targets, highest-value first, each with its reasons.
+
+    The rule is app/ranking.py -- the same one the in-product agent's
+    `rank_targets` uses, so the two cannot disagree about where to
+    start. `kind=web` keeps only hosts with an open web service or a
+    captured URL; it filters and does not re-weight.
+
+    Paged after ranking: `total` is how many targets were ranked, so the
+    first page is the real top N and not the top of an arbitrary slice.
+    """
+    res = await ranking.rank(session, in_project(pr.id), kind=kind)
+    rows = res["targets"]
+    return RankedPage(items=[RankedTarget(**r) for r in rows[offset:offset + limit]],
+                      total=res["ranked_of"], limit=limit, offset=offset,
+                      kind=kind, caveat=res["caveat"], note=res.get("note"))
 
 
 @router.get("/values", response_model=dict)

@@ -209,17 +209,6 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
 #: the reason when it reports coverage, so the reason has to be one you
 #: would still defend when it is read back to you.
 AGENT_ONLY: dict[str, str] = {
-    "rank_targets":
-        "Ranking is a scoring rule — weights per severity, a bonus for a "
-        "foothold, a bonus for remote-access ports — and the rule lives in "
-        "app/agent/tools.py. There is no HTTP endpoint for it, so covering "
-        "it here would mean writing those weights a second time in a second "
-        "process. Two copies of a scoring rule is exactly the drift this "
-        "file is organised to prevent, and the second copy would be the one "
-        "nobody updates. The fix is to lift ranking into the API (see the "
-        "note in README) and then delete this entry; until then an MCP "
-        "caller composes rank_targets out of list_vulns and port_summary, "
-        "which is slower but is not a second opinion.",
     "get_finding_secret":
         "Deliberately NOT here, for the reason `list_credentials` gives "
         "above and in the same words: this server serves a model whose "
@@ -709,6 +698,29 @@ async def set_target_flags(project: str, host: str,
     if not body:
         return {"error": "nothing to change"}
     return await _req("PATCH", f"/api/targets/{project}/{host}", json=body)
+
+
+@tool(agent_equivalent="rank_targets")
+async def rank_targets(project: str, kind: str = "all", limit: int = 25,
+                       offset: int = 0) -> Any:
+    """Which targets to hit first: the project's hosts ranked by value.
+
+    The first-move triage question -- "start on the highest-value web
+    boxes", "what do I hit first" -- answered project-wide in one call,
+    with the reasons for each host so the order can be argued with.
+    Scored from what is recorded: findings weighted by severity, an
+    existing foothold, remote-access and database ports, services with
+    an identified version, and web surface (open web services, distinct
+    URLs captured). `kind="web"` keeps only hosts with web surface.
+
+    The rule is the server's -- the same one the in-product agent uses
+    -- not this process's, so there is no second copy to drift. `total`
+    is how many were ranked; page with `offset`. A host nothing has
+    scanned ranks low because it is unknown, not because it is safe.
+    """
+    return await _req("GET", "/api/targets/rank",
+                      params={"project": project, "kind": kind,
+                              "limit": limit, "offset": offset})
 
 
 @tool(agent_equivalent="find_by_technology")
