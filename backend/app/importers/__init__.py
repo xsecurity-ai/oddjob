@@ -24,6 +24,7 @@ from . import (
     nuclei,
     sarif,
     screenshot,
+    testssl,
     trufflehog,
     vhost,
 )
@@ -72,6 +73,10 @@ REGISTRY = {
     "burphistory": ("Burp proxy HTTP history (Save items)", burphistory.parse),
     "burp":        ("Burp Suite issue XML", burp.parse),
     "nuclei":      ("Nuclei JSONL (-jsonl)", nuclei.parse),
+    #: Before crawl/vhost/gobuster: testssl objects carry `tls-` finding
+    #: ids and `reachable`+`protocols` keys none of those write, so its
+    #: sniffer is unambiguous and goes first among the JSON-object formats.
+    "testssl":     ("Ghost TLS posture (crypto/tls) JSON", testssl.parse),
     "httpx":       ("httpx JSONL (-json)", httpx_json.parse),
     "crawl":       ("Ghost crawl (katana) JSON", crawl.parse),
     #: Before `crawl`, because both are JSON objects from the same
@@ -122,6 +127,7 @@ _DETECTORS = {
     "burphistory": burphistory.looks_like,
     "burp": burp.looks_like,
     "nuclei": nuclei.looks_like,
+    "testssl": testssl.looks_like,
     "httpx": httpx_json.looks_like,
     "crawl": crawl.looks_like,
     # Keyed on `shots` plus `viewport`/`browser`, none of which a
