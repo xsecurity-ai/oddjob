@@ -16,7 +16,7 @@ import { NewProjectDialog } from '../components/NewProjectDialog'
 import { DeleteProjectDialog } from '../components/DeleteProjectCard'
 import { neon, glow } from '../theme'
 
-const ROLE_COLOUR: Record<string, string> = {
+const ROLE_COLOR: Record<string, string> = {
   admin: neon.pink, user: neon.cyan, readonly: neon.muted,
 }
 
@@ -91,7 +91,7 @@ export function ProjectsView({ onOpen, onConfigure }: {
       renderCell: (p) => {
         const r = String(p.value || '')
         if (!r) return <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
-        const c = ROLE_COLOUR[r] ?? neon.muted
+        const c = ROLE_COLOR[r] ?? neon.muted
         return <Chip size="small" label={r} sx={{
           height: 20, fontSize: 10, letterSpacing: '0.08em',
           bgcolor: alpha(c, 0.14), color: c, border: `1px solid ${alpha(c, 0.55)}`,

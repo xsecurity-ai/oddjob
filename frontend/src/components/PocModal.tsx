@@ -30,9 +30,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type PocDetail, type PocLanguage } from '../lib/api'
 import { neon, glow } from '../theme'
 
-/** Colour per state. The middle one is deliberately not red: a proof
+/** Color per state. The middle one is deliberately not red: a proof
  *  that needs a credential nobody has is real work, not a failure. */
-const STATE_COLOUR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = {
   'Available, Confirmed': neon.green,
   'Available, Not Confirmed': neon.yellow,
   'Not Available': neon.muted,
@@ -160,8 +160,8 @@ export function PocModal({ project, pocId, title, onClose }: {
           {d && (
             <Chip size="small" label={d.state} sx={{
               height: 20, fontSize: 10.5,
-              color: STATE_COLOUR[d.state] ?? neon.muted,
-              border: `1px solid ${alpha(STATE_COLOUR[d.state]
+              color: STATE_COLOR[d.state] ?? neon.muted,
+              border: `1px solid ${alpha(STATE_COLOR[d.state]
                                          ?? neon.muted, 0.5)}`,
               textShadow: d.state === 'Available, Confirmed'
                 ? glow(neon.green, 0.5) : undefined }} />

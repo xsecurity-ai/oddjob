@@ -35,7 +35,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .model import SEVERITY_COLOUR, Block, ReportDoc
+from .model import SEVERITY_COLOR, Block, ReportDoc
 
 AGENT_NOTICE = (
     "Parts of the narrative in this document were revised by a language "
@@ -187,10 +187,10 @@ def _pdf_block(b: Block, st, width: float) -> list:
     if b.kind == "findings":
         out: list = []
         for i, f in enumerate(b.findings, 1):
-            colour = SEVERITY_COLOUR.get(f.severity, "#5A5A5A")
+            color = SEVERITY_COLOR.get(f.severity, "#5A5A5A")
             where = f.host + (f":{f.port}" if f.port else "")
             head = Paragraph(
-                f'<font color="{colour}"><b>{f.severity.upper()}</b></font>'
+                f'<font color="{color}"><b>{f.severity.upper()}</b></font>'
                 f'&nbsp;&nbsp;{i}. {_esc(f.title)}', st["h2"])
             meta = Paragraph(
                 f"<b>Host:</b> {_esc(where)}"
@@ -294,7 +294,7 @@ def _docx_block(d: Document, b: Block) -> None:
         for i, f in enumerate(b.findings, 1):
             h = d.add_heading(level=2)
             sev = h.add_run(f"{f.severity.upper()}  ")
-            hexcol = SEVERITY_COLOUR.get(f.severity, "#5A5A5A").lstrip("#")
+            hexcol = SEVERITY_COLOR.get(f.severity, "#5A5A5A").lstrip("#")
             sev.font.color.rgb = RGBColor.from_string(hexcol)
             h.add_run(f"{i}. {f.title}")
 

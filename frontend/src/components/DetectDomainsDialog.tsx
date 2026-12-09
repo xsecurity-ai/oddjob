@@ -227,7 +227,7 @@ export function DetectDomainsDialog({ project, onClose, seed = [], onQueued }: {
                 ALREADY IN THIS PROJECT
               </Typography>
               {suggestions.map((r) => {
-                // Said plainly rather than by colour alone: "done" is
+                // Said plainly rather than by color alone: "done" is
                 // a fact about the zone and the operator is deciding
                 // what still needs doing.
                 const c = r.searched ? neon.muted : neon.green

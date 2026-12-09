@@ -213,12 +213,12 @@ export function ProofCell({ proofs, requested, total, onProve }: {
   onProve?: () => void
 }) {
   const all = total > 0 && proofs >= total
-  const colour = all ? neon.green : proofs > 0 ? neon.cyan : neon.muted
+  const color = all ? neon.green : proofs > 0 ? neon.cyan : neon.muted
   return (
     <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
       <Tooltip title={`${proofs} of ${total} finding(s) here have a proof`}>
         <Box sx={{ fontFamily: `'Share Tech Mono', monospace`,
-                   fontSize: 11.5, color: colour, cursor: 'help' }}>
+                   fontSize: 11.5, color: color, cursor: 'help' }}>
           {proofs.toLocaleString()}/{total.toLocaleString()}
         </Box>
       </Tooltip>

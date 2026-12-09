@@ -186,7 +186,7 @@ class Project(Base, TimestampMixin):
     ghost_max_parallel: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
 
-    #: What each target colour means on THIS engagement: JSON object of
+    #: What each target color means on THIS engagement: JSON object of
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
     #: found"}. See app/targetcolors.py.
     target_color_legend: Mapped[str | None] = mapped_column(Text)
@@ -520,7 +520,7 @@ class Target(Base, TimestampMixin):
     # in our coverage as a fact about the asset.
     alive: Mapped[bool | None] = mapped_column(Boolean, default=None, index=True)
     hacked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    #: An operator's colour tag, one of the keys in app/targetcolors.py.
+    #: An operator's color tag, one of the keys in app/targetcolors.py.
     #: What it means is the project's legend (`Project.target_color_legend`).
     color: Mapped[str | None] = mapped_column(String(16), index=True)
     os: Mapped[str | None] = mapped_column(String(255))

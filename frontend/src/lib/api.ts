@@ -114,7 +114,7 @@ export interface Project {
   created_at: string; updated_at: string
 }
 
-/** The target colour palette, and what each colour means here. */
+/** The target color palette, and what each color means here. */
 export interface TargetColors {
   palette: { key: string; hex: string }[]
   legend: Record<string, string>
@@ -122,7 +122,7 @@ export interface TargetColors {
 
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
-  /** The operator's colour tag: a palette key ("red", "green", …) or
+  /** The operator's color tag: a palette key ("red", "green", …) or
    *  null. What it means is the project's legend (`targetColors`). */
   color?: string | null
   /** Every engagement this target belongs to, holding project first,
@@ -2714,14 +2714,14 @@ export const api = {
   webOrigins: (project: string, host: string) =>
     req<WebOrigin[]>(`/api/targets/${encodeURIComponent(project)}/`
                      + `${encodeURIComponent(host)}/web-origins`),
-  /** The sixteen target colours and this engagement's legend for them. */
+  /** The sixteen target colors and this engagement's legend for them. */
   targetColors: (project: string) =>
     req<TargetColors>(`/api/projects/${encodeURIComponent(project)}/target-colors`),
-  /** Replace the legend. An empty label removes that colour's entry. */
+  /** Replace the legend. An empty label removes that color's entry. */
   setTargetColorLegend: (project: string, legend: Record<string, string>) =>
     req<TargetColors>(`/api/projects/${encodeURIComponent(project)}/target-colors`,
       { method: 'PUT', body: JSON.stringify({ legend }) }),
-  /** Colour (or, with null, clear) these targets. Only this project's. */
+  /** Color (or, with null, clear) these targets. Only this project's. */
   applyTargetColor: (project: string, ids: number[], color: string | null) =>
     req<{ updated: number; color: string | null }>(
       `/api/projects/${encodeURIComponent(project)}/target-colors/apply`,

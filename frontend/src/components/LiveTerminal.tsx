@@ -4,8 +4,8 @@
  * The transcript beside this is the engagement record — command
  * and output paired, attributed to whoever typed it. This is the
  * other thing an operator needs: a screen that behaves like a
- * terminal, so `Ctrl-C` interrupts, `vim` paints, colours are
- * colours and not `ESC[0;31m`.
+ * terminal, so `Ctrl-C` interrupts, `vim` paints, colors are
+ * colors and not `ESC[0;31m`.
  *
  * **Keystrokes, not lines.** The line-based input could not send
  * Ctrl-C at all — there is no line to end — and a full-screen

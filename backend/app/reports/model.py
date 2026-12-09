@@ -20,9 +20,9 @@ from typing import Any
 
 SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
 
-#: Print colours per severity. Deliberately darker than the UI palette —
+#: Print colors per severity. Deliberately darker than the UI palette —
 #: a report is read on paper and in Word, not on a dark background.
-SEVERITY_COLOUR = {
+SEVERITY_COLOR = {
     "critical": "#B00020", "high": "#C64600", "medium": "#9A6700",
     "low": "#1A5FB4", "info": "#5A5A5A",
 }

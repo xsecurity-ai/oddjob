@@ -23,8 +23,8 @@ import { Box, Chip, CircularProgress, Stack, Tooltip, alpha } from '@mui/materia
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '../lib/columns'
 import { api, type Vuln, type VulnsByTargetRow, type VulnsByTitleRow } from '../lib/api'
-import { SEVERITY_COLOUR as SEV } from '../lib/severity'
-import { TRIAGE, TRIAGE_COLOUR } from '../lib/triage'
+import { SEVERITY_COLOR as SEV } from '../lib/severity'
+import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
 import { DataTable } from './DataTable'
 import { ProofCell, ProveGroupDialog, type Group } from './ProveGroup'
 import { useAuth } from '../lib/auth'
@@ -36,11 +36,11 @@ const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const
 
 /** A count cell. Zero is shown as a dash and not left blank: "no
  *  criticals" is an answer, and an empty cell reads as "not counted". */
-function Count({ n, colour }: { n: number; colour?: string }) {
+function Count({ n, color }: { n: number; color?: string }) {
   if (!n) return <Box sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
   return (
-    <Box sx={{ color: colour ?? neon.text, fontWeight: 700,
-               textShadow: colour === neon.red ? glow(neon.red, 0.4) : 'none' }}>
+    <Box sx={{ color: color ?? neon.text, fontWeight: 700,
+               textShadow: color === neon.red ? glow(neon.red, 0.4) : 'none' }}>
       {n.toLocaleString()}
     </Box>
   )
@@ -69,17 +69,17 @@ function TriageBreakdown({ fp, tp, untriaged }: {
     <Tooltip title={`${fp} false positive · ${tp} true positive · ${untriaged} untriaged`}>
       <Box sx={{ fontSize: 10.5, cursor: 'help', display: 'flex', gap: 0.5, alignItems: 'center' }}>
         {fp > 0 && (
-          <Box component="span" sx={{ color: TRIAGE_COLOUR['false_positive'], fontWeight: 700 }}>
+          <Box component="span" sx={{ color: TRIAGE_COLOR['false_positive'], fontWeight: 700 }}>
             {fp}
           </Box>
         )}
         {tp > 0 && (
-          <Box component="span" sx={{ color: TRIAGE_COLOUR['true_positive'], fontWeight: 700 }}>
+          <Box component="span" sx={{ color: TRIAGE_COLOR['true_positive'], fontWeight: 700 }}>
             {tp}
           </Box>
         )}
         {untriaged > 0 && (
-          <Box component="span" sx={{ color: TRIAGE_COLOUR['needs_investigating'], fontWeight: 700 }}>
+          <Box component="span" sx={{ color: TRIAGE_COLOR['needs_investigating'], fontWeight: 700 }}>
             {untriaged}?
           </Box>
         )}
@@ -287,7 +287,7 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
       headerName: s === 'critical' ? 'Crit' : s[0].toUpperCase() + s.slice(1),
       width: s === 'critical' ? 80 : 76,
       type: 'number',
-      renderCell: (p) => <Count n={p.value as number} colour={SEV[s]} />,
+      renderCell: (p) => <Count n={p.value as number} color={SEV[s]} />,
     })),
     {
       // Triage breakdown: FP / TP / untriaged at a glance.

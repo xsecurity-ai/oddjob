@@ -2,7 +2,7 @@
    are drawn only under html[data-decor="synthwave"] — over Solarized Light
    they read as a rendering fault rather than a style.
 
-   Colours come from --c-* , which applyPalette() writes on <html> for every
+   Colors come from --c-* , which applyPalette() writes on <html> for every
    theme. The --neon-* names below are the fallbacks used before the first
    paint.
 
@@ -114,7 +114,7 @@ html[data-scanlines="on"] .scanlines::before {
    NEON DREAMS
    The Synthwave '84 bloom, opt-in exactly as it is in the editor theme.
 
-   It works off currentColor, so every element blooms in its own colour —
+   It works off currentColor, so every element blooms in its own color —
    pink hosts bloom pink, cyan ports bloom cyan, white body text gets only a
    faint halo. That is what makes it read as lit tubes rather than a blur
    filter laid over the top.
