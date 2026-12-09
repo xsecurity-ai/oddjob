@@ -7,6 +7,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses, audit, lifecycle, pocwork, webtargets
+from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -64,6 +65,7 @@ from ..targetshare import (
     in_projects,
     is_member,
     leave,
+    projects_of,
     share_codes,
 )
 from ..tasking import tasked_subjects
@@ -1180,6 +1182,12 @@ class ShareIn(BaseModel):
     #: Required when the two engagements' clients differ, or either has
     #: none recorded: both codes, typed, comma separated -- "ACME,FALCON".
     confirm: str = ""
+    #: When the other engagement already has its OWN row for this host:
+    #: fold this target into that row (services, findings, notes, web
+    #: and Ghost history combined -- app/merge.py) and share the result,
+    #: so both engagements end with one live row. Off, that case is a
+    #: 409 and nothing changes.
+    merge: bool = False
 
 
 def _same_client(a: Project, b: Project) -> bool:
@@ -1189,6 +1197,55 @@ def _same_client(a: Project, b: Project) -> bool:
     ca = (a.client or "").strip().lower()
     cb = (b.client or "").strip().lower()
     return bool(ca) and ca == cb
+
+
+async def _share_into_existing(session: AsyncSession, src: Target,
+                               dst_id: int, pr: Project, other: Project,
+                               user: User) -> TargetOut:
+    """Share `src` with an engagement that already has its own row for
+    the host, by folding `src` into that row.
+
+    The surviving row is the OTHER engagement's -- "share ACME's
+    web01 into FALCON" ends with FALCON's web01 -- and it is then a
+    member of every engagement either row was in, so nobody loses sight
+    of anything. `merge.plan` refuses rows whose sets of engagements
+    differ (it is what keeps one client's findings out of another's
+    report); here that is exactly what was confirmed above, so the sets
+    are made equal first, within the same transaction, and the merge
+    then runs as it would for two rows in one engagement.
+    """
+    dst = await session.get(Target, dst_id)
+    src_in = set(await projects_of(session, src.id))
+    dst_in = set(await projects_of(session, dst.id))
+    for pid in src_in - dst_in:
+        session.add(TargetShare(target_id=dst.id, project_id=pid,
+                                shared_by_id=user.id))
+    for pid in dst_in - src_in:
+        session.add(TargetShare(target_id=src.id, project_id=pid,
+                                shared_by_id=user.id))
+    await session.flush()
+    src_host, src_id = src.host, src.id
+    done = await merge_mod.merge(session, src, dst, actor=user.username)
+    refused = [w for w in done.warnings
+               if w.startswith(("a target cannot", "these targets are"))]
+    if refused:
+        await session.rollback()
+        raise HTTPException(409, f"could not merge: {refused[0]}")
+    await record(session, dst.id, "change",
+                 f"{pr.code}'s {src_host} merged in and shared with {pr.code}",
+                 actor=user)
+    await session.commit()
+    await audit.record(session, "ui", "target.share", user=user,
+                       project_code=pr.code,
+                       detail=f"shared {src_host} from {pr.code} with "
+                              f"{other.code} by merging target {src_id} into "
+                              f"{other.code}'s target {dst.id}: "
+                              f"{merge_mod.describe(done)}",
+                       commit=True)
+    for code in (pr.code, other.code):
+        await broker.publish("targets", action="update", host=dst.host,
+                             project=code)
+    return await _one(session, dst.id)
 
 
 @router.post("/{project}/{host}/share", response_model=TargetOut)
@@ -1223,17 +1280,6 @@ async def share_target(project: str, host: str, body: ShareIn,
                                  f"have {role}")
     if await is_member(session, t, other.id):
         raise HTTPException(409, f"{t.host} is already in {other.code}")
-    clash = (await session.execute(
-        select(Target.id).where(in_project(other.id),
-                                Target.host == t.host))).first()
-    if clash is not None:
-        # Two rows for one host in one engagement is what the unique key
-        # exists to prevent. The fix is the operator's: merge or remove
-        # the other row first, so nobody's findings are chosen for them.
-        raise HTTPException(
-            409, f"{other.code} already has its own {t.host}. Merge or "
-                 f"remove that target first; sharing would put two rows for "
-                 f"one host in {other.code}.")
     if not _same_client(pr, other):
         want = {pr.code.upper(), other.code.upper()}
         typed = {c.strip().upper() for c in (body.confirm or "").split(",")
@@ -1246,6 +1292,20 @@ async def share_target(project: str, host: str, body: ShareIn,
                      f"{t.host} and everything recorded against it in both "
                      f"engagements' reports. Repeat with "
                      f"confirm={pr.code},{other.code} to proceed.")
+    clash_id = (await session.execute(
+        select(Target.id).where(in_project(other.id),
+                                Target.host == t.host))).scalar()
+    if clash_id is not None and not body.merge:
+        # Two rows for one host in one engagement is what the unique key
+        # exists to prevent. The fix is the operator's: merge or remove
+        # the other row first, so nobody's findings are chosen for them.
+        raise HTTPException(
+            409, f"{other.code} already has its own {t.host}. Merge or "
+                 f"remove that target first, or share with merge=true to "
+                 f"fold this one into it; sharing would otherwise put two "
+                 f"rows for one host in {other.code}.")
+    if clash_id is not None:
+        return await _share_into_existing(session, t, clash_id, pr, other, user)
     session.add(TargetShare(target_id=t.id, project_id=other.id,
                             shared_by_id=user.id))
     await record(session, t.id, "change",

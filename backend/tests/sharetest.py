@@ -154,6 +154,34 @@ st, j = call("/api/targets/ACME1/mine.acme.example/share", "POST",
              {"project": "FALCON", "confirm": "ACME1,FALCON"}, token=admin)
 check("a project that already has its own row for the host is refused",
       st == 409 and "already has" in str(j), f"status={st} {str(j)[:120]}")
+
+print("== ...unless asked to merge into it ==")
+call("/api/vulns?project=ACME1", "POST",
+     {"host": "mine.acme.example", "title": "From ACME1", "severity": "low"},
+     token=admin)
+call("/api/vulns?project=FALCON", "POST",
+     {"host": "mine.acme.example", "title": "From FALCON", "severity": "low"},
+     token=admin)
+_fid = hosts("FALCON", admin)["mine.acme.example"]["id"]
+st, j = call("/api/targets/ACME1/mine.acme.example/share", "POST",
+             {"project": "FALCON", "merge": True}, token=admin)
+check("merging still needs the cross-client confirm", st == 428, f"status={st}")
+st, j = call("/api/targets/ACME1/mine.acme.example/share", "POST",
+             {"project": "FALCON", "confirm": "ACME1,FALCON", "merge": True},
+             token=admin)
+check("with merge=true it folds into the other project's row",
+      st == 200 and (j or {}).get("id") == _fid, f"status={st} {str(j)[:160]}")
+_a, _f = hosts("ACME1", admin), hosts("FALCON", admin)
+check("one live row, seen from both sides",
+      _a.get("mine.acme.example", {}).get("id") == _fid
+      and _f.get("mine.acme.example", {}).get("id") == _fid,
+      f"{_a.get('mine.acme.example', {}).get('id')} / {_fid}")
+check("with both sides' findings on it",
+      _f.get("mine.acme.example", {}).get("total_vulns") == 2,
+      str(_f.get("mine.acme.example"))[:160])
+check("and it is listed as shared by both",
+      sorted(_f.get("mine.acme.example", {}).get("shared_projects", []))
+      == ["ACME1", "FALCON"], str(_f.get("mine.acme.example", {}).get("shared_projects")))
 st, j = call("/api/targets?project=ACME2", "POST", {"host": H}, token=utok)
 check("adding the host by hand on the other side finds the shared one",
       st in (200, 409), f"status={st} {str(j)[:120]}")
