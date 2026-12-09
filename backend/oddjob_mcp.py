@@ -10,6 +10,12 @@ Register it with Claude Code:
     claude mcp add oddjob --env ODDJOB_API_KEY=msk_... -- \
         uv --directory /path/to/oddjob/backend run python oddjob_mcp.py
 
+`ODDJOB_URL` points it at a remote instance (default http://127.0.0.1:8000).
+TLS is verified. For an instance with a self-signed certificate, pass
+`ODDJOB_CA_BUNDLE=/path/to/its-cert.pem` (preferred: trusts that one only) or
+`ODDJOB_TLS_VERIFY=0` (trusts anything). A connection or TLS failure comes
+back as an error result naming the cause, rather than ending the server.
+
 It is a THIN CLIENT over the HTTP API, not a second path into the database.
 That matters for authorisation: every call carries the API key, so the server
 applies exactly the same per-project ACL it applies to the browser. An MCP
@@ -70,6 +76,7 @@ import collections
 import inspect
 import json
 import os
+import ssl
 from collections.abc import Callable
 from typing import Any
 
@@ -92,6 +99,30 @@ def _base() -> str:
 
 def _key() -> str:
     return os.environ.get("ODDJOB_API_KEY", "")
+
+
+def _tls_verify() -> bool | str:
+    """What httpx should verify the server against.
+
+    Verification stays ON by default. An engagement instance that only
+    answers on an IP with a self-signed certificate needs one of two
+    explicit choices from whoever registers this server:
+
+    - `ODDJOB_CA_BUNDLE=/path/to/cert.pem` -- trust exactly that CA (or the
+      instance's own certificate). The right answer: it still refuses
+      every other certificate.
+    - `ODDJOB_TLS_VERIFY=0` -- verify nothing. The blunt one, for a box
+      you reach over a path you already trust; it exists because the
+      alternative an operator reaches for is a patched copy of this file.
+
+    The bundle wins if both are set: a pinned CA is the stronger
+    statement and there is no reason to throw it away.
+    """
+    bundle = os.environ.get("ODDJOB_CA_BUNDLE", "").strip()
+    if bundle:
+        return bundle
+    flag = os.environ.get("ODDJOB_TLS_VERIFY", "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
 
 
 mcp = MCPServer("oddjob",
@@ -317,9 +348,28 @@ async def _req(method: str, path: str, *, params: dict | None = None,
     # would encode as the literal string "None" and FastAPI would then
     # try to coerce into an int.
     clean = {k: v for k, v in (params or {}).items() if v is not None}
-    async with httpx.AsyncClient(base_url=_base(), timeout=120) as c:
-        r = await c.request(method, path, params=clean or None, json=json,
-                            headers={"Authorization": f"Bearer {_key()}"})
+    try:
+        async with httpx.AsyncClient(base_url=_base(), timeout=120,
+                                     verify=_tls_verify()) as c:
+            r = await c.request(method, path, params=clean or None, json=json,
+                                headers={"Authorization": f"Bearer {_key()}"})
+    except httpx.TransportError as e:
+        # Returned, not raised. An exception out of a tool handler took
+        # the whole server process down with it, and the client saw only
+        # "Error executing tool" / "Connection closed" -- a TLS trust
+        # problem dressed up as a transport bug. The model should see the
+        # real reason and what to set.
+        msg = str(e) or type(e).__name__
+        out: dict[str, Any] = {"error": f"cannot reach {_base()}: "
+                                        f"{type(e).__name__}",
+                               "detail": msg[:400]}
+        if "CERTIFICATE_VERIFY_FAILED" in msg or isinstance(
+                e.__cause__ or e.__context__, ssl.SSLError):
+            out["note"] = ("TLS verification failed. If this instance uses a "
+                           "self-signed certificate, register the MCP server "
+                           "with ODDJOB_CA_BUNDLE=<its cert> (preferred) or "
+                           "ODDJOB_TLS_VERIFY=0")
+        return out
     if r.status_code >= 400:
         # Hand the server's own message back. "403 user required on FALCON-1;
         # you have readonly" is actionable; "HTTP 403" is not.
