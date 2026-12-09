@@ -48,6 +48,75 @@ export function coalesceDelay(now: number, burstAt: number): number {
   return Math.min(COALESCE_MS, MAX_WAIT_MS - waited)
 }
 
+/**
+ * Which cached queries an event can have changed, by the first element
+ * of their query key. An entry matches a key equal to it or starting
+ * with it, so 'ghost' covers ghost-tasks, ghost-queue and the rest.
+ *
+ * This used to be "refresh everything" on every event. With Ghosts
+ * posting a result every few seconds -- each one five events -- every
+ * open query refetched about every two seconds: the big grids, the
+ * stats, and also the signed-in user, the project list, Slack status
+ * and the color legend, none of which a scan result can change. One
+ * hour on a live engagement was ~900 refetches of the targets grid and
+ * ~430 each of five things that never moved, and the page felt it.
+ *
+ * Generous on purpose, because the kinds do not partition the grids (a
+ * new service changes a target's open-port count): every data kind also
+ * refreshes the target and stats queries. A kind not listed here
+ * refreshes everything except STATIC, so a new event degrades to the
+ * old behaviour rather than to a stale page.
+ */
+const DATA = ['target', 'stats', 'explore', 'timeline']
+const KIND_KEYS: Record<string, string[]> = {
+  agents: ['agents', 'ghost', 'enumerate-pending', 'targets-unscanned', 'web-pending',
+           'probe-pending', 'standing-order'],
+  targets: [...DATA, 'enumerate', 'takeovers', 'scope-', 'dns-records', 'merge-plan',
+            'web-pending', 'probe-pending', 'asset-search', 'tags', 'tagged'],
+  services: [...DATA, 'services'],
+  vulns: [...DATA, 'vuln', 'remediation'],
+  web: [...DATA, 'web', 'packet', 'replay', 'takeovers', 'secret', 'asset'],
+  pocs: [...DATA, 'poc', 'vuln'],
+  c2: [...DATA, 'c2', 'proxy-grants'],
+  credentials: [...DATA, 'credentials', 'secret'],
+  tags: [...DATA, 'tags', 'tagged'],
+  projects: [...DATA, 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
+  reports: ['reports'],
+  leads: ['leads'],
+  actions: ['actions', 'audit'],
+  users: ['users', 'groups', 'acl', 'me', 'api-keys'],
+  acl: ['acl', 'users', 'groups', 'project', 'me'],
+  settings: ['settings', 'site-health', 'slack-bot-status', 'project-slack',
+             'auth-methods', 'project-config'],
+}
+
+/** Answered once per sign-in and changed by the user's own actions,
+ *  whose mutations refresh them directly. An unlisted event kind does
+ *  not touch these; a listed kind that names one still does. */
+const STATIC = new Set([
+  'me', 'setup-required', 'auth-methods', 'import-formats', 'report-kinds',
+  'settings-defaults', 'ghost-downloads', 'cloud-providers', 'project-slack',
+  'agent-session', 'agent-sessions', 'agent-status',
+])
+
+/** Should a query with this key be refreshed after events of these
+ *  kinds? Pure, for the tests. */
+export function touches(key: readonly unknown[], kinds: Iterable<string>): boolean {
+  const head = String(key[0] ?? '')
+  for (const k of kinds) {
+    const prefixes = KIND_KEYS[k]
+    if (!prefixes) {
+      if (!STATIC.has(head)) return true
+      continue
+    }
+    if (prefixes.some((p) => head === p || head.startsWith(p))) return true
+  }
+  return false
+}
+
+/** Least time between two refreshes while a stream keeps arriving. */
+export const MIN_GAP_MS = 4_000
+
 export function useLive(enabled: boolean): LiveState {
   const qc = useQueryClient()
   const [state, setState] = useState<LiveState>('connecting')
@@ -58,6 +127,9 @@ export function useLive(enabled: boolean): LiveState {
   //: document nobody is looking at buys nothing and costs a round trip per
   //: query per event; this remembers that one is owed instead.
   const owed = useRef(false)
+  //: The kinds seen since the last refresh, and when that refresh ran.
+  const kinds = useRef(new Set<string>())
+  const lastFire = useRef(0)
 
   useEffect(() => {
     // Only connect once authenticated. /api/events is behind auth, and an
@@ -79,14 +151,20 @@ export function useLive(enabled: boolean): LiveState {
         owed.current = true
         return
       }
+      // Spaced out while a stream keeps coming: a Ghost fleet posts a
+      // result every few seconds, and refetching the grids for each one
+      // is all the browser would do.
+      const wait = lastFire.current + MIN_GAP_MS - Date.now()
+      if (wait > 0) {
+        timer.current = window.setTimeout(fire, wait)
+        return
+      }
       owed.current = false
-      // Everything derives from the same tables — a new service changes a
-      // target's open-port count — so refresh the lot rather than trying to
-      // be clever about which grid is affected. Narrowing this by the
-      // event's `kind` is the obvious next step and it is the wrong one:
-      // the kinds do not partition the grids, so a scoped invalidation
-      // leaves a count stale somewhere and looks like a server bug.
-      void qc.invalidateQueries()
+      const pending = [...kinds.current]
+      kinds.current.clear()
+      lastFire.current = Date.now()
+      // Only what these kinds can have changed: see KIND_KEYS.
+      void qc.invalidateQueries({ predicate: (q) => touches(q.queryKey, pending) })
     }
 
     const refresh = () => {
@@ -107,8 +185,7 @@ export function useLive(enabled: boolean): LiveState {
     // nothing else would ever refetch.
     const onVisible = () => {
       if (document.visibilityState === 'visible' && owed.current) {
-        owed.current = false
-        void qc.invalidateQueries()
+        fire()
       }
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -134,7 +211,15 @@ export function useLive(enabled: boolean): LiveState {
     }
 
     es.addEventListener('hello', () => setState('live'))
-    es.addEventListener('change', (e) => { note(e); refresh() })
+    es.addEventListener('change', (e) => {
+      note(e)
+      let kind = '*'
+      try {
+        kind = String((JSON.parse(e.data) as { kind?: string }).kind || '*')
+      } catch { /* unreadable: '*' refreshes everything but STATIC */ }
+      kinds.current.add(kind)
+      refresh()
+    })
     es.onopen = () => setState('live')
     es.onerror = () => {
       // EventSource reconnects on its own; just reflect the gap in the UI.

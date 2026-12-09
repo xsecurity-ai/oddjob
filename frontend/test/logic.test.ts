@@ -23,7 +23,7 @@ import { byWorstFirst, collapse } from '../src/components/VulnRollupPanel'
 import { maybeSorted, sortedStrings, isRanked } from '../src/lib/sortOptions'
 import { THEMES } from '../src/palettes'
 import { readChoice } from '../src/lib/useStoredChoice'
-import { coalesceDelay } from '../src/lib/useLive'
+import { coalesceDelay, touches } from '../src/lib/useLive'
 import { parse as parseRoute, build as buildRoute,
          SCOPED_VIEWS, GLOBAL_VIEWS } from '../src/lib/route'
 import { classifyScopeEntry, entryLabel } from '../src/lib/scopeEntry'
@@ -1441,6 +1441,26 @@ console.log('\n== a rollup expansion shows each thing once ==')
           buildRoute(parseRoute(path, '')).split('?')[0] === path,
           buildRoute(parseRoute(path, '')))
   }
+}
+
+// ---------------------------------------------------------------------
+// useLive refreshes only what an event can have changed.
+// ---------------------------------------------------------------------
+{
+  check('a Ghost result refreshes the targets grid',
+        touches(['targets', 'X', 'all', {}], ['agents', 'targets', 'services']))
+  check('...and the stats',
+        touches(['stats', 'X'], ['services']))
+  check('...but not the signed-in user', !touches(['me'], ['agents', 'targets', 'vulns', 'web']))
+  check('...nor the project list', !touches(['projects'], ['agents', 'targets']))
+  check('...nor Slack status', !touches(['project-slack', 'X'], ['targets']))
+  check('a Ghost task update refreshes the queues and not the grids',
+        touches(['ghost-tasks', 'X'], ['agents']) && !touches(['targets', 'X'], ['agents']))
+  check('an unknown kind still refreshes data', touches(['vulns', 'X'], ['something-new']))
+  check('...but never the static set', !touches(['me'], ['something-new']))
+  check('a settings change does reach Slack status',
+        touches(['project-slack', 'X'], ['settings']))
+  check('nothing pending touches nothing', !touches(['targets'], []))
 }
 
 // ---------------------------------------------------------------------
