@@ -23,6 +23,8 @@ import asyncio
 import logging
 import ssl
 import time
+import weakref
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -171,6 +173,21 @@ NOT_YET_RUNNING = frozenset({"InvalidInstanceID", "IncorrectInstanceState"})
 #: only ever releases an address that has it.
 OWNER_TAG = ("oddjob", "ghost")
 
+#: What AllocateAddress answers when the region's Elastic IP quota is used
+#: up. The only error the release-first swap (and a provision that keeps
+#: its instance without an address) is a response to: anything else is a
+#: real failure and is treated as one.
+QUOTA_FULL = "AddressLimitExceeded"
+
+#: The AWS default "EC2-VPC Elastic IPs" quota per region, assumed when the
+#: account's own quota cannot be read (and said to be assumed).
+DEFAULT_EIP_QUOTA = 5
+
+#: The note a Ghost carries while it has no Elastic IP because the quota is
+#: full. Kept constant so a rotation that fails the same way again leaves
+#: it (and its "since") alone instead of re-stamping it every tick.
+NO_EIP_QUOTA = "no Elastic IP: quota exhausted; will retry"
+
 
 def _err_code(e: BaseException) -> str:
     """The EC2 error code of a botocore ClientError (or a fake shaped like
@@ -306,18 +323,88 @@ class AwsFleet:
 
     def reassociate(self, instance_id: str, old_alloc: str | None, *,
                     agent_id: int | None = None, name: str | None = None,
-                    ) -> tuple[str, str, str | None]:
+                    old_ip: str | None = None) -> dict:
         """Move the instance onto a BRAND-NEW address, freeing the old one.
         This is the IP cycle: a new allocation, bound with reassociation, and
         the burned address released.
-        -> (new allocation_id, new ip, old allocation id if it could NOT be
-        released, else None)."""
-        alloc, ip = self.allocate_and_associate(
-            instance_id, agent_id=agent_id, name=name)
+
+        Allocating first needs one spare address under the region's quota.
+        With every slot taken (as many Ghosts as the quota, the AWS default
+        being 5) AllocateAddress answers AddressLimitExceeded every time, so
+        that one error falls back to `swap`: release first, then allocate.
+
+        -> {"alloc", "ip", "leaked", "swapped", "error"}: the new allocation
+        and address; the old allocation if it could NOT be released; whether
+        the release-first swap was used; and, when the swap freed the old
+        address but could not get a new one, the error (with "alloc" None and
+        "ip" the instance's auto-assigned public IP, or None if unknown)."""
+        try:
+            alloc, ip = self.allocate_and_associate(
+                instance_id, agent_id=agent_id, name=name)
+        except Exception as e:
+            if _err_code(e) != QUOTA_FULL or not old_alloc:
+                raise
+            return self.swap(instance_id, old_alloc, agent_id=agent_id,
+                             name=name, old_ip=old_ip)
         leaked = None
         if old_alloc and old_alloc != alloc and not self.release(old_alloc):
             leaked = old_alloc
-        return alloc, ip, leaked
+        return {"alloc": alloc, "ip": ip, "leaked": leaked, "swapped": False,
+                "error": None}
+
+    def swap(self, instance_id: str, old_alloc: str, *,
+             agent_id: int | None = None, name: str | None = None,
+             old_ip: str | None = None) -> dict:
+        """Release the instance's address, THEN allocate and bind a new one.
+        For a full quota only. There is a gap of seconds in which the
+        instance has no Elastic IP: in a default-VPC subnet EC2 gives it an
+        auto-assigned public IP on disassociation, so a Ghost's tunnel drops
+        and reconnects rather than going dark. (In a subnet that does not
+        map public IPs it has none at all until the new address binds.)
+
+        If the old address will not release, nothing was freed: it is bound
+        back and this raises. If it released but the allocate still fails --
+        something else took the slot in between -- the instance is left on
+        its auto-assigned IP and the error is returned, not raised, because
+        the old address is already gone and the caller has to record that.
+        The caller serializes swaps per account and region (`region_lock`),
+        so the something else is not another Ghost of this Oddjob."""
+        if not self.release(old_alloc):
+            try:
+                self._associate(instance_id, old_alloc)
+            except Exception as e:      # noqa: BLE001
+                log.warning("swap: could not re-bind %s to %s: %s",
+                            old_alloc, instance_id, e)
+            raise CloudError(
+                f"the Elastic IP quota is full and the current address "
+                f"{old_alloc} could not be released to make room")
+        try:
+            alloc, ip = self.allocate_and_associate(
+                instance_id, agent_id=agent_id, name=name)
+        except Exception as e:          # noqa: BLE001
+            auto = self.public_ip(instance_id)
+            if auto and auto == old_ip:
+                auto = None     # EC2 has not caught up; do not record a stale one
+            return {"alloc": None, "ip": auto, "leaked": None, "swapped": True,
+                    "error": e}
+        return {"alloc": alloc, "ip": ip, "leaked": None, "swapped": True,
+                "error": None}
+
+    def public_ip(self, instance_id: str) -> str | None:
+        """The instance's public IPv4 as EC2 reports it now -- its Elastic IP
+        if one is bound, else the auto-assigned one -- or None if it has
+        none or the lookup failed (logged: this is a fact about the call,
+        not about the instance)."""
+        try:
+            r = self._ec2.describe_instances(InstanceIds=[instance_id])
+        except Exception as e:          # noqa: BLE001
+            log.warning("could not read the public IP of %s: %s", instance_id, e)
+            return None
+        for res in r.get("Reservations") or []:
+            for inst in res.get("Instances") or []:
+                if inst.get("InstanceId") == instance_id:
+                    return inst.get("PublicIpAddress") or None
+        return None
 
     def terminate(self, instance_id: str, alloc: str | None) -> str | None:
         """Terminate the instance, then detach and release its address.
@@ -460,26 +547,56 @@ def check_access(access_key_id: str, secret_key: str, region: str) -> dict:
     out: dict = {"ok": True, "account": ident.get("Account"),
                  "arn": ident.get("Arn"), "user_id": ident.get("UserId"),
                  "region": region}
+    h = eip_headroom(access_key_id, secret_key, region)
+    if h["quota_source"] != "assumed" and h["in_use"] is not None:
+        out.update(eip_quota=h["quota"], eip_in_use=h["in_use"],
+                   eip_room=h["quota"] - h["in_use"])
+    else:
+        out["eip_note"] = h["note"]
+    return out
+
+
+def eip_headroom(access_key_id: str, secret_key: str, region: str) -> dict:
+    """How many Elastic IPs the region has room for: the quota (Service
+    Quotas, the applied value or else AWS's default for the account) less
+    every address allocated in the region, Oddjob's or not -- the quota is
+    the account's, not ours. Synchronous; call in a worker thread.
+
+    -> {region, in_use, quota, quota_source, free, note}. `quota_source` is
+    "applied", "default", or "assumed" when the quota could not be read and
+    DEFAULT_EIP_QUOTA stands in for it. `in_use` and `free` are None when
+    the addresses could not be counted: unknown, not zero."""
+    make = aws_client           # looked up per call so tests can swap it
+    out: dict = {"region": region, "in_use": None, "quota": DEFAULT_EIP_QUOTA,
+                 "quota_source": "assumed", "free": None, "note": None}
+
+    def why(e: BaseException) -> str:
+        return ("quota not readable (needs servicequotas:GetServiceQuota and "
+                "ec2:DescribeAddresses)" if _denied(e)
+                else f"quota not readable: {_err_code(e)}")
     try:
         sq = make("service-quotas", access_key_id, secret_key, region)
         try:
             q = sq.get_service_quota(ServiceCode="ec2",
                                      QuotaCode=EIP_QUOTA_CODE)
+            src = "applied"
         except Exception as e:  # noqa: BLE001
             # An account that never raised the quota has no applied value.
             if _err_code(e) != "NoSuchResourceException":
                 raise
             q = sq.get_aws_default_service_quota(ServiceCode="ec2",
                                                  QuotaCode=EIP_QUOTA_CODE)
-        quota = int(q["Quota"]["Value"])
-        used = len(make("ec2", access_key_id, secret_key, region)
-                   .describe_addresses().get("Addresses") or [])
-        out.update(eip_quota=quota, eip_in_use=used, eip_room=quota - used)
+            src = "default"
+        out.update(quota=int(q["Quota"]["Value"]), quota_source=src)
     except Exception as e:      # noqa: BLE001
-        out["eip_note"] = (
-            "quota not readable (needs servicequotas:GetServiceQuota and "
-            "ec2:DescribeAddresses)" if _denied(e)
-            else f"quota not readable: {_err_code(e)}")
+        out["note"] = why(e)
+    try:
+        out["in_use"] = len(make("ec2", access_key_id, secret_key, region)
+                            .describe_addresses().get("Addresses") or [])
+    except Exception as e:      # noqa: BLE001
+        out["note"] = out["note"] or why(e)
+    if out["in_use"] is not None:
+        out["free"] = max(out["quota"] - out["in_use"], 0)
     return out
 
 
@@ -500,6 +617,73 @@ def _record_leak(agent: Agent, alloc: str, when: str) -> None:
     _set_leaked(agent, [*leaked_of(agent), alloc])
     log.warning("cloud: Elastic IP %s of %s left allocated (%s); recorded "
                 "for the sweep to retry", alloc, agent.name, when)
+
+
+#: Address work per (account, region) is serialized. A release-first swap
+#: frees a slot and then fills it; with two in flight, Ghost B's allocate can
+#: take the slot Ghost A just released and leave A with no address at all.
+#: One lock per pair, per event loop (an asyncio.Lock belongs to the loop
+#: that first waits on it, and the test suite runs several loops in turn).
+_region_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def region_lock(account_id: int, region: str):
+    """Hold the address lock for this account and region."""
+    loop = asyncio.get_running_loop()
+    locks = _region_locks.setdefault(loop, {})
+    lock = locks.setdefault((account_id, region), asyncio.Lock())
+    async with lock:
+        yield
+
+
+#: Backoff for a failing scheduled cycle: the next attempt waits the
+#: rotation interval times 2^failures, never more than this. A quota that
+#: stays full should not be hammered every ten minutes by every Ghost.
+CYCLE_BACKOFF_MAX = timedelta(hours=4)
+
+
+def cycle_backoff(interval: timedelta, failures: int) -> timedelta:
+    """How long after a failed cycle the next one is due."""
+    if failures <= 0:
+        return interval
+    # Capped before the multiply so a long failure run cannot overflow.
+    return min(interval * (2 ** min(failures, 16)), CYCLE_BACKOFF_MAX)
+
+
+def cycle_due(agent: Agent, interval: timedelta, now: datetime) -> bool:
+    """Whether a scheduled rotation should cycle this Ghost now: an
+    interval after the last successful cycle, or -- while cycles are
+    failing -- the backed-off delay after the last failed one."""
+    def aware(t: datetime | None) -> datetime | None:
+        return t.replace(tzinfo=UTC) if t is not None and t.tzinfo is None else t
+    fails = agent.cloud_cycle_failures or 0
+    failed_at = aware(agent.cloud_cycle_failed_at)
+    if fails > 0 and failed_at is not None:
+        return now - failed_at >= cycle_backoff(interval, fails)
+    last = aware(agent.cloud_ip_cycled_at)
+    return last is None or now - last >= interval
+
+
+def _stamp(body: str, now: datetime) -> str:
+    return f"{body} (since {now:%Y-%m-%d %H:%M} UTC)"[:500]
+
+
+def _note_failure(agent: Agent, body: str, now: datetime) -> None:
+    """Count a failed cycle and say why -- once. The same failure again
+    keeps the note and its "since" as they are: what an operator needs is
+    how long it has been failing, not a fresh timestamp every tick that
+    reads like a new problem."""
+    agent.cloud_cycle_failures = (agent.cloud_cycle_failures or 0) + 1
+    agent.cloud_cycle_failed_at = now
+    body = body[:440]
+    if not (agent.cloud_note or "").startswith(body + " (since "):
+        agent.cloud_note = _stamp(body, now)
+
+
+def _no_eip_body(e: BaseException) -> str:
+    return (NO_EIP_QUOTA if _err_code(e) == QUOTA_FULL
+            else f"no Elastic IP: {e}; will retry")
 
 
 def _mint_token() -> tuple[str, dict]:
@@ -571,12 +755,28 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
         try:
             await asyncio.to_thread(fleet.wait_running, iid)
             stage = "could not get an Elastic IP"
-            alloc, ip = await asyncio.to_thread(
-                fleet.allocate_and_associate, iid,
-                agent_id=agent.id, name=name)
+            async with region_lock(account.id, account.region):
+                alloc, ip = await asyncio.to_thread(
+                    fleet.allocate_and_associate, iid,
+                    agent_id=agent.id, name=name)
         except Exception as e:       # noqa: BLE001 — provider errors are opaque
-            # Anything after run_instances that leaves the instance without
-            # its address: terminate it. A half-provisioned instance is not
+            if stage == "could not get an Elastic IP" and _err_code(e) == QUOTA_FULL:
+                # The instance is healthy; only the region's Elastic IP
+                # quota is full. Keep it on its auto-assigned public IP,
+                # say so, and let rotation allocate one when a slot frees.
+                # Terminating it would throw away a working Ghost for want
+                # of an address that only matters for rotation.
+                now = datetime.now(UTC)
+                agent.cloud_eip_alloc_id = None
+                agent.outbound_ip = await asyncio.to_thread(fleet.public_ip, iid)
+                agent.outbound_ip_source = "cloud-auto"
+                agent.cloud_state = "running"
+                agent.cloud_note = _stamp(NO_EIP_QUOTA, now)
+                agent.cloud_ip_cycled_at = now
+                created.append(agent)
+                continue
+            # Anything else after run_instances that leaves the instance
+            # without its address: terminate it. A half-provisioned instance is not
             # usable -- the Ghost would come up on an ephemeral IP nobody
             # chose, outside rotation -- and it bills by the hour whether
             # anyone notices it or not. (This happened: five t3.mediums
@@ -612,35 +812,71 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
                    *, fleet: AwsFleet | None = None) -> str:
     """Bind a fresh public IP to this Ghost's instance, in place. Returns the
     new address. The instance keeps running, so a scan mid-flight survives the
-    swap — the point of reassociation over a stop/start."""
+    swap — the point of reassociation over a stop/start.
+
+    Serialized per account and region (`region_lock`), and the row is
+    re-read once the lock is held: a cycle that waited behind another for
+    the same Ghost must start from the address that one left, not the one
+    it loaded before waiting.
+
+    Raises CloudError on failure. The instance is still running either way,
+    so the row goes back to `running`; the failure is counted (rotation backs
+    off on it) and noted once. If a release-first swap freed the old address
+    and could not get a new one, the row records no Elastic IP and the
+    instance's auto-assigned public IP, and the next cycle allocates afresh."""
     if not agent.cloud_instance_id:
         raise CloudError("this Ghost is not on a cloud instance Oddjob manages")
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "cycling"
     await session.commit()
-    try:
-        alloc, ip, leaked = await asyncio.to_thread(
-            fleet.reassociate, agent.cloud_instance_id, agent.cloud_eip_alloc_id,
-            agent_id=agent.id, name=agent.name)
-    except Exception as e:           # noqa: BLE001
-        agent.cloud_state = "error"
-        agent.cloud_note = f"ip cycle failed: {e}"[:500]
+    async with region_lock(account.id, agent.cloud_region or account.region):
+        await session.refresh(agent)
+        try:
+            res = await asyncio.to_thread(
+                fleet.reassociate, agent.cloud_instance_id,
+                agent.cloud_eip_alloc_id, agent_id=agent.id, name=agent.name,
+                old_ip=agent.outbound_ip)
+        except Exception as e:           # noqa: BLE001
+            agent.cloud_state = "running"   # on the address it already had
+            if agent.cloud_eip_alloc_id is None and _err_code(e) == QUOTA_FULL:
+                _note_failure(agent, NO_EIP_QUOTA, datetime.now(UTC))
+            else:
+                _note_failure(agent, f"ip cycle failed: {e}", datetime.now(UTC))
+            await session.commit()
+            raise CloudError(f"could not cycle the IP: {e}") from e
+        now = datetime.now(UTC)
+        agent.cloud_state = "running"
+        if res["alloc"] is None:
+            # The swap released the old address and lost the slot.
+            err = res["error"]
+            agent.cloud_eip_alloc_id = None
+            agent.outbound_ip = res["ip"]
+            agent.outbound_ip_source = "cloud-auto"
+            _note_failure(agent, _no_eip_body(err), now)
+            await session.commit()
+            where = (f"its auto-assigned public IP {res['ip']}" if res["ip"]
+                     else "no public IP Oddjob could read")
+            raise CloudError(
+                f"released the old Elastic IP to make room but could not "
+                f"allocate a new one ({err}); the instance is on {where}")
+        agent.cloud_eip_alloc_id = res["alloc"]
+        agent.outbound_ip = res["ip"]
+        agent.outbound_ip_source = "cloud-cycle"
+        agent.cloud_note = None
+        agent.cloud_cycle_failures = 0
+        agent.cloud_cycle_failed_at = None
+        agent.cloud_ip_cycled_at = now
+        agent.cloud_ip_cycles = (agent.cloud_ip_cycles or 0) + 1
+        if res["swapped"]:
+            agent.cloud_note = ("cycled by release-first swap: the Elastic IP "
+                                "quota is full (brief IP gap)")
+        if res["leaked"]:
+            _record_leak(agent, res["leaked"], "ip cycle")
+            agent.cloud_note = (f"previous Elastic IP {res['leaked']} could not "
+                                f"be released; the sweep will retry")
         await session.commit()
-        raise CloudError(f"could not cycle the IP: {e}") from e
-    agent.cloud_eip_alloc_id = alloc
-    agent.outbound_ip = ip
-    agent.outbound_ip_source = "cloud-cycle"
-    agent.cloud_state = "running"
-    agent.cloud_note = None
-    agent.cloud_ip_cycled_at = datetime.now(UTC)
-    agent.cloud_ip_cycles = (agent.cloud_ip_cycles or 0) + 1
-    if leaked:
-        _record_leak(agent, leaked, "ip cycle")
-        agent.cloud_note = (f"previous Elastic IP {leaked} could not be "
-                            f"released; the sweep will retry")
-    await session.commit()
-    return ip
+    return res["ip"]
 
 
 async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,

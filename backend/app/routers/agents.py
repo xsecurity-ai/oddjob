@@ -562,6 +562,14 @@ class AgentOut(BaseModel):
     cloud_eip_leaked: list[str] = []
     cloud_ip_cycled_at: datetime | None = None
     cloud_ip_cycles: int = 0
+    #: Whether an Elastic IP is bound. False on a live cloud Ghost means it
+    #: is on its instance's auto-assigned public IP (the region's quota was
+    #: full) and rotation will try to allocate one; null off the cloud.
+    cloud_has_eip: bool | None = None
+    #: Scheduled IP cycles failed in a row (rotation backs off on them),
+    #: and when the last one failed.
+    cloud_cycle_failures: int = 0
+    cloud_cycle_failed_at: datetime | None = None
     #: Hosts currently refusing this Ghost (open, within the cooldown):
     #: [{host, waf, status, evidence, hits, first_seen, last_seen}].
     #: Only filled on the fleet list, which loads them in one query.
@@ -899,6 +907,10 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         cloud_eip_leaked=[x for x in (a.cloud_eip_leaked or "").split(",") if x],
         cloud_ip_cycled_at=a.cloud_ip_cycled_at,
         cloud_ip_cycles=a.cloud_ip_cycles or 0,
+        cloud_has_eip=(bool(a.cloud_eip_alloc_id)
+                       if a.cloud_account_id is not None else None),
+        cloud_cycle_failures=a.cloud_cycle_failures or 0,
+        cloud_cycle_failed_at=a.cloud_cycle_failed_at,
         active_blocks=blocks or [])
 
 
