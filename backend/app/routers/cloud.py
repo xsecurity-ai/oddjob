@@ -38,6 +38,9 @@ class CloudAccountIn(BaseModel):
     key_name: str | None = None
     ghost_image: str = "cr0n1cx/ghost:develop"
     server_url: str | None = None
+    #: Provisioned Ghosts skip TLS verification of the server (`--insecure`),
+    #: for an Oddjob on a self-signed certificate.
+    ghost_insecure: bool = False
     max_instances: int = Field(default=10, ge=1, le=100)
     #: Minutes between automatic IP rotations of each running Ghost; 0
     #: turns scheduled rotation off (an on-demand cycle on a block still
@@ -59,10 +62,17 @@ class CloudAccountOut(BaseModel):
     key_name: str | None
     ghost_image: str
     server_url: str | None
+    ghost_insecure: bool
     max_instances: int
     rotate_minutes: int
     #: How many Ghosts this account currently has launched.
     live_instances: int
+    #: The URL a provision made now would hand its Ghosts: `server_url` if
+    #: set, else what this request says the server is (see
+    #: `effective_server_url`). Shown before launch so a wrong one is seen.
+    effective_server_url: str | None = None
+    #: Why a provision made now would be refused over that URL, or null.
+    server_url_problem: str | None = None
 
 
 class CloudTestIn(BaseModel):
@@ -77,7 +87,55 @@ class ProvisionIn(BaseModel):
     count: int = Field(ge=1, le=50)
 
 
-def _out(acct: CloudAccount, live: int) -> CloudAccountOut:
+def effective_server_url(acct: CloudAccount, request: Request) -> tuple[str, bool]:
+    """The URL provisioned Ghosts dial, and whether the operator set it.
+
+    The account's `server_url` when there is one. Otherwise the address
+    this request reached us at -- but as the CLIENT saw it, not as uvicorn
+    did: behind nginx (deploy/nginx sets X-Forwarded-Proto and
+    X-Forwarded-Host) `request.base_url` is `http://` because the proxy
+    hop is plaintext, and Ghosts handed that dialled port 80 on a server
+    that only listens on 443 and never arrived. The headers are taken at
+    face value; the caller is a project admin who could set any URL they
+    liked on the account anyway, and a forged one only misdirects their
+    own Ghosts.
+    """
+    if acct.server_url:
+        return acct.server_url.strip().rstrip("/"), True
+    h = request.headers
+    proto = (h.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    host = (h.get("x-forwarded-host") or "").split(",")[0].strip()
+    url = request.base_url
+    if proto in ("http", "https"):
+        url = url.replace(scheme=proto)
+    if host:
+        url = url.replace(netloc=host)
+    return str(url).rstrip("/"), False
+
+
+def server_url_problem(url: str, explicit: bool) -> str | None:
+    """Why Ghosts should not be launched at this URL, or None.
+
+    An http:// URL the operator typed is their call (a lab, a plaintext
+    listener on purpose). One we GUESSED is refused: a Ghost that boots,
+    dials a port nothing answers, and sits at "awaiting first contact"
+    forever is worse than an error now."""
+    if not explicit and url.lower().startswith("http://"):
+        return (f"Ghosts would dial {url}, which is plain http:// -- this "
+                "Oddjob's address as seen from this request, not one anyone "
+                "chose. Set Server URL on the cloud account to the "
+                "https://... address the instances can reach (or to an "
+                "http:// one explicitly, if that really is what they should "
+                "use).")
+    return None
+
+
+def _out(acct: CloudAccount, live: int,
+         request: Request | None = None) -> CloudAccountOut:
+    eff = problem = None
+    if request is not None:
+        eff, explicit = effective_server_url(acct, request)
+        problem = server_url_problem(eff, explicit)
     return CloudAccountOut(
         provider=acct.provider, access_key_id=acct.access_key_id,
         secret_set=cloudcrypto.open_secret(acct.secret_key_sealed) is not None,
@@ -85,8 +143,10 @@ def _out(acct: CloudAccount, live: int) -> CloudAccountOut:
         ami_id=acct.ami_id, subnet_id=acct.subnet_id,
         security_group_id=acct.security_group_id, key_name=acct.key_name,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
+        ghost_insecure=bool(acct.ghost_insecure),
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
-        live_instances=live)
+        live_instances=live, effective_server_url=eff,
+        server_url_problem=problem)
 
 
 async def _get_account(session: AsyncSession, project_id: int) -> CloudAccount | None:
@@ -105,14 +165,14 @@ async def _live_count(session: AsyncSession, account_id: int) -> int:
 
 
 @router.get("", response_model=CloudAccountOut | None)
-async def get_account(project: str = Query(...),
+async def get_account(request: Request, project: str = Query(...),
                       pr: Project = Depends(require_project("admin")),
                       session: AsyncSession = Depends(get_session)):
     """The cloud account for this engagement, or null if none is set."""
     acct = await _get_account(session, pr.id)
     if acct is None:
         return None
-    return _out(acct, await _live_count(session, acct.id))
+    return _out(acct, await _live_count(session, acct.id), request)
 
 
 @router.put("", response_model=CloudAccountOut)
@@ -137,7 +197,8 @@ async def set_account(body: CloudAccountIn, request: Request,
     acct.security_group_id = body.security_group_id or None
     acct.key_name = body.key_name or None
     acct.ghost_image = body.ghost_image
-    acct.server_url = body.server_url or None
+    acct.server_url = (body.server_url or "").strip() or None
+    acct.ghost_insecure = body.ghost_insecure
     acct.max_instances = body.max_instances
     acct.rotate_minutes = body.rotate_minutes
     # The access key id is an identifier; it is safe (and useful) in the log.
@@ -145,11 +206,12 @@ async def set_account(body: CloudAccountIn, request: Request,
     await audit.record(session, "ui", "cloud.account", user=user,
                        project_code=pr.code,
                        detail=f"set AWS account {acct.access_key_id or '(no id)'} "
-                              f"region={acct.region}")
+                              f"region={acct.region}"
+                              + (" ghost_insecure" if acct.ghost_insecure else ""))
     await session.commit()
     await session.refresh(acct)
     await broker.publish("agents", action="cloud", project=pr.code)
-    return _out(acct, await _live_count(session, acct.id))
+    return _out(acct, await _live_count(session, acct.id), request)
 
 
 @router.delete("", status_code=204)
@@ -171,7 +233,7 @@ async def delete_account(project: str = Query(...),
 
 
 @router.post("/test", response_model=dict)
-async def test_access(body: CloudTestIn | None = None,
+async def test_access(request: Request, body: CloudTestIn | None = None,
                       project: str = Query(...),
                       pr: Project = Depends(require_project("admin")),
                       user: User = Depends(get_current_user),
@@ -179,7 +241,15 @@ async def test_access(body: CloudTestIn | None = None,
     """Check credentials with sts:GetCallerIdentity -- the stored ones, or
     values typed into the form and not saved yet. Admin, like the account
     itself: it exercises the operator's key. Answers 200 either way; `ok`
-    says whether AWS accepted the key. Never returns the secret."""
+    says whether AWS accepted the key. Never returns the secret.
+
+    Also checks, from this server, that the URL provisioned Ghosts would
+    dial answers -- with TLS verified exactly as theirs would be (per
+    `ghost_insecure`): `server_reachable`, `server_error`, and for https
+    `cert_verifies`, so a self-signed certificate is caught here rather
+    than by a Ghost that never arrives. From the server is not from an EC2
+    instance; a security group can still differ. It catches a wrong
+    scheme, port or certificate, which is what has actually gone wrong."""
     body = body or CloudTestIn()
     acct = await _get_account(session, pr.id)
     akid = (body.access_key_id or "").strip() or (acct.access_key_id if acct else None)
@@ -192,6 +262,16 @@ async def test_access(body: CloudTestIn | None = None,
                  "account first (a stored secret cannot be opened if "
                  "ODDJOB_SECRET changed)")
     res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
+    if acct is not None:
+        url, explicit = effective_server_url(acct, request)
+        insecure = bool(acct.ghost_insecure)
+        res.update(server_url=url, server_url_explicit=explicit,
+                   ghost_insecure=insecure)
+        problem = server_url_problem(url, explicit)
+        if problem:
+            res.update(server_reachable=False, server_error=problem)
+        else:
+            res.update(await cloudaws.probe_server(url, insecure))
     await audit.record(
         session, "ui", "cloud.test", user=user, project_code=pr.code,
         detail=(f"tested AWS key {akid} in {region}: "
@@ -214,7 +294,10 @@ async def provision(body: ProvisionIn, request: Request,
     acct = await _get_account(session, pr.id)
     if acct is None:
         raise HTTPException(409, "set a cloud account for this project first")
-    server_url = acct.server_url or str(request.base_url).rstrip("/")
+    server_url, explicit = effective_server_url(acct, request)
+    problem = server_url_problem(server_url, explicit)
+    if problem:
+        raise HTTPException(409, problem)
     try:
         agents = await cloudaws.provision(
             session, pr, acct, body.count, server_url=server_url)
@@ -225,11 +308,13 @@ async def provision(body: ProvisionIn, request: Request,
     await audit.record(
         session, "ui", "cloud.provision", user=user, project_code=pr.code,
         detail=f"provisioned {len(ok)}/{len(agents)} ghost(s) "
-               f"({acct.instance_type} in {acct.region})")
+               f"({acct.instance_type} in {acct.region}) -> {server_url}"
+               + (" (TLS verification off)" if acct.ghost_insecure else ""))
     # The provision already committed; this audit row is its own commit.
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
     return {"ok": True, "launched": len(ok), "failed": len(bad),
+            "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,
                         "ip": a.outbound_ip, "note": a.cloud_note}
                        for a in agents]}

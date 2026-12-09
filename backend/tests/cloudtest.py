@@ -50,8 +50,10 @@ def check(l, c, e=""):
     else: fail += 1; print(f"  FAIL  {l} {e}")
 
 
-def call(p, m="GET", b=None, token=None, key=None):
+def call(p, m="GET", b=None, token=None, key=None, headers=None):
     r = urllib.request.Request(BASE + p, method=m)
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
     if b is not None:
         r.data = json.dumps(b).encode(); r.add_header("Content-Type", "application/json")
     if token: r.add_header("Authorization", f"Bearer {token}")
@@ -265,6 +267,71 @@ st, _ = call("/api/ghosts/cloud/999999/cycle", "POST", token=admin)
 check("cycle of a ghost that does not exist is 404", st == 404, f"status={st}")
 st, _ = call("/api/ghosts/cloud/999999/terminate", "POST", token=admin)
 check("terminate of a ghost that does not exist is 404", st == 404, f"status={st}")
+
+print("\n== the URL provisioned ghosts dial, and whether they verify it ==")
+PROV = "/api/ghosts/cloud/provision?project=CLOUD-1"
+BASE_ACCT = {"access_key_id": AKID, "max_instances": 1,
+             "ghost_image": "example/ghost:test"}
+st, a = call(ACCT, token=admin)
+check("ghost_insecure defaults to false",
+      st == 200 and (a or {}).get("ghost_insecure") is False, str(a)[:200])
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "ghost_insecure": True}, token=admin)
+check("ghost_insecure is accepted on PUT", st == 200
+      and (a or {}).get("ghost_insecure") is True, f"status={st} {str(a)[:200]}")
+check("...stored", q("SELECT ghost_insecure FROM cloud_accounts c JOIN projects p "
+                     "ON p.id = c.project_id WHERE p.code = 'CLOUD-1'")[0][0] is True)
+check("...and read back", call(ACCT, token=admin)[1].get("ghost_insecure") is True)
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"},
+             token=admin)
+check("a PUT that leaves it out turns it off (the form always sends it)",
+      st == 200 and (a or {}).get("ghost_insecure") is False, str(a)[:200])
+check("an explicit server_url is the effective one, with no problem",
+      (a or {}).get("effective_server_url") == "https://oddjob.acme.example"
+      and (a or {}).get("server_url_problem") is None, str(a)[:300])
+
+# Explicit http:// is the operator's call: it gets past the URL check and
+# stops at the ceiling (max 1, asked for 2) -- before any fleet is built.
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "http://oddjob.acme.example"},
+             token=admin)
+check("an explicit http:// server_url is saved", st == 200
+      and (a or {}).get("server_url") == "http://oddjob.acme.example", f"status={st}")
+check("...and is not flagged", (a or {}).get("server_url_problem") is None, str(a)[:300])
+st, r = call(PROV, "POST", {"count": 2}, token=admin)
+check("provision over an EXPLICIT http:// URL is allowed (reaches the ceiling)",
+      st == 400 and "ceiling" in json.dumps(r), f"status={st} {str(r)[:200]}")
+
+# Blank server_url: the fallback is this request's own address. The test
+# server is plain http on 127.0.0.1, so with no forwarded headers the
+# guess is http:// -- refused, and the refusal says what to set.
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": None}, token=admin)
+check("server_url cleared", st == 200 and (a or {}).get("server_url") is None)
+check("GET with no proxy headers: effective URL is the plain-http guess, flagged",
+      (a or {}).get("effective_server_url", "").startswith("http://")
+      and "Server URL" in ((a or {}).get("server_url_problem") or ""), str(a)[:400])
+st, r = call(PROV, "POST", {"count": 2}, token=admin)
+check("provision over a GUESSED http:// URL is 409", st == 409, f"status={st} {str(r)[:200]}")
+check("...telling the operator to set Server URL (https://...)",
+      "Server URL" in json.dumps(r) and "https://" in json.dumps(r), str(r)[:300])
+check("...and launched nothing",
+      q("SELECT count(*) FROM agents WHERE cloud_account_id IS NOT NULL")[0][0] == 0)
+
+FWD = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": "oddjob.acme.example"}
+st, a = call(ACCT, token=admin, headers=FWD)
+check("behind the proxy, the fallback uses X-Forwarded-Proto/-Host",
+      st == 200 and (a or {}).get("effective_server_url") == "https://oddjob.acme.example"
+      and (a or {}).get("server_url_problem") is None, str(a)[:300])
+st, r = call(PROV, "POST", {"count": 2}, token=admin, headers=FWD)
+check("...and provision is not refused over it (reaches the ceiling)",
+      st == 400 and "ceiling" in json.dumps(r), f"status={st} {str(r)[:200]}")
+st, r = call(PROV, "POST", {"count": 2}, token=admin,
+             headers={"X-Forwarded-Proto": "https"})
+check("X-Forwarded-Proto alone is enough to make it https",
+      st == 400 and "ceiling" in json.dumps(r), f"status={st} {str(r)[:200]}")
+
+# Put it back the way the later sections expect.
+call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"},
+     token=admin)
 
 # =====================================================================
 print("\n== cloudcrypto ==")
@@ -1046,18 +1113,41 @@ def fake_client(service, akid, secret, region):
     raise AssertionError(service)
 
 
+PROBES = []
+
+
+async def fake_probe(url, insecure):
+    PROBES.append((url, insecure))
+    return {"server_reachable": True, "server_error": None, "server_status": 401,
+            "cert_verifies": False}
+
+
+def fake_request(headers=None):
+    """A Starlette Request as uvicorn would build one behind nginx: plain
+    http on the loopback, with whatever forwarded headers are given."""
+    from starlette.requests import Request
+    return Request({
+        "type": "http", "scheme": "http", "method": "POST", "path": "/",
+        "root_path": "", "query_string": b"", "server": ("127.0.0.1", 8000),
+        "headers": [(k.lower().encode(), v.encode())
+                    for k, v in (headers or {}).items()]})
+
+
 async def access_section():
     out = {}
     real = cloudaws.aws_client
+    real_probe = cloudaws.probe_server
     cloudaws.aws_client = fake_client
+    cloudaws.probe_server = fake_probe
     try:
         async with SessionLocal() as s:
             pr, acct = await _load(s)
             root = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
 
-            async def run(body):
+            async def run(body, request=None):
                 return await cloud_router.test_access(
-                    body, project=pr.code, pr=pr, user=root, session=s)
+                    request or fake_request(), body, project=pr.code, pr=pr,
+                    user=root, session=s)
 
             out["stored"] = await run(None)
             QUOTA_DENY[0] = True
@@ -1071,8 +1161,25 @@ async def access_section():
             out["audit"] = [e.detail for e in (await s.execute(select(AuditEvent).where(
                 AuditEvent.action == "cloud.test"))).scalars()]
             out["stored_unchanged"] = (await s.get(CloudAccount, acct.id)).access_key_id
+            out["probes"] = list(PROBES)
+
+            # Blank server_url: the guessed http:// URL is reported as
+            # the problem and NOT probed; behind the proxy it is https
+            # and is probed with the account's own TLS setting.
+            acct.server_url = None
+            acct.ghost_insecure = True
+            await s.commit()
+            del PROBES[:]
+            out["guessed_http"] = await run(None)
+            out["guessed_https"] = await run(None, fake_request(
+                {"X-Forwarded-Proto": "https", "X-Forwarded-Host": "oddjob.acme.example"}))
+            out["probes2"] = list(PROBES)
+            acct.server_url = "https://oddjob.acme.example"
+            acct.ghost_insecure = False
+            await s.commit()
     finally:
         cloudaws.aws_client = real
+        cloudaws.probe_server = real_probe
     return out
 
 
@@ -1102,6 +1209,23 @@ allout = json.dumps(r, default=str)
 check("no secret in any response or audit line",
       all(x not in allout for x in (SECRET, SECRET2, "unsaved-secret-not-real-1234",
                                     "wrong-secret-not-real-5678")))
+check("test access probes the server URL the ghosts would dial, TLS as they would",
+      ("https://oddjob.acme.example", False) in r["probes"]
+      and sto.get("server_url") == "https://oddjob.acme.example"
+      and sto.get("server_url_explicit") is True and sto.get("ghost_insecure") is False
+      and sto.get("server_reachable") is True and sto.get("cert_verifies") is False,
+      f"{r['probes']} {sto}")
+check("...even when AWS refused the key", bd.get("server_reachable") is True, str(bd))
+gh = r["guessed_http"]
+check("a guessed http:// URL is reported unreachable with the reason, not probed",
+      gh.get("server_reachable") is False and "Server URL" in (gh.get("server_error") or "")
+      and gh.get("server_url_explicit") is False
+      and all(not u.startswith("http://") for u, _ in r["probes2"]), f"{gh} {r['probes2']}")
+gs = r["guessed_https"]
+check("behind the proxy the guess is https and is probed with ghost_insecure",
+      gs.get("server_url") == "https://oddjob.acme.example"
+      and r["probes2"] == [("https://oddjob.acme.example", True)]
+      and gs.get("ghost_insecure") is True, f"{gs} {r['probes2']}")
 check("every test is audited", len(r["audit"]) >= 4 and any("refused" in d for d in r["audit"]),
       str(r["audit"]))
 st, _ = call("/api/ghosts/cloud/test?project=CLOUD-2", "POST", {}, token=admin)
@@ -1353,6 +1477,65 @@ check("...but one last cycled 10 minutes ago does",
 check("ingest says it is cycling", r["stale"].get("cycling") is True, str(r["stale"]))
 check("a `cleared` report never cycles", len(r["clear_calls"]) == 1
       and r["clear"].get("cleared") == 1, str(r["clear"]))
+
+# =====================================================================
+print("\n== user-data: --insecure only when the account asks for it ==")
+ud0 = cloudaws.build_user_data("https://oddjob.acme.example", "tok", "acme-cloud-1",
+                               "example/ghost:test")
+ud1 = cloudaws.build_user_data("https://oddjob.acme.example", "tok", "acme-cloud-1",
+                               "example/ghost:test", insecure=True)
+RUN = "  run --name 'acme-cloud-1' --workdir /var/lib/ghost/work"
+check("default user-data is unchanged: no --insecure, same run line",
+      "--insecure" not in ud0 and "GHOST_INSECURE" not in ud0
+      and ud0.endswith(RUN + "\n"), ud0[-120:])
+check("insecure appends --insecure to the `run` subcommand's flags",
+      ud1.endswith(RUN + " --insecure\n"), ud1[-120:])
+check("...and changes nothing else",
+      ud1.replace(" --insecure\n", "\n") == ud0)
+
+
+async def insecure_provision_section():
+    call("/api/projects", "POST", {"code": "CLOUD-3", "name": "Self-signed"}, token=admin)
+    st, _ = call("/api/ghosts/cloud?project=CLOUD-3", "PUT",
+                 {"access_key_id": AKID, "secret_key": SECRET,
+                  "ghost_image": "example/ghost:test", "ghost_insecure": True,
+                  "server_url": "https://oddjob.acme.example"}, token=admin)
+    fleet = FakeFleet()
+    async with SessionLocal() as s:
+        pr, acct = await _load(s, "CLOUD-3")
+        acct.ami_id = "ami-pinned0001"
+        await s.commit()
+        made = await cloudaws.provision(s, pr, acct, 1,
+                                        server_url="https://oddjob.acme.example",
+                                        fleet=fleet)
+        for a in made:
+            if a.cloud_instance_id:
+                await cloudaws.terminate(s, a, acct, fleet=fleet)
+        await s.commit()
+    return st, [c[1] for c in fleet.calls if c[0] == "run_instances"]
+
+
+st, launches3 = asyncio.run(insecure_provision_section())
+check("an account with ghost_insecure saves", st == 200, f"status={st}")
+check("...and its provisioned ghost's user-data carries --insecure",
+      len(launches3) == 1 and "--workdir /var/lib/ghost/work --insecure"
+      in launches3[0]["UserData"], str(launches3)[:300])
+
+
+async def real_probe_section():
+    # Nothing listens on port 1: the real probe must say unreachable, give
+    # the transport's reason, and not pretend to know about a certificate.
+    return (await cloudaws.probe_server("https://127.0.0.1:1", False),
+            await cloudaws.probe_server(BASE, False))
+
+
+dead, live = asyncio.run(real_probe_section())
+check("probe_server on a dead port: unreachable, with the error",
+      dead.get("server_reachable") is False and dead.get("server_error")
+      and dead.get("cert_verifies") is None, str(dead))
+check("probe_server on this server: reachable, any HTTP status counts",
+      live.get("server_reachable") is True and isinstance(live.get("server_status"), int)
+      and "cert_verifies" not in live, str(live))
 
 print(f"\n{ok} passed, {fail} failed")
 if fail:
