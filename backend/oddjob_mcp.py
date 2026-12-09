@@ -1515,6 +1515,24 @@ async def ghost_routing(project: str) -> Any:
     return await _req("GET", "/api/ghosts/routing", params={"project": project})
 
 
+@tool(writes=True, agent_equivalent="set_ghost_kind_limit")
+async def set_ghost_kind_limit(project: str, kind: str,
+                               max_per_ghost: int) -> Any:
+    """Cap how many tasks of one KIND a single Ghost runs at once.
+
+    Admin on the project. Per ghost, not across the fleet: with
+    `nuclei_dast` at 1, each ghost runs at most one nuclei_dast at a time
+    and keeps its other slots for other work. For a kind whose memory a
+    slot does not describe -- a nuclei -dast run grows to 600 MB, and
+    several in one memory-capped container get OOM-killed. 0 removes the
+    cap; other kinds' caps are left alone. Returns the routing as it now
+    stands, with every cap under `kind_limits`.
+    """
+    return await _req("PUT", "/api/ghosts/routing",
+                      params={"project": project},
+                      json={"kind_limits": {kind: int(max_per_ghost)}})
+
+
 #: The most rows GET /api/ghosts/queue will return (its `le=1000`).
 QUEUE_PAGE_MAX = 1000
 

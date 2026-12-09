@@ -1225,6 +1225,10 @@ export interface GhostRouting {
   /** ISO 3166-1 alpha-2 codes this engagement may test. Empty means
    *  everywhere, which is the default. */
   scan_countries: string[]
+  /** Per-kind ceilings PER GHOST, {kind: n}: no ghost runs more than n
+   *  of that kind at once. For a kind whose memory a slot does not
+   *  describe -- nuclei_dast grows to 600 MB. Empty is none. */
+  kind_limits: Record<string, number>
   /** Whether the country gate can answer at all: false when
    *  geolocation is off or no GeoLite2 database is on disk. The
    *  controls are disabled rather than offered and silently ignored. */
@@ -2495,7 +2499,10 @@ export const api = {
    *  restating the routing mode. */
   setGhostRouting: (project: string,
                    body: { mode?: string; max_parallel?: number
-                           scan_countries?: string[] }) =>
+                           scan_countries?: string[]
+                           /** Merged: {kind: n} sets one, {kind: 0}
+                            *  removes it, others are left alone. */
+                           kind_limits?: Record<string, number> }) =>
     req<GhostRouting>('/api/ghosts/routing' + qs({ project }),
       { method: 'PUT', body: JSON.stringify(body) }),
   /** One task per subject, created server-side in one request.

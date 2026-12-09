@@ -283,6 +283,12 @@ type Result struct {
 	ExitCode int       `json:"exit_code"`
 	Error    string    `json:"error,omitempty"`
 	Resource *Resource `json:"resource,omitempty"`
+	// A child scanner killed by a signal: its number, and whether the
+	// cgroup's OOM counter says the kernel's OOM killer sent it. Omitted
+	// otherwise. A server that predates them ignores both; one that
+	// knows them requeues an OOM kill without spending an attempt.
+	KilledSignal int  `json:"killed_signal,omitempty"`
+	OOM          bool `json:"oom,omitempty"`
 }
 
 // newNonce mirrors the identity package's: 128 bits, used once.

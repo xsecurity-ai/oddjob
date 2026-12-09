@@ -458,14 +458,25 @@ const MODE_HELP: Record<string, string> = {
     + 'with no region is refused rather than guessed at.',
 }
 
+/** Kinds offered under "Limit a kind": the ones whose memory or load
+ *  a slot does not describe. The server accepts any task kind. */
+const LIMITABLE_KINDS = [
+  'nuclei_dast', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'katana',
+  'screenshot', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
+  'masscan', 'gobuster',
+]
+
 function Routing({ project, routing }:
   { project: string; routing: GhostRouting | undefined }) {
   const qc = useQueryClient()
   const { canWrite } = useAuth()
   const [queueOpen, setQueueOpen] = useState(false)
+  // The kind picked in "Limit a kind", waiting for its number.
+  const [limKind, setLimKind] = useState('')
   const set = useMutation({
     mutationFn: (b: { mode?: string; max_parallel?: number
-                      scan_countries?: string[] }) =>
+                      scan_countries?: string[]
+                      kind_limits?: Record<string, number> }) =>
       api.setGhostRouting(project, b),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['ghost-routing', project] }),
   })
@@ -519,6 +530,42 @@ function Routing({ project, routing }:
             ))}
           </TextField>
         </Tooltip>
+        {/* Per-kind ceilings, per ghost. Beside Parallel because they
+            are the same decision made for one kind: a slot is not a
+            fixed amount of memory, and a nuclei_dast that grows to
+            600 MB is the case that needed saying separately. */}
+        {Object.entries(routing.kind_limits ?? {}).map(([k, n]) => (
+          <Tooltip key={k} title={`No ghost runs more than ${n} ${k} at once on this engagement. Pick the kind again under "Limit a kind" to change the number.`}>
+            <Chip size="small" label={`${k} ≤ ${n}/ghost`}
+              onDelete={canWrite(project) && !set.isPending
+                ? () => set.mutate({ kind_limits: { [k]: 0 } }) : undefined}
+              sx={{ height: 21, fontSize: 11 }} />
+          </Tooltip>
+        ))}
+        {canWrite(project) && (
+          <Tooltip title="Cap how many tasks of one kind any single ghost runs at once — for a kind that needs more memory than a slot, such as nuclei_dast on a memory-capped ghost.">
+            <TextField select size="small" label="Limit a kind" sx={{ width: 150 }}
+              value={limKind} disabled={set.isPending}
+              onChange={(e) => setLimKind(e.target.value)}>
+              {LIMITABLE_KINDS.map((k) => (
+                <MenuItem key={k} value={k}>{k}</MenuItem>
+              ))}
+            </TextField>
+          </Tooltip>
+        )}
+        {limKind && (
+          <TextField select size="small" label="per ghost" sx={{ width: 100 }}
+            value={routing.kind_limits?.[limKind] ?? ''}
+            disabled={set.isPending}
+            onChange={(e) => {
+              set.mutate({ kind_limits: { [limKind]: Number(e.target.value) } })
+              setLimKind('')
+            }}>
+            {[1, 2, 3, 4, 6, 8].map((n) => (
+              <MenuItem key={n} value={n}>{n}</MenuItem>
+            ))}
+          </TextField>
+        )}
         {/* `primary` is the one mode whose state is not in the label:
             WHICH agent is serving is an observation, it changes on its
             own, and a tooltip nobody is hovering cannot report it. */}

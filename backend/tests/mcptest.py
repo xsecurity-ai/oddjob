@@ -215,7 +215,8 @@ print("\n--- the Ghost subsystem is reachable over MCP ---")
 for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
-          "cancel_ghost_task", "import_ghost_task", "kill_ghost"):
+          "cancel_ghost_task", "import_ghost_task", "kill_ghost",
+          "set_ghost_kind_limit"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
 print("\n--- the ghost SOCKS proxy is reachable over MCP ---")
@@ -562,6 +563,28 @@ check("...and which tool each needs", kinds["by_kind"]["nmap"] == "nmap")
 check("...and that some need none", kinds["by_kind"]["nslookup"] is None)
 rt = run(M.ghost_routing("MCPT"))
 check("ghost_routing reports the mode", rt["mode"] in ("mesh", "primary", "geo"), rt)
+check("...and no per-kind limits until one is set", rt.get("kind_limits") == {}, rt)
+
+# The throttle for a kind whose memory a slot does not describe.
+check("set_ghost_kind_limit is a writing tool with an agent twin",
+      MANIFEST["set_ghost_kind_limit"].writes
+      and MANIFEST["set_ghost_kind_limit"].agent_equivalent == "set_ghost_kind_limit")
+kl = run(M.set_ghost_kind_limit("MCPT", "nuclei_dast", 1))
+check("set_ghost_kind_limit sets one kind's per-ghost cap",
+      kl.get("kind_limits") == {"nuclei_dast": 1}, kl)
+kl = run(M.set_ghost_kind_limit("MCPT", "katana", 2))
+check("...and a second kind leaves the first alone",
+      kl.get("kind_limits") == {"nuclei_dast": 1, "katana": 2}, kl)
+check("...and refuses a kind that does not exist",
+      "error" in run(M.set_ghost_kind_limit("MCPT", "no_such_kind", 1)))
+check("...and a limit out of bounds",
+      "error" in run(M.set_ghost_kind_limit("MCPT", "nuclei_dast", 999)))
+kl = run(M.set_ghost_kind_limit("MCPT", "katana", 0))
+check("...and 0 removes just that kind's cap",
+      kl.get("kind_limits") == {"nuclei_dast": 1}, kl)
+run(M.set_ghost_kind_limit("MCPT", "nuclei_dast", 0))
+check("ghost_routing reports them cleared",
+      run(M.ghost_routing("MCPT")).get("kind_limits") == {})
 
 enr = run(M.enroll_ghost("MCPT", "probe", target_os="linux"))
 check("enroll_ghost creates an agent", enr.get("agent", {}).get("id"), enr)
