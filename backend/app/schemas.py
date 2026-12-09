@@ -815,6 +815,12 @@ class _PocFields(BaseModel):
 
 class PocCreate(_PocFields):
     host: str
+    #: nuclei (default) | python | bash. A script is not run until a
+    #: person approves its text -- see app/pocscript.py.
+    language: Literal["nuclei", "python", "bash"] = "nuclei"
+    #: The proof itself. Optional: a proof can be recorded first and
+    #: written later in the editor.
+    template: str | None = Field(default=None, max_length=200_000)
 
     @field_validator("host")
     @classmethod
@@ -829,6 +835,7 @@ class PocIn(_PocFields):
 class PocOut(_PocFields):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    language: str = "nuclei"
     target_id: int
     host: str
     project_code: str

@@ -1173,15 +1173,25 @@ class Poc(Base, TimestampMixin):
     exit_code: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
 
-    #: The proof itself: a nuclei template, as YAML.
+    #: The proof itself: a nuclei template (YAML), or a python or bash
+    #: script when `language` says so. See app/pocscript.py.
     #:
-    #: A template and not a script because the agent image has no
-    #: interpreter -- no python, perl, ruby or node -- so a script
-    #: is a proof that cannot run on a Ghost. It is also declarative,
-    #: which matters when the thing writing it is a model: YAML with
-    #: matchers cannot open a socket of its own choosing, and a shell
-    #: script on the engagement's own infrastructure can.
+    #: Templates stay the default, and the only thing a model writes on
+    #: its own (`auto_poc`): YAML with matchers cannot open a socket of
+    #: its own choosing, and a script on the engagement's own
+    #: infrastructure can. A script runs only once a person has
+    #: approved its exact text (`approved_sha256`).
     template: Mapped[str | None] = mapped_column(Text)
+    #: nuclei | python | bash
+    language: Mapped[str] = mapped_column(
+        String(8), default="nuclei", server_default="nuclei")
+    #: Who approved the script, when, and the SHA-256 of the exact text
+    #: they approved. A script runs only while its text still hashes to
+    #: this -- an edit, by anyone or anything, un-approves it.
+    approved_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_sha256: Mapped[str | None] = mapped_column(String(64))
     #: Where it was last pointed. One target, because "it reproduces"
     #: spread across twelve hosts is a sentence about none of them.
     target_url: Mapped[str | None] = mapped_column(Text)

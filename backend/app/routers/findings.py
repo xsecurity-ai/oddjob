@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetfetch, assetwork, audit, lifecycle, manifest, pocwork, slack
+from .. import assetfetch, assetwork, audit, lifecycle, manifest, pocscript, pocwork, slack
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -278,7 +280,7 @@ def _poc_out(row) -> PocOut:
     return PocOut(
         **{k: getattr(p, k) for k in
            ("id", "target_id", "title", "status", "path", "exit_code", "notes",
-            "created_at", "updated_at")},
+            "language", "created_at", "updated_at")},
         host=row[1], project_code=row[2])
 
 
@@ -1846,6 +1848,18 @@ async def create_poc(body: PocCreate, project: str = Query(...),
                      _: Project = Depends(require_project("user")),
                      session: AsyncSession = Depends(get_session)):
     t = await _target_for(session, project, body.host)
+    if body.template:
+        # The same checks an edit gets. A script created here is NOT
+        # approved: whoever (or whatever) wrote it, a person approves
+        # its text before it runs. app/pocscript.py.
+        try:
+            if pocscript.is_script(body.language):
+                body.template = pocscript.check(body.language, body.template)
+            else:
+                from ..agent.pocbuild import check
+                body.template = check(body.template)
+        except Exception as e:                   # noqa: BLE001
+            raise HTTPException(422, f"this will not run: {e}") from e
     p = Poc(target_id=t.id, **body.model_dump(exclude={"host"}))
     session.add(p)
     await session.commit()
@@ -2111,6 +2125,16 @@ class PocDetail(BaseModel):
     #: could not be written, which is a different thing from a proof
     #: nobody has asked for.
     template: str | None
+    #: nuclei | python | bash
+    language: str = "nuclei"
+    #: SHA-256 of `template`. Approving a script means sending this
+    #: back, so what is approved is exactly what was looked at.
+    script_sha256: str | None = None
+    #: Scripts only: is the CURRENT text the approved text? Always true
+    #: for a nuclei template, which needs no approval.
+    approved: bool = True
+    approved_by: str | None = None
+    approved_at: str | None = None
     target_url: str | None
     exit_code: int | None
     verdict: str | None
@@ -2129,6 +2153,8 @@ class PocEdit(BaseModel):
     template: str = Field(min_length=1, max_length=200_000)
     title: str | None = Field(default=None, max_length=500)
     target_url: str | None = Field(default=None, max_length=2000)
+    #: Switch what the proof is written in. Omitted, it stays as it is.
+    language: Literal["nuclei", "python", "bash"] | None = None
 
 
 async def _poc_for(session: AsyncSession, poc_id: int,
@@ -2144,13 +2170,25 @@ async def _poc_for(session: AsyncSession, poc_id: int,
     return poc, target
 
 
-def _poc_detail(poc: Poc, target: Target, code: str) -> PocDetail:
+async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
+                      code: str) -> PocDetail:
+    approver = None
+    if poc.approved_by_id:
+        u = await session.get(User, poc.approved_by_id)
+        approver = u.username if u else None
+    script = pocscript.is_script(poc.language)
     return PocDetail(
         id=poc.id, vuln_id=poc.vuln_id, target_id=poc.target_id,
         host=target.host, project_code=code, title=poc.title,
         state=pocwork.availability(poc),
         detail=pocwork.why_unconfirmed(poc),
-        template=poc.template, target_url=poc.target_url,
+        template=poc.template, language=poc.language or "nuclei",
+        script_sha256=pocscript.sha256(poc.template) if poc.template else None,
+        approved=pocscript.approved(poc),
+        approved_by=approver if script else None,
+        approved_at=(poc.approved_at.isoformat()
+                     if script and poc.approved_at else None),
+        target_url=poc.target_url,
         exit_code=poc.exit_code, verdict=poc.verdict,
         validated_at=poc.validated_at.isoformat() if poc.validated_at else None,
         updated_at=poc.updated_at.isoformat() if poc.updated_at else None)
@@ -2167,7 +2205,7 @@ async def get_poc(poc_id: int, project: str = Query(...),
     editing -- see below.
     """
     poc, target = await _poc_for(session, poc_id, pr)
-    return _poc_detail(poc, target, pr.code)
+    return await _poc_detail(session, poc, target, pr.code)
 
 
 @router.patch("/pocs/{poc_id}", response_model=PocDetail)
@@ -2193,13 +2231,24 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
     from ..agent.pocbuild import Rejected, check
 
     poc, target = await _poc_for(session, poc_id, pr)
+    language = body.language or poc.language or "nuclei"
     try:
-        template = check(body.template)
-    except Rejected as e:
+        if pocscript.is_script(language):
+            template = pocscript.check(language, body.template)
+        else:
+            template = check(body.template)
+    except (Rejected, pocscript.ScriptRejected) as e:
         raise HTTPException(422, f"this will not run: {e}") from e
 
-    changed = (poc.template or "") != template
+    changed = ((poc.template or "") != template
+               or (poc.language or "nuclei") != language)
     poc.template = template
+    poc.language = language
+    if changed:
+        # A changed script is not the script anybody approved.
+        poc.approved_by_id = None
+        poc.approved_at = None
+        poc.approved_sha256 = None
     if body.title is not None:
         poc.title = body.title.strip()[:500] or poc.title
     if body.target_url is not None:
@@ -2220,7 +2269,7 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
         # that an edit un-confirmed it.
         await broker.publish("vulns", action="update", project=pr.code,
                              host=target.host)
-    return _poc_detail(poc, target, pr.code)
+    return await _poc_detail(session, poc, target, pr.code)
 
 
 @router.post("/pocs/{poc_id}/run", response_model=dict, status_code=202)
@@ -2254,6 +2303,13 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                  "attempted and could not be written; write one in the "
                  "editor, or ask for a new proof from the finding.")
 
+    if not pocscript.approved(poc):
+        raise HTTPException(
+            409, f"this {poc.language} script has not been approved. A "
+                 f"person reads and approves the exact text of a script "
+                 f"before it runs at the client; any edit needs approving "
+                 f"again. Approve it in the proof's editor.")
+
     live = (await session.execute(
         select(Agent.id).where(Agent.project_id == pr.id,
                                Agent.status == "online").limit(1))).first()
@@ -2274,7 +2330,8 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
         agent_id=None, project_id=pr.id, requested_by=user.id,
         kind="poc", priority=PRIORITY, status="queued",
         args=json.dumps({"poc_id": poc.id, "url": poc.target_url,
-                         "template": poc.template})))
+                         "template": poc.template,
+                         "language": poc.language or "nuclei"})))
     await session.commit()
     await audit.record(session, "ui", "poc.run", user=user, commit=True,
                        project_code=pr.code,
@@ -2285,6 +2342,51 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     return {"ok": True, "id": poc.id, "target_url": poc.target_url,
             "note": "queued at high priority. The verdict lands here when "
                     "a Ghost has run it."}
+
+
+class PocApproveIn(BaseModel):
+    #: The `script_sha256` of the text being approved, as shown. If the
+    #: script has changed since it was read, the hashes differ and
+    #: nothing is approved.
+    sha256: str = Field(min_length=64, max_length=64)
+
+
+@router.post("/pocs/{poc_id}/approve", response_model=PocDetail)
+async def approve_poc(poc_id: int, body: PocApproveIn,
+                      project: str = Query(...),
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Approve a script proof's exact text, so it may run.
+
+    Only scripts need this; a nuclei template is declarative and runs
+    without it. Approval is of the TEXT: the hash sent must be the
+    hash of the script as it is now, and any later edit un-approves
+    it. No agent or MCP tool calls this -- a model may write a script,
+    and a person decides whether it runs. See app/pocscript.py.
+    """
+    poc, target = await _poc_for(session, poc_id, pr)
+    if not pocscript.is_script(poc.language):
+        raise HTTPException(422, "only script proofs (python, bash) need "
+                                 "approving; a nuclei template runs as is")
+    if not (poc.template or "").strip():
+        raise HTTPException(409, "there is no script to approve")
+    now = pocscript.sha256(poc.template)
+    if body.sha256.lower() != now:
+        raise HTTPException(409, "the script has changed since you read it. "
+                                 "Reload it, read it again, and approve "
+                                 "what is there now.")
+    poc.approved_sha256 = now
+    poc.approved_by_id = user.id
+    poc.approved_at = datetime.now(UTC)
+    await session.commit()
+    await audit.record(session, "ui", "poc.approve", user=user, commit=True,
+                       project_code=pr.code,
+                       detail=f"approved the {poc.language} script for "
+                              f"{target.host} (proof {poc_id}, sha256 "
+                              f"{now[:16]}…)")
+    await broker.publish("pocs", action="update", project=pr.code, id=poc.id)
+    return await _poc_detail(session, poc, target, pr.code)
 
 
 class PocConfirmIn(BaseModel):
@@ -2337,7 +2439,7 @@ async def confirm_poc(poc_id: int, body: PocConfirmIn,
     if poc.vuln_id:
         await broker.publish("vulns", action="update", project=pr.code,
                              host=target.host)
-    return _poc_detail(poc, target, pr.code)
+    return await _poc_detail(session, poc, target, pr.code)
 
 
 @router.delete("/pocs/{poc_id}", status_code=204)

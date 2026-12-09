@@ -61,6 +61,7 @@ from .. import (
     heap,
     listeners,
     lookuphistory,
+    pocscript,
     proxyauth,
     proxyhub,
     proxytunnel,
@@ -1400,14 +1401,48 @@ def _too_old(a: Agent, task: AgentTask) -> bool:
     passive enumeration -- at the client, labelled as the small thing
     that was asked for. Left queued for a newer Ghost instead.
     """
-    if task.kind not in ("gobuster", "amass"):
+    if task.kind not in ("gobuster", "amass", "poc"):
         return False
     try:
         args = json.loads(task.args or "{}")
     except ValueError:
         return False
+    if task.kind == "poc":
+        # A script proof on a Ghost from before scripts existed would
+        # be handed to nuclei as a template. app/pocscript.py.
+        return pocscript.is_script(args.get("language")) and not \
+            leads_mod.version_ok(a.version, pocscript.MIN_GHOST_VERSION)
     return leads_mod.is_lead_task(task.kind, args) and not \
         leads_mod.version_ok(a.version)
+
+
+async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
+    """Why this script proof must not run, or None. app/pocscript.py.
+
+    The second of two checks, and the one that cannot be gone round:
+    `run_poc` refuses an unapproved script, but a `poc` task can also be
+    queued by hand through the generic task API, and every task --
+    however it was queued -- is claimed here. So the script in the task
+    must be the text a person approved on that proof, byte for byte.
+    """
+    if task.kind != "poc":
+        return None
+    try:
+        args = json.loads(task.args or "{}")
+    except ValueError:
+        return None
+    if not pocscript.is_script(args.get("language")):
+        return None
+    poc = await session.get(Poc, int(args.get("poc_id") or 0)) \
+        if str(args.get("poc_id") or "").isdigit() else None
+    if poc is None:
+        return "a script proof must name the proof it belongs to (poc_id)"
+    if (poc.language != args.get("language")
+            or not pocscript.approved(poc)
+            or pocscript.sha256(args.get("template")) != poc.approved_sha256):
+        return ("this script is not the text a person approved on proof "
+                f"{poc.id}; approve it in the proof's editor and run it again")
+    return None
 
 
 def _needs_privilege(task: AgentTask) -> bool:
@@ -4283,7 +4318,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                      AgentTask.status == "queued"))).scalars():
         if len(chosen) >= free:
             break
-        why = await scope_refusal(cand)
+        why = await scope_refusal(cand) or await _script_refusal(session, cand)
         if why is not None:
             drop(cand, why)
             continue
@@ -4334,7 +4369,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         for cand in pool:
             if len(chosen) >= free:
                 break
-            why = await scope_refusal(cand)
+            why = (await scope_refusal(cand)
+                   or await _script_refusal(session, cand))
             if why is not None:
                 drop(cand, why)
                 continue

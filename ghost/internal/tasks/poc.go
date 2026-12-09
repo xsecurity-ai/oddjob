@@ -97,6 +97,12 @@ func scrub(res Result, secret string) Result {
 
 // runPoc writes the template to disk and runs it at one target.
 func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
+	// A python or bash proof. Separate runner, same contract; see
+	// pocscript.go. The server has already checked a person approved
+	// this exact text.
+	if lang := str(args, "language"); lang == "python" || lang == "bash" {
+		return runScriptPoc(ctx, args, lang)
+	}
 	tmpl := str(args, "template")
 	if strings.TrimSpace(tmpl) == "" {
 		return failed("poc: no template was supplied")
