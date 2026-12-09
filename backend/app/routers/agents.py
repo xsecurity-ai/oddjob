@@ -1870,8 +1870,8 @@ DISPATCH_BUSY = "busy"
 DISPATCH_ABSENT = "absent"
 
 
-async def pick_ghost(session: AsyncSession,
-                     project_id: int) -> tuple[Agent | None, str]:
+async def pick_ghost(session: AsyncSession, project_id: int,
+                     only: int | None = None) -> tuple[Agent | None, str]:
     """The ghost to put one piece of interactive work on.
 
     -> (agent, where it stands) or (None, DISPATCH_ABSENT).
@@ -1898,11 +1898,17 @@ async def pick_ghost(session: AsyncSession,
     `_eligible_agents` uses. Two callers disagreeing about which ghost
     is first is how the same engagement sends two packets from two
     egress addresses and reports one.
+
+    `only` narrows the choice to one named agent -- still required to
+    be an enabled ghost OF THIS PROJECT, so naming another engagement's
+    ghost answers None exactly as an empty fleet does.
     """
+    stmt = select(Agent).where(Agent.project_id == project_id,
+                               Agent.status != "disabled")
+    if only is not None:
+        stmt = stmt.where(Agent.id == only)
     rows = (await session.execute(
-        select(Agent).where(Agent.project_id == project_id,
-                            Agent.status != "disabled")
-        .order_by(Agent.priority, Agent.id))).scalars().all()
+        stmt.order_by(Agent.priority, Agent.id))).scalars().all()
     if not rows:
         return None, DISPATCH_ABSENT
     busy = {aid for (aid,) in (await session.execute(

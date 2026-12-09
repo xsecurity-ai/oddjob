@@ -514,19 +514,40 @@ project" may mean "not yours".
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
-| **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
+| **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` |
-| **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Leads** | `list_leads` `propose_leads` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` |
 | **Deployment** | `site_health` |
+
+`replay_request` sends a hand-built request from a Ghost, addressed by a
+captured exchange's `web_id` (the `id` that `list_web_urls` and
+`list_web_addresses` return) or by a `url` on a host the project already
+has — never one it would have to create. Either way the Host header is
+held to the engagement's targets, its out-of-scope list and its rules of
+engagement, by the same server code the UI's replay uses. `callback`
+holds an out-of-band listener open on the Ghost and `{{callback_url}}` in
+the request is replaced with it. `replay_status` returns the status line,
+headers and the first 4,000 characters of the body (and says when there
+was more):
+
+```text
+replay_request("ACME", url="https://app.acme.example/login.do")
+replay_status("ACME", 4211)
+```
+
+`run_poc_template` records a nuclei-template proof and queues it on a
+Ghost in one call; `poc_status` reads the verdict and the newest run's
+matches. Nuclei only: a python or bash proof still waits for a person to
+approve its text in the UI.
 
 The exploit tools match against Oddjob's own copy of Exploit-DB and NVD,
 so a lookup tells nobody what the client runs — see

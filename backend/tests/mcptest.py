@@ -518,8 +518,9 @@ check("...param narrows to one parameter name (not uid)",
       [i["url"] for i in wi_["items"]]
       == ["https://web.acme.example/search?q=x&id=3"], wi_)
 wc_ = run(M.list_web_urls(project="MCPT", has_params=True, compact=True))
-check("...compact returns url, host, methods and statuses only",
-      wc_["items"] and set(wc_["items"][0]) == {"host", "url", "methods", "statuses"},
+check("...compact returns id, url, host, methods and statuses only",
+      wc_["items"] and set(wc_["items"][0])
+      == {"id", "host", "url", "methods", "statuses"},
       wc_["items"][:1])
 check("search for a literal `?` finds them too",
       run(M.list_web_urls(project="MCPT", search="?"))["total"] == 2)
@@ -1052,6 +1053,233 @@ for _name in ("task_ghost", "enumerate_ghosts"):
     _p = M.MANIFEST[_name].params
     check(f"{_name} accepts an optional `args` object",
           "args" in _p and not _p["args"]["required"])
+
+
+# ------------------------------------------- replay and poc, end to end
+# The ticket: an agent that wanted to send four hand-built requests from
+# the ghost fleet had to drop to REST, because the MCP server had no
+# URL-addressed replay, no way to read a replay's answer, no way to run
+# a nuclei template, and no `id` on a web row to replay from. Each of
+# those is exercised here against a ghost this suite plays itself --
+# beat, take the task, post a result -- so the assertions are about the
+# routes and the tools, not about a mock of either.
+print("\n--- replay and poc over MCP ---")
+import base64 as _b64  # noqa: E402
+
+call("/api/projects", "POST",
+     {"code": "MCPR", "name": "MCP replay", "client": "ACME",
+      "scope": ["acme.example", "198.51.100.0/24"]}, token=admin)
+call("/api/targets?project=MCPR", "POST",
+     {"host": "app.acme.example", "ip_addresses": ["198.51.100.20"]}, token=admin)
+_rtid = call("/api/targets/MCPR/app.acme.example", token=admin)[1]["id"]
+_st, _rw = call("/api/web", "POST",
+                {"target_id": _rtid, "url": "https://app.acme.example/login.do",
+                 "method": "GET", "status_code": 200}, token=admin)
+_rwid = (_rw or {}).get("id")
+
+_wu = run(M.list_web_urls(project="MCPR"))
+check("list_web_urls rows carry the exchange id",
+      [r.get("id") for r in _wu["items"]] == [_rwid], _wu)
+check("...in compact form too",
+      run(M.list_web_urls(project="MCPR", compact=True))["items"][0].get("id")
+      == _rwid)
+check("list_web_addresses rows carry it as well",
+      run(M.list_web_addresses(project="MCPR"))["items"][0].get("id") == _rwid)
+
+_st, _g = call("/api/ghosts?project=MCPR", "POST", {"name": "rp"}, token=admin)
+_GK = (_g or {}).get("callback_key")
+_GID = ((_g or {}).get("agent") or {}).get("id")
+_GNAME = ((_g or {}).get("agent") or {}).get("name")
+
+
+def _gcall(p, b):
+    r_ = urllib.request.Request(BASE + p, method="POST",
+                                data=json.dumps(b).encode())
+    r_.add_header("Content-Type", "application/json")
+    r_.add_header("X-Ghost-Key", _GK)
+    try:
+        with urllib.request.urlopen(r_, timeout=60) as x_:
+            raw_ = x_.read()
+            return x_.status, (json.loads(raw_) if raw_ else None)
+    except urllib.error.HTTPError as e_:
+        return e_.code, e_.read()[:300]
+
+
+_gcall("/api/ghosts/register",
+       {"platform": "linux", "arch": "amd64", "version": "test",
+        "hostname": "rp", "privileged": False, "tools": {}})
+
+
+def _take(task_id):
+    """Beat once and pull this task out of what the ghost is handed."""
+    hb = _gcall("/api/ghosts/heartbeat",
+                {"ready": True, "slots_free": 5, "capacity": 5,
+                 "running_tasks": []})[1] or {}
+    return next((t_ for t_ in hb.get("tasks") or [] if t_.get("id") == task_id),
+                None)
+
+
+def _report(task_id, out):
+    return _gcall(f"/api/ghosts/tasks/{task_id}/result",
+                  {"status": "done", "output": json.dumps(out), "stderr": "",
+                   "summary": "test", "exit_code": 0})
+
+
+_take(-1)   # the first beat brings the ghost online
+
+_raw = "GET /login.do?x=1 HTTP/1.1\nHost: app.acme.example\n\n"
+r1 = run(M.replay_request("MCPR", web_id=_rwid, raw=_raw))
+check("replay_request by web_id queues", r1.get("task_id"), r1)
+check("...on the engagement's ghost", r1.get("agent_id") == _GID, r1)
+check("...and says which engagement it runs under",
+      r1.get("project_code") == "MCPR", r1)
+s0 = run(M.replay_status("MCPR", r1["task_id"]))
+check("replay_status before the ghost answers says so",
+      s0.get("state") == "queued" and s0.get("web_id") is None
+      and "status_line" not in s0, s0)
+check("replay_status refuses a task from another engagement",
+      "error" in run(M.replay_status("MCPT", r1["task_id"])))
+
+_t1 = _take(r1["task_id"])
+check("the ghost is handed it", _t1 is not None)
+_sent = _b64.b64decode((_t1 or {}).get("args", {}).get("raw_b64", "")).decode()
+check("...with the text as written, line endings made CRLF",
+      _sent == _raw.replace("\n", "\r\n"), repr(_sent))
+_body = "<html>" + "A" * 9000 + "</html>"
+_resp = ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Probe: 1\r\n\r\n"
+         + _body)
+_report(r1["task_id"], {"status": 200, "elapsed_ms": 12,
+                        "response_b64": _b64.b64encode(_resp.encode()).decode()})
+s1 = run(M.replay_status("MCPR", r1["task_id"]))
+check("replay_status reads the answer back once it lands",
+      s1.get("state") == "done" and s1.get("status_code") == 200, s1)
+check("...with the status line", s1.get("status_line") == "HTTP/1.1 200 OK", s1)
+check("...the headers, in order",
+      s1.get("headers") == [["Content-Type", "text/html"], ["X-Probe", "1"]],
+      s1.get("headers"))
+check("...a capped body excerpt that says it was cut",
+      len(s1.get("body", "")) == M.REPLAY_BODY_CAP
+      and s1.get("body_truncated") is True
+      and s1.get("body_length") == len(_body), {k: s1.get(k) for k in
+                                                ("body_length", "body_truncated")})
+check("...and the new exchange's id to read the whole of it",
+      s1.get("web_id") not in (None, _rwid), s1.get("web_id"))
+s1b = run(M.replay_status("MCPR", r1["task_id"], max_body=50))
+check("max_body narrows the excerpt",
+      len(s1b.get("body", "")) == 50 and s1b.get("body_truncated") is True)
+check("...and no callback was asked for, so none is reported",
+      s1.get("callback") is None, s1.get("callback"))
+
+# By URL, with no raw at all: a plain GET is built for it, and the
+# out-of-band listener is asked for and its report read back.
+r2 = run(M.replay_request("MCPR", url="https://app.acme.example/search?q=a",
+                          callback="tcp", callback_wait_s=5))
+check("replay_request by url queues", r2.get("task_id"), r2)
+_t2 = _take(r2.get("task_id"))
+_a2 = (_t2 or {}).get("args", {})
+_sent2 = _b64.b64decode(_a2.get("raw_b64", "")).decode()
+check("...a GET for the URL when no request is given",
+      _sent2.startswith("GET /search?q=a HTTP/1.1\r\nHost: app.acme.example\r\n"),
+      repr(_sent2))
+check("...dialled at the target row's host on the URL's scheme",
+      _a2.get("host") == "app.acme.example" and _a2.get("scheme") == "https"
+      and _a2.get("port") == 443, _a2)
+check("...carrying the callback request to the ghost",
+      _a2.get("callback") == "tcp" and _a2.get("callback_wait_s") == 5, _a2)
+_report(r2["task_id"], {"status": 204, "elapsed_ms": 3,
+                        "response_b64": _b64.b64encode(
+                            b"HTTP/1.1 204 No Content\r\n\r\n").decode(),
+                        "callback": {"state": "absent", "proto": "tcp"}})
+s2 = run(M.replay_status("MCPR", r2["task_id"]))
+check("replay_status carries the ghost's callback report",
+      (s2.get("callback") or {}).get("state") == "absent", s2)
+check("...and an empty body is empty, not truncated",
+      s2.get("body") == "" and s2.get("body_truncated") is False, s2)
+
+r3 = run(M.replay_request(
+    "MCPR", url="https://app.acme.example/x",
+    raw_b64=_b64.b64encode(b"POST /x HTTP/1.1\nHost: app.acme.example\n\nk=v").decode(),
+    ghost=_GNAME))
+check("raw_b64 is accepted, and a ghost can be named",
+      r3.get("task_id") and r3.get("agent_id") == _GID, r3)
+run(M.cancel_ghost_task("MCPR", r3["task_id"]))
+check("a ghost that is not the engagement's is refused",
+      run(M.replay_request("MCPR", url="https://app.acme.example/",
+                           ghost=999999)).get("error") == "HTTP 409")
+check("a ghost name that does not exist is an error listing the real ones",
+      run(M.replay_request("MCPR", url="https://app.acme.example/",
+                           ghost="nosuch")).get("ghosts"))
+check("web_id and url together are refused before the server",
+      "error" in run(M.replay_request("MCPR", web_id=_rwid,
+                                      url="https://app.acme.example/", raw=_raw)))
+check("neither is refused too", "error" in run(M.replay_request("MCPR", raw=_raw)))
+check("raw_b64 that is not base64 is refused",
+      "error" in run(M.replay_request("MCPR", url="https://app.acme.example/",
+                                      raw_b64="***")))
+
+# The gates. A URL on a host the engagement does not have is refused
+# rather than resolved by creating one; a Host header naming one is
+# refused even when the URL is fine; and a target the scope list has
+# since excluded is refused even though the project holds it.
+oos1 = run(M.replay_request("MCPR", url="https://evil.example.net/"))
+check("a URL on a host that is not a target is refused",
+      oos1.get("error") == "HTTP 400" and "not a target" in str(oos1), oos1)
+check("...and no target was created for it",
+      call("/api/targets/MCPR/evil.example.net", token=admin)[0] == 404)
+oos2 = run(M.replay_request("MCPR", url="https://app.acme.example/",
+                            raw="GET / HTTP/1.1\nHost: evil.example.net\n\n"))
+check("a Host header naming a non-target is refused on the url path too",
+      oos2.get("error") == "HTTP 400" and "not a target" in str(oos2), oos2)
+_st, _ot = call("/api/targets?project=MCPR", "POST",
+               {"host": "old.acme.example", "ip_addresses": ["198.51.100.21"]},
+               token=admin)
+check("old.acme.example is a target of MCPR", _st == 201, f"{_st} {str(_ot)[:160]}")
+call("/api/projects/MCPR/scope", "POST", {"lines": ["!old.acme.example"]}, token=admin)
+oos3 = run(M.replay_request("MCPR", url="https://old.acme.example/"))
+check("a target the scope list excludes is refused",
+      str(oos3.get("error", "")).startswith("HTTP 4")
+      and "refused" in str(oos3.get("detail")), oos3)
+
+# A nuclei template, created and run in one call, and its verdict read.
+_TPL = ("id: mcp-banner\ninfo:\n  name: banner\n  severity: info\n"
+        "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
+        "    matchers:\n      - type: status\n        status:\n          - 200\n")
+pr_ = run(M.run_poc_template("MCPR", "app.acme.example",
+                             "https://app.acme.example/", _TPL, "Banner"))
+check("run_poc_template records and queues a proof",
+      pr_.get("poc_id") and pr_.get("task_id"), pr_)
+ps0 = run(M.poc_status("MCPR", pr_.get("poc_id")))
+check("poc_status before the run: never validated, run queued",
+      ps0.get("exit_code") is None
+      and (ps0.get("last_run") or {}).get("state") == "queued", ps0)
+_tp = _take(pr_.get("task_id"))
+check("the ghost is handed the template",
+      _tp is not None and "mcp-banner" in _tp.get("args", {}).get("template", ""))
+_report(pr_["task_id"], {"poc": {
+    "target": "https://app.acme.example/", "exit_code": 0,
+    "verdict": "reproduced", "why": "",
+    "hits": [{"template-id": "mcp-banner",
+              "matched-at": "https://app.acme.example/",
+              "matcher-name": "status"}]}})
+ps1 = run(M.poc_status("MCPR", pr_["poc_id"]))
+check("poc_status reports the verdict",
+      ps1.get("exit_code") == 0 and "Confirmed" in (ps1.get("state") or ""), ps1)
+_lr = ps1.get("last_run") or {}
+check("...and the run's matches",
+      _lr.get("state") == "done" and _lr.get("matches") == 1
+      and _lr["hits"][0].get("matched-at") == "https://app.acme.example/", _lr)
+check("...without the template body in the answer", "template" not in ps1)
+bad_ = run(M.run_poc_template("MCPR", "app.acme.example",
+                              "https://app.acme.example/", "id: x\n", "Bad"))
+check("a template that cannot run is refused at create, nothing recorded",
+      bad_.get("stage") == "create" and bad_.get("error") == "HTTP 422", bad_)
+oos_ = run(M.run_poc_template("MCPR", "app.acme.example",
+                              "https://evil.example.net/", _TPL, "Off scope"))
+check("a run against an out-of-scope URL is refused before it queues",
+      oos_.get("stage") == "run" and oos_.get("poc_id")
+      and str(oos_.get("error", "")).startswith("HTTP 4"), oos_)
+check("poc_status on a proof from another engagement is not found",
+      "error" in run(M.poc_status("MCPT", pr_["poc_id"])))
 
 
 print(f"\n{ok} passed, {fail} failed")
