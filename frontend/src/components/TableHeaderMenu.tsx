@@ -25,6 +25,11 @@ import {
 import { neon } from '../theme'
 
 function optionsOf(col: ColumnDef): ValueOption[] {
+  // A yes/no column: offer the two answers rather than a text box, where
+  // "false" typed as a string also matched empty cells.
+  if (!col.valueOptions?.length && col.type === 'boolean') {
+    return [{ value: true, label: 'true' }, { value: false, label: 'false' }]
+  }
   return (col.valueOptions ?? []).map((o) =>
     (typeof o === 'object' && o !== null && 'value' in o)
       ? o as ValueOption

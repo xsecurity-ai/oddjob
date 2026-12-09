@@ -391,6 +391,10 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
     },
     {
       field: 'detector', headerName: 'Detector', width: 180,
+      // Filters read the secrets themselves; a host or file row matches
+      // when any secret under it does, so it stays as their parent.
+      filterValue: (r: Row) => (r.kind === 'secret' ? [r.row] : r.covers)
+        .map((c) => c.detector ?? ''),
       // Not sortable, and this is the honest answer rather than a
       // missing feature: a host block holds several detectors, so
       // "order the hosts by detector" has no value to order by. A
@@ -415,6 +419,10 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
       // file's worth of keys", not one at a time.
       field: 'poc', headerName: 'Proof', width: 150,
       sortable: false,
+      type: 'singleSelect', valueOptions: ['proved', 'requested', 'not proved'],
+      filterValue: (r: Row) => (r.kind === 'secret' ? [r.row] : r.covers)
+        .map((c) => (c.poc_id !== null ? 'proved'
+          : c.poc_requested ? 'requested' : 'not proved')),
       renderCell: (p) => {
         const r = p.row as Row
         const covers = r.kind === 'secret' ? [r.row] : r.covers
@@ -434,6 +442,12 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
       // critical, high, info, low, medium — "info" third, which is
       // actively misleading on a findings table.
       valueGetter: by((h) => h.worst),
+      type: 'singleSelect',
+      valueOptions: ['critical', 'high', 'medium', 'low', 'info'],
+      // Sorted by rank, filtered by the word: "is critical" matched
+      // nothing because the value compared was the number 0.
+      filterValue: (r: Row) => (r.kind === 'secret' ? [r.row] : r.covers)
+        .map((c) => c.severity),
       renderCell: (p) => {
         const r = p.row as Row
         // A group carries the worst of what is inside it, so a

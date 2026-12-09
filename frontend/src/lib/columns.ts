@@ -62,6 +62,11 @@ export interface ColumnDef<R = any> {
   /** Derive the cell's value from the row. Receives the raw field first,
    *  so `(v) => v ?? ''` and `(_v, row) => …` both read naturally. */
   valueGetter?: (value: any, row: R) => any
+  /** What a FILTER compares, when that is not what sorting needs (a
+   *  severity sorts by rank but is filtered by its word). May return a
+   *  list: the row matches when any item does -- how a group row in a
+   *  tree stays visible because one of the rows under it matches. */
+  filterValue?: (row: R) => unknown
   renderCell?: (params: CellParams<R>) => ReactNode
   /** Order two cell values. Needed where the generic comparator is wrong:
    *  severity is a string, so alphabetical puts "info" third. */
@@ -228,6 +233,22 @@ export function operatorsFor(col: ColumnDef | undefined): Operator[] {
     case 'singleSelect': return SELECT_OPERATORS
     default: return TEXT_OPERATORS
   }
+}
+
+/**
+ * The value a condition keeps when its operator changes. A list carried
+ * into "is" became `['a','b']` stringified and matched nothing; a single
+ * value carried into "is any of" matched everything. Convert instead:
+ * a scalar becomes a list of one, a list keeps its first item, and an
+ * operator that takes no value drops it.
+ */
+export function valueForOperator(col: ColumnDef | undefined, operator: string,
+                                 value: unknown): unknown {
+  const op = findOperator(col, operator)
+  if (!op || !op.needsValue) return undefined
+  if (value === undefined || value === null || value === '') return undefined
+  if (op.list) return Array.isArray(value) ? value : [value]
+  return Array.isArray(value) ? (value.length ? value[0] : undefined) : value
 }
 
 export function defaultOperator(col: ColumnDef | undefined): string {

@@ -21,10 +21,11 @@ which on a findings database is how something gets missed.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Boolean, Integer, and_, not_, or_
+from sqlalchemy import Boolean, Integer, and_, func, not_, or_
 from sqlalchemy.sql.elements import ColumnElement
 
 #: Operators that need no value — everything else is skipped when its
@@ -62,7 +63,14 @@ def _clause(col: ColumnElement, op: str, value: Any, field: str):
             return None
         if numeric:
             return col.in_([int(_as_number(v, field)) for v in vals])
-        return col.in_([str(v) for v in vals])
+        if boolish:
+            # Strings into a Boolean column are a database error (a 500
+            # on Postgres), not an empty result.
+            wanted = {str(v).strip().lower() in ("true", "1", "yes") for v in vals}
+            return col.in_(sorted(wanted))
+        # Case-insensitive, like "is" (ILIKE) and like the browser-side
+        # tables. A plain IN made "is any of post" miss "POST".
+        return func.lower(col).in_([str(v).lower() for v in vals])
 
     if boolish:
         truthy = str(value).strip().lower() in ("true", "1", "yes")
@@ -91,12 +99,19 @@ def _clause(col: ColumnElement, op: str, value: Any, field: str):
 
 
 def apply_filters(stmt, raw: str | None, allowed: dict[str, ColumnElement],
-                  logic: str = "and"):
+                  logic: str = "and",
+                  custom: dict[str, Callable[[str, Any], Any]] | None = None):
     """Add the filters in `raw` to `stmt`.
 
     `allowed` maps the names the client may use to real columns, so a
     caller cannot filter on a column the endpoint never meant to expose.
+
+    `custom` maps a field that is not one column (a country held on any
+    of a target's addresses, say) to a function `(op, value) -> clause`.
+    Its clauses join the same AND/OR as every other condition; handling
+    such a field outside this list is how "US AND DE" once returned rows.
     """
+    custom = custom or {}
     if not (raw or "").strip():
         return stmt
     try:
@@ -114,10 +129,10 @@ def apply_filters(stmt, raw: str | None, allowed: dict[str, ColumnElement],
         op = str(item.get("op") or item.get("operator") or "contains")
         value = item.get("value")
 
-        if field not in allowed:
+        if field not in allowed and field not in custom:
             raise HTTPException(
                 400, f"cannot filter on {field!r}. Filterable: "
-                     f"{', '.join(sorted(allowed))}")
+                     f"{', '.join(sorted({*allowed, *custom}))}")
         if op not in _TEXT_OPS | _NUM_OPS:
             raise HTTPException(400, f"unknown filter operator {op!r}")
         # A row the user has added but not filled in yet is not a
@@ -126,7 +141,8 @@ def apply_filters(stmt, raw: str | None, allowed: dict[str, ColumnElement],
                                     or (isinstance(value, list) and not value)):
             continue
 
-        c = _clause(allowed[field], op, value, field)
+        c = (custom[field](op, value) if field in custom
+             else _clause(allowed[field], op, value, field))
         if c is None:
             raise HTTPException(
                 400, f"operator {op!r} does not apply to {field!r}")

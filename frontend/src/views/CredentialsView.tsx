@@ -81,7 +81,7 @@ export function CredentialsView({ project }: { project: string | null }) {
       },
     },
     { field: 'kind', headerName: 'Kind', width: 104,
-      type: 'singleSelect', valueOptions: ['password', 'token', 'hash', 'key'],
+      type: 'singleSelect', valueOptions: ['password', 'token', 'hash', 'key', 'cookie', 'other'],
       renderCell: (p) => (
         <Chip size="small" label={p.value} sx={{
           height: 19, fontSize: 10, bgcolor: alpha(neon.purple, 0.15),
