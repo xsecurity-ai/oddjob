@@ -39,6 +39,7 @@ import { POC_COLOR, POC_LABEL, POC_RANK, POC_STATES } from '../src/lib/lifecycle
 import { claimTime, decodeJwt, looksLikeJwt } from '../src/lib/jwt'
 import { clean, dropEcho, render } from '../src/lib/terminal'
 import { decodeB64 } from '../src/lib/b64'
+import { drawBody, renderable, split } from '../src/lib/httpPacket'
 import { anyUnseen, key, readingSession, reset as resetUnseen,
          sessionSpoke, snapshot } from '../src/lib/c2unseen'
 
@@ -1541,6 +1542,87 @@ console.log('\n== a rollup expansion shows each thing once ==')
         fired >= 3, `fired ${fired} times in 10s`)
   check('...and never goes more than the ceiling without one',
         10_000 - last <= 2_000, `last refresh at ${last}ms`)
+}
+
+console.log('\n== reading a captured HTTP exchange (AS DRAWN) ==')
+{
+  // The ordinary case, CRLF: headers off, body kept whole.
+  const crlf = 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!doctype html><html><body>hi</body></html>'
+  check('CRLF response splits headers from body',
+        eq(split(crlf), ['HTTP/1.1 200 OK\r\nContent-Type: text/html',
+                         '<!doctype html><html><body>hi</body></html>']),
+        JSON.stringify(split(crlf)))
+  check('a text/html response renders', renderable(...split(crlf)) === true)
+
+  // Same thing with bare LF: must split identically.
+  const lf = 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html><body>hi</body></html>'
+  check('LF response splits headers from body',
+        eq(split(lf), ['HTTP/1.1 200 OK\nContent-Type: text/html',
+                       '<html><body>hi</body></html>']))
+  check('LF text/html renders', renderable(...split(lf)) === true)
+
+  // Body-only HTML with a blank line inside its own markup: the old
+  // split cut at that blank line, leaving the status/markup in
+  // `headers` and a fragment in `body` — the "shows captured bytes"
+  // bug. It must now be treated as all body.
+  const bodyOnly = '<!doctype html>\n<html>\n<body>\n\n<p>hi</p>\n</body>\n</html>'
+  check('body-only HTML is all body, not split at an internal blank line',
+        eq(split(bodyOnly), ['', bodyOnly]), JSON.stringify(split(bodyOnly)))
+  check('body-only HTML is renderable', renderable(...split(bodyOnly)) === true)
+  check('a body-only page draws from its first tag, no header leak',
+        drawBody(split(bodyOnly)[1]).startsWith('<!doctype html>'))
+
+  // Headers-only (a 204, or a body that was not captured): nothing to
+  // draw, and NOT mistaken for bytes.
+  const headersOnly = 'HTTP/1.1 204 No Content\r\nServer: nginx\r\n\r\n'
+  check('headers-only capture has an empty body',
+        split(headersOnly)[1] === '', JSON.stringify(split(headersOnly)))
+  check('headers-only is not renderable', renderable(...split(headersOnly)) === false)
+
+  // A missing blank line between headers and body: still separated at
+  // the first HTML landmark rather than lost.
+  const noBlank = 'HTTP/1.1 200 OK\nContent-Type: text/html\n<html><body>hi</body></html>'
+  check('a dropped blank line still lifts the body off its headers',
+        eq(split(noBlank), ['HTTP/1.1 200 OK\nContent-Type: text/html',
+                            '<html><body>hi</body></html>']),
+        JSON.stringify(split(noBlank)))
+  check('and it renders', renderable(...split(noBlank)) === true)
+
+  // Non-HTML: JSON and plain text go to the fallback, never the iframe.
+  const json = 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"ok":true}'
+  check('a JSON response is not renderable', renderable(...split(json)) === false)
+  const jsonOnly = '{"ok":true,"items":[1,2,3]}'
+  check('body-only JSON is not renderable', renderable(...split(jsonOnly)) === false)
+  const textOnly = 'just some plain text, no tags here'
+  check('body-only plain text is not renderable', renderable(...split(textOnly)) === false)
+
+  // HTML with no <head> (a fragment): content type says html, so it
+  // draws; and with headers absent, the signature still catches it.
+  const noHead = 'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<div><h1>Report</h1><p>body</p></div>'
+  check('HTML with no head still renders (by content type)',
+        renderable(...split(noHead)) === true)
+  const fragmentOnly = '<div><h1>Report</h1><p>body</p></div>'
+  check('a headerless HTML fragment renders on its bytes',
+        renderable(...split(fragmentOnly)) === true)
+
+  // A content type that is html wins even if the stored body opens with
+  // a header-looking line a loose split left behind: drawBody strips to
+  // the first landmark so nothing leaks into the frame.
+  const leaky = 'X-Leftover: 1\n<!doctype html><html><body>hi</body></html>'
+  check('drawBody renders from the first landmark, dropping a leading leak',
+        drawBody(leaky) === '<!doctype html><html><body>hi</body></html>')
+
+  // Empty / absent input: the honest "nothing to draw" path.
+  check('empty raw splits to two empty strings', eq(split(''), ['', '']))
+  check('null raw splits to two empty strings', eq(split(null), ['', '']))
+  check('an empty body is not renderable', renderable('', '') === false)
+
+  // Leading blank lines are not a boundary.
+  const leading = '\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>x</html>'
+  check('leading blank lines are stripped before splitting',
+        eq(split(leading), ['HTTP/1.1 200 OK\r\nContent-Type: text/html',
+                            '<html>x</html>']),
+        JSON.stringify(split(leading)))
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
