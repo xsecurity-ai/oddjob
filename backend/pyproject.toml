@@ -48,6 +48,14 @@ dependencies = [
     # drops it the PoC builder stops parsing templates and starts
     # refusing every one of them.
     "pyyaml>=6.0",
+    # AWS, for provisioning Ghosts on EC2 and cycling their Elastic IPs.
+    # Only app/cloudaws.py imports it, and only for an engagement that has
+    # set a cloud account -- but it is a hard dependency rather than an
+    # extra, because the feature it carries is the one an operator reaches
+    # for exactly when a target is blocking them, which is not the moment
+    # to discover a package is missing. boto3 is pure Python and installs
+    # on the distroless image without a toolchain.
+    "boto3>=1.35",
 ]
 
 # Tracing is opt-in and so are its dependencies: an install that never sets

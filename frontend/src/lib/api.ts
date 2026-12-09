@@ -1192,6 +1192,78 @@ export interface GhostAgent {
   /** Enrolled, token still good, has never connected. */
   enrolled_pending: boolean
   created_at: string | null
+  /** Set only for a Ghost Oddjob provisioned in the cloud. A
+   *  hand-deployed ghost has no account and every cloud_* is null. */
+  cloud_account_id?: number | null
+  cloud_instance_id?: string | null
+  cloud_region?: string | null
+  cloud_state?: CloudState | null
+  /** The provider's last word when something went wrong. Prose. */
+  cloud_note?: string | null
+  cloud_ip_cycled_at?: string | null
+  cloud_ip_cycles?: number
+  /** Hosts refusing this ghost right now (open, within the cooldown) —
+   *  what the dispatcher is steering work away from. */
+  active_blocks?: GhostBlock[]
+}
+export type CloudState =
+  'provisioning' | 'running' | 'cycling' | 'error' | 'terminating' | 'terminated'
+/** One target host refusing one ghost, from the ghost's own baseline. */
+export interface GhostBlock {
+  host: string
+  /** The product that refused it ("Cloudflare", …); null when the
+   *  signal was a status pattern rather than a fingerprinted page. */
+  waf: string | null
+  status: number | null
+  /** "was 200, now 403×7" — the baseline the ghost is asserting. */
+  evidence: string | null
+  hits: number
+  first_seen: string | null
+  last_seen: string | null
+}
+/** The engagement's cloud account. The secret never comes back — only
+ *  whether one is on file and openable. */
+export interface CloudAccount {
+  provider: string
+  access_key_id: string | null
+  /** False with an access key present means re-enter the secret. */
+  secret_set: boolean
+  region: string
+  instance_type: string
+  ami_id: string | null
+  subnet_id: string | null
+  security_group_id: string | null
+  key_name: string | null
+  ghost_image: string
+  server_url: string | null
+  max_instances: number
+  /** Minutes between scheduled IP rotations; 0 = off. */
+  rotate_minutes: number
+  /** Ghosts this account currently has launched. */
+  live_instances: number
+}
+/** What a PUT sends. `secret_key` is write-only: omit to keep the one
+ *  on file, send a value to replace it. */
+export interface CloudAccountIn {
+  access_key_id?: string | null
+  secret_key?: string | null
+  region?: string
+  instance_type?: string
+  ami_id?: string | null
+  subnet_id?: string | null
+  security_group_id?: string | null
+  key_name?: string | null
+  ghost_image?: string
+  server_url?: string | null
+  max_instances?: number
+  rotate_minutes?: number
+}
+export interface CloudProvisionResult {
+  ok: boolean
+  launched: number
+  failed: number
+  agents: Array<{ id: number; name: string; state: string | null
+                  ip: string | null; note: string | null }>
 }
 /** Shown once, at enrollment. None of it is recoverable afterwards. */
 export interface AgentEnrolled {
@@ -2415,6 +2487,28 @@ export const api = {
    *  with it, so a plain link works and the browser streams it. */
   ghostDownloadUrl: (goos: string, arch: string) =>
     `/api/ghosts/download/${encodeURIComponent(goos)}/${encodeURIComponent(arch)}`,
+  /** The engagement's AWS account for provisioned ghosts, or null.
+   *  Admin on the project. */
+  cloudAccount: (project: string) =>
+    req<CloudAccount | null>('/api/ghosts/cloud' + qs({ project })),
+  setCloudAccount: (project: string, body: CloudAccountIn) =>
+    req<CloudAccount>('/api/ghosts/cloud' + qs({ project }),
+      { method: 'PUT', body: JSON.stringify(body) }),
+  /** Forgets the credentials. Instances already launched keep running. */
+  deleteCloudAccount: (project: string) =>
+    req<void>('/api/ghosts/cloud' + qs({ project }), { method: 'DELETE' }),
+  /** Launch `count` ghosts on the account and enrol them. Admin. */
+  provisionCloud: (project: string, count: number) =>
+    req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ count }) }),
+  /** Bind a fresh public IP to a provisioned ghost. User role. */
+  cycleCloudIp: (agentId: number) =>
+    req<{ ok: boolean; ip: string }>(`/api/ghosts/cloud/${agentId}/cycle`,
+      { method: 'POST' }),
+  /** Terminate the instance and release its address. Admin. */
+  terminateCloud: (agentId: number) =>
+    req<{ ok: boolean }>(`/api/ghosts/cloud/${agentId}/terminate`,
+      { method: 'POST' }),
   reachAgent: (project: string, id: number) =>
     req<{ ok: boolean; detail: string; status: Record<string, unknown> | null }>(
       `/api/ghosts/${id}/reach` + qs({ project }), { method: 'POST' }),

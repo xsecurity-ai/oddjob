@@ -2375,9 +2375,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
         items = [v.strip() for v in values.replace(",", " ").split() if v.strip()]
         if not items:
             return {"error": "no values given"}
+        # `lines`, not `values`: pydantic dropped the unknown key and
+        # this tool silently added nothing. And `user` explicitly, or the
+        # router receives its `Depends(...)` default as the actor of the
+        # targets it now stands up for named hosts.
         return await _via(_add, project=project.code,
-                          body=ScopeAdd(values=items, included=bool(included)),
-                          pr=project, session=session)
+                          body=ScopeAdd(lines=items, included=bool(included)),
+                          pr=project, user=user, session=session)
 
     async def enumerate_domains(domains: str = "", mode: str = "passive",
                                 agent: str = "") -> dict:

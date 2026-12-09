@@ -11,6 +11,7 @@ goes through `assert_allowed` or `index_for`, so the list of places scope
 is enforced is the list of callers of this file:
 
     routers/targets.py      create_target
+    routers/projects.py     create_project, add_scope (named hosts -> targets)
     routers/bulk.py         target rows, child rows and autocreated orphans
     routers/domains.py      promote (candidate -> target)
     importers/policy.py     every scan import, via Policy.resolve

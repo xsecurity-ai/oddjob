@@ -1,17 +1,21 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
-  Alert, Autocomplete, Box, Button, Checkbox, Chip, Dialog, DialogActions,
+  Alert, Autocomplete, Box, Button, Checkbox, Chip, Collapse, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem,
   Stack, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { neon, glow } from '../theme'
 import { sortedStrings } from '../lib/sortOptions'
 import { PillInput } from './PillInput'
 import { makeScopePills } from './scopePills'
+import {
+  CloudAccountFields, blankCloudDraft, draftProblem, draftToBody, type CloudDraft,
+} from './CloudAccountPanel'
 
 /**
  * New engagement. Any signed-in user may create one and becomes its admin.
@@ -98,6 +102,14 @@ export function NewProjectDialog({ onClose, onCreated }: {
   const [privacy, setPrivacy] = useState<Privacy>('default')
   const [contacts, setContacts] = useState<Contact[]>([blankContact()])
   const [members, setMembers] = useState<Member[]>([{ username: '', role: 'user' }])
+  // Optional. Folded away by default: most engagements deploy ghosts by
+  // hand, and a block of AWS fields up front reads as required.
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const [cloud, setCloud] = useState<CloudDraft>(blankCloudDraft)
+  // Only an entered access key means "set an account up" — the other
+  // fields carry defaults and would otherwise always look filled in.
+  const wantCloud = !!cloud.access_key_id.trim()
+  const cloudProblem = wantCloud ? draftProblem(cloud) : null
   const [err, setErr] = useState<string | null>(null)
   const [warn, setWarn] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -154,8 +166,21 @@ export function NewProjectDialog({ onClose, onCreated }: {
         slack_delivery: effectiveDelivery,
         slack_private: privacy === 'default' ? null : privacy === 'private',
       })
+      // The project exists from here on. A cloud failure is reported
+      // against it rather than as a failed create, so retrying does not
+      // make a second engagement.
+      const problems: string[] = []
+      if (wantCloud) {
+        try {
+          await api.setCloudAccount(r.project.code, draftToBody(cloud))
+        } catch (ce) {
+          problems.push('The AWS account was not saved: '
+            + (ce instanceof Error ? ce.message : String(ce))
+            + ' — set it from Ghosts → AWS account.')
+        }
+      }
       await qc.invalidateQueries()
-      const problems = [...r.scope_errors, ...r.member_errors]
+      problems.unshift(...r.scope_errors, ...r.member_errors)
       if (problems.length) {
         // Created, but not everything landed. Say so rather than closing on
         // a half-applied result the person never sees.
@@ -241,7 +266,8 @@ export function NewProjectDialog({ onClose, onCreated }: {
             label="Scope" value={scope} onChange={setScope}
             analyse={scopeAnalyse} accent={neon.cyan} minRows={5}
             placeholder="203.0.113.0/24, 2001:db8::/32, portal.acme.example, !203.0.113.5"
-            helperText="One per line." />
+            helperText={'One per line. FQDNs and single IPs in scope become targets '
+              + "automatically; CIDR ranges and wildcards don't."} />
           <Stack
             direction="row"
             spacing={2}
@@ -301,6 +327,30 @@ export function NewProjectDialog({ onClose, onCreated }: {
               <MenuItem value="public" sx={{ fontSize: 13 }}>Public</MenuItem>
             </TextField>
           </Stack>
+
+          <Divider sx={{ borderColor: alpha(neon.purple, 0.2) }} />
+          <Box>
+            <Button size="small" onClick={() => setCloudOpen((v) => !v)}
+              endIcon={<ExpandMoreIcon sx={{
+                transform: cloudOpen ? 'rotate(180deg)' : 'none',
+                transition: 'transform 150ms' }} />}
+              sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 10,
+                    letterSpacing: '0.16em', color: neon.cyan, px: 0,
+                    textShadow: glow(neon.cyan, 0.45) }}>
+              AWS account (for ghosts)
+            </Button>
+            <Typography sx={{ fontSize: 10.5, color: alpha(neon.muted, 0.85) }}>
+              Optional. Lets Oddjob launch ghosts on your account for this
+              engagement. Saved only if an access key is entered; the secret is
+              write-only.
+            </Typography>
+          </Box>
+          <Collapse in={cloudOpen} unmountOnExit>
+            <CloudAccountFields value={cloud} onChange={setCloud} disabled={busy} />
+          </Collapse>
+          {cloudProblem && (
+            <Alert severity="warning" sx={{ fontSize: 12 }}>{cloudProblem}</Alert>
+          )}
 
           <Divider sx={{ borderColor: alpha(neon.purple, 0.2) }} />
           {section('Points of contact', 'On the customer side.')}
@@ -383,7 +433,7 @@ export function NewProjectDialog({ onClose, onCreated }: {
 
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={onClose} sx={{ color: neon.muted }}>Cancel</Button>
-        <Button type="submit" variant="outlined" disabled={busy || !customer.trim() || !opname.trim()}
+        <Button type="submit" variant="outlined" disabled={busy || !customer.trim() || !opname.trim() || !!cloudProblem}
           sx={{ color: neon.cyan, borderColor: alpha(neon.cyan, 0.6),
                 '&:hover': { borderColor: neon.cyan } }}>
           {busy ? '…' : 'Create engagement'}

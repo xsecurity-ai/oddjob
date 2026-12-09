@@ -186,7 +186,9 @@ heads = [s.heading for s in doc.sections]
 check("sections in order", heads == ["Executive Summary", "Scope", "Findings",
                                      "Appendix A: Targets Found"], str(heads))
 text = doc.plain_text()
-check("the summary counts hosts", "3 hosts" in text, text[:200])
+# Four: the three seeded through bulk, plus `portal.acme.com`, which
+# became a target when it was scoped (a named in-scope host does).
+check("the summary counts hosts", "4 hosts" in text, text[:200])
 check("it names the compromised host count", "1 host was compromised" in text
       or "compromised" in text)
 check("scope entries appear", "portal.acme.com" in text)
@@ -206,7 +208,7 @@ check("and the omission is stated, not silent",
 
 appendix = [b for s in doc.sections if s.heading.startswith("Appendix")
             for b in s.blocks if b.kind == "table"]
-check("appendix lists every target", len(appendix[0].rows) == 3, str(len(appendix[0].rows)))
+check("appendix lists every target", len(appendix[0].rows) == 4, str(len(appendix[0].rows)))
 check("a never-probed host is not reported as down",
       [r for r in appendix[0].rows if r[0] == "old.acme.com"][0][3] == "—",
       str([r for r in appendix[0].rows if r[0] == "old.acme.com"]))
