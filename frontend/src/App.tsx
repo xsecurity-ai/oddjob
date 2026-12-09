@@ -91,14 +91,14 @@ function LiveDot({ state }: { state: LiveState }) {
   );
 }
 
-function StatChip({ label, value, colour }: { label: string; value: number; colour: string }) {
+function StatChip({ label, value, color }: { label: string; value: number; color: string }) {
   return (
     <Chip size="small" sx={{
-      bgcolor: alpha(neon.bgDeep, 0.6), border: `1px solid ${alpha(colour, 0.45)}`, fontSize: 11,
+      bgcolor: alpha(neon.bgDeep, 0.6), border: `1px solid ${alpha(color, 0.45)}`, fontSize: 11,
     }} label={
       <span>
         <span style={{ color: alpha(neon.muted, 0.85), letterSpacing: '0.08em' }}>{label} </span>
-        <span style={{ color: colour, fontWeight: 700, textShadow: glow(colour, 0.5) }}>{value}</span>
+        <span style={{ color: color, fontWeight: 700, textShadow: glow(color, 0.5) }}>{value}</span>
       </span>
     } />
   )
@@ -107,7 +107,7 @@ function StatChip({ label, value, colour }: { label: string; value: number; colo
 export default function App() {
   const { me, loading, setupRequired, signOut } = useAuth()
   // Initialised FROM the URL, so a theme switch — which remounts the
-  // tree to recompute alpha() colours — lands back where you were
+  // tree to recompute alpha() colors — lands back where you were
   // instead of resetting to Targets.
   // The search half too: `?tab=` and `?expand=` ride on the same bar
   // as the path, and dropping them here would mean a reload lands on
@@ -667,11 +667,11 @@ export default function App() {
               <Stack direction="row" spacing={1} sx={{
                 alignItems: "center"
               }}>
-                <StatChip label="TARGETS" value={stats.targets} colour={neon.pink} />
-                <StatChip label="PWNED" value={stats.hacked} colour={neon.red} />
-                <StatChip label="OPEN" value={stats.open_ports} colour={neon.cyan} />
-                <StatChip label="VULNS" value={stats.vulns} colour={neon.yellow} />
-                <StatChip label="CRIT" value={stats.by_severity?.critical ?? 0} colour={neon.red} />
+                <StatChip label="TARGETS" value={stats.targets} color={neon.pink} />
+                <StatChip label="PWNED" value={stats.hacked} color={neon.red} />
+                <StatChip label="OPEN" value={stats.open_ports} color={neon.cyan} />
+                <StatChip label="VULNS" value={stats.vulns} color={neon.yellow} />
+                <StatChip label="CRIT" value={stats.by_severity?.critical ?? 0} color={neon.red} />
               </Stack>
             )}
             <Tooltip title={project === ALL

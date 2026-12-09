@@ -34,8 +34,8 @@ import { useRouteParam, useTab } from '../lib/route'
  *  one list, so they cannot drift. */
 const GHOST_TABS = ['fleet', 'tasks', 'debug'] as const
 
-const STATUS_COLOUR: Record<string, string> = {
-  // `busy` is its own colour because it is not a degraded state: the
+const STATUS_COLOR: Record<string, string> = {
+  // `busy` is its own color because it is not a degraded state: the
   // agent is working. It stopped heartbeating only because it runs one
   // task at a time, and showing it grey alongside genuinely dead
   // agents was how a healthy long scan looked like a failure.
@@ -93,8 +93,8 @@ function pressureTooltip(row: GhostAgent): string {
 }
 
 /** A minimal inline SVG sparkline. Values are fractions in [0,1]; -1 = unknown. */
-function Sparkline({ values, colour, label }: {
-  values: number[]; colour: string; label: string
+function Sparkline({ values, color, label }: {
+  values: number[]; color: string; label: string
 }) {
   const W = 120, H = 36, PAD = 2
   const valid = values.filter(v => v >= 0)
@@ -118,9 +118,9 @@ function Sparkline({ values, colour, label }: {
     <Box sx={{ width: W, height: H + 14 }}>
       <Typography sx={{ fontSize: 9, color: neon.muted, lineHeight: 1 }}>{label}</Typography>
       <svg width={W} height={H} style={{ display: 'block' }}>
-        <polyline points={pts} fill="none" stroke={colour} strokeWidth={1.5} />
+        <polyline points={pts} fill="none" stroke={color} strokeWidth={1.5} />
       </svg>
-      <Typography sx={{ fontSize: 10, color: colour, fontFamily: "'Share Tech Mono', monospace" }}>
+      <Typography sx={{ fontSize: 10, color: color, fontFamily: "'Share Tech Mono', monospace" }}>
         {Math.round((1 - last) * 100)}%
       </Typography>
     </Box>
@@ -142,8 +142,8 @@ function GhostDetailPanel({ agent, onClose }: {
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <Box sx={{ width: 8, height: 8, borderRadius: '50%',
-          bgcolor: STATUS_COLOUR[agent.status] ?? neon.muted,
-          boxShadow: glow(STATUS_COLOUR[agent.status] ?? neon.muted, 0.8) }} />
+          bgcolor: STATUS_COLOR[agent.status] ?? neon.muted,
+          boxShadow: glow(STATUS_COLOR[agent.status] ?? neon.muted, 0.8) }} />
         <Typography variant="subtitle2" sx={{ color: neon.pink }}>
           {agent.name}
         </Typography>
@@ -152,9 +152,9 @@ function GhostDetailPanel({ agent, onClose }: {
       <DialogContent>
         {/* Pressure charts in a single row */}
         <Stack direction="row" spacing={2} sx={{ mb: 2 }}>
-          <Sparkline values={cpuVals} colour={neon.cyan} label="CPU load" />
-          <Sparkline values={memVals} colour={neon.pink} label="Memory used" />
-          <Sparkline values={diskVals} colour={neon.green} label="Disk used" />
+          <Sparkline values={cpuVals} color={neon.cyan} label="CPU load" />
+          <Sparkline values={memVals} color={neon.pink} label="Memory used" />
+          <Sparkline values={diskVals} color={neon.green} label="Disk used" />
           <Box sx={{ width: 120, height: 50 }}>
             <Typography sx={{ fontSize: 9, color: neon.muted, lineHeight: 1 }}>Tools running</Typography>
             <Typography sx={{ fontSize: 22, fontWeight: 700, color: neon.cyan,
@@ -1077,8 +1077,8 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
               alignItems: "center", cursor: 'pointer',
             }} onClick={() => setDetailFor(row)}>
               <Box sx={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
-                bgcolor: STATUS_COLOUR[p.row.status] ?? neon.muted,
-                boxShadow: glow(STATUS_COLOUR[p.row.status] ?? neon.muted, 0.8) }} />
+                bgcolor: STATUS_COLOR[p.row.status] ?? neon.muted,
+                boxShadow: glow(STATUS_COLOR[p.row.status] ?? neon.muted, 0.8) }} />
               <Box sx={{ color: neon.pink, fontWeight: 600 }}>{p.value}</Box>
             </Stack>
           </Tooltip>
@@ -1282,7 +1282,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       valueGetter: (v) => v ?? '',
       renderCell: (p) => (
         <Tooltip title={p.value ? new Date(String(p.value)).toLocaleString() : ''}>
-          <Box sx={{ color: STATUS_COLOUR[p.row.status] ?? neon.muted }}>
+          <Box sx={{ color: STATUS_COLOR[p.row.status] ?? neon.muted }}>
             {p.row.status === 'busy'
               // The number would read as neglect; it is the opposite.
               ? 'running a task'

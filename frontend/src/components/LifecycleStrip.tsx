@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Box, Chip, Stack, Tooltip, Typography, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { LIFECYCLE, LIFECYCLE_COLOUR, LIFECYCLE_LABEL } from '../lib/lifecycle'
+import { LIFECYCLE, LIFECYCLE_COLOR, LIFECYCLE_LABEL } from '../lib/lifecycle'
 import { neon } from '../theme'
 
 /**
@@ -67,7 +67,7 @@ export function LifecycleStrip({ project }: { project: string | null }) {
       <Stack direction="row" spacing={0.8} useFlexGap sx={{ flexWrap: 'wrap',
                                                             alignItems: 'center' }}>
         {LIFECYCLE.map((k) => {
-          const c = LIFECYCLE_COLOUR[k] ?? neon.muted
+          const c = LIFECYCLE_COLOR[k] ?? neon.muted
           const n = data.counts[k] ?? 0
           return (
             <Tooltip key={k} title={data.meaning[k] ?? ''}>

@@ -1194,7 +1194,7 @@ class TargetColorLegendIn(BaseModel):
 
 
 class TargetColorApplyIn(BaseModel):
-    #: Target ids to colour, as the grid selects them.
+    #: Target ids to color, as the grid selects them.
     ids: list[int] = Field(min_length=1, max_length=50000)
     #: A palette key, or null / "" to clear.
     color: str | None = None
@@ -1209,7 +1209,7 @@ def _colors_out(pr: Project) -> TargetColorsOut:
 
 @router.get("/{project}/target-colors", response_model=TargetColorsOut)
 async def target_colors(pr: Project = Depends(require_project("readonly"))):
-    """The colour palette and what each colour means on this engagement."""
+    """The color palette and what each color means on this engagement."""
     return _colors_out(pr)
 
 
@@ -1218,7 +1218,7 @@ async def set_target_color_legend(body: TargetColorLegendIn,
                                   pr: Project = Depends(require_project("user")),
                                   session: AsyncSession = Depends(get_session)):
     """Replace the legend. Anyone who can work the engagement can name
-    the colours: it is a working note, not configuration."""
+    the colors: it is a working note, not configuration."""
     from ..targetcolors import dump_legend
     try:
         pr.target_color_legend = dump_legend(body.legend)
@@ -1232,10 +1232,10 @@ async def set_target_color_legend(body: TargetColorLegendIn,
 async def apply_target_color(body: TargetColorApplyIn,
                              pr: Project = Depends(require_project("user")),
                              session: AsyncSession = Depends(get_session)):
-    """Colour (or clear) many targets at once -- the grid's selection.
+    """Color (or clear) many targets at once -- the grid's selection.
 
     Only targets in THIS project are touched, shared ones included; an
-    id from another engagement is ignored rather than coloured, so a
+    id from another engagement is ignored rather than colored, so a
     stale selection cannot reach across projects.
     """
     from sqlalchemy import update as _update

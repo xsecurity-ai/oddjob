@@ -16,7 +16,7 @@ import { Box, Chip, Stack, Tooltip, Typography, alpha } from '@mui/material'
 import { claimTime, type JwtNote, type JwtView } from '../lib/jwt'
 import { neon, glow } from '../theme'
 
-const LEVEL_COLOUR: Record<JwtNote['level'], string> = {
+const LEVEL_COLOR: Record<JwtNote['level'], string> = {
   alarm: neon.red,
   warn: neon.yellow,
   info: neon.muted,
@@ -91,8 +91,8 @@ export function JwtPane({ jwt }: { jwt: JwtView }) {
       <Stack spacing={0.7} sx={{ mb: 1.6 }}>
         {jwt.notes.map((n, i) => (
           <Box key={i} sx={{
-            fontSize: 11, lineHeight: 1.5, color: LEVEL_COLOUR[n.level],
-            borderLeft: `2px solid ${alpha(LEVEL_COLOUR[n.level], 0.6)}`,
+            fontSize: 11, lineHeight: 1.5, color: LEVEL_COLOR[n.level],
+            borderLeft: `2px solid ${alpha(LEVEL_COLOR[n.level], 0.6)}`,
             pl: 1,
           }}>{n.text}</Box>
         ))}

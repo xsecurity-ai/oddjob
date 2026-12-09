@@ -56,13 +56,13 @@ import { ConfigSections } from '../components/ConfigSections'
 type Config = Awaited<ReturnType<typeof api.projectConfig>>
 type Entry = Config['scope'][number]
 
-const KIND_COLOUR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = {
   cidr: neon.cyan, ipv4: neon.cyan, ipv6: neon.cyan,
   fqdn: neon.green, wildcard: neon.yellow, country: neon.purple,
 }
 
 function KindChip({ kind }: { kind: string }) {
-  const c = KIND_COLOUR[kind] ?? neon.muted
+  const c = KIND_COLOR[kind] ?? neon.muted
   return <Chip size="small" label={kind} sx={{
     height: 19, fontSize: 10, letterSpacing: '0.08em',
     bgcolor: alpha(c, 0.14), color: c, border: `1px solid ${alpha(c, 0.5)}` }} />
@@ -293,20 +293,20 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     </TableRow>
   )
 
-  const list = (title: string, rows: Entry[], colour: string, note: string) => (
+  const list = (title: string, rows: Entry[], color: string, note: string) => (
     <Paper variant="outlined" sx={{ flex: 1, minWidth: 320,
-                                    borderColor: alpha(colour, 0.4) }}>
+                                    borderColor: alpha(color, 0.4) }}>
       <Box sx={{ px: 1.6, py: 1 }}>
         <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 11.5,
                           letterSpacing: '0.14em', textTransform: 'uppercase',
-                          color: colour, textShadow: glow(colour, 0.5) }}>
+                          color: color, textShadow: glow(color, 0.5) }}>
           {title} ({rows.length})
         </Typography>
         <Typography sx={{ fontSize: 11.5, color: neon.muted, mt: 0.4 }}>
           {note}
         </Typography>
       </Box>
-      <Divider sx={{ borderColor: alpha(colour, 0.25) }} />
+      <Divider sx={{ borderColor: alpha(color, 0.25) }} />
       {rows.length === 0
         ? <Typography sx={{ p: 1.6, fontSize: 12, color: alpha(neon.muted, 0.8) }}>
             Empty.

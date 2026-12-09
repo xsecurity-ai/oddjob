@@ -14,7 +14,7 @@ import { neon, glow } from '../theme'
  * `unavailable` is shown distinctly from `failed`: it means no probe backend
  * is configured, which is a fact about the deployment, not about the host.
  */
-const COLOUR: Record<string, string> = {
+const COLOR: Record<string, string> = {
   pending: neon.yellow, running: neon.yellow,
   done: neon.green, failed: neon.red, unavailable: neon.muted,
 }
@@ -44,7 +44,7 @@ export function ServiceActions({ serviceId, canWrite }: { serviceId: number; can
         ? `Grab banner — last run: ${latest.status}${latest.error ? ` · ${latest.error}` : ''}`
         : 'Grab banner'
 
-  const colour = latest ? COLOUR[latest.status] ?? neon.muted : neon.muted
+  const color = latest ? COLOR[latest.status] ?? neon.muted : neon.muted
 
   return (
     <Stack direction="row" spacing={0.3}>
@@ -52,7 +52,7 @@ export function ServiceActions({ serviceId, canWrite }: { serviceId: number; can
         <span>
           <IconButton size="small" disabled={!canWrite || busy || run.isPending}
             onClick={() => run.mutate()}
-            sx={{ color: colour,
+            sx={{ color: color,
                   '&:hover': { color: neon.cyan, textShadow: glow(neon.cyan, 0.6) },
                   '&.Mui-disabled': { color: alpha(neon.muted, 0.3) } }}>
             {busy || run.isPending

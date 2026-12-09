@@ -83,7 +83,7 @@ if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "."
 
     # iOS composites a transparent touch icon onto flat black and squares
-    # off the corners itself. Giving it the theme's ink colour makes that
+    # off the corners itself. Giving it the theme's ink color makes that
     # background a decision rather than a default.
     flat(base.resize((180, 180), Image.LANCZOS), INK).save(
         f"{out}/apple-touch-icon.png")

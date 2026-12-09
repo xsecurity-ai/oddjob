@@ -275,8 +275,8 @@ async def ensure_channel(token: str, name: str, private: bool) -> Posted:
 
 
 # ----------------------------------------------------------- messages
-#: Rendered with Slack's own severity colouring convention. Kept as
-#: emoji rather than attachment colours because a one-line message in a
+#: Rendered with Slack's own severity coloring convention. Kept as
+#: emoji rather than attachment colors because a one-line message in a
 #: busy channel is scanned, not read, and the shape of the line is what
 #: carries the severity.
 SEVERITY_MARK = {
@@ -459,7 +459,7 @@ WELCOME_SCOPE_LIMIT = 12
 
 #: The same rule for agents. A deployment with twenty scanners does not
 #: need all twenty named in a channel opener; the count is the fact and
-#: the list is the colour.
+#: the list is the color.
 WELCOME_AGENT_LIMIT = 6
 
 

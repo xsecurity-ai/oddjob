@@ -18,7 +18,7 @@ import { neon, glow } from '../theme'
  * rendering problem.
  */
 
-const KIND_COLOUR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = {
   discovered: neon.cyan,
   note: neon.purple,
   scan: neon.green,
@@ -51,7 +51,7 @@ function when(iso: string): string {
 
 function Entry({ e }: { e: TimelineEvent }) {
   const [open, setOpen] = useState(false)
-  const colour = KIND_COLOUR[e.kind] ?? neon.muted
+  const color = KIND_COLOR[e.kind] ?? neon.muted
   const hasDetail = !!e.detail?.trim()
 
   return (
@@ -63,8 +63,8 @@ function Entry({ e }: { e: TimelineEvent }) {
       }} />
       <Box sx={{
         position: 'absolute', left: 0, top: 6, width: 11, height: 11, borderRadius: '50%',
-        background: alpha(colour, 0.22), border: `1px solid ${colour}`,
-        boxShadow: `0 0 8px ${alpha(colour, 0.6)}`,
+        background: alpha(color, 0.22), border: `1px solid ${color}`,
+        boxShadow: `0 0 8px ${alpha(color, 0.6)}`,
       }} />
 
       <Stack
@@ -77,8 +77,8 @@ function Entry({ e }: { e: TimelineEvent }) {
         }}>
         <Chip size="small" label={e.kind} sx={{
           height: 17, fontSize: 9.5, letterSpacing: '0.08em', textTransform: 'uppercase',
-          bgcolor: alpha(colour, 0.14), color: colour,
-          border: `1px solid ${alpha(colour, 0.5)}`,
+          bgcolor: alpha(color, 0.14), color: color,
+          border: `1px solid ${alpha(color, 0.5)}`,
         }} />
         <Typography sx={{ fontSize: 10.5, color: alpha(neon.muted, 0.9) }}
                     title={new Date(e.at).toLocaleString()}>

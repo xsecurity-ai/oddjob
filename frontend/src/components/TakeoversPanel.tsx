@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColumnDef } from '../lib/columns'
 import { api, type Takeover } from '../lib/api'
 import { DataTable } from './DataTable'
-import { TRIAGE, TRIAGE_COLOUR } from '../lib/triage'
+import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
 import { neon, glow } from '../theme'
 
 /** How sure we are, and what each word actually claims.
@@ -13,41 +13,41 @@ import { neon, glow } from '../theme'
  *  same way. `dangling` and `fingerprint` are two kinds of evidence
  *  that a name is unclaimed. `live` is evidence it is claimed and
  *  serving — a finished answer, in the other direction. `candidate`
- *  is the absence of all three; colouring it like a finding is
+ *  is the absence of all three; coloring it like a finding is
  *  exactly how a tester spends a morning proving a live Shopify
  *  store belongs to the client. */
 /** How hard the claim is, and what that means for the finding.
  *
  *  Severity is DERIVED from this on the server -- easy maps to
  *  critical, impossible to low -- so the two are never shown
- *  disagreeing. The colour follows the severity rather than the
+ *  disagreeing. The color follows the severity rather than the
  *  difficulty word, because an operator scanning the column is
  *  looking for what to do first, not for an adjective.
  */
 const DIFFICULTY: Record<string, {
-  label: string; colour: string; sev: string; why: string
+  label: string; color: string; sev: string; why: string
 }> = {
   easy: {
-    label: 'EASY', colour: neon.red, sev: 'critical',
+    label: 'EASY', color: neon.red, sev: 'critical',
     why: 'Anyone can claim this name: free, instant, and the claimant '
        + 'chooses it. Evidenced, so this is a takeover you can demonstrate.',
   },
   medium: {
-    // palettes.ts documents orange as the high-severity colour,
+    // palettes.ts documents orange as the high-severity color,
     // which is exactly what medium maps to.
-    label: 'MEDIUM', colour: neon.orange, sev: 'high',
+    label: 'MEDIUM', color: neon.orange, sev: 'high',
     why: 'Claimable, but it needs an account and usually a paid plan or '
        + 'an email verification first.',
   },
   hard: {
-    label: 'HARD', colour: neon.yellow, sev: 'medium',
+    label: 'HARD', color: neon.yellow, sev: 'medium',
     why: 'A real barrier: enterprise onboarding, domain validation the '
        + 'client controls, or a race you have to win. Also what an '
        + 'UNCHECKED row is capped at, however easy its provider -- '
        + 'establishing the name is free is itself the first step.',
   },
   impossible: {
-    label: 'IMPOSSIBLE', colour: neon.muted, sev: 'low',
+    label: 'IMPOSSIBLE', color: neon.muted, sev: 'low',
     why: 'The name cannot be re-registered by anyone -- the provider '
        + 'assigned it. The dangling record is still worth removing, but '
        + 'it is DNS hygiene and not an exploitable takeover. Reporting '
@@ -55,23 +55,23 @@ const DIFFICULTY: Record<string, {
   },
 }
 
-const VERDICT: Record<string, { label: string; colour: string; why: string }> = {
+const VERDICT: Record<string, { label: string; color: string; why: string }> = {
   dangling: {
-    label: 'Dangling', colour: neon.pink,
+    label: 'Dangling', color: neon.pink,
     why: 'The chain reached a name that does not resolve. The record points at nothing.',
   },
   fingerprint: {
-    label: 'Fingerprint', colour: '#ff9f43',
+    label: 'Fingerprint', color: '#ff9f43',
     why: "The provider served its own “nothing is here” page.",
   },
   live: {
-    label: 'Live', colour: alpha(neon.muted, 0.55),
+    label: 'Live', color: alpha(neon.muted, 0.55),
     why: 'The provider served something only a resource that exists can serve '
        + '— a WAF page, a 405, a geo block. The name is claimed. Not a '
        + 'takeover, and no finding is raised for it.',
   },
   candidate: {
-    label: 'Candidate', colour: neon.muted,
+    label: 'Candidate', color: neon.muted,
     why: 'Points at a provider that hands out subdomains, and no check could '
        + 'be run. This is not a finding yet — it is a thing to go and look at.',
   },
@@ -185,7 +185,7 @@ export function TakeoversPanel({ project }: { project: string | null }) {
         const v = VERDICT[String(p.value)] ?? VERDICT.candidate
         return (
           <Tooltip title={v.why} enterDelay={300}>
-            <Box sx={{ color: v.colour, fontSize: 10.5, letterSpacing: '0.08em',
+            <Box sx={{ color: v.color, fontSize: 10.5, letterSpacing: '0.08em',
                        textTransform: 'uppercase', cursor: 'help' }}>
               {v.label}
             </Box>
@@ -223,7 +223,7 @@ export function TakeoversPanel({ project }: { project: string | null }) {
                 )}
               </Box>
             }>
-            <Box sx={{ color: d.colour, fontSize: 10.5,
+            <Box sx={{ color: d.color, fontSize: 10.5,
                        letterSpacing: '0.08em', cursor: 'help',
                        fontWeight: d.label === 'EASY' ? 700 : 400,
                        textShadow: d.label === 'EASY'
@@ -290,12 +290,12 @@ export function TakeoversPanel({ project }: { project: string | null }) {
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => setState({ id: row.id, state: e.target.value })}
             sx={{
-              fontSize: 11, color: TRIAGE_COLOUR[row.state] ?? neon.muted,
+              fontSize: 11, color: TRIAGE_COLOR[row.state] ?? neon.muted,
               '& .MuiSelect-select': { py: 0.25 },
             }}>
             {TRIAGE.map((t) => (
               <MenuItem key={t.value} value={t.value}
-                sx={{ fontSize: 11.5, color: t.colour }}>
+                sx={{ fontSize: 11.5, color: t.color }}>
                 {t.label}
               </MenuItem>
             ))}
@@ -321,7 +321,7 @@ export function TakeoversPanel({ project }: { project: string | null }) {
           <Tooltip key={v} title={VERDICT[v].why} enterDelay={300}>
             <Box sx={{ fontSize: 11, letterSpacing: '0.07em',
                        textTransform: 'uppercase', cursor: 'help',
-                       color: counts[v] ? VERDICT[v].colour : alpha(neon.muted, 0.5) }}>
+                       color: counts[v] ? VERDICT[v].color : alpha(neon.muted, 0.5) }}>
               {counts[v] ?? 0} {VERDICT[v].label}
             </Box>
           </Tooltip>

@@ -406,13 +406,13 @@ function SlackBotPanel() {
   })
   const s = q.data
   if (!s) return null
-  const colour = !s.enabled ? neon.muted
+  const color = !s.enabled ? neon.muted
     : s.connected ? neon.green : neon.yellow
   return (
     <Box sx={{
       mt: 0.5, p: 1.5, borderRadius: 1,
-      border: `1px solid ${alpha(colour, 0.4)}`,
-      background: alpha(colour, 0.06),
+      border: `1px solid ${alpha(color, 0.4)}`,
+      background: alpha(color, 0.06),
     }}>
       <Stack
         direction="row"
@@ -422,7 +422,7 @@ function SlackBotPanel() {
           alignItems: "center",
           flexWrap: "wrap"
         }}>
-        <Typography sx={{ fontSize: 11, color: colour, letterSpacing: '0.08em' }}>
+        <Typography sx={{ fontSize: 11, color: color, letterSpacing: '0.08em' }}>
           {!s.enabled ? 'ANSWERING IS OFF'
             : !s.configured ? 'NO APP-LEVEL TOKEN'
             : s.connected ? 'LISTENING ON SOCKET MODE' : 'NOT CONNECTED'}
@@ -453,7 +453,7 @@ function RemediationPanel() {
   })
   const s = q.data
   if (!s) return null
-  const colour = !s.configured ? neon.muted
+  const color = !s.configured ? neon.muted
     : !s.enabled ? neon.muted : s.pending ? neon.yellow : neon.green
   const order = ['critical', 'high', 'medium', 'low', 'info'] as const
   const SEV: Record<string, string> = {
@@ -463,8 +463,8 @@ function RemediationPanel() {
   return (
     <Box sx={{
       mt: 0.5, p: 1.5, borderRadius: 1,
-      border: `1px solid ${alpha(colour, 0.4)}`,
-      background: alpha(colour, 0.06),
+      border: `1px solid ${alpha(color, 0.4)}`,
+      background: alpha(color, 0.06),
     }}>
       <Stack
         direction="row"
@@ -474,7 +474,7 @@ function RemediationPanel() {
           alignItems: "center",
           flexWrap: "wrap"
         }}>
-        <Typography sx={{ fontSize: 11, color: colour, letterSpacing: '0.08em' }}>
+        <Typography sx={{ fontSize: 11, color: color, letterSpacing: '0.08em' }}>
           {!s.configured ? 'NO AGENT CONFIGURED'
             : !s.enabled ? 'AUTOMATIC REMEDIATION OFF'
             : s.pending ? 'WORKING THROUGH THE BACKLOG' : 'UP TO DATE'}

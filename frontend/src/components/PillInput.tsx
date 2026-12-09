@@ -81,9 +81,9 @@ export interface Pill {
    *  to make no claim; a wrong label is worse than no label. */
   kind?: string
   /** Why this entry will not do, in a sentence that reads under a
-   *  cursor. Advisory: it colours a pill, it does not block a submit.
+   *  cursor. Advisory: it colors a pill, it does not block a submit.
    *
-   *  Only set this where the SERVER would refuse the entry. Colouring a
+   *  Only set this where the SERVER would refuse the entry. Coloring a
    *  pill red for something the endpoint behind it accepts happily is
    *  the client overruling the authority in the only way it can — by
    *  lying to the operator — and the scan queue in particular validates
@@ -331,14 +331,14 @@ export function PillInput({
           {(pills.length > 0 || rawMode) && (
             <>
               {pills.length > shown.length && !rawMode && (
-                <Act onClick={() => setExpanded(true)} colour={accent}>
+                <Act onClick={() => setExpanded(true)} color={accent}>
                   show all {pills.length}
                 </Act>
               )}
-              <Act onClick={() => setRawMode((r) => !r)} colour={neon.muted}>
+              <Act onClick={() => setRawMode((r) => !r)} color={neon.muted}>
                 {rawMode ? 'pills' : 'raw text'}
               </Act>
-              <Act onClick={copy} colour={neon.muted}>
+              <Act onClick={copy} color={neon.muted}>
                 {copied ? 'copied' : 'copy'}
               </Act>
               {/* Two clicks, because one misplaced click should not cost
@@ -346,7 +346,7 @@ export function PillInput({
               <Act onClick={() => {
                 if (!armClear) { setArmClear(true); return }
                 onChange(''); setDraft(''); setArmClear(false); setExpanded(false)
-              }} colour={armClear ? neon.red : neon.muted}>
+              }} color={armClear ? neon.red : neon.muted}>
                 {armClear ? `clear all ${pills.length}?` : 'clear'}
               </Act>
             </>
@@ -376,7 +376,7 @@ export function PillInput({
               {filtered.length} of {pills.length}
             </Typography>
             <Box sx={{ flex: 1 }} />
-            <Act onClick={() => setExpanded(false)} colour={neon.muted}>close</Act>
+            <Act onClick={() => setExpanded(false)} color={neon.muted}>close</Act>
           </Box>
 
           {/* Only the rows in view exist. The spacer carries the full
@@ -417,15 +417,15 @@ export function PillInput({
 /** A flat text button. MUI's Button carries ripple, focus and elevation
  *  machinery that a four-character control in a helper line does not
  *  need, and these sit next to a list that may hold a thousand rows. */
-function Act({ onClick, colour, children }: {
-  onClick: () => void; colour: string; children: ReactNode
+function Act({ onClick, color, children }: {
+  onClick: () => void; color: string; children: ReactNode
 }) {
   return (
     <Box component="span" role="button" tabIndex={0} onClick={onClick}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onClick() }}
-      sx={{ fontSize: 10.5, letterSpacing: '0.07em', color: colour,
+      sx={{ fontSize: 10.5, letterSpacing: '0.07em', color: color,
             cursor: 'pointer', userSelect: 'none',
-            borderBottom: `1px dotted ${alpha(colour, 0.5)}`,
+            borderBottom: `1px dotted ${alpha(color, 0.5)}`,
             '&:hover': { color: neon.text } }}>
       {children}
     </Box>
@@ -435,7 +435,7 @@ function Act({ onClick, colour, children }: {
 function PillChip({ pill, accent, onDelete }: {
   pill: Pill; accent: string; onDelete?: () => void
 }) {
-  const colour = pill.problem ? neon.red
+  const color = pill.problem ? neon.red
     : pill.duplicate ? neon.yellow : accent
   // When the chip is showing a label rather than the typed line, the
   // typed line goes in the tooltip — an operator reconciling against a
@@ -463,15 +463,15 @@ function PillChip({ pill, accent, onDelete }: {
           )}
         </Box>
       }
-      sx={{ height: 22, maxWidth: 360, bgcolor: alpha(colour, 0.14),
-            color: colour,
+      sx={{ height: 22, maxWidth: 360, bgcolor: alpha(color, 0.14),
+            color: color,
             // Dashed for a note: it reads as "there is something to read
             // here" without the alarm of a red chip, which is the whole
             // distinction between a note and a problem.
             border: `1px ${pill.note && !pill.problem && !pill.duplicate
-              ? 'dashed' : 'solid'} ${alpha(colour, 0.5)}`,
-            '& .MuiChip-deleteIcon': { color: alpha(colour, 0.7),
-                                       '&:hover': { color: colour } } }} />
+              ? 'dashed' : 'solid'} ${alpha(color, 0.5)}`,
+            '& .MuiChip-deleteIcon': { color: alpha(color, 0.7),
+                                       '&:hover': { color: color } } }} />
   )
   // A tooltip costs a wrapper component per pill, so only the entries
   // with something to say get one. The rest already show their kind.

@@ -8,7 +8,7 @@ import { DataTable } from './DataTable'
 import { SecretSourceModal } from './SecretSourceModal'
 import { ProofCell, ProveGroupDialog, type Group } from './ProveGroup'
 import { useAuth } from '../lib/auth'
-import { SEVERITY_COLOUR as SEV_COLOUR } from '../lib/severity'
+import { SEVERITY_COLOR as SEV_COLOR } from '../lib/severity'
 import { neon, glow } from '../theme'
 
 /** The value, in clear, in a monospace cell. Click it for the source.
@@ -449,12 +449,12 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
         return (
           <Box onClick={open ? (e) => { e.stopPropagation(); open() } : undefined}
             title={open ? 'Show the full finding' : undefined}
-            sx={{ color: SEV_COLOUR[sev] ?? neon.muted, fontSize: 10.5,
+            sx={{ color: SEV_COLOR[sev] ?? neon.muted, fontSize: 10.5,
                   letterSpacing: '0.08em', textTransform: 'uppercase',
                   opacity: r.kind === 'secret' ? 1 : 0.75,
                   cursor: open ? 'pointer' : 'default',
                   '&:hover': open
-                    ? { textShadow: glow(SEV_COLOUR[sev] ?? neon.muted, 0.7) }
+                    ? { textShadow: glow(SEV_COLOR[sev] ?? neon.muted, 0.7) }
                     : undefined }}>
             {sev}
           </Box>

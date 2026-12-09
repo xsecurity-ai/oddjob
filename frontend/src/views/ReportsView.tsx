@@ -24,11 +24,11 @@ import { neon, glow } from '../theme'
  * indistinguishable from one that failed silently.
  */
 
-const STATUS: Record<string, { label: string; colour: string }> = {
-  queued: { label: 'In Progress', colour: neon.yellow },
-  running: { label: 'In Progress', colour: neon.yellow },
-  ready: { label: 'Ready to Download', colour: neon.green },
-  failed: { label: 'Failed', colour: neon.red },
+const STATUS: Record<string, { label: string; color: string }> = {
+  queued: { label: 'In Progress', color: neon.yellow },
+  running: { label: 'In Progress', color: neon.yellow },
+  ready: { label: 'Ready to Download', color: neon.green },
+  failed: { label: 'Failed', color: neon.red },
 }
 
 const SEVERITIES = [
@@ -138,7 +138,7 @@ export function ReportsView({ project }: { project: string | null }) {
                 </TableCell></TableRow>
               )}
               {rows.map((r) => {
-                const st = STATUS[r.status] ?? { label: r.status, colour: neon.muted }
+                const st = STATUS[r.status] ?? { label: r.status, color: neon.muted }
                 const busy = r.status === 'queued' || r.status === 'running'
                 const ready = r.status === 'ready'
                 return (
@@ -181,8 +181,8 @@ export function ReportsView({ project }: { project: string | null }) {
                       <Stack direction="row" spacing={0.8} sx={{
                         alignItems: "center"
                       }}>
-                        {busy && <CircularProgress size={11} sx={{ color: st.colour }} />}
-                        <Box sx={{ color: st.colour, textShadow: glow(st.colour, 0.4),
+                        {busy && <CircularProgress size={11} sx={{ color: st.color }} />}
+                        <Box sx={{ color: st.color, textShadow: glow(st.color, 0.4),
                                    fontSize: 11.5 }}>{st.label}</Box>
                       </Stack>
                       {/* Why no email, said once and kept — "I never got a

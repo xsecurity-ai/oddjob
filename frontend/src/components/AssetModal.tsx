@@ -11,7 +11,7 @@ import WrapIcon from '@mui/icons-material/WrapText'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { neon, glow } from '../theme'
-import { SEVERITY_COLOUR as SEV } from '../lib/severity'
+import { SEVERITY_COLOR as SEV } from '../lib/severity'
 
 /**
  * One asset, and the file itself.

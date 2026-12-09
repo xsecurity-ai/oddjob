@@ -126,9 +126,9 @@ export function EnumerateMenu({ onPick, selectedCount, unnamedCount,
                                       geoUsable, geoPending)
 
   const localItem = (a: EnumerateAction, label: string, icon: ReactNode,
-                     secondary?: string, colour = neon.green) => (
+                     secondary?: string, color = neon.green) => (
     <MenuItem onClick={() => choose(a)}>
-      <ListItemIcon sx={{ minWidth: 30, color: colour }}>{icon}</ListItemIcon>
+      <ListItemIcon sx={{ minWidth: 30, color: color }}>{icon}</ListItemIcon>
       <ListItemText
         primary={label}
         secondary={secondary}

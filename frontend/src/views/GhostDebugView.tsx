@@ -26,7 +26,7 @@ import { neon } from '../theme'
  * discards what was collected.
  */
 
-/** Colour a line by what it appears to be. Cheap and only cosmetic:
+/** Color a line by what it appears to be. Cheap and only cosmetic:
  *  these are the agent's own words, not a structured level. */
 function tint(line: string): string {
   const l = line.toLowerCase()

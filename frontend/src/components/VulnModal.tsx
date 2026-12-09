@@ -16,9 +16,9 @@ import IconButton from '@mui/material/IconButton'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { SEVERITY_COLOUR } from '../lib/severity'
+import { SEVERITY_COLOR } from '../lib/severity'
 import { TRIAGE } from '../lib/triage'
-import { LIFECYCLE_COLOUR, LIFECYCLE_LABEL } from '../lib/lifecycle'
+import { LIFECYCLE_COLOR, LIFECYCLE_LABEL } from '../lib/lifecycle'
 import { neon, glow } from '../theme'
 import { useAuth } from '../lib/auth'
 
@@ -253,7 +253,7 @@ export function VulnModal({ id, onClose, onHost }: {
       text: (e as Error).message || 'the proof could not be written' }),
   })
 
-  const sev = (s: string) => SEVERITY_COLOUR[s] ?? neon.muted
+  const sev = (s: string) => SEVERITY_COLOR[s] ?? neon.muted
 
   return (
     <>
@@ -361,7 +361,7 @@ export function VulnModal({ id, onClose, onHost }: {
                 sx={{ minWidth: 220 }}>
                 {TRIAGE.map((t) => (
                   <MenuItem key={t.value} value={t.value}
-                    sx={{ fontSize: 12.5, color: t.colour }}>{t.label}</MenuItem>
+                    sx={{ fontSize: 12.5, color: t.color }}>{t.label}</MenuItem>
                 ))}
               </TextField>
               <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
@@ -456,13 +456,13 @@ export function VulnModal({ id, onClose, onHost }: {
                 different reports. */}
             <Box sx={{ p: 1.2, borderRadius: 1,
                        border: `1px solid ${alpha(
-                         LIFECYCLE_COLOUR[data.lifecycle] ?? neon.muted,
+                         LIFECYCLE_COLOR[data.lifecycle] ?? neon.muted,
                          0.35)}` }}>
               <Stack direction="row" spacing={1}
                 sx={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
                 <Typography sx={{ fontFamily: `'Orbitron', sans-serif`,
                                   fontSize: 10.5, letterSpacing: '0.16em',
-                                  color: LIFECYCLE_COLOUR[data.lifecycle]
+                                  color: LIFECYCLE_COLOR[data.lifecycle]
                                          ?? neon.muted }}>
                   {(LIFECYCLE_LABEL[data.lifecycle]
                     ?? data.lifecycle).toUpperCase()}

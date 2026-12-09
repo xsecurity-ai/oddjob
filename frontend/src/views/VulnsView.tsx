@@ -10,14 +10,14 @@ import { ImportReportButton } from '../components/ImportReportButton'
 import { useHostModal } from '../components/HostModal'
 import { VulnModal } from '../components/VulnModal'
 import { PocModal } from '../components/PocModal'
-import { SEVERITY_COLOUR as SEV_COLOUR } from '../lib/severity'
-import { TRIAGE, TRIAGE_COLOUR } from '../lib/triage'
+import { SEVERITY_COLOR as SEV_COLOR } from '../lib/severity'
+import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
 import { parse, push, useExpand, useRouteFinding, useRouteParam,
          useTab } from '../lib/route'
 import { useServerTable } from '../lib/useServerTable'
 import {
-  LIFECYCLE, LIFECYCLE_COLOUR, LIFECYCLE_LABEL, LIFECYCLE_RANK,
-  POC_COLOUR, POC_STATES,
+  LIFECYCLE, LIFECYCLE_COLOR, LIFECYCLE_LABEL, LIFECYCLE_RANK,
+  POC_COLOR, POC_STATES,
 } from '../lib/lifecycle'
 import { useAuth } from '../lib/auth'
 import { AutoPocButton } from '../components/AutoPocButton'
@@ -181,7 +181,7 @@ export function VulnsView({ project }: { project: string | null }) {
       // would re-sort the one page it was handed, which is how "worst
       // first" came to mean "worst of these hundred".
       renderCell: (p) => {
-        const c = SEV_COLOUR[p.value] ?? neon.muted
+        const c = SEV_COLOR[p.value] ?? neon.muted
         return (
           <Select size="small" variant="standard" disableUnderline
             value={String(p.value ?? 'info')}
@@ -198,7 +198,7 @@ export function VulnsView({ project }: { project: string | null }) {
             }}>
             {(['critical', 'high', 'medium', 'low', 'info'] as const).map((s) => (
               <MenuItem key={s} value={s}
-                sx={{ fontSize: 11, color: SEV_COLOUR[s] }}>{s}</MenuItem>
+                sx={{ fontSize: 11, color: SEV_COLOR[s] }}>{s}</MenuItem>
             ))}
           </Select>
         )
@@ -251,7 +251,7 @@ export function VulnsView({ project }: { project: string | null }) {
       sortComparator: (a, b) =>
         (LIFECYCLE_RANK[a as string] ?? 9) - (LIFECYCLE_RANK[b as string] ?? 9),
       renderCell: (p) => {
-        const c = LIFECYCLE_COLOUR[p.value] ?? neon.muted
+        const c = LIFECYCLE_COLOR[p.value] ?? neon.muted
         return (
           // The sentence behind the word, on hover. `Resolved` is a
           // claim about a client's estate and a reader is entitled
@@ -281,7 +281,7 @@ export function VulnsView({ project }: { project: string | null }) {
       valueOptions: [...POC_STATES],
       // Ranked in SQL too, for the same reason as severity.
       renderCell: (p) => {
-        const c = POC_COLOUR[p.value] ?? neon.muted
+        const c = POC_COLOR[p.value] ?? neon.muted
         const has = p.row.poc_id !== null && p.row.poc_id !== undefined
         const isProving = proving === p.row.id
         if (!has) {
@@ -352,12 +352,12 @@ export function VulnsView({ project }: { project: string | null }) {
           })}
           sx={{
             fontSize: 11.5,
-            color: TRIAGE_COLOUR[String(p.value ?? 'needs_investigating')],
+            color: TRIAGE_COLOR[String(p.value ?? 'needs_investigating')],
             '& .MuiSelect-select': { py: 0 },
           }}>
           {TRIAGE.map((t) => (
             <MenuItem key={t.value} value={t.value}
-              sx={{ fontSize: 12, color: t.colour }}>{t.label}</MenuItem>
+              sx={{ fontSize: 12, color: t.color }}>{t.label}</MenuItem>
           ))}
         </Select>
       ),
@@ -482,7 +482,7 @@ export function VulnsView({ project }: { project: string | null }) {
                 label={`Mark ${selected.length} selected`}>
                 {TRIAGE.map((t) => (
                   <MenuItem key={t.value} value={t.value}
-                    sx={{ fontSize: 12.5, color: t.colour }}>{t.label}</MenuItem>
+                    sx={{ fontSize: 12.5, color: t.color }}>{t.label}</MenuItem>
                 ))}
               </TextField>
             )}

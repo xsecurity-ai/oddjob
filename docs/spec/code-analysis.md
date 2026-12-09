@@ -278,7 +278,7 @@ TRIAGE_STATES = ("needs_investigating", "true_positive", "false_positive", "veri
   non-sensitive (test token, public key, FIDO challenge, etc.)"
 - Distinct from `false_positive` which means "the scanner was wrong, there's no
   secret here at all."
-- Frontend: add to the triage dropdown in VulnModal, with a distinct colour
+- Frontend: add to the triage dropdown in VulnModal, with a distinct color
   (green-ish, between TP and FP).
 
 **Migration:** No data migration needed — it's a new allowed value on an existing

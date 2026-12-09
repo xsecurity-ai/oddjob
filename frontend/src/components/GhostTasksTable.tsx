@@ -28,7 +28,7 @@ import { neon } from '../theme'
  * is the next thing to go out.
  */
 
-const STATE_COLOUR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = {
   'complete': neon.green,
   'in progress': neon.cyan,
   'awaiting': neon.yellow,
@@ -344,7 +344,7 @@ export function GhostTasksTable({ project }: { project: string }) {
       field: 'state', headerName: 'Status', width: 124,
       type: 'singleSelect', valueOptions: ['queued', 'claimed', 'running', 'done', 'failed', 'cancelled'],
       renderCell: (p) => {
-        const c = STATE_COLOUR[String(p.value)] ?? neon.muted
+        const c = STATE_COLOR[String(p.value)] ?? neon.muted
         return (
           <Box sx={{ color: c, fontWeight: 600, fontSize: 12 }}>
             {p.value}

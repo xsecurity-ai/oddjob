@@ -19,10 +19,10 @@ export const LIFECYCLE_LABEL: Record<string, string> = {
 }
 
 /** `unconfirmed` is deliberately NOT grey-on-grey. It is the state
- *  that should prompt somebody to go and scan, and a colour that
+ *  that should prompt somebody to go and scan, and a color that
  *  reads as "nothing to see" would defeat the whole point of having
  *  a fourth answer at all. */
-export const LIFECYCLE_COLOUR: Record<string, string> = {
+export const LIFECYCLE_COLOR: Record<string, string> = {
   new: neon.orange,
   present: neon.yellow,
   resolved: neon.green,
@@ -57,9 +57,9 @@ export const POC_LABEL: Record<string, string> = {
 
 /** The middle state is YELLOW and not red. A proof that needs a
  *  credential nobody has is real work that cannot be run from here,
- *  not a failure -- and colouring it like one would say the opposite
+ *  not a failure -- and coloring it like one would say the opposite
  *  of what it means. */
-export const POC_COLOUR: Record<string, string> = {
+export const POC_COLOR: Record<string, string> = {
   'Available, Confirmed': neon.green,
   'Available, Not Confirmed': neon.yellow,
   'Not Available': neon.muted,

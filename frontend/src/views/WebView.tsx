@@ -35,7 +35,7 @@ import { parse, push, replace, useExpandMany, useRouteParam, useTab } from '../l
  * is the question an operator actually has. A banner cannot answer it.
  */
 
-function statusColour(code: number | null): string {
+function statusColor(code: number | null): string {
   if (code === null) return neon.muted
   if (code >= 500) return neon.red
   if (code >= 400) return code === 401 || code === 403 ? neon.orange : neon.muted
@@ -44,7 +44,7 @@ function statusColour(code: number | null): string {
 }
 
 /** POST and friends change state; GET does not. Worth seeing at a glance. */
-const VERB_COLOUR: Record<string, string> = {
+const VERB_COLOR: Record<string, string> = {
   GET: neon.cyan, HEAD: neon.muted, OPTIONS: neon.muted,
   POST: neon.orange, PUT: neon.orange, PATCH: neon.orange,
   DELETE: neon.red,
@@ -347,7 +347,7 @@ export function WebView({ project }: { project: string | null }) {
           )
         }
         return p.value
-          ? <Box sx={{ color: VERB_COLOUR[p.value] ?? neon.purple, fontWeight: 700,
+          ? <Box sx={{ color: VERB_COLOR[p.value] ?? neon.purple, fontWeight: 700,
                        fontSize: 11, letterSpacing: '0.06em' }}>{p.value}</Box>
           : <Box component="span" sx={{ color: alpha(neon.muted, 0.35) }}>—</Box>
       },
@@ -363,7 +363,7 @@ export function WebView({ project }: { project: string | null }) {
     {
       field: 'status_code', headerName: 'Status', width: 90, type: 'number',
       renderCell: (p) => {
-        const c = statusColour(p.value ?? null)
+        const c = statusColor(p.value ?? null)
         return <Box sx={{ color: c, textShadow: glow(c, 0.4), fontWeight: 700 }}>
           {p.value ?? '—'}
         </Box>

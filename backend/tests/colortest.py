@@ -1,6 +1,6 @@
-"""Operator colour tags on targets, and each engagement's legend.
+"""Operator color tags on targets, and each engagement's legend.
 
-The point is that a colour is a working mark the operator controls:
+The point is that a color is a working mark the operator controls:
 any of sixteen, settable on one target or a selection, clearable, sorted
 and filtered on like any column -- and named per engagement by a legend
 the team can edit.
@@ -50,7 +50,7 @@ def rows(project, token, **q):
 
 admin = call("/api/auth/setup", "POST",
              {"username": "root", "password": "root-password-1"})[1]["access_token"]
-call("/api/projects", "POST", {"code": "COL", "name": "Colours"}, token=admin)
+call("/api/projects", "POST", {"code": "COL", "name": "Colors"}, token=admin)
 call("/api/projects", "POST", {"code": "OTH", "name": "Other"}, token=admin)
 ids = {}
 for h in ("a.acme.example", "b.acme.example", "c.acme.example"):
@@ -63,7 +63,7 @@ oid = (o or {}).get("id")
 print("== the palette and the legend ==")
 st, c = call("/api/projects/COL/target-colors", token=admin)
 pal = [p["key"] for p in (c or {}).get("palette", [])]
-check("sixteen colours, each with a hex", len(pal) == 16 and len(set(pal)) == 16
+check("sixteen colors, each with a hex", len(pal) == 16 and len(set(pal)) == 16
       and all(p.get("hex", "").startswith("#") for p in c["palette"]), str(pal))
 check("a new project's legend is empty", (c or {}).get("legend") == {}, str(c)[:120])
 st, c = call("/api/projects/COL/target-colors", "PUT",
@@ -75,43 +75,43 @@ check("an empty label drops the entry, and it reads back in palette order",
       == [("red", "Hacked"), ("green", "Nothing found")], str((c or {}).get("legend")))
 st, _ = call("/api/projects/COL/target-colors", "PUT",
              {"legend": {"chartreuse": "nope"}}, token=admin)
-check("a colour outside the palette is refused", st == 422, str(st))
+check("a color outside the palette is refused", st == 422, str(st))
 st, c2 = call("/api/projects/OTH/target-colors", token=admin)
 check("each engagement has its own legend", (c2 or {}).get("legend") == {},
       str(c2)[:100])
 
-print("== colouring one target ==")
+print("== coloring one target ==")
 st, t = call("/api/targets/COL/a.acme.example", "PATCH", {"color": "red"},
              token=admin)
-check("a target takes a colour", st == 200 and (t or {}).get("color") == "red",
+check("a target takes a color", st == 200 and (t or {}).get("color") == "red",
       f"{st} {str(t)[:120]}")
 st, _ = call("/api/targets/COL/a.acme.example", "PATCH", {"color": "mauve"},
              token=admin)
-check("an unknown colour is refused", st == 422, str(st))
+check("an unknown color is refused", st == 422, str(st))
 check("and the list carries it", ("a.acme.example", "red") in rows("COL", admin),
       str(rows("COL", admin)))
 
-print("== colouring a selection ==")
+print("== coloring a selection ==")
 st, r = call("/api/projects/COL/target-colors/apply", "POST",
              {"ids": [ids["b.acme.example"], ids["c.acme.example"], oid],
               "color": "green"}, token=admin)
-check("a selection is coloured in one call, only inside this project",
+check("a selection is colored in one call, only inside this project",
       st == 200 and (r or {}).get("updated") == 2, f"{st} {r}")
 check("the other project's target is untouched",
       rows("OTH", admin) == [("x.acme.example", None)], str(rows("OTH", admin)))
 
 print("== sorted and filtered like any column ==")
 srt = rows("COL", admin, sort="color", order="desc")
-check("sortable by colour", [c for _, c in srt] == ["red", "green", "green"],
+check("sortable by color", [c for _, c in srt] == ["red", "green", "green"],
       str(srt))
 flt = rows("COL", admin, filters=json.dumps(
     [{"field": "color", "op": "equals", "value": "red"}]))
-check("filterable by colour", flt == [("a.acme.example", "red")], str(flt))
+check("filterable by color", flt == [("a.acme.example", "red")], str(flt))
 
 print("== clearing ==")
 st, r = call("/api/projects/COL/target-colors/apply", "POST",
              {"ids": [ids["c.acme.example"]], "color": None}, token=admin)
-check("a colour can be cleared", st == 200 and ("c.acme.example", None)
+check("a color can be cleared", st == 200 and ("c.acme.example", None)
       in rows("COL", admin), str(rows("COL", admin)))
 
 print("== who may ==")
@@ -125,7 +125,7 @@ st, _ = call("/api/projects/COL/target-colors", token=ro)
 check("a reader sees the legend", st == 200, str(st))
 st, _ = call("/api/projects/COL/target-colors/apply", "POST",
              {"ids": [ids["a.acme.example"]], "color": "blue"}, token=ro)
-check("but cannot colour", st == 403, str(st))
+check("but cannot color", st == 403, str(st))
 st, _ = call("/api/projects/COL/target-colors", "PUT",
              {"legend": {"blue": "x"}}, token=ro)
 check("or rename the legend", st == 403, str(st))

@@ -33,7 +33,7 @@ const KIND_HELP: Record<LeadKind, string> = {
   tech: 'A technology the estate runs. Recorded; no standing order uses it yet.',
 }
 
-const STATUS_COLOUR: Record<LeadStatus, string> = {
+const STATUS_COLOR: Record<LeadStatus, string> = {
   proposed: neon.yellow, accepted: neon.green, rejected: neon.muted,
 }
 
@@ -135,7 +135,7 @@ export function LeadsView({ project }: { project: string | null }) {
             label={s === 'all' ? `all ${leads.data?.length ?? 0}` : `${s} ${count(s)}`}
             onClick={() => setFilter(s)}
             variant={filter === s ? 'filled' : 'outlined'}
-            sx={{ color: s === 'all' ? neon.cyan : STATUS_COLOUR[s] }} />
+            sx={{ color: s === 'all' ? neon.cyan : STATUS_COLOR[s] }} />
         ))}
       </Stack>
 
@@ -154,7 +154,7 @@ export function LeadsView({ project }: { project: string | null }) {
               <TableCell sx={{ fontSize: 12 }}>{l.kind}</TableCell>
               <TableCell sx={{ fontSize: 12.5, fontFamily: 'monospace' }}>{l.value}</TableCell>
               <TableCell sx={{ fontSize: 12 }}>{l.host ?? 'all'}</TableCell>
-              <TableCell sx={{ fontSize: 12, color: STATUS_COLOUR[l.status] }}>{l.status}</TableCell>
+              <TableCell sx={{ fontSize: 12, color: STATUS_COLOR[l.status] }}>{l.status}</TableCell>
               <TableCell sx={{ fontSize: 12 }}>
                 {l.source}{l.created_by ? ` · ${l.created_by}` : ''}
               </TableCell>

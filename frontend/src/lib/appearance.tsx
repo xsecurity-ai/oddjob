@@ -11,12 +11,12 @@ import { applyPalette, buildTheme } from '../theme'
  * Stored in localStorage rather than on the user record. It is a per-device
  * preference — the same person wants the dark theme on a laptop at night
  * and the light one on a projector — and a round trip to the server to
- * learn which colours to paint would mean a flash of the wrong theme on
+ * learn which colors to paint would mean a flash of the wrong theme on
  * every load. Reads and writes are wrapped because localStorage throws in
  * a private window and comes back empty after a data clear.
  *
  * Changing the palette REMOUNTS the tree. `alpha(neon.pink, 0.2)` is
- * evaluated during render in ~23 components, so new colours only reach the
+ * evaluated during render in ~23 components, so new colors only reach the
  * screen when those functions run again; bumping a key is what guarantees
  * that, and a theme switch is rare enough that the cost does not matter.
  */

@@ -1,10 +1,10 @@
 /**
- * Colour schemes.
+ * Color schemes.
  *
  * Every palette fills the same thirteen slots, because ~23 components
  * reference them by name (`neon.pink`, `neon.cyan`, …). Those names are
  * historical — they come from the original Synthwave '84 scheme — and are
- * now read as SEMANTIC SLOTS rather than literal colours:
+ * now read as SEMANTIC SLOTS rather than literal colors:
  *
  *   bg / bgDeep / paper / raised   surfaces, lightest to darkest in a dark
  *                                  theme and the reverse in a light one

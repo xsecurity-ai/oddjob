@@ -1,18 +1,18 @@
-"""Operator colour tags on targets, and each engagement's legend for them.
+"""Operator color tags on targets, and each engagement's legend for them.
 
-A target can carry one of sixteen colours, set by hand from the Targets
+A target can carry one of sixteen colors, set by hand from the Targets
 grid, so an operator can mark the estate the way they think about it:
 red for "we are in", green for "looked hard, nothing there", and so on.
-What each colour MEANS is per engagement. The palette is fixed here,
-and each project keeps its own legend mapping colour to label.
+What each color MEANS is per engagement. The palette is fixed here,
+and each project keeps its own legend mapping color to label.
 
-The colour is stored as a palette KEY, not a hex value. A key can be
+The color is stored as a palette KEY, not a hex value. A key can be
 validated, filtered and sorted on, and the palette can be re-tuned for
 contrast without rewriting a single row.
 
-A shared target (app/targetshare.py) is one row, so its colour is one
-colour, seen the same in every engagement that holds it. The legend
-that names the colour is still each project's own.
+A shared target (app/targetshare.py) is one row, so its color is one
+color, seen the same in every engagement that holds it. The legend
+that names the color is still each project's own.
 """
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def clean(value: str | None) -> str | None:
     if not v:
         return None
     if v not in KEYS:
-        raise ValueError(f"{value!r} is not one of the colours: "
+        raise ValueError(f"{value!r} is not one of the colors: "
                          f"{', '.join(k for k, _ in PALETTE)}")
     return v
 

@@ -49,7 +49,7 @@ const C2_TABS = ['live', 'ended', 'listeners'] as const
  *  correct when a nudge is missed. */
 const POLL_MS = 1500
 
-const STATE_COLOUR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = {
   open: neon.green,
   lost: neon.yellow,
   closed: neon.muted,
@@ -328,7 +328,7 @@ function ListenersTab({ project }: { project: string }) {
     { field: 'state', headerName: 'State', width: 190,
       type: 'singleSelect', valueOptions: ['bound', 'failed', 'pending'],
       renderCell: (p) => {
-        const colour = p.row.state === 'bound' ? neon.green
+        const color = p.row.state === 'bound' ? neon.green
           : p.row.state === 'failed' ? neon.red : neon.muted
         return (
           <Tooltip title={p.row.state_detail
@@ -336,7 +336,7 @@ function ListenersTab({ project }: { project: string }) {
               ? 'Configured here; the ghost picks it up on its next '
                 + 'heartbeat and says whether it bound.'
               : '')}>
-            <Box sx={{ color: colour }}>
+            <Box sx={{ color: color }}>
               {p.row.enabled
                 ? STATE_WORDS[p.row.state] ?? p.row.state
                 : 'off'}
@@ -625,7 +625,7 @@ function SessionList({ rows, loading, error, project, tab, open,
           <Stack direction="row" spacing={0.8} sx={{ alignItems: 'center' }}>
             <Box sx={{ width: 7, height: 7, borderRadius: '50%',
                        flexShrink: 0,
-                       bgcolor: STATE_COLOUR[s.state] ?? neon.muted,
+                       bgcolor: STATE_COLOR[s.state] ?? neon.muted,
                        boxShadow: s.state === 'open'
                          ? glow(neon.green, 0.8) : undefined }} />
             <Box sx={{ fontFamily: `'Share Tech Mono', monospace`,
@@ -820,8 +820,8 @@ function Terminal({ project, session, onEdit, onChanged }: {
         </Tooltip>
         <Chip size="small" label={session.state} sx={{
           height: 17, fontSize: 9.5,
-          color: STATE_COLOUR[session.state] ?? neon.muted,
-          border: `1px solid ${alpha(STATE_COLOUR[session.state]
+          color: STATE_COLOR[session.state] ?? neon.muted,
+          border: `1px solid ${alpha(STATE_COLOR[session.state]
                                      ?? neon.muted, 0.45)}` }} />
         <Box sx={{ flex: 1 }} />
         <Tabs value={pane} onChange={(_e, v) => setPane(v)}

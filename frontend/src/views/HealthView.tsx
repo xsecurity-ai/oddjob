@@ -8,7 +8,7 @@
  *
  * **Four states, not two.** Working, not-lately, broken, and
  * never-used. A Slack integration nothing has ever sent through is not
- * healthy and is not failing, and colouring it green or red are both
+ * healthy and is not failing, and coloring it green or red are both
  * lies — one of which gets somebody paged at 3am and the other of which
  * teaches people to stop looking at the page.
  *
@@ -34,16 +34,16 @@ import {
 } from '../lib/api'
 import { neon, glow } from '../theme'
 
-/** Colour carries the state, but never alone — the chip is always
+/** Color carries the state, but never alone — the chip is always
  *  labelled. A red dot means nothing to someone who cannot see red, and
  *  "failing" means the same thing to everybody. */
-const STATE: Record<HealthState, { colour: string; label: string }> = {
-  ok: { colour: neon.green, label: 'ok' },
-  idle: { colour: neon.yellow, label: 'idle' },
-  failing: { colour: neon.red, label: 'failing' },
+const STATE: Record<HealthState, { color: string; label: string }> = {
+  ok: { color: neon.green, label: 'ok' },
+  idle: { color: neon.yellow, label: 'idle' },
+  failing: { color: neon.red, label: 'failing' },
   // Grey, and worded as a fact rather than a verdict. "never used" is
   // not a degree of healthy.
-  unused: { colour: neon.muted, label: 'never used' },
+  unused: { color: neon.muted, label: 'never used' },
 }
 
 function ago(seconds?: number | null): string {
@@ -67,8 +67,8 @@ function StateChip({ state }: { state: HealthState }) {
       sx={{
         height: 20, fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase',
         fontFamily: `'Orbitron', sans-serif`,
-        color: s.colour, borderColor: alpha(s.colour, 0.5),
-        backgroundColor: alpha(s.colour, 0.12),
+        color: s.color, borderColor: alpha(s.color, 0.5),
+        backgroundColor: alpha(s.color, 0.12),
       }} variant="outlined" />
   )
 }
@@ -121,10 +121,10 @@ export interface HealthPoint {
  * happened. Bars do not have this problem — nothing sent is
  * genuinely nothing sent — so errors are bars and latency is a line.
  */
-function Sparkline({ points, mode, colour, label }: {
+function Sparkline({ points, mode, color, label }: {
   points: HealthPoint[]
   mode: 'latency' | 'errors'
-  colour: string
+  color: string
   label: string
 }) {
   const W = 240
@@ -190,7 +190,7 @@ function Sparkline({ points, mode, colour, label }: {
                 <g key={p.t}>
                   <rect x={x(i)} y={y(total)} width={bw}
                     height={Math.max(H - 1 - y(total), 0.8)}
-                    fill={alpha(colour, 0.25)} />
+                    fill={alpha(color, 0.25)} />
                   {p.errors ? (
                     <rect x={x(i)} y={y(p.errors)} width={bw}
                       height={Math.max(H - 1 - y(p.errors), 0.8)}
@@ -200,7 +200,7 @@ function Sparkline({ points, mode, colour, label }: {
               )
             })
           : runs.map((r, i) => (
-              <polyline key={i} fill="none" stroke={colour} strokeWidth={1.5}
+              <polyline key={i} fill="none" stroke={color} strokeWidth={1.5}
                 vectorEffect="non-scaling-stroke"
                 points={r.map(([px, py]) => `${px},${py}`).join(' ')} />
             ))}
@@ -221,7 +221,7 @@ function Summary({ h }: { h: SiteHealth }) {
   const unused = states.filter((s) => s === 'unused').length
   const worst: HealthState =
     failing ? 'failing' : idle ? 'idle' : 'ok'
-  const colour = STATE[worst].colour
+  const color = STATE[worst].color
   const said = failing
     ? `${failing} subsystem${failing === 1 ? '' : 's'} failing`
     : idle
@@ -231,14 +231,14 @@ function Summary({ h }: { h: SiteHealth }) {
     <Box sx={{
       display: 'flex', alignItems: 'center', gap: 1.2, mb: 1.5,
       px: 1.6, py: 1, borderRadius: 1.5,
-      border: `1px solid ${alpha(colour, 0.45)}`,
-      background: alpha(colour, 0.07),
+      border: `1px solid ${alpha(color, 0.45)}`,
+      background: alpha(color, 0.07),
     }}>
       <Box sx={{ width: 8, height: 8, borderRadius: '50%',
-                 background: colour, boxShadow: glow(colour, 0.9) }} />
+                 background: color, boxShadow: glow(color, 0.9) }} />
       <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 12,
                         letterSpacing: '0.12em', textTransform: 'uppercase',
-                        color: colour }}>
+                        color: color }}>
         {said}
       </Typography>
       {/* Counted separately rather than folded into ok or idle.
@@ -274,12 +274,12 @@ function Card({ title, state, lines, error, children }: {
     <Paper elevation={0} sx={{
       p: 2, height: '100%', display: 'flex', flexDirection: 'column',
       backgroundColor: alpha(neon.paper, 0.75), backdropFilter: 'blur(6px)',
-      border: `1px solid ${alpha(STATE[state]?.colour ?? neon.purple, 0.35)}`,
+      border: `1px solid ${alpha(STATE[state]?.color ?? neon.purple, 0.35)}`,
       borderRadius: 1.5,
       // The state is the first thing worth seeing from across a
-      // room. A hairline in its colour does that without another
+      // room. A hairline in its color does that without another
       // chip competing with the one already there.
-      borderTop: `2px solid ${alpha(STATE[state]?.colour ?? neon.purple, 0.75)}`,
+      borderTop: `2px solid ${alpha(STATE[state]?.color ?? neon.purple, 0.75)}`,
     }}>
       <Stack
         direction="row"
@@ -451,7 +451,7 @@ export function HealthView() {
             ['findings', db.rows?.findings?.toLocaleString() ?? '—'],
           ]}>
           <Sparkline points={h.series?.db ?? []} mode="latency"
-            colour={neon.cyan} label="latency" />
+            color={neon.cyan} label="latency" />
         </Card>
 
         <Card title="CVE feed (NVD)" state={h.cve_feed.state}
@@ -492,7 +492,7 @@ export function HealthView() {
             <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.slack.note}</Typography>
           ) : null}
           <Sparkline points={h.series?.slack ?? []} mode="errors"
-            colour={neon.cyan} label="sends" />
+            color={neon.cyan} label="sends" />
         </Card>
 
         <Card title="Email (SMTP)" state={h.smtp.state}
@@ -506,7 +506,7 @@ export function HealthView() {
             <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.smtp.note}</Typography>
           ) : null}
           <Sparkline points={h.series?.smtp ?? []} mode="errors"
-            colour={neon.cyan} label="sends" />
+            color={neon.cyan} label="sends" />
         </Card>
 
         {/* Geolocation. The card exists because the diagnosis existed

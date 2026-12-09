@@ -35,7 +35,7 @@ import { parseDomains } from '../src/lib/domainInput'
 import scopeCases from './scope-cases.json'
 import domainCases from './domain-cases.json'
 import { LIKELY_PORTS, parsePorts } from '../src/components/PortPicker'
-import { POC_COLOUR, POC_LABEL, POC_RANK, POC_STATES } from '../src/lib/lifecycle'
+import { POC_COLOR, POC_LABEL, POC_RANK, POC_STATES } from '../src/lib/lifecycle'
 import { claimTime, decodeJwt, looksLikeJwt } from '../src/lib/jwt'
 import { clean, dropEcho, render } from '../src/lib/terminal'
 import { decodeB64 } from '../src/lib/b64'
@@ -1124,11 +1124,11 @@ console.log('\n== a rollup expansion shows each thing once ==')
         [...POC_STATES].sort().join('|') === fromPython.sort().join('|'),
         `ts=${[...POC_STATES].sort()} py=${fromPython.sort()}`)
 
-  // Every state needs a label and a colour, or the chip renders the
+  // Every state needs a label and a color, or the chip renders the
   // raw string in grey and reads as a bug.
   for (const st of POC_STATES) {
-    check(`${st} has a label and a colour`,
-          !!POC_LABEL[st] && !!POC_COLOUR[st])
+    check(`${st} has a label and a color`,
+          !!POC_LABEL[st] && !!POC_COLOR[st])
   }
 
   // Proven first. Severity sorts worst-first; this sorts
@@ -1256,7 +1256,7 @@ console.log('\n== a rollup expansion shows each thing once ==')
   check('a CSI sequence goes',
         clean(`sh-3.2$ ${ESC}[Khello`) === 'sh-3.2$ hello',
         JSON.stringify(clean(`sh-3.2$ ${ESC}[Khello`)))
-  check('colour goes too',
+  check('color goes too',
         clean(`${ESC}[0;31mred${ESC}[0m`) === 'red',
         clean(`${ESC}[0;31mred${ESC}[0m`))
   check('an OSC title goes',
