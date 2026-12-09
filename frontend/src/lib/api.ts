@@ -132,6 +132,36 @@ export interface TimelineItem {
   status: string | null
 }
 
+/** What a tag can be put on. */
+export type TagType = 'target' | 'vuln' | 'service'
+
+/** One tag in use, and how many of each type carry it (`/api/tags`). */
+export interface TagCount {
+  tag: string
+  target: number
+  vuln: number
+  service: number
+  total: number
+}
+
+/** The body for adding or removing tags. Targets accept `hosts` as well
+ *  as `ids`; vulns and services are named by `ids` only. */
+export interface TagIn {
+  type: TagType
+  ids?: number[]
+  hosts?: string[]
+  tags: string[]
+}
+
+/** What `/api/tags` and `/api/tags/remove` return. */
+export interface TagResult {
+  /** Rows the request named that this engagement could find. */
+  matched: number
+  /** Ids / hosts named that it could not. */
+  not_found: string[]
+  changed: number
+}
+
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
   /** The operator's color tag: a palette key ("red", "green", …) or
@@ -1614,6 +1644,32 @@ export const api = {
     limit?: number; offset?: number
     filters?: string; logic?: 'and' | 'or'
   }) => req<Page<TimelineItem>>('/api/timeline' + qs({ limit: 100, ...o })),
+
+  // ---- free-text tags on targets/vulns/services (backend/app/tags.py) ----
+  /** Every tag in use in this engagement, with how many of each type
+   *  carry it. `type` narrows the counts and `q` the names. The Targets
+   *  grid reads this for the Tags column's filter picker and for the
+   *  add-tag autocomplete, so an operator reuses a tag rather than
+   *  minting a near-duplicate. */
+  listTags: (project: string, type?: TagType, q?: string) =>
+    req<TagCount[]>('/api/tags' + qs({ project, type, q })),
+  /** The tags on a whole page of rows, keyed by id — one call, not one
+   *  `/on` per row. A row with no tags is absent from the map. */
+  tagsMap: (project: string, type: TagType, ids: number[]) =>
+    req<Record<string, string[]>>(
+      '/api/tags/map' + qs({ project, type, ids: ids.join(',') })),
+  /** The tags on one row. */
+  tagsOn: (project: string, type: TagType, who: { id?: number; host?: string }) =>
+    req<string[]>('/api/tags/on' + qs({ project, type, ...who })),
+  /** Put each tag on each named row. Adding a tag a row already has is a
+   *  no-op, not an error. Targets may be named by `hosts` as well as `ids`. */
+  addTags: (project: string, body: TagIn) =>
+    req<TagResult>('/api/tags' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
+  /** Take each tag off each named row. */
+  removeTags: (project: string, body: TagIn) =>
+    req<TagResult>('/api/tags/remove' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
   /** One page of targets, ordered and filtered in the database. */
   targetPage: (o: {
     project?: string; q?: string; sort?: string; order?: 'asc' | 'desc'
