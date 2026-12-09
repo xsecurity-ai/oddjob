@@ -676,6 +676,13 @@ class TaskIn(BaseModel):
     import_as: str | None = None
     #: For a project routing by region: where this work must run from.
     region: str | None = None
+    #: Where this task sits in its project's queue. None means the
+    #: ordinary band (PRIORITY_NORMAL). The assistant queues at
+    #: PRIORITY_INTERACTIVE so a request an operator is sitting and
+    #: waiting on overtakes the scan backlog — the same jump a replay
+    #: gets, and bounded so it still only reorders within one project's
+    #: own queue, past every gate at dispatch.
+    priority: int | None = Field(None, ge=0, le=10000)
 
 
 class TaskOut(BaseModel):
@@ -693,6 +700,9 @@ class TaskOut(BaseModel):
     region: str | None = None
     import_as: str | None = None
     import_result: dict | None = None
+    #: Where it sits in the queue. 100 (interactive) jumps the backlog;
+    #: 0 is the ordinary band.
+    priority: int = 0
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -828,7 +838,7 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=j(t.args) or {}, status=t.status, summary=t.summary,
         exit_code=t.exit_code, error=t.error, region=t.region,
-        import_as=t.import_as,
+        import_as=t.import_as, priority=t.priority,
         import_result=j(t.import_result), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at)
 
@@ -2643,6 +2653,7 @@ async def create_task(agent_id: int, body: TaskIn,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,
                   import_as=body.import_as or TASK_KINDS.get(body.kind),
+                  priority=PRIORITY_NORMAL if body.priority is None else body.priority,
                   status="queued")
     session.add(t)
     await session.flush()
@@ -3040,6 +3051,7 @@ async def create_pooled_task(body: TaskIn,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,
                   import_as=body.import_as or TASK_KINDS.get(body.kind),
+                  priority=PRIORITY_NORMAL if body.priority is None else body.priority,
                   status="queued")
     session.add(t)
     await session.flush()
