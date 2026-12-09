@@ -716,7 +716,7 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             webserver=pw.webserver, tech=_j(pw.tech),
             sources=scan.tool, crawled=pw.crawled, notes=pw.notes,
             request=pw.request, response=pw.response,
-            truncated=bool(pw.truncated)))
+            truncated=bool(pw.truncated), extra=_j(pw.extra)))
         res.urls_created += 1
         return u.url
     changed = False
@@ -733,6 +733,18 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
     if pw.tech and not row.tech:
         row.tech = _j(pw.tech)
         changed = True
+    if pw.extra:
+        # Key by key, newest wins: a later probe of the same exchange
+        # re-measures, and a key it did not report is kept rather than
+        # erased -- "not measured this time" is not "gone".
+        try:
+            have = json.loads(row.extra) if row.extra else {}
+        except ValueError:
+            have = {}
+        merged = {**(have if isinstance(have, dict) else {}), **pw.extra}
+        if merged != have:
+            row.extra = _j(merged)
+            changed = True
     if pw.truncated and not row.truncated:
         row.truncated = True
     # Two tools agreeing is worth recording; it is also the only way to
