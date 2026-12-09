@@ -202,6 +202,20 @@ host you have compromised. The reasoning, the deployment modes, the
 routing policies and region configuration are all in the
 **[Ghost README](ghost/README.md)** read it before deploying one.
 
+### Standing-order nmap is `-sV -O -A`
+
+The **nmap new hosts** standing order (`auto_nmap`, Top 100 or Full TCP)
+queues each TCP scan with `aggressive: true`, so a new host gets OS
+detection, traceroute and nmap's `default` scripts on top of the version
+scan — alongside Oddjob's own curated `--script` set, not instead of it.
+The Full profile's UDP pass is not aggressive. Manual nmap tasks are
+unchanged unless they pass `aggressive`. Per project, *Standing orders →
+OS detection* (`nmap_aggressive`, on by default) turns it off.
+
+`-O` needs raw sockets: an unprivileged Ghost runs `-sV -sC` and says OS
+detection was skipped. **Ghosts need the current image for this** — an
+older build ignores the flag and runs a plain `-sV` scan.
+
 ### Cloud Ghosts on AWS
 
 Oddjob can launch Ghosts itself on an AWS account. There are two places

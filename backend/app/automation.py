@@ -7,7 +7,8 @@ now do the next thing" that an operator otherwise has to remember:
     auto_resolve_ips  resolve any hostname with no address recorded
     auto_reverse_dns  find names for every address the estate answers on
     auto_nmap         scan hosts that have never been scanned
-                      ("off" | "top100" | "full")
+                      ("off" | "top100" | "full"); TCP scans are
+                      -sV -O -A unless `nmap_aggressive` is off
     auto_web          crawl and/or content-discover every web URL
     auto_nuclei       template scanning, and CVE confirmation
     auto_vhost        ask each origin what other names it answers to
@@ -195,6 +196,17 @@ NMAP_PROFILES: dict[str, list[dict]] = {
     "full": [{"ports": "1-65535"}, {"technique": "udp"}],
 }
 
+#: Added by `plan` to every TCP arg set above unless the project opted
+#: out (`Project.nmap_aggressive`): the standing order for a new host is
+#: `-sV -O -A`. The ghost adds `-O -A` only where it has raw sockets --
+#: without them -O makes nmap quit before scanning anything -- and says
+#: in the result that OS detection was skipped. Not on the UDP pass: OS
+#: detection needs an open TCP port, which -sU does not find.
+#:
+#: Kept out of NMAP_PROFILES so the profiles stay a statement of WHICH
+#: ports, and so a manual nmap task is unchanged unless it asks.
+NMAP_AGGRESSIVE: dict = {"aggressive": True}
+
 assert set(WEB_CHOICES) == {"off", *WEB_KINDS}
 
 #: The two nuclei runs, as the extra arguments each one adds.
@@ -315,6 +327,9 @@ class Snapshot:
     auto_resolve_ips: bool = False
     auto_reverse_dns: bool = False
     auto_nmap: str = "off"
+    #: `-sV -O -A` on the TCP scans auto_nmap queues. On by default;
+    #: see NMAP_AGGRESSIVE.
+    nmap_aggressive: bool = True
     auto_web: str = "off"
     auto_nuclei: str = "off"
     auto_vhost: bool = False
@@ -422,6 +437,7 @@ KITCHEN_SINK: dict[str, object] = {
     "auto_vhost": True,
     "auto_httpx": True,
     "auto_nmap": "full",
+    "nmap_aggressive": True,
     "auto_web": "both",
     "auto_nuclei": "both+confirm",
 }
@@ -913,11 +929,19 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
         # the limit says how many hosts this cycle touches.
         want = sorted(h for h, _ in s.targets if ("nmap", h) not in s.tasked)
         for h in allow("nmap", want)[:limit]:
-            out += [Candidate("nmap", h, dict(a), "auto_nmap")
+            out += [Candidate("nmap", h, _nmap_args(a, s.nmap_aggressive),
+                              "auto_nmap")
                     for a in NMAP_PROFILES[s.auto_nmap]]
 
     out += lead_reruns(s, allow, limit)
     return out
+
+
+def _nmap_args(profile: dict, aggressive: bool) -> dict:
+    """One profile arg set, with `aggressive` on its TCP scans."""
+    if aggressive and profile.get("technique") != "udp":
+        return {**profile, **NMAP_AGGRESSIVE}
+    return dict(profile)
 
 
 def lead_reruns(s: Snapshot, allow, limit: int | None = None
@@ -1157,6 +1181,7 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
         auto_resolve_ips=bool(pr.auto_resolve_ips),
         auto_reverse_dns=bool(pr.auto_reverse_dns),
         auto_nmap=str(pr.auto_nmap or "off"),
+        nmap_aggressive=bool(getattr(pr, "nmap_aggressive", True)),
         auto_web=str(getattr(pr, "auto_web", None) or "off"),
         auto_nuclei=str(getattr(pr, "auto_nuclei", None) or "off"),
         auto_vhost=bool(getattr(pr, "auto_vhost", False)),
