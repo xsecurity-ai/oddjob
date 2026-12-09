@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xsecurity-ai/oddjob/ghost/internal/blockwatch"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/identity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/shell"
 )
@@ -205,6 +206,12 @@ type HeartbeatResp struct {
 	//: correct -- a server that does not know about listeners has no
 	//: listeners to ask for.
 	Listeners []shell.Spec `json:"listeners"`
+	//: This Ghost's outbound address as Oddjob now records it. When it
+	//: differs from what the Ghost last used -- an IP cycle, server- or
+	//: operator-driven -- the Ghost re-baselines its block tracker: the
+	//: open blocks were measured from the old address and may not hold
+	//: from the new one. Absent from an older server means "no change".
+	OutboundIP string `json:"outbound_ip,omitempty"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.
@@ -458,6 +465,12 @@ type HeartbeatReq struct {
 	CPUIdle  float64 `json:"cpu_idle"`
 	MemFree  float64 `json:"mem_free"`
 	DiskFree float64 `json:"disk_free"`
+	// Blocked is every host this Ghost's block tracker has something new
+	// to say about: a host it saw answer and then refuse (a WAF, a rate
+	// limit), or one that has recovered. Baseline-gated on the Ghost --
+	// a host that never answered is never in here -- so the server can
+	// trust it as "was working, now is not" without re-deriving it.
+	Blocked []blockwatch.Report `json:"blocked,omitempty"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

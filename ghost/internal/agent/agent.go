@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xsecurity-ai/oddjob/ghost/internal/blockwatch"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/browserfetch"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/capacity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/client"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
@@ -88,6 +90,15 @@ type Agent struct {
 	missing map[string]string
 	wake    chan struct{}
 
+	// bw tells a block (a WAF, a rate limit on a host that WAS
+	// answering) apart from a host that was never reachable. Fed from
+	// the HTTP path, drained onto every heartbeat.
+	bw *blockwatch.Watch
+	// outboundIP is the address Oddjob last told this Ghost it has.
+	// A heartbeat that reports a different one is an IP cycle, and the
+	// block tracker re-baselines against it. Guarded by mu.
+	outboundIP string
+
 	// dbg holds this agent's own recent log so the server can be
 	// told what it has been doing. Enabled from Oddjob, per agent,
 	// and off until it is -- see internal/debuglog.
@@ -127,7 +138,13 @@ func New(cfg *config.Config) *Agent {
 		// pending is the same wake. Blocking the caller — which is an
 		// inbound HTTP handler — would be worse.
 		wake: make(chan struct{}, 1),
+		bw:   blockwatch.New(),
 	}
+	// The HTTP fetcher feeds the block tracker. Wired here, the way
+	// AssetsHeld and Parallelism are: browserfetch is a leaf package
+	// and must not import the agent, so it exposes a hook var and the
+	// agent points it at its own tracker. Nil-safe by default.
+	browserfetch.Observe = a.bw.Observe
 	// A crawl asks Oddjob which bundles it already has before
 	// fetching any, so a re-crawl does not re-request hundreds of
 	// unchanged files from the client and their CDNs. Wired here, the
@@ -679,6 +696,10 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		CPUIdle:   pres.CPUIdle,
 		MemFree:   pres.MemFree,
 		DiskFree:  pres.DiskFree,
+		// Hosts this Ghost has seen answer and then refuse, or recover.
+		// Baseline-gated inside the tracker, so a host that never
+		// answered is never in here.
+		Blocked: a.bw.Reports(),
 	})
 }
 
@@ -718,6 +739,26 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptServerParallel(resp.MaxParallel)
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
+	a.adoptOutboundIP(resp.OutboundIP)
+}
+
+// adoptOutboundIP re-baselines the block tracker when Oddjob reports a
+// different outbound address for this Ghost -- an IP cycle, which the
+// server does for it when a host starts blocking. The blocks were seen
+// from the old address; the host is now retried from the new one.
+func (a *Agent) adoptOutboundIP(ip string) {
+	if ip == "" {
+		return
+	}
+	a.mu.Lock()
+	changed := a.outboundIP != "" && a.outboundIP != ip
+	a.outboundIP = ip
+	a.mu.Unlock()
+	if changed {
+		lifted := a.bw.Rebaseline()
+		log.Printf("outbound address is now %s — re-baselining %d blocked "+
+			"host(s)", ip, len(lifted))
+	}
 }
 
 // adoptListeners makes the ports this Ghost holds match what Oddjob

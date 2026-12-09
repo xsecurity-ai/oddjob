@@ -4,8 +4,36 @@ import (
 	"context"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"time"
 )
+
+// Observe is called for every fetch that got an ANSWER, with the host,
+// what refused it ("" for a normal answer or a block a browser handshake
+// then defeated), and the status. The agent points this at its block
+// tracker; the default no-op keeps browserfetch usable (and testable)
+// standalone. A transport error is deliberately NOT observed: no answer
+// is the one thing that must never be read as a block.
+var Observe = func(host, blocked string, status int) {}
+
+func fetchHost(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// observeWho collapses a fetch to what the tracker should hear: the
+// product name only when the host is STILL refusing us, "" when we got
+// through (plainly or via the browser), so a block a handshake defeated
+// re-baselines the host rather than flapping it.
+func observeWho(who string, stillBlocked bool) string {
+	if stillBlocked {
+		return who
+	}
+	return ""
+}
 
 // Result is one fetch and how it had to be made.
 type Result struct {
@@ -81,8 +109,11 @@ func (f *Fetcher) browser() *http.Client {
 // real access-control boundary into a second request at a client
 // for no reason.
 func (f *Fetcher) Get(ctx context.Context, url string) (*Result, error) {
+	host := fetchHost(url)
 	res, err := f.once(ctx, f.plain(), url, f.UserAgent, false)
 	if err != nil {
+		// No answer. Not observed: this is exactly the silence that
+		// must not be mistaken for a block.
 		return nil, err
 	}
 	who := Blocked(res.Status, res.Header, res.Body)
@@ -92,6 +123,7 @@ func (f *Fetcher) Get(ctx context.Context, url string) (*Result, error) {
 		// asked for the plain client, so `StillBlocked` is the
 		// honest state rather than a failure of the retry.
 		res.StillBlocked = who != ""
+		Observe(host, observeWho(who, res.StillBlocked), res.Status)
 		return res, nil
 	}
 
@@ -110,12 +142,14 @@ func (f *Fetcher) Get(ctx context.Context, url string) (*Result, error) {
 		// happened.
 		res.BlockedBy = who
 		res.StillBlocked = true
+		Observe(host, who, res.Status)
 		return res, nil //nolint:nilerr // the first response is the answer
 	}
 	second.BlockedBy = who
 	second.UsedBrowser = true
 	second.StillBlocked = Blocked(
 		second.Status, second.Header, second.Body) != ""
+	Observe(host, observeWho(who, second.StillBlocked), second.Status)
 	return second, nil
 }
 
