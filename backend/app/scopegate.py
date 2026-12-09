@@ -140,7 +140,15 @@ TARGET_KEYS = ("targets", "target", "hosts", "host", "url", "urls")
 #: like hosts to `targetish` but are data the runner feeds to nuclei,
 #: not addresses the agent resolves or dials. The host a poc task
 #: actually touches is in `url`, which IS in TARGET_KEYS above.
-NON_TARGET_KEYS = frozenset({"template"})
+#:
+#: `lead_words` and `brute_words` are lead re-run inputs (app/leads.py):
+#: path words gobuster appends to the URL in `targets`, and DNS labels
+#: the amass runner prefixes to the zone in `domain`. A label such as
+#: `api.dev` looks like a host to `targetish` and is not one -- what is
+#: resolved is `api.dev.<domain>`, under a zone the gate has already
+#: cleared, and every name that answers is gated again on import
+#: (`_import_names`) before it becomes a target.
+NON_TARGET_KEYS = frozenset({"template", "lead_words", "brute_words"})
 
 #: Everything else in the args dict is read too -- see `task_hosts`.
 #: This used to be an allowlist of six keys and nothing else, which

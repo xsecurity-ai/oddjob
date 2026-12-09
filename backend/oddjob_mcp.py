@@ -993,6 +993,46 @@ async def add_target_note(project: str, host: str, text: str) -> Any:
                             "detail": text.strip() if len(lines) > 1 else None})
 
 
+@tool(agent_equivalent="list_leads")
+async def list_leads(project: str, status: str = "", kind: str = "",
+                     limit: int = 200) -> Any:
+    """Leads on file: inputs learned along the way that earlier enumeration
+    can be re-run with (path_word, name_label, root, term, tech), and
+    whether each is proposed, accepted or rejected. Check before proposing.
+    """
+    rows = await _req("GET", "/api/leads",
+                      params={"project": project, "status": status or None,
+                              "kind": kind or None})
+    lim = max(1, min(int(limit or 200), 1000))
+    items = [{k: r.get(k) for k in ("id", "kind", "value", "host", "status",
+                                    "source", "note")} for r in rows[:lim]]
+    out: dict[str, Any] = {"items": items, "returned": len(items),
+                           "total": len(rows)}
+    if len(rows) > lim:
+        out["truncated"] = f"showing {lim} of {len(rows)}"
+    return out
+
+
+@tool(agent_equivalent="propose_leads", writes=True)
+async def propose_leads(project: str, kind: str, values: list[str],
+                        note: str = "", host: str = "") -> Any:
+    """Suggest inputs earlier enumeration should be re-run with, from
+    something you read (a blog post, a JS bundle, docs).
+
+    Kinds: path_word (a path to ask web servers for; may name one `host`),
+    name_label (a subdomain label tried under every enumerated zone),
+    root (a new zone; scope still decides), term, tech. Filed as
+    PROPOSED -- a person accepts them, unless the project auto-accepts --
+    and once accepted the standing orders re-run content discovery or
+    name resolution with only the new words. Say in `note` where you
+    saw them.
+    """
+    return await _req("POST", "/api/leads", params={"project": project},
+                      json={"kind": kind, "values": list(values),
+                            "note": note or None, "host": host or None,
+                            "propose": True})
+
+
 # =================================================================== the fleet
 # Everything below talks to /api/ghosts, which the product calls Ghost. The
 # whole subsystem was invisible over MCP until now: you could not see a

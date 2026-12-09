@@ -69,6 +69,7 @@ from .. import (
     shellwork,
     slack,
 )
+from .. import leads as leads_mod
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -1374,6 +1375,25 @@ def _geo(address: str | None) -> dict | None:
     if loc.positioned:
         out["latitude"], out["longitude"] = loc.latitude, loc.longitude
     return out
+
+
+def _too_old(a: Agent, task: AgentTask) -> bool:
+    """Is this a lead re-run this Ghost's build does not understand?
+
+    A lead re-run (app/leads.py) asks for ONLY the new words. A Ghost
+    from before that existed ignores the arguments it does not know and
+    runs the task as a full one -- the whole wordlist again, or a whole
+    passive enumeration -- at the client, labelled as the small thing
+    that was asked for. Left queued for a newer Ghost instead.
+    """
+    if task.kind not in ("gobuster", "amass"):
+        return False
+    try:
+        args = json.loads(task.args or "{}")
+    except ValueError:
+        return False
+    return leads_mod.is_lead_task(task.kind, args) and not \
+        leads_mod.version_ok(a.version)
 
 
 def _needs_privilege(task: AgentTask) -> bool:
@@ -4253,6 +4273,10 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        f"could not install it. Queue this against an agent "
                        f"that has it, or to the project pool.")
             continue
+        if _too_old(a, cand):
+            # Left queued: a newer Ghost runs it as asked, and this one
+            # would run it as a full re-run. See `_too_old`.
+            continue
         if _needs_privilege(cand) and not a.privileged:
             # Left queued, not dropped, unlike the missing-tool case
             # above: a privileged agent elsewhere in the fleet can run
@@ -4296,6 +4320,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # have the tool, and this is exactly what pooling is
                 # for. It only becomes a problem if none of them do,
                 # which the queue depth makes visible.
+                continue
+            if _too_old(a, cand):
                 continue
             if _needs_privilege(cand) and not a.privileged:
                 # Same reasoning as the tool check: a privileged agent

@@ -398,6 +398,26 @@ export function StandingOrdersControls({ project }: { project: string }) {
         {pick(poc, POC, (v) => save.mutate({ auto_poc: v }))}
       </Row>
 
+      {/* Not a scanner, and not in the kitchen sink for the reason
+          proving is not: switched on, a model's suggestion becomes
+          traffic at the client with nobody having looked at it. */}
+      <Row label="Auto-accept agent leads"
+        help={'Leads are inputs an earlier stage is re-run with: paths, '
+          + 'subdomain labels, zones learned along the way (see Leads). An '
+          + 'operator’s own are used straight away. One an agent proposes '
+          + 'waits for a person to accept it unless this is on. With it on, '
+          + 'an agent that reads a blog post can start content discovery '
+          + 'and name guessing at the client by itself.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={on('leads_auto_accept')}
+              disabled={!admin || busy}
+              onChange={(e) => save.mutate({ leads_auto_accept: e.target.checked })} />
+          }
+          label="" />
+      </Row>
+
       <Stack direction="row" spacing={1}
         sx={{ alignItems: 'center', pt: 1.2, minHeight: 24 }}>
         {busy && <CircularProgress size={13} sx={{ color: neon.muted }} />}
