@@ -76,7 +76,9 @@ import collections
 import inspect
 import json
 import os
+import re
 import ssl
+import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
@@ -314,6 +316,20 @@ async def list_actions(project: str | None = None, limit: int = 100) -> Any:
                  limit)
 
 
+#: One reason for all four SOCKS tools, because it is one decision.
+_PROXY_MCP_ONLY = (
+    "The SOCKS proxy exists to carry a caller's OWN HTTP out of a Ghost. "
+    "An MCP caller is the operator's client, with a shell and an HTTP "
+    "stack on the operator's side of the tunnel, so a credential is "
+    "something it can actually use. The in-product assistant runs inside "
+    "Oddjob and makes no outbound requests of its own -- it reaches the "
+    "estate by tasking Ghosts (task_ghost, replay) -- so a grant minted for "
+    "it would be a live route into the client's network that nothing could "
+    "use and somebody would have to remember to revoke. Enabling proxying "
+    "is also admin-only on the API because it turns a Ghost from 'runs the "
+    "tasks it is given' into 'carries arbitrary traffic', and that is not "
+    "a switch to hand an assistant answering questions in the UI.")
+
 #: MCP tools the in-product agent deliberately does NOT have.
 #:
 #: The mirror of `AGENT_ONLY`, and it carries the same obligation: an
@@ -336,6 +352,9 @@ MCP_ONLY: dict[str, str] = {
         "generate one. The agent does not generate reports; it reads "
         "the ones that exist, with `list_reports`. Adding it there "
         "would be a tool whose answer the caller can never act on.",
+    **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
+                     "create_proxy_grant", "revoke_proxy_grant"),
+                    _PROXY_MCP_ONLY),
 }
 
 
@@ -1257,6 +1276,9 @@ async def list_ghosts(project: str) -> Any:
       in their logs" cannot be answered from the address alone.
     * `max_parallel`, `work_in_flight`, `running` — how much it is already
       carrying before you add to it.
+    * `proxy_enabled`, `proxy_connected` — whether this ghost may carry
+      SOCKS traffic, and whether its tunnel is up right now. See
+      ghost_proxy_status for the whole picture.
     """
     rows = await _req("GET", "/api/ghosts", params={"project": project})
     if _failed(rows):
@@ -1281,6 +1303,10 @@ async def list_ghosts(project: str) -> Any:
             "completed_tasks": a.get("completed_tasks"),
             "failed_tasks": a.get("failed_tasks"),
             "has_identity": a.get("has_identity"),
+            # The SOCKS switches. Without these an MCP caller could not
+            # tell "proxying is off" from "it is on and the tunnel is down".
+            "proxy_enabled": bool(a.get("proxy_enabled")),
+            "proxy_connected": bool(a.get("proxy_connected")),
             "sealed": a.get("sealed"),
             "enrolled_pending": a.get("enrolled_pending"),
             "last_seen": a.get("last_seen"),
@@ -1666,6 +1692,299 @@ async def kill_ghost(project: str, agent_id: int) -> Any:
     This does not delete the agent or its task history.
     """
     return await _req("POST", f"/api/ghosts/{agent_id}/kill",
+                      params={"project": project})
+
+
+# ============================================================ the SOCKS proxy
+# Routing a caller's own HTTP out of a Ghost, so a request reaches the client
+# from inside the estate rather than from the operator's laptop. Three things
+# must be true before a byte moves, and only two are reachable from here:
+#
+#   1. the site listener (`proxy.enabled`) -- a SITE setting, under
+#      the settings routes, which this server deliberately never calls (see
+#      NEVER_EXPOSED in tests/mcptest.py). It is reported, never switched:
+#      turning on a proxy into client networks for the whole installation
+#      is a site admin's decision in the UI, not a model's.
+#   2. the Ghost (`proxy_enabled`) -- set_ghost_proxy.
+#   3. a credential bound to that Ghost -- create_proxy_grant.
+#
+# All four routes behind 2 and 3 demand ADMIN on the project. That gate is
+# the server's and is not repeated or relaxed here: a `user` key gets the
+# server's own 403 back.
+#
+# WHY create_proxy_grant RETURNS A PASSWORD when list_credentials and
+# get_finding_secret refuse to. Those withhold the CLIENT's secrets: a
+# captured password is live on the client's estate after the engagement,
+# cannot be revoked by us, and nothing the model is doing needs it. A
+# proxy grant differs on every one of those counts. It is Oddjob's own
+# credential, minted on demand for this caller; it opens exactly one
+# capability (CONNECT through one Ghost, through the scope gate, every
+# connection recorded); it is revocable at once, live streams included;
+# it expires -- after ONE day by default when minted here, against the
+# UI's fourteen; and it is tagged "via MCP" in its note so an operator can
+# see which credentials have been in a model's context. And the model
+# cannot route a single request without it, which is the whole ask: a tool
+# that minted a grant and withheld it would be a lever attached to
+# nothing. The residual risk -- the password sitting in a third party's
+# logs until it expires -- is bounded by that expiry, and the answer says
+# so. ghost_proxy_status and the grant list never carry a password; the
+# server does not have one to give.
+
+#: Where the caller's HTTP client should point. The MCP process cannot see
+#: the operator's tunnel, so this is a default, and it says so in every
+#: answer that uses it. Loopback is the default because loopback is where
+#: the listener is reachable out of the box: it binds the host's 127.0.0.1
+#: and is reached with `ssh -N -L 8443:127.0.0.1:8443 oddjob-host`. A
+#: default naming the Oddjob host itself would, on a deployment that did
+#: publish the port, send the SOCKS5 credential across the network in clear
+#: text -- RFC 1929 has no other way to send it. Refused-connection on a
+#: missing tunnel is the better failure.
+_PROXY_ENV = "ODDJOB_PROXY_URL"
+_PROXY_DEFAULT_PORT = 8443
+
+
+def _proxy_endpoint(port: int | None = None) -> dict[str, Any]:
+    """-> scheme/host/port the caller should dial, and where that came from."""
+    raw = os.environ.get(_PROXY_ENV, "").strip()
+    if raw:
+        p = urllib.parse.urlsplit(raw if "://" in raw else f"socks5h://{raw}")
+        scheme = p.scheme or "socks5h"
+        # socks5 (without h) resolves the name on the CALLER'S machine and
+        # sends an address -- which defeats split-horizon DNS inside the
+        # estate and hands the scope gate an IP instead of the name it
+        # rules on. Upgraded rather than honoured.
+        if scheme == "socks5":
+            scheme = "socks5h"
+        return {"scheme": scheme, "host": p.hostname or "127.0.0.1",
+                "port": p.port or port or _PROXY_DEFAULT_PORT,
+                "source": f"${_PROXY_ENV}"}
+    return {"scheme": "socks5h", "host": "127.0.0.1",
+            "port": port or _PROXY_DEFAULT_PORT,
+            "source": ("default -- assumes an SSH tunnel to the Oddjob host "
+                       f"(ssh -N -L {port or _PROXY_DEFAULT_PORT}:127.0.0.1:"
+                       f"{port or _PROXY_DEFAULT_PORT} <oddjob-host>); set "
+                       f"${_PROXY_ENV} to override")}
+
+
+async def _proxy_listener() -> dict[str, Any]:
+    """Whether the SITE proxy is switched on, without the settings routes.
+
+    The PAC route is the one place outside the withheld settings prefix
+    that answers this. It discloses only this host's own name and port,
+    so reading it costs nothing. Its three answers map onto
+    three states; anything else is reported as unknown, not as off.
+    """
+    try:
+        async with httpx.AsyncClient(base_url=_base(), timeout=15) as c:
+            # The route itself asks for no session, but the gatekeeper in
+            # front of every /api path does, so the key goes along anyway.
+            r = await c.get("/api/ghosts/proxy.pac",
+                            headers={"Authorization": f"Bearer {_key()}"})
+    except httpx.HTTPError as e:
+        return {"state": "unknown", "detail": f"could not ask: {e}"}
+    text = r.text or ""
+    try:
+        detail = r.json().get("detail", "") if r.status_code >= 400 else ""
+    except Exception:
+        detail = text[:300]
+    if r.status_code == 200:
+        m = re.search(r"HTTPS\s+[^:\s\"]+:(\d+)", text)
+        return {"state": "on", "tls_connect": True,
+                "port": int(m.group(1)) if m else None}
+    if r.status_code == 404 and "not enabled" in detail:
+        return {"state": "off",
+                "detail": "site setting proxy.enabled is off. A site admin "
+                          "switches it on in Site Config -> SOCKS5 proxy "
+                          "through ghosts; it is not reachable over MCP"}
+    if r.status_code == 404 and "certificate" in detail:
+        m = re.search(r"-L (\d+):", detail)
+        return {"state": "on", "tls_connect": False,
+                "port": int(m.group(1)) if m else None}
+    return {"state": "unknown", "detail": f"HTTP {r.status_code}: {detail or text[:200]}"}
+
+
+def _how_to_route(ep: dict[str, Any], url: str) -> dict[str, str]:
+    """The exact client incantations, with the credential as placeholders."""
+    host, port = ep["host"], ep["port"]
+    return {
+        "curl": f"curl --proxy {ep['scheme']}://$PROXY_USER:$PROXY_PASS@{host}:{port} {url}",
+        "curl_alt": (f"curl --socks5-hostname {host}:{port} "
+                     f"--proxy-user \"$PROXY_USER:$PROXY_PASS\" {url}"),
+        "httpx": (f"httpx.Client(proxy='{ep['scheme']}://USER:PASS@{host}:{port}') "
+                  "-- needs `pip install httpx[socks]`"),
+        "requests": (f"requests.get(url, proxies={{'https': "
+                     f"'{ep['scheme']}://USER:PASS@{host}:{port}', 'http': "
+                     f"'{ep['scheme']}://USER:PASS@{host}:{port}'}}) -- needs "
+                     "`pip install requests[socks]`"),
+        "env": (f"ALL_PROXY={ep['scheme']}://USER:PASS@{host}:{port} "
+                "(curl, httpx and most CLIs honour it)"),
+        "dns": "always socks5h, never socks5: the Ghost must resolve the "
+               "name where it sits, and the scope gate rules on the name "
+               "you typed, not on an address your machine looked up",
+    }
+
+
+@tool(agent_equivalent=None)
+async def ghost_proxy_status(project: str, agent_id: int) -> Any:
+    """Can HTTP be routed through this Ghost right now, and if not, why not.
+
+    Reports each of the three switches separately, because "no" has
+    three different fixes:
+
+    * `site_listener` — whether the installation's SOCKS listener is
+      switched on (site setting `proxy.enabled`). Read, never written:
+      only a site admin can turn it on, in the UI. The listener reads the
+      setting at startup, so `on` here with nothing listening means
+      Oddjob has not been restarted since.
+    * `proxy_enabled` — whether THIS Ghost may carry proxied streams
+      (set_ghost_proxy).
+    * `proxy_connected` — whether its tunnel is up in this server process
+      right now. Enabled-but-not-connected is normal for up to a
+      heartbeat after enabling; for longer, the Ghost is offline.
+    * `grants` — credentials issued for this Ghost, live and revoked.
+      Never the passwords: the server stores only hashes. Needs ADMIN
+      on the project; a lesser key sees the status without the list.
+
+    `endpoint` is where to point an HTTP client and `how_to_route` the
+    exact commands, with $PROXY_USER/$PROXY_PASS for a grant from create_proxy_grant.
+    `ready` is true only when every switch is on and the tunnel is up.
+    """
+    rows = await _req("GET", "/api/ghosts", params={"project": project})
+    if _failed(rows):
+        return rows
+    a = next((r for r in rows if r.get("id") == int(agent_id)), None)
+    if a is None:
+        return {"error": f"no ghost {agent_id} on {project}",
+                "note": "list_ghosts shows the ids on this project"}
+    listener = await _proxy_listener()
+    grants = await _req("GET", f"/api/ghosts/{agent_id}/proxy/grants",
+                        params={"project": project})
+    out: dict[str, Any] = {
+        "agent_id": a.get("id"), "name": a.get("name"),
+        "status": a.get("status"),
+        "site_listener": listener,
+        "proxy_enabled": bool(a.get("proxy_enabled")),
+        "proxy_connected": bool(a.get("proxy_connected")),
+    }
+    if _failed(grants):
+        out["grants"] = None
+        out["grants_error"] = grants
+    else:
+        out["grants"] = grants
+        out["live_grants"] = sum(1 for g in grants if not g.get("revoked_at"))
+    ep = _proxy_endpoint(listener.get("port"))
+    out["endpoint"] = ep
+    out["how_to_route"] = _how_to_route(ep, "https://intranet.acme.example/")
+    blockers = []
+    if listener.get("state") == "off":
+        blockers.append("site listener is off (site admin, in the UI)")
+    elif listener.get("state") == "unknown":
+        blockers.append("could not tell whether the site listener is on")
+    if not out["proxy_enabled"]:
+        blockers.append("proxying is not enabled on this ghost (set_ghost_proxy)")
+    elif not out["proxy_connected"]:
+        blockers.append("ghost has not dialled its proxy tunnel; is it online?")
+    if out.get("live_grants") == 0:
+        blockers.append("no live credential (create_proxy_grant)")
+    out["ready"] = not blockers
+    out["blockers"] = blockers
+    return out
+
+
+@tool(writes=True, agent_equivalent=None)
+async def set_ghost_proxy(project: str, agent_id: int, enabled: bool) -> Any:
+    """Allow or forbid one Ghost to carry proxied traffic. ADMIN on the project.
+
+    This is the per-Ghost switch: with it off, the Ghost is refused even
+    with a valid credential. Turning it on makes the Ghost dial a proxy
+    tunnel back to Oddjob within a heartbeat; there is no inbound
+    listener on the Ghost. Turning it OFF drops the live tunnel at once,
+    cutting every connection through it.
+
+    It does not switch on the site listener (a site admin does that in
+    the UI) and it issues no credential (create_proxy_grant). The answer
+    is the ghost record; read `proxy_enabled`, and `proxy_connected`
+    a few seconds later through ghost_proxy_status. Audited.
+    """
+    a = await _req("PATCH", f"/api/ghosts/{agent_id}/proxy",
+                   params={"project": project}, json={"enabled": bool(enabled)})
+    if _failed(a):
+        return a
+    return {"agent_id": a.get("id"), "name": a.get("name"),
+            "status": a.get("status"),
+            "proxy_enabled": a.get("proxy_enabled"),
+            "proxy_connected": a.get("proxy_connected")}
+
+
+@tool(writes=True, agent_equivalent=None)
+async def create_proxy_grant(project: str, agent_id: int,
+                             note: str | None = None,
+                             expires_days: int = 1) -> Any:
+    """Issue a SOCKS5 credential for one Ghost and say how to use it. ADMIN.
+
+    Returns `username`, `password` and a ready `proxy_url`. The password
+    is shown ONCE — only a hash is stored and no route returns it again;
+    lose it and make another, then revoke the old one. Every connection
+    made with it still goes through the project's scope gate, on the
+    host name as given, and is recorded with the credential's username.
+
+    Route HTTP through the Ghost with any of (exact strings are in
+    `how_to_route`):
+
+        curl --proxy "$PROXY_URL" https://intranet.acme.example/
+        curl --socks5-hostname 127.0.0.1:8443 --proxy-user "$PROXY_USER:$PROXY_PASS" URL
+        httpx.Client(proxy=PROXY_URL)        # pip install httpx[socks]
+        ALL_PROXY=$PROXY_URL <command>
+
+    Always `socks5h` / `--socks5-hostname`, never `socks5`: the Ghost must
+    resolve the name where it sits (split-horizon DNS), and the scope
+    gate rules on that name. The endpoint defaults to 127.0.0.1:8443,
+    i.e. an SSH tunnel to the Oddjob host; `endpoint.source` says whether
+    $ODDJOB_PROXY_URL overrode it. A refusal reported as
+    network-unreachable means the Ghost is not connected; a general
+    failure after a good handshake is usually the scope gate.
+
+    `expires_days` defaults to ONE day here (the UI defaults to 14),
+    because this credential is about to sit in a model's context; ask for
+    longer only when you mean it, and revoke_proxy_grant when done.
+    """
+    tag = "via MCP"
+    body = {"note": (f"{note} ({tag})" if note else tag)[:300],
+            "expires_days": int(expires_days) if expires_days else None}
+    made = await _req("POST", f"/api/ghosts/{agent_id}/proxy/grants",
+                      params={"project": project}, json=body)
+    if _failed(made):
+        return made
+    listener = await _proxy_listener()
+    ep = _proxy_endpoint(listener.get("port"))
+    user, pw = made.get("username", ""), made.get("password", "")
+    url = (f"{ep['scheme']}://{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(pw, safe='')}"
+           f"@{ep['host']}:{ep['port']}")
+    return {
+        "grant": made.get("grant"),
+        "username": user, "password": pw, "proxy_url": url,
+        "endpoint": ep, "site_listener": listener,
+        "how_to_route": _how_to_route(ep, "https://intranet.acme.example/"),
+        "note": "the password is not stored and cannot be shown again. It "
+                "opens a route into the client's network through this ghost "
+                "until it expires or is revoked: do not write it into "
+                "findings, notes or files that outlive the task",
+    }
+
+
+@tool(writes=True, destructive=True, agent_equivalent=None)
+async def revoke_proxy_grant(project: str, agent_id: int, grant_id: int) -> Any:
+    """Revoke a proxy credential and cut every connection it holds. ADMIN.
+
+    Takes effect immediately: the next handshake with it is refused AND
+    every stream already open on it is torn down, which is what makes a
+    revocation after a leak mean anything. The record is kept (stamped
+    `revoked_at`), so the audit trail can still say what it reached.
+    `grant_id` is `grant.id` from create_proxy_grant, or an id from
+    ghost_proxy_status's `grants`. Revoking an already revoked grant is a
+    no-op that returns it unchanged.
+    """
+    return await _req("DELETE", f"/api/ghosts/{agent_id}/proxy/grants/{grant_id}",
                       params={"project": project})
 
 
