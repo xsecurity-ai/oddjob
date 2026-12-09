@@ -1200,6 +1200,8 @@ export interface GhostAgent {
   cloud_state?: CloudState | null
   /** The provider's last word when something went wrong. Prose. */
   cloud_note?: string | null
+  /** Elastic IP allocations EC2 would not release; the server's sweep retries them. */
+  cloud_eip_leaked?: string[]
   cloud_ip_cycled_at?: string | null
   cloud_ip_cycles?: number
   /** Hosts refusing this ghost right now (open, within the cooldown) —
@@ -1258,6 +1260,22 @@ export interface CloudAccountIn {
   max_instances?: number
   rotate_minutes?: number
 }
+/** POST /api/ghosts/cloud/test: who the key is, or why AWS refused it. */
+export interface CloudAccessTest {
+  ok: boolean
+  region: string
+  account?: string
+  arn?: string
+  user_id?: string
+  error_code?: string
+  message?: string
+  /** Elastic IP quota in the region, when the policy lets it be read. */
+  eip_quota?: number
+  eip_in_use?: number
+  eip_room?: number
+  eip_note?: string
+}
+
 export interface CloudProvisionResult {
   ok: boolean
   launched: number
@@ -2497,6 +2515,12 @@ export const api = {
   /** Forgets the credentials. Instances already launched keep running. */
   deleteCloudAccount: (project: string) =>
     req<void>('/api/ghosts/cloud' + qs({ project }), { method: 'DELETE' }),
+  /** sts:GetCallerIdentity with the stored key, or with unsaved values
+   *  from the form. Admin. 200 either way; `ok` says whether AWS took it. */
+  testCloudAccess: (project: string,
+                    body: { access_key_id?: string; secret_key?: string; region?: string }) =>
+    req<CloudAccessTest>('/api/ghosts/cloud/test' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
   /** Launch `count` ghosts on the account and enrol them. Admin. */
   provisionCloud: (project: string, count: number) =>
     req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
