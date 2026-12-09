@@ -9,7 +9,7 @@ refused by a host, which both excludes it from being handed that work again
 and is the signal to cycle an address.
 
 Revision ID: a9f31c7e52b8
-Revises: d3a8e5f17c42
+Revises: c8d91b7e4a02
 """
 from typing import Sequence, Union
 
@@ -17,7 +17,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'a9f31c7e52b8'
-down_revision: Union[str, Sequence[str], None] = 'd3a8e5f17c42'
+down_revision: Union[str, Sequence[str], None] = 'c8d91b7e4a02'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -26,10 +26,8 @@ def upgrade() -> None:
     op.create_table(
         "cloud_accounts",
         sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("created_at", sa.DateTime(timezone=True),
-                  server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True),
-                  server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("project_id", sa.Integer(),
                   sa.ForeignKey("projects.id", ondelete="CASCADE"),
                   nullable=False),
@@ -60,10 +58,8 @@ def upgrade() -> None:
     op.create_table(
         "ghost_blocks",
         sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("created_at", sa.DateTime(timezone=True),
-                  server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True),
-                  server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("agent_id", sa.Integer(),
                   sa.ForeignKey("agents.id", ondelete="CASCADE"),
                   nullable=False),
