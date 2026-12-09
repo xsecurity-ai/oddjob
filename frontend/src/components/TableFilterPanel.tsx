@@ -22,7 +22,7 @@
  */
 import { useMemo } from 'react'
 import {
-  Box, Button, IconButton, MenuItem, Popover, Stack, TextField,
+  Autocomplete, Box, Button, IconButton, MenuItem, Popover, Stack, TextField,
   ToggleButton, ToggleButtonGroup, Tooltip, Typography, alpha,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
@@ -105,6 +105,21 @@ export function TableFilterPanel({
                             alignSelf: 'center', flex: 1 }}>
             no value needed
           </Typography>
+        )
+      }
+      if (op?.list && choices.length
+          && choices.every((o) => typeof o.value === 'string')) {
+        // Known values: pick several from the list rather than type them.
+        const cur = (Array.isArray(item.value) ? item.value : []) as string[]
+        return (
+          <Autocomplete multiple size="small" sx={{ ...field, flex: 1, minWidth: 180 }}
+            options={choices.map((o) => String(o.value))}
+            getOptionLabel={(v) => choices.find((o) => o.value === v)?.label ?? v}
+            value={cur}
+            onChange={(_, next) => patch(i, { value: next })}
+            disableCloseOnSelect
+            renderInput={(p) => <TextField {...p} placeholder={cur.length ? '' : 'pick values'} />}
+            slotProps={{ chip: { size: 'small' } }} />
         )
       }
       if (op?.list) {
