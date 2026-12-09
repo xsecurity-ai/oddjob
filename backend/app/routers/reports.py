@@ -277,6 +277,45 @@ async def download(report_id: int, format: str = Query("pdf"),
                  "Content-Length": str(len(data))})
 
 
+class ReportEdit(BaseModel):
+    #: The name it is listed and downloaded under. The rendered document
+    #: is not regenerated; ask for a new report for that.
+    title: str = Field(min_length=1, max_length=300)
+
+
+@router.patch("/{report_id}", response_model=ReportOut)
+async def edit_report(report_id: int, body: ReportEdit,
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Rename a report. Needs `user` on its project."""
+    row = await session.get(Report, report_id,
+                            options=[load_only(Report.id, Report.project_id, Report.title,
+                                               Report.kind, Report.status, Report.summary,
+                                               Report.created_at, Report.started_at,
+                                               Report.finished_at, Report.size_bytes,
+                                               Report.error, Report.emailed_to,
+                                               Report.email_error, Report.requested_by)])
+    if row is None:
+        raise HTTPException(404, "no such report")
+    from ..models import ROLE_ORDER
+    from ..security import effective_role
+    role = await effective_role(session, user, row.project_id)
+    if role is None:
+        raise HTTPException(404, "no such report")
+    if ROLE_ORDER.get(role, -1) < ROLE_ORDER["user"]:
+        raise HTTPException(403, "user or admin is required to edit a report")
+    row.title = body.title.strip()
+    await session.commit()
+    pr = await session.get(Project, row.project_id)
+    code = pr.code if pr else ""
+    who = None
+    if row.requested_by:
+        u = await session.get(User, row.requested_by)
+        who = u.username if u else None
+    await broker.publish("reports", action="update", id=report_id, project=code)
+    return _out(row, code, who)
+
+
 @router.delete("/{report_id}", status_code=204)
 async def delete_report(report_id: int,
                         user: User = Depends(get_current_user),
