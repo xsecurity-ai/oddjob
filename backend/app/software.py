@@ -21,10 +21,11 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Service, Target, WebAddress, WebAsset, utcnow
+from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
 from .targetshare import in_project
 
 Short = Annotated[str, Field(max_length=255)]
@@ -336,6 +337,74 @@ def _digest(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:24]
 
 
+def _clip(value, n: int = 300) -> str:
+    return " ".join(str(value).split())[:n]
+
+
+def detections(wid: int, raw_extra: str | None, sources: str | None):
+    """Yield (name, version, source, detail, label) for the detections a
+    web exchange carries in `extra`: Oddjob fingerprint rule matches and
+    nuclei technology-template matches.
+
+    Both are observations. A rule match says what the response printed;
+    a nuclei match is a scanner's claim. Neither version is verified, and
+    the detail says so in words an operator will read.
+    """
+    if not raw_extra:
+        return
+    try:
+        extra = json.loads(raw_extra)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(extra, dict):
+        return
+    fp = extra.get("fingerprints")
+    for m in (fp.get("matches") or []) if isinstance(fp, dict) else []:
+        if not isinstance(m, dict) or not str(m.get("product") or "").strip():
+            continue
+        version = str(m.get("version") or "")
+        kind = m.get("version_kind")
+        lines = [f"Fingerprint rule: {m.get('rule')} ({m.get('tier')} tier, Oddjob ruleset)",
+                 f"Product: {m['product']}" + (f" ({m['vendor']})" if m.get("vendor") else "")]
+        if version:
+            lines.append(f"Reported version: {version}" + (
+                " (release family, not an exact release)" if kind == "family" else ""))
+        else:
+            lines.append("Reported version: unknown (the rule extracts none from this response)")
+        facts = m.get("facts") or {}
+        for key in sorted(k for k in facts if not k.endswith("_source")):
+            src = facts.get(f"{key}_source")
+            lines.append(f"{key.replace('_', ' ').capitalize()}: {facts[key]}"
+                         + (f" (derived from {src}; not the version)" if src else ""))
+        lines.append("Matched:")
+        for ev in m.get("evidence") or []:
+            if isinstance(ev, dict):
+                lines.append(f"  {ev.get('field')} ~ /{_clip(ev.get('matcher'), 120)}/: "
+                             f"{_clip(ev.get('snippet'))}")
+        lines.append(f"Exchange sources: {sources or 'not recorded'}")
+        lines.append("A rule match records what the response showed; it does not "
+                     "verify the product or its version.")
+        yield (str(m["product"]), version, f"Fingerprint {m.get('rule')} · web exchange {wid}",
+               "\n".join(lines), str(m.get("label") or m["product"]))
+    nuc = extra.get("nuclei")
+    for _key, d in sorted(nuc.items()) if isinstance(nuc, dict) else []:
+        if not isinstance(d, dict) or not str(d.get("product") or "").strip():
+            continue
+        version = str(d.get("version") or "")
+        extracted = d.get("extracted") or []
+        lines = [f"Scanner observation: nuclei template {d.get('template')}"
+                 + (f" ({d['name']})" if d.get("name") else "")
+                 + (f", matcher {d['matcher']}" if d.get("matcher") else ""),
+                 f"Matched at: {d.get('matched_at') or 'not recorded'}",
+                 f"Reported version: {version or 'not extracted by the template'}"]
+        if extracted:
+            lines.append("Extracted: " + ", ".join(_clip(x, 120) for x in extracted))
+        lines.append("A template match is the scanner's claim; its version is not verified.")
+        label = f"{d['product']}:{version}" if version else str(d["product"])
+        yield (str(d["product"]), version, f"Nuclei {d.get('template')} · web exchange {wid}",
+               "\n".join(lines), label)
+
+
 async def inventory(session: AsyncSession, project_id: int):
     """Yield existing observations only. No probes, DNS, or agent tasks.
 
@@ -354,12 +423,32 @@ async def inventory(session: AsyncSession, project_id: int):
                 f"Stored service product: {product}\nReported version: {version or 'unknown'}"
                 f"\nDetection method: {method or 'not recorded'}")
 
+    # A web row is one captured exchange, so when it was observed is when
+    # it was captured: `created_at`. `updated_at` moves for bookkeeping
+    # -- the page sweep stamping `scanned_at`, another tool merging into
+    # `sources`, a fingerprint label -- and evidence keyed on it was
+    # re-imported as a fresh observation every time one of those ran.
     rows = await session.execute(select(
         WebAddress.id, WebAddress.url, WebAddress.tech, WebAddress.sources,
-        WebAddress.updated_at,
+        WebAddress.created_at, WebAddress.extra,
     ).join(Target, Target.id == WebAddress.target_id).where(
-        in_project(project_id), WebAddress.tech.is_not(None)))
-    for wid, url, raw, sources, observed in rows:
+        in_project(project_id), or_(
+            WebAddress.tech.is_not(None),
+            # Only rows that can carry a detection; `extra` is set on
+            # most httpx rows and parsing every one would be waste.
+            WebAddress.extra.contains('"fingerprints"'),
+            WebAddress.extra.contains('"nuclei"'))))
+    for wid, url, raw, sources, observed, extra in rows:
+        # Rule matches and nuclei detections first, with the evidence
+        # that explains them. Their labels are also in `tech` so the web
+        # view shows them; those copies are skipped below rather than
+        # imported a second time with less said about them.
+        explained: set[str] = set()
+        for name, version, source, detail, label in detections(wid, extra, sources):
+            explained.add(label)
+            yield name, url, version, source, observed, detail
+        if not raw:
+            continue
         try:
             names = json.loads(raw)
         except (ValueError, TypeError):
@@ -367,7 +456,7 @@ async def inventory(session: AsyncSession, project_id: int):
         if not isinstance(names, list):
             continue
         for label in names:
-            if not isinstance(label, str) or not label.strip():
+            if not isinstance(label, str) or not label.strip() or label in explained:
                 continue
             # httpx technology labels use Product:version; leave other text
             # untouched rather than guessing a release from arbitrary digits.
@@ -409,6 +498,56 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
         # intact and add evidence for review instead of silently replacing it.
         deployment.evidence_ids.append(eid)
     return True
+
+
+class InventoryConflict(Exception):
+    """A dossier changed while inventory was being merged into it."""
+
+
+async def import_inventory(session: AsyncSession, project_id: int) -> dict:
+    """Merge stored observations into the project's dossiers; commit.
+
+    Shared by the import-inventory route and the background refresh in
+    app/softwarework.py, so the two cannot disagree about what an import
+    is. Every write is revision-checked; a dossier edited concurrently
+    raises InventoryConflict after rolling back, and nothing is written.
+    -> {"created", "updated", "observations"}
+    """
+    rows = {r.name_key: r for r in (await session.scalars(select(KnownSoftware).where(
+        KnownSoftware.project_id == project_id))).all()}
+    docs = {key: Dossier.model_validate_json(row.document) for key, row in rows.items()}
+    changed: set[str] = set()
+    observations = 0
+    async for name, endpoint, version, source, observed, detail in inventory(session, project_id):
+        key = name_key(name)
+        if key not in docs:
+            docs[key] = Dossier(name=name.strip())
+        if add_observation(docs[key], endpoint, version, source, observed, detail):
+            changed.add(key)
+            observations += 1
+    created = 0
+    for key in changed:
+        doc = Dossier.model_validate(docs[key].model_dump())
+        if key not in rows:
+            session.add(KnownSoftware(project_id=project_id, name=doc.name, name_key=key,
+                                      document=doc.model_dump_json()))
+            created += 1
+        else:
+            row = rows[key]
+            result = await session.execute(update(KnownSoftware).where(
+                KnownSoftware.id == row.id, KnownSoftware.revision == row.revision).values(
+                    document=doc.model_dump_json(), revision=row.revision + 1,
+                    updated_at=utcnow()))
+            if result.rowcount != 1:
+                await session.rollback()
+                raise InventoryConflict("Dossier changed during import; retry.")
+    try:
+        await session.commit()
+    except IntegrityError as e:
+        await session.rollback()
+        raise InventoryConflict(
+            "This software name already exists; refresh the catalog.") from e
+    return {"created": created, "updated": len(changed) - created, "observations": observations}
 
 
 # Focused agent writes cannot replace a dossier or manufacture scanner results.

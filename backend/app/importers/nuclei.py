@@ -20,6 +20,7 @@ from .model import (
     ParsedVuln,
     ParsedWebAddress,
     norm_severity,
+    scrub,
 )
 
 
@@ -168,6 +169,60 @@ def _version(extracted) -> str | None:
     return None
 
 
+#: A template's display name, less the part that says it is a detector:
+#: "Apache Tomcat - Detect" -> "Apache Tomcat".
+_DETECT_SUFFIX = re.compile(
+    r"\s*[-\u2013:|]?\s*\(?(?:version\s+)?(?:detect(?:ion|ed|or)?|fingerprint)\)?\s*$",
+    re.IGNORECASE)
+
+
+def _product(o: dict, info: dict, tid: str) -> str:
+    """The product a technology detection names, for Known Software.
+
+    The matcher name when there is one (tech-detect's matchers ARE the
+    products), else the template's display name without its "Detect"
+    suffix, else what `_technology` derives from the id.
+    """
+    if o.get("matcher-name") or o.get("matcher_name"):
+        return _technology(o, info, tid)
+    name = " ".join(str(info.get("name") or "").split())
+    cleaned = _DETECT_SUFFIX.sub("", name).strip(" -:")
+    if cleaned and "wappalyzer" not in cleaned.lower() and ":" not in cleaned:
+        return cleaned
+    return _technology(o, info, tid)
+
+
+def _detection(tech_web: dict, o: dict, info: dict, tid: str, matched: str,
+               host: str, scheme: str, port: int | None, extracted) -> None:
+    """Record one technology-template match on the URL it matched.
+
+    Written to `extra["nuclei"]`, keyed by template and matcher, and as a
+    `Product[:version]` label in `tech`. The version is taken ONLY from
+    what the template extracted -- a template that extracts nothing
+    established nothing about the release.
+    """
+    product = scrub(_product(o, info, tid))[:120]
+    if not product:
+        return
+    matcher = str(o.get("matcher-name") or o.get("matcher_name") or "")[:120]
+    ver = _version(extracted)
+    pw = tech_web.get(matched)
+    if pw is None:
+        pw = tech_web[matched] = ParsedWebAddress(
+            url=matched[:8192], host=host, scheme=scheme or "http", port=port,
+            crawled=True, notes=f"technology detected by nuclei template {tid}",
+            extra={"nuclei": {}})
+    key = f"{tid}:{matcher}" if matcher else str(tid)
+    pw.extra["nuclei"][key[:200]] = {
+        "template": str(tid)[:200], "name": scrub(str(info.get("name") or ""))[:200],
+        "matcher": matcher, "product": product, "version": ver,
+        "extracted": [scrub(str(x))[:200] for x in (extracted or [])[:5]],
+        "matched_at": matched[:500]}
+    label = f"{product}:{ver}" if ver else product
+    if label not in pw.tech:
+        pw.tech.append(scrub(label))
+
+
 def parse(text: str) -> ParsedScan:
     scan = ParsedScan(tool="nuclei")
     seen = False
@@ -175,6 +230,10 @@ def parse(text: str) -> ParsedScan:
     #: template is actually about. Summarised into `errors` below.
     refused: dict[str, int] = {}
     refused_port: dict[str, int] = {}
+    #: matched-at URL -> the one web record carrying every technology
+    #: detected there, so tech-detect's dozen matchers on one page are
+    #: one row rather than a dozen.
+    tech_web: dict[str, ParsedWebAddress] = {}
     for o in iter_json(text):
         info = o.get("info") or {}
         if "template-id" not in o and "template_id" not in o and not info:
@@ -245,6 +304,16 @@ def parse(text: str) -> ParsedScan:
                 svc.product = f"{svc.product}, {tech}"[:128]
             if ver and not svc.version:
                 svc.version = ver
+            # And, for a template that matched a URL, the detection itself
+            # on that URL, with the template that made it. The service
+            # line above folds a whole stack into one string ("nginx,
+            # PHP"), which says what is there but not who said so; Known
+            # Software needs one product per detection and the template
+            # behind it. See `_detection`.
+            matched = str(o.get("matched-at") or o.get("matched_at") or "")
+            if matched.startswith(("http://", "https://")):
+                _detection(tech_web, o, info, tid, matched, name, scheme, port,
+                           extracted_)
             # Deliberately no vuln row. See _TECH_TAGS.
             continue
 
@@ -292,6 +361,7 @@ def parse(text: str) -> ParsedScan:
             port=port,
             protocol="tcp",
         ))
+    scan.web.extend(tech_web.values())
     for tid_, n in sorted(refused.items()):
         scan.errors.append(
             f"refused {n} {tid_} finding{'' if n == 1 else 's'}: the template "

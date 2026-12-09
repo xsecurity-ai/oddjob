@@ -109,6 +109,14 @@ async def lifespan(app: FastAPI):
     from .assetwork import worker as asset_worker
     asset_worker.start()
 
+    # Known Software, kept current: Oddjob's fingerprint rules over new
+    # exchanges, then the same inventory import the button runs. Driven
+    # by the change events every import already publishes, debounced per
+    # project, so it never runs inside (or fails) the import that caused
+    # it. `ODDJOB_SOFTWARE_REFRESH=0` switches it off. See softwarework.py.
+    from .softwarework import worker as software_refresh
+    software_refresh.start()
+
     # The inbound half of Slack. Socket Mode, so it needs no public
     # endpoint: inert until an app-level token exists and answering is
     # switched on.
@@ -393,6 +401,7 @@ async def lifespan(app: FastAPI):
     vulnfeed_task.cancel()
     nse_task.cancel()
     cloud_rotate_task.cancel()
+    await software_refresh.stop()
     await worker.stop()
     await slack_worker.stop()
     await slack_digest.stop()

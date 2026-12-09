@@ -10,6 +10,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import fingerprints
 from ..db import get_session
 from ..events import broker
 from ..models import ROLE_ORDER, KnownSoftware, Project, User, utcnow
@@ -18,16 +19,16 @@ from ..software import (
     README_GUIDANCE,
     Deployment,
     Dossier,
+    InventoryConflict,
     ResearchArtifact,
     SoftwareIntelWrite,
     SoftwareRegistration,
     SoftwareWrite,
-    add_observation,
     deployment_summary,
     intel_summary,
-    inventory,
     name_key,
 )
+from ..software import import_inventory as merge_inventory
 
 router = APIRouter(prefix="/api/software", tags=["known software"])
 
@@ -132,38 +133,61 @@ async def create_software(body: Dossier, project: str = Query(...),
 async def import_inventory(project: str = Query(...),
                             pr: Project = Depends(require_project("user")),
                             session: AsyncSession = Depends(get_session)):
-    rows = {r.name_key: r for r in (await session.scalars(select(KnownSoftware).where(
-        KnownSoftware.project_id == pr.id))).all()}
-    docs = {key: Dossier.model_validate_json(row.document) for key, row in rows.items()}
-    changed: set[str] = set()
-    observations = 0
-    async for name, endpoint, version, source, observed, detail in inventory(session, pr.id):
-        key = name_key(name)
-        if key not in docs:
-            docs[key] = Dossier(name=name.strip())
-        if add_observation(docs[key], endpoint, version, source, observed, detail):
-            changed.add(key)
-            observations += 1
-    created = 0
-    for key in changed:
-        doc = Dossier.model_validate(docs[key].model_dump())
-        if key not in rows:
-            session.add(KnownSoftware(project_id=pr.id, name=doc.name, name_key=key,
-                                      document=doc.model_dump_json()))
-            created += 1
-        else:
-            row = rows[key]
-            result = await session.execute(update(KnownSoftware).where(
-                KnownSoftware.id == row.id, KnownSoftware.revision == row.revision).values(
-                    document=doc.model_dump_json(), revision=row.revision + 1,
-                    updated_at=utcnow()))
-            if result.rowcount != 1:
-                await session.rollback()
-                raise HTTPException(409, "Dossier changed during import; retry.")
-    await _commit(session)
-    if changed:
+    try:
+        result = await merge_inventory(session, pr.id)
+    except InventoryConflict as e:
+        raise HTTPException(409, str(e)) from e
+    if result["observations"]:
         await broker.publish("software", action="import", project=pr.code)
-    return {"created": created, "updated": len(changed) - created, "observations": observations}
+    return result
+
+
+@router.get("/fingerprints")
+async def list_fingerprint_rules(user: User = Depends(get_current_user)):
+    """Oddjob's own fingerprint rules, as shipped in app/fingerprints/rules.yaml."""
+    rules = fingerprints.catalog()
+    return {"revision": fingerprints.REVISION, "total": len(rules), "rules": rules,
+            "source": "backend/app/fingerprints/rules.yaml",
+            "guidance": "A match is an observation of a stored response, never a verified "
+                        "version. Rules run automatically over new exchanges; "
+                        "POST /api/software/fingerprints/run previews or applies them."}
+
+
+@router.post("/fingerprints/run")
+async def run_fingerprint_rules(project: str = Query(...),
+                                dry_run: bool = Query(True),
+                                limit: int = Query(2000, ge=1, le=20000),
+                                pr: Project = Depends(require_project("readonly")),
+                                user: User = Depends(get_current_user),
+                                session: AsyncSession = Depends(get_session)):
+    """Evaluate the rules over this project's stored web exchanges.
+
+    dry_run (the default) reads up to `limit` exchanges, every one whatever
+    was evaluated before, and returns the matches without writing. With
+    dry_run=false, exchanges not yet evaluated against the current rules
+    are labelled and Known Software is refreshed from them; `more` says
+    whether rows remain for another call (the background refresh also
+    finishes them).
+    """
+    if not dry_run:
+        role = await effective_role(session, user, pr.id)
+        if ROLE_ORDER[role] < ROLE_ORDER["user"]:
+            raise HTTPException(403, f"user required on {pr.code} to apply fingerprints; "
+                                     "use dry_run=true to preview")
+    from .. import softwarework
+    result = await softwarework.run_fingerprints(session, pr.id, dry_run=dry_run, limit=limit)
+    if dry_run:
+        return result
+    if result["labels_changed"]:
+        await broker.publish("web", action="fingerprint", project=pr.code)
+    try:
+        result["inventory"] = await merge_inventory(session, pr.id)
+    except InventoryConflict as e:
+        # The labels are written either way; the next refresh merges them.
+        result["inventory"] = {"error": str(e), "status": 409}
+    if (result["inventory"] or {}).get("observations"):
+        await broker.publish("software", action="import", project=pr.code)
+    return result
 
 
 @router.get("/guide")

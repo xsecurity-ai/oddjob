@@ -1666,6 +1666,20 @@ class WebAddress(Base, TimestampMixin):
     #: two favicons and two body hashes, and `Target.extra` could only
     #: keep whichever was imported last.
     extra: Mapped[str | None] = mapped_column(Text)
+    #: Which revision of Oddjob's own fingerprint rules
+    #: (`app.fingerprints.REVISION`) last read this exchange, and when.
+    #: NULL means "never evaluated" -- not "nothing matched", which is a
+    #: row with a revision and no `fingerprints` entry in `extra`.
+    #:
+    #: Two columns because there are two reasons to look again: the
+    #: rules changed (revision differs), or the exchange did
+    #: (`updated_at` is later than `fingerprinted_at`). The sweep that
+    #: writes these leaves `updated_at` alone -- a derived label is not a
+    #: new observation -- so its own write never looks like a change.
+    #: See app/softwarework.py.
+    fingerprint_rev: Mapped[str | None] = mapped_column(String(16))
+    fingerprinted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
     target: Mapped[Target] = relationship(back_populates="web_addresses")
 

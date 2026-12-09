@@ -471,6 +471,43 @@ individual records, including the original observations and run output.
 observations. `update_software_intel` applies one typed change with a
 revision guard; a 409 means reread and merge the intended change.
 
+### Where inventory comes from, and keeping it current
+
+Known Software is filled from observations already in the database:
+service products (nmap, nuclei), web technology labels (httpx), web
+assets (JavaScript libraries), **Oddjob's own fingerprint rules**, and
+**nuclei technology-template matches**. Every one is recorded as an
+observation with its source; a version a scanner or rule reports is
+evidence, never a verified version.
+
+It refreshes itself. Imports, Ghost task results, bulk writes and proxy
+captures mark their project dirty; after `ODDJOB_SOFTWARE_REFRESH`
+seconds of quiet (default 20, `0` = off) the server evaluates the
+fingerprint rules over exchanges it has not read yet and then runs the
+same merge as **Import inventory**. A conflict with somebody's
+concurrent dossier edit is retried once and otherwise left for the next
+refresh; it never fails the import that triggered it.
+
+**Fingerprint rules** live in
+[`backend/app/fingerprints/rules.yaml`](backend/app/fingerprints/rules.yaml):
+product, vendor, a `strong`/`weak` tier, `all`/`any` regex matchers over
+the title, body, headers, Set-Cookie names, the exchange's own path and the
+asset URLs its body references, and optional version extractors (a
+derived fact such as a build date from an epoch is recorded beside the
+version, never as it). A match is written onto the exchange as a
+`Product:version` technology label with the rule id and matched snippets
+in its `extra`, which is what the Known Software observation quotes.
+
+To add a rule: append it to `rules.yaml` with an id that will never be
+reused, a one-sentence description of what it reads, and a test in
+`backend/tests/fingerprinttest.py` with a positive response and at least
+one near-miss (placeholders only: `*.acme.example`). Only add a rule
+you can point at a real response for. The file is validated when the
+server starts; a changed file changes the ruleset revision and every
+exchange is read again. `GET /api/software/fingerprints` lists the rules;
+`POST /api/software/fingerprints/run?project=ACME&dry_run=true` previews
+matches, `dry_run=false` applies them.
+
 The shipped [oddjob-software skill](backend/skills/oddjob-software/SKILL.md)
 contains the workflow and API examples. MCP exposes that same text through
 `software_guide`, so installed agents do not depend on finding a checkout.
@@ -515,7 +552,7 @@ project" may mean "not yours".
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
-| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
+| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
