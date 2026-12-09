@@ -513,7 +513,7 @@ project" may mean "not yours".
 | **Scope** | `list_scope` `add_scope` `scope_violations` |
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` |
-| **Findings & web** | `list_vulns` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
+| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |

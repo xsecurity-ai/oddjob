@@ -15,7 +15,17 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetfetch, assetwork, audit, lifecycle, manifest, pocscript, pocwork, slack
+from .. import (
+    assetfetch,
+    assetwork,
+    audit,
+    lifecycle,
+    manifest,
+    pocscript,
+    pocwork,
+    slack,
+    timeline,
+)
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -918,6 +928,10 @@ class TriageIn(BaseModel):
     triage: str
     #: Bulk form. Empty means "just the one in the path".
     ids: list[int] = []
+    #: Why. "Catch-all 200s from a load balancer" is the difference
+    #: between a false positive somebody can check and one they have
+    #: to take on trust. Kept on each host's timeline beside the change.
+    note: str | None = Field(default=None, max_length=4000)
 
 
 class TriageOut(BaseModel):
@@ -927,8 +941,28 @@ class TriageOut(BaseModel):
     refused: list[int] = []
 
 
+async def _record_judgement(session: AsyncSession, user: User, action: str,
+                            what: str, per_project: dict[str, list[int]],
+                            why: str | None) -> None:
+    """Write the audit entry for a triage or severity change.
+
+    One entry per project rather than per finding: a bulk verdict over
+    two thousand findings is one decision, and two thousand audit rows
+    saying the same thing would bury it. The ids are named (capped) so
+    the entry still says which findings it was.
+    """
+    for code, vids in per_project.items():
+        shown = ", ".join(str(i) for i in vids[:50])
+        more = f" and {len(vids) - 50} more" if len(vids) > 50 else ""
+        detail = f"{what} on {len(vids)} finding(s): {shown}{more}"
+        if why:
+            detail += f" -- {why}"
+        await audit.record(session, "ui", action, user=user, commit=True,
+                           project_code=code, detail=detail[:4000])
+
+
 async def _set_triage(session: AsyncSession, user: User, ids: list[int],
-                      triage: str) -> TriageOut:
+                      triage: str, note: str | None = None) -> TriageOut:
     """Apply one verdict to many findings, checking each.
 
     Permission is checked PER FINDING, not once for the batch. A
@@ -936,12 +970,18 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     cross-project when no project is chosen -- so one check against
     the first row would let a caller write to an engagement they
     cannot see by selecting it alongside one they can.
+
+    Each change goes on the host's timeline, with the note as its
+    detail, and is audited. It used to do neither: a finding could be
+    marked false positive and nothing anywhere said who, when, or why.
     """
     if triage not in TRIAGE_STATES:
         raise HTTPException(
             422, f"triage is one of {', '.join(TRIAGE_STATES)}")
+    note = (note or "").strip() or None
     vis = await visible_project_ids(session, user)
     changed, refused = 0, []
+    per_project: dict[str, list[int]] = {}
     for vid in ids[:2000]:
         v = (await session.execute(
             select(Vuln).where(Vuln.id == vid))).scalar_one_or_none()
@@ -953,14 +993,21 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
             refused.append(vid)
             continue
         try:
-            await assert_role_for_target(session, user, t.id, "user")
+            code = await assert_role_for_target(session, user, t.id, "user")
         except HTTPException:
             refused.append(vid)
             continue
         if v.triage != triage:
+            await timeline.record(
+                session, t.id, "vuln",
+                f"{v.title}: triage {v.triage} → {triage}"[:400],
+                detail=note, actor=user, source=f"vuln:{v.id}")
             v.triage = triage
             changed += 1
+            per_project.setdefault(code, []).append(v.id)
     await session.commit()
+    await _record_judgement(session, user, "vuln.triage", f"triaged {triage}",
+                            per_project, note)
     return TriageOut(changed=changed, refused=refused)
 
 
@@ -969,7 +1016,7 @@ async def set_one_triage(vuln_id: int, body: TriageIn,
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
     """Record what somebody concluded about one finding."""
-    return await _set_triage(session, user, [vuln_id], body.triage)
+    return await _set_triage(session, user, [vuln_id], body.triage, body.note)
 
 
 @router.post("/vulns/triage", response_model=TriageOut)
@@ -985,11 +1032,14 @@ async def set_bulk_triage(body: TriageIn,
     """
     if not body.ids:
         raise HTTPException(422, "no findings given")
-    return await _set_triage(session, user, body.ids, body.triage)
+    return await _set_triage(session, user, body.ids, body.triage, body.note)
 
 
 class SeverityIn(BaseModel):
     severity: str = Field(..., min_length=1, max_length=16)
+    #: Why it was moved off what the scanner said. Kept on the host's
+    #: timeline beside the change, for the same reason as a triage note.
+    reason: str | None = Field(default=None, max_length=4000)
 
 
 @router.patch("/vulns/{vuln_id}/severity", response_model=TriageOut)
@@ -1017,15 +1067,23 @@ async def set_severity(vuln_id: int, body: SeverityIn,
     if vis is not None and not await visible_to(session, t, vis):
         raise HTTPException(403, "no access to this project")
     try:
-        await assert_role_for_target(session, user, t.id, "user")
+        code = await assert_role_for_target(session, user, t.id, "user")
     except HTTPException:
         raise HTTPException(403, "no write access to this finding") from None
+    reason = (body.reason or "").strip() or None
     if v.severity != sev:
+        await timeline.record(
+            session, t.id, "vuln",
+            f"{v.title}: severity {v.severity} → {sev}"[:400],
+            detail=reason, actor=user, source=f"vuln:{v.id}")
         v.severity = sev
         changed = 1
     else:
         changed = 0
     await session.commit()
+    if changed:
+        await _record_judgement(session, user, "vuln.severity",
+                                f"severity set to {sev}", {code: [v.id]}, reason)
     return TriageOut(changed=changed, refused=[])
 
 

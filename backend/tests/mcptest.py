@@ -370,6 +370,77 @@ check("get_target carries findings", len(g["vulns"]) == 2)
 # adding C2 tracking came back to add a fifth call. /detail has them.
 check("get_target carries implants (the key the old version dropped)",
       "implants" in g, sorted(g))
+check("get_target's findings carry their id and triage verdict",
+      all("id" in x and "triage" in x for x in g["vulns"]), g["vulns"][:1])
+
+print("\n--- triage: why the scanner fired, and what was concluded ---")
+# The ticket: a triager on MCP saw host/title/severity and nothing else --
+# no evidence, no verdict, and no way to record one.
+nse = run(M.add_finding("MCPT", "web.acme.example",
+                        "http-phpmyadmin-dir-traversal: VULNERABLE",
+                        severity="high", port=443, external_id="CVE-2005-3299",
+                        description="NSE: /phpMyAdmin/ answered 200 to every path"))
+nid = nse.get("id")
+check("a scanner finding to triage", nid, nse)
+lv = run(M.list_vulns(project="MCPT"))
+row = next((i for i in lv["items"] if i["id"] == nid), {})
+for k in ("id", "triage", "protocol", "created_at", "last_seen_at", "scanner",
+          "lifecycle"):
+    check(f"list_vulns rows carry {k}", k in row, sorted(row))
+check("...and a fresh finding is untriaged", row.get("triage") == "needs_investigating",
+      row)
+check("...but not the evidence, which is get_vuln's job",
+      "description" not in row and "NSE:" not in json.dumps(lv))
+
+gv = run(M.get_vuln(nid))
+check("get_vuln returns the evidence", "answered 200" in (gv.get("description") or ""),
+      str(gv)[:200])
+check("...and where else it is", gv.get("occurrences_total") == 1
+      and gv["occurrences"][0]["host"] == "web.acme.example", gv.get("occurrences"))
+check("...grouped by its identifier", "CVE-2005-3299" in gv.get("grouped_by", ""),
+      gv.get("grouped_by"))
+check("an unknown id is an error, not an empty finding",
+      "error" in run(M.get_vuln(999999)))
+
+secret_id = sf["finding"]["id"]
+gs = run(M.get_vuln(secret_id))
+check("get_vuln says a secret finding holds a credential",
+      gs.get("has_secret") is True, gs.get("has_secret"))
+check("...and the value is nowhere in it", "AKIA" + "X" * 16 not in json.dumps(gs))
+
+tv = run(M.triage_vulns([nid, 999999], "false_positive",
+                        note="catch-all 200s from a load balancer"))
+check("triage_vulns records the verdict", tv.get("changed") == 1, tv)
+check("...and names what it could not touch", tv.get("refused") == [999999], tv)
+check("list_vulns filters by verdict",
+      [i["id"] for i in run(M.list_vulns(project="MCPT",
+                                         triage="false_positive"))["items"]] == [nid])
+check("...and what is still to look at excludes it",
+      nid not in [i["id"] for i in run(M.list_vulns(
+          project="MCPT", triage="needs_investigating"))["items"]])
+check("list_vulns narrows to one family by exact title",
+      run(M.list_vulns(project="MCPT", title="Directory listing"))["total"] == 1)
+tl = run(M.target_timeline("MCPT", "web.acme.example", kind="vuln"))
+tri = [e for e in tl["items"] if "triage" in e["summary"]]
+check("the verdict is on the host's timeline", tri, tl["items"][:3])
+check("...with the reason beside it",
+      tri and tri[0]["detail"] == "catch-all 200s from a load balancer", tri[:1])
+check("re-applying the same verdict changes nothing",
+      run(M.triage_vulns([nid], "false_positive")).get("changed") == 0)
+check("a verdict outside the vocabulary is refused",
+      run(M.triage_vulns([nid], "meh")).get("error") == "HTTP 422")
+check("no ids is refused before the server", "error" in run(M.triage_vulns([], "true_positive")))
+
+sv = run(M.set_vuln_severity(nid, "LOW", reason="not reachable from outside"))
+check("set_vuln_severity moves it", sv.get("changed") == 1, sv)
+check("...and it sticks", run(M.get_vuln(nid)).get("severity") == "low")
+sev = [e for e in run(M.target_timeline("MCPT", "web.acme.example",
+                                        kind="vuln"))["items"]
+       if "severity high → low" in e["summary"]]
+check("...with the reason on the timeline",
+      sev and sev[0]["detail"] == "not reachable from outside", sev[:1])
+check("a severity outside the vocabulary is refused",
+      run(M.set_vuln_severity(nid, "apocalyptic")).get("error") == "HTTP 422")
 
 print("\n--- counting happens here, not in the model's context ---")
 ps = run(M.port_summary(project="MCPT"))
@@ -676,6 +747,11 @@ check("...nor its scope", run(M.list_scope("MCPT")).get("error") == "HTTP 404")
 check("...nor task one of its ghosts",
       run(M.task_ghost("MCPT", "nmap", "web.acme.example")).get("error")
       == "HTTP 404")
+check("...nor read one of its findings",
+      "error" in run(M.get_vuln(nid)))
+check("...nor triage one: it is refused by name, not silently skipped",
+      run(M.triage_vulns([nid], "true_positive")).get("refused") == [nid])
+check("...nor move its severity", "error" in run(M.set_vuln_severity(nid, "critical")))
 os.environ["ODDJOB_API_KEY"] = key["key"]
 
 print("\n--- routing through a ghost: the SOCKS proxy ---")
@@ -849,6 +925,15 @@ check("...and nothing withheld has crept back in",
           f"{p} ({NEVER_EXPOSED['/' + p.split('/')[2]]})" for p in _leaked)
       if _leaked
       else "none of the withheld prefixes are called")
+
+# The prefix check above cannot see this one: the reveal route lives under
+# /vulns, which IS exposed (get_vuln, triage_vulns). So the secret routes
+# are matched by their last segment, wherever they hang.
+_secret_routes = sorted(p for p in _called_paths
+                        if re.search(r"/secret(/|$)", p)
+                        and p not in _EXPOSED_UNDER_WITHHELD)
+check("no finding's secret route is called, under /vulns or anywhere",
+      not _secret_routes, "NOW REACHABLE: " + ", ".join(_secret_routes))
 
 
 # --------------------------------------------------------------- TLS trust
