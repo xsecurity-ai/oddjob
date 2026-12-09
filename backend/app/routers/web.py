@@ -70,7 +70,14 @@ from ..security import (
 from ..targetshare import best_role, in_project, in_projects, visible_to
 from ..timeline import record
 from ..webtargets import source_clause, web_service_clause
-from ..weburl import BadUrl, exchange_key, merge_sources, stable_response, url_key
+from ..weburl import (
+    CONTROL_SQL,
+    BadUrl,
+    exchange_key,
+    merge_sources,
+    stable_response,
+    url_key,
+)
 from ..weburl import parse as parse_url
 
 # The dispatcher, imported at module scope. `routers/agents.py` does
@@ -139,6 +146,12 @@ def _base():
             .join(Project, Project.id == Target.project_id))
 
 
+_HAS_PARAMS_DOC = ("true = only URLs with a query string (input a DAST "
+                   "scanner can fuzz); false = only URLs without one")
+_PARAM_DOC = ("only URLs whose query string has this parameter name, "
+              "e.g. id; case-insensitive")
+
+
 @router.get("", response_model=Page[WebAddressOut])
 async def list_web(
     project: str | None = Query(None, description="project code; omit for all"),
@@ -153,6 +166,8 @@ async def list_web(
         None, pattern="^(crawl|discovery)$",
         description="crawl = a crawler saw it; discovery = content "
                     "discovery found it and no crawler did"),
+    has_params: bool | None = Query(None, description=_HAS_PARAMS_DOC),
+    param: str | None = Query(None, max_length=200, description=_PARAM_DOC),
     filters: str | None = Query(
         None,
         description='chained column filters, as JSON: '
@@ -170,7 +185,7 @@ async def list_web(
     """
     stmt = await _scoped(session, user, project, host, q, status_code,
                          status_in, scheme, crawled, filters, logic,
-                         found_by)
+                         found_by, has_params=has_params, param=param)
     if stmt is None:
         return Page[WebAddressOut](items=[], total=0, limit=limit, offset=offset)
 
@@ -184,14 +199,20 @@ async def list_web(
 
 
 async def _scoped(session, user, project, host, q, status_code, status_in,
-                  scheme, crawled, filters, logic, found_by=None):
+                  scheme, crawled, filters, logic, found_by=None, *,
+                  has_params=None, param=None):
     """The filtered query both listings share, or None if out of scope.
 
     Extracted so the flat listing and the grouped one cannot drift: a
     filter honoured by one and not the other would make the grouped
     count disagree with the rows it expands to.
     """
-    stmt = _base()
+    # Rows whose URL holds a control character are left out of every
+    # listing. The importers refuse them now (`weburl.has_control`), but
+    # rows stored before that are still in the table, and they are
+    # client data -- hidden here rather than deleted by a migration.
+    # Nothing that looks like `/OOPU<BS><TAB>**IS` was ever a page.
+    stmt = _base().where(~WebAddress.url.regexp_match(CONTROL_SQL))
     vis = await visible_project_ids(session, user)
     if vis is not None:
         stmt = stmt.where(in_projects(vis))
@@ -224,13 +245,33 @@ async def _scoped(session, user, project, host, q, status_code, status_in,
     # different questions and are deliberately separate filters.
     if (clause := source_clause(found_by or "")) is not None:
         stmt = stmt.where(clause)
+    # A query string, i.e. something a DAST scanner can put input into.
+    # `?` followed by at least one character: a stored URL only keeps
+    # the `?` when there is a query (see `weburl.parse`), but archive
+    # rows are stored as the archive gave them and may end in a bare one.
+    if has_params is not None:
+        has_q = WebAddress.url.like("%?_%")
+        stmt = stmt.where(has_q if has_params else ~has_q)
+    if param and (name := param.strip()):
+        # A parameter NAME, anywhere in the query string: `?id=1`,
+        # `?a=1&id=2` and a bare `?id` all match `id`; `?uid=1` and a
+        # path segment called `id` do not. Case-insensitive, because
+        # the person asking for `id` wants `ID` as well. The name is
+        # escaped so it is matched literally, never as a pattern.
+        stmt = stmt.where(WebAddress.url.regexp_match(
+            r"\?([^#]*&)?" + re.escape(name) + r"(=|&|#|$)", flags="i"))
     if q:
-        like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(WebAddress.url.ilike(like),
-                              WebAddress.title.ilike(like),
-                              WebAddress.webserver.ilike(like),
-                              WebAddress.notes.ilike(like),
-                              Target.host.ilike(like)))
+        # Literal, as the asset search is: `ilike` reads `%` and `_` as
+        # wildcards, so `api_key` would otherwise match `apiXkey` and a
+        # search for `%` would match everything while looking like an
+        # answer.
+        esc = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{esc}%"
+        stmt = stmt.where(or_(WebAddress.url.ilike(like, escape="\\"),
+                              WebAddress.title.ilike(like, escape="\\"),
+                              WebAddress.webserver.ilike(like, escape="\\"),
+                              WebAddress.notes.ilike(like, escape="\\"),
+                              Target.host.ilike(like, escape="\\")))
 
     # Filters are part of the scoped query, so the count and the rows
     # always describe the same set.
@@ -264,6 +305,8 @@ async def list_web_grouped(
     scheme: str | None = Query(None),
     crawled: bool | None = Query(None),
     found_by: str | None = Query(None, pattern="^(crawl|discovery)$"),
+    has_params: bool | None = Query(None, description=_HAS_PARAMS_DOC),
+    param: str | None = Query(None, max_length=200, description=_PARAM_DOC),
     filters: str | None = Query(None),
     logic: str = Query("and", pattern="^(and|or)$"),
     sort: str = Query("url"), order: str = Query("asc"),
@@ -274,7 +317,7 @@ async def list_web_grouped(
     """The same listing, one row per URL instead of per exchange."""
     scoped = await _scoped(session, user, project, host, q, status_code,
                            status_in, scheme, crawled, filters, logic,
-                           found_by)
+                           found_by, has_params=has_params, param=param)
     if scoped is None:
         return Page[WebGroupOut](items=[], total=0, limit=limit, offset=offset)
 
@@ -1008,7 +1051,8 @@ async def web_stats(project: str | None = Query(None),
                     session: AsyncSession = Depends(get_session)):
     """Counts for the view header: how much is known, and how much of it
     was actually fetched rather than merely referenced."""
-    stmt = _base()
+    # Same exclusion as `_scoped`, so the header count is the table's.
+    stmt = _base().where(~WebAddress.url.regexp_match(CONTROL_SQL))
     vis = await visible_project_ids(session, user)
     if vis is not None:
         stmt = stmt.where(in_projects(vis))
