@@ -99,7 +99,7 @@ def setup_tracing(app) -> bool:
     # frightening line in the log at every boot that describes a no-op.
     # Version-gate it instead, and let it start working by itself when the
     # instrumentor catches up. The Postgres query spans come from asyncpg
-    # below either way; on SQLite there are none from either package.
+    # below either way.
     if _sqlalchemy_instrumentable():
         # enable_commenter writes the trace id into the SQL as a comment,
         # which is what lets a slow query in pg_stat_statements be traced

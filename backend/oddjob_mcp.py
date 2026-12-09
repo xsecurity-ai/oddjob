@@ -13,7 +13,7 @@ Register it with Claude Code:
 It is a THIN CLIENT over the HTTP API, not a second path into the database.
 That matters for authorisation: every call carries the API key, so the server
 applies exactly the same per-project ACL it applies to the browser. An MCP
-server talking straight to SQLite would silently bypass the whole ACL model.
+server talking straight to the database would silently bypass the whole ACL model.
 
 Mint a key in the UI, or:
     curl -X POST 'http://127.0.0.1:8000/api/auth/keys?name=mcp' \

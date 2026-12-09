@@ -4047,7 +4047,6 @@ print("\n== an old queue being worked through is a backlog, not a stall ==")
 # has taken them" for any old task, while the ghosts were finishing
 # hundreds an hour. A project that is MOVING has a backlog; only one
 # where nothing has started or finished recently has stalled.
-import sqlite3 as _sq  # noqa: E402
 from datetime import UTC as _UTC  # noqa: E402
 from datetime import datetime as _dt  # noqa: E402
 from datetime import timedelta as _td  # noqa: E402
@@ -4063,15 +4062,17 @@ for code in ("STALL", "BUSY"):
 st, t2 = call("/api/ghosts/tasks?project=BUSY", "POST",
               {"kind": "nslookup", "args": {"targets": ["moving.example"]}},
               token=admin)
-_db = _sq.connect(os.environ["ODDJOB_DB"])
-_old = (_dt.now(_UTC) - _td(hours=2)).strftime("%Y-%m-%d %H:%M:%S.%f")
-_now = _dt.now(_UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
-for code in ("STALL", "BUSY"):
-    _db.execute("UPDATE agent_tasks SET created_at=? WHERE id=?", (_old, _ids[code]))
-# BUSY is moving: one of its tasks finished a moment ago.
-_db.execute("UPDATE agent_tasks SET status='done', started_at=?, finished_at=? "
-            "WHERE id=?", (_now, _now, (t2 or {}).get("id")))
-_db.commit(); _db.close()
+from _pg import connect as _pgconnect  # noqa: E402
+
+_old = _dt.now(_UTC) - _td(hours=2)
+_now = _dt.now(_UTC)
+with _pgconnect() as _db:
+    for code in ("STALL", "BUSY"):
+        _db.execute("UPDATE agent_tasks SET created_at=%s WHERE id=%s",
+                    (_old, _ids[code]))
+    # BUSY is moving: one of its tasks finished a moment ago.
+    _db.execute("UPDATE agent_tasks SET status='done', started_at=%s, "
+                "finished_at=%s WHERE id=%s", (_now, _now, (t2 or {}).get("id")))
 st, h = call("/api/health/site", token=admin)
 g = (h or {}).get("ghosts", {})
 check("both old tasks are still counted as over an hour",

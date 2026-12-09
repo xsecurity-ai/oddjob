@@ -9,6 +9,9 @@ prevent.
 
 So: build a database from nothing but the migrations, and compare it to
 the models. No server, no fixtures, no dev database.
+
+It needs ODDJOB_TEST_PG, an admin URL to create its scratch databases on;
+runtests.py provides one.
 """
 
 # Run from anywhere: the suites import `app`, which lives one level up.
@@ -16,13 +19,13 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
+import contextlib
 import os
-import sqlite3
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
+from _pg import connect, create_database, drop_database, sa_url
 from sqlalchemy import create_engine, inspect
 
 #: The backend root: where alembic.ini is, and what every subprocess
@@ -35,6 +38,24 @@ from app.models import Base  # noqa: E402
 
 ok = fail = 0
 
+ADMIN = os.environ.get("ODDJOB_TEST_PG", "").strip()
+if not ADMIN:
+    raise SystemExit("migrationtest needs ODDJOB_TEST_PG (an admin URL to "
+                     "create scratch databases on); run it via runtests.py")
+
+
+@contextlib.contextmanager
+def scratch(tag: str):
+    """A new, empty database for one section -> (url, env for alembic)."""
+    name = f"oddjob_test_mig_{tag}_{os.getpid()}"
+    drop_database(ADMIN, name)
+    url = create_database(ADMIN, name)
+    try:
+        yield url, {**os.environ, "ODDJOB_DATABASE_URL": url,
+                    "ODDJOB_QUIET_ALEMBIC": "1"}
+    finally:
+        drop_database(ADMIN, name)
+
 
 def check(label, cond, extra=""):
     global ok, fail
@@ -42,9 +63,7 @@ def check(label, cond, extra=""):
     else: fail += 1; print(f"  FAIL  {label} {extra}")
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    db = Path(tmp) / "fromscratch.db"
-    env = {**os.environ, "ODDJOB_DB": str(db), "ODDJOB_QUIET_ALEMBIC": "1"}
+with scratch("fromscratch") as (url, env):
 
     print("== a database built from the migrations alone ==")
     r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -56,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
         raise SystemExit(1)
 
-    engine = create_engine(f"sqlite:///{db}")
+    engine = create_engine(sa_url(url))
     insp = inspect(engine)
     have_tables = set(insp.get_table_names()) - {"alembic_version"}
     want_tables = set(Base.metadata.tables)
@@ -142,9 +161,7 @@ with tempfile.TemporaryDirectory() as tmp:
 #   * the collision is reported. An operator whose rows were combined
 #     is entitled to know which, and what moved.
 #   * a value that is not an address is named and dropped, not stored.
-with tempfile.TemporaryDirectory() as tmp:
-    db = Path(tmp) / "withdata.db"
-    env = {**os.environ, "ODDJOB_DB": str(db), "ODDJOB_QUIET_ALEMBIC": "1"}
+with scratch("withdata") as (url, env):
     BEFORE = "a81c5e4f2d60"       # the revision that still has the column
     # The migration under test, NAMED rather than reached with `head`
     # and left with `-1`. Those two mean "whatever is newest" and
@@ -158,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", BEFORE],
                    cwd=BACKEND, env=env, capture_output=True, text=True,
                    timeout=300)
-    con = sqlite3.connect(db)
+    con = connect(url)
     con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
                 "created_at,updated_at) VALUES ('ACME','Acme','active',"
                 "'site','2026-01-01','2026-01-01')")
@@ -169,15 +186,15 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("mail.acme.example.", " 2001:0DB8:0000::1 "),
                      ("junk.acme.example", "unknown")):
         con.execute("INSERT INTO targets (project_id,host,ip_address,kind,"
-                    "hacked,created_at,updated_at) VALUES (?,?,?,'host',0,"
+                    "hacked,created_at,updated_at) VALUES (%s,%s,%s,'host',false,"
                     "'2026-01-01','2026-01-01')", (pid, host, ip))
     loser = con.execute(
         "SELECT id FROM targets WHERE host='web01.acme.example'").fetchone()[0]
     con.execute("INSERT INTO vulns (target_id,title,severity,status,"
                 "remediation_attempts,created_at,updated_at) VALUES "
-                "(?,'RCE on the loser','high','open',0,'2026-01-01',"
+                "(%s,'RCE on the loser','high','open',0,'2026-01-01',"
                 "'2026-01-01')", (loser,))
-    con.commit(); con.close()
+    con.close()
 
     r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", UNDER],
                        cwd=BACKEND, env=env, capture_output=True, text=True,
@@ -186,7 +203,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the upgrade completes against existing rows", r.returncode == 0,
           out[-400:] if r.returncode else "")
 
-    con = sqlite3.connect(db)
+    con = connect(url)
     hosts = sorted(h for (h,) in con.execute("SELECT host FROM targets"))
     check("every host is lowercase with no trailing dot",
           hosts == ["api.acme.example", "junk.acme.example",
@@ -207,7 +224,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return sorted(a for (a,) in con.execute(
             "SELECT a.address FROM target_addresses a "
             "JOIN target_address_links l ON l.address_id = a.id "
-            "JOIN targets t ON t.id = l.target_id WHERE t.host = ?", (host,)))
+            "JOIN targets t ON t.id = l.target_id WHERE t.host = %s", (host,)))
 
     check("the survivor answers at BOTH addresses, its own and the loser's",
           addrs("web01.acme.example") == ["203.0.113.10", "203.0.113.9"],
@@ -239,7 +256,7 @@ with tempfile.TemporaryDirectory() as tmp:
           back[-300:] if r.returncode else "")
     check("and admits what it discarded rather than keeping the first "
           "quietly", "DISCARDED 1 address" in back, back[-400:])
-    con = sqlite3.connect(db)
+    con = connect(url)
     kept = dict(con.execute("SELECT host, ip_address FROM targets"))
     check("the column comes back holding the earliest-observed address — "
           "the one the UI was showing",

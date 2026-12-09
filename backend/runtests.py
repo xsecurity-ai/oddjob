@@ -3,11 +3,26 @@
 
 The suites assert on first-run behaviour (no users yet, settings at their
 defaults), so they cannot share state and cannot be re-run against a dirty
-database. Giving each one a private port and a private file is what makes
-them repeatable; anything else passes once and then lies.
+database. Giving each one a private port and a private database is what
+makes them repeatable; anything else passes once and then lies.
+
+**Where the Postgres comes from.** `ODDJOB_TEST_PG`, if set, is an admin
+URL for a server to create the suites' databases on (CI sets it to its
+service container). Otherwise this starts a throwaway `postgres` container
+itself and removes it at the end. Either way each suite gets
+`CREATE DATABASE oddjob_test_<suite>_<pid>`, `alembic upgrade head`, a
+server, its run, and `DROP DATABASE`.
+
+**It can never reach production.** ODDJOB_DATABASE_URL is deleted from
+this process's environment before anything else happens, so nothing
+started from here can inherit it. The only value it is ever given again
+is a URL returned by `_pg.create_database`, which runs a plain CREATE
+DATABASE -- it fails if the name exists, so the database a suite is
+handed was always created empty by this run, moments earlier.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import re
@@ -20,77 +35,91 @@ import urllib.error
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+
+# First, before anything can read it or a child can inherit it. A shell
+# that has sourced pg.env to run the app has the PRODUCTION DSN exported,
+# and it happened: eleven suites ran against production and only stopped
+# because /api/auth/setup refuses once a user exists. See the docstring.
+os.environ.pop("ODDJOB_DATABASE_URL", None)
+
+sys.path.insert(0, str(HERE / "tests"))
+import _pg  # noqa: E402
+
 #: How long one suite may take before it is called hung. Generous, so
 #: a slow runner is not mistaken for a deadlock.
 SUITE_TIMEOUT = int(__import__("os").environ.get("ODDJOB_SUITE_TIMEOUT", 420))
 
-TMP = pathlib.Path("/tmp")   # magictest reaches into /tmp/ms-m.db by name
+TMP = pathlib.Path("/tmp")
+
+#: The throwaway server's image when ODDJOB_TEST_PG is not set. The
+#: major production runs; see the `db` service in docker-compose.yml.
+PG_IMAGE = os.environ.get("ODDJOB_TEST_PG_IMAGE", "postgres:18-alpine")
 
 # The suites take their base URL from ODDJOB_TEST_BASE, so the port is
 # chosen here. A hard-coded port silently hands the suite to whatever else is
 # already listening — a dev server, say — and the run then reports failures
 # that belong to a different database entirely.
 SUITES = [
-    ("tests/apitest.py",      TMP / "ms-api.db"),
-    ("tests/authtest.py",     TMP / "ms-auth.db"),
-    ("tests/featuretest.py",  TMP / "ms-feat.db"),
-    ("tests/settingstest.py", TMP / "ms-set.db"),
-    ("tests/magictest.py",    TMP / "ms-m.db"),
+    "tests/apitest.py",
+    "tests/authtest.py",
+    "tests/featuretest.py",
+    "tests/settingstest.py",
+    "tests/magictest.py",
     # No server and no database: it calls `app.hosts` directly, because
     # the harness sets ODDJOB_ALLOW_LOOPBACK_TARGETS and this is what
-    # the predicate does without it. The db path is unused.
-    ("tests/hosttest.py",     TMP / "ms-host.db"),
+    # the predicate does without it.
+    "tests/hosttest.py",
     # Also no server: the credential-to-arguments folding, asserted
     # against the function itself.
-    ("tests/credauthtest.py", TMP / "ms-credauth.db"),
+    "tests/credauthtest.py",
     # Also no server: a pure function over a message list.
-    ("tests/budgettest.py",   TMP / "ms-budget.db"),
+    "tests/budgettest.py",
     # Also no server: a function over a Poc and a payload.
-    ("tests/poctest.py",      TMP / "ms-poc.db"),
-    ("tests/pocbuildtest.py", TMP / "ms-pocb.db"),
-    ("tests/pocscripttest.py", TMP / "ms-pocscript.db"),
-    ("tests/cttest.py",       TMP / "ms-ct.db"),
-    ("tests/projecttest.py",  TMP / "ms-proj.db"),
-    ("tests/timelinetest.py", TMP / "ms-timeline.db"),
-    ("tests/edittest.py",     TMP / "ms-edit.db"),
-    ("tests/profiletest.py",  TMP / "ms-profile.db"),
-    ("tests/dnstest.py",      TMP / "ms-dns.db"),
-    ("tests/scantest.py",     TMP / "ms-scan.db"),
-    ("tests/importtest.py",   TMP / "ms-imp.db"),
-    ("tests/webtest.py",      TMP / "ms-web.db"),
-    ("tests/sockstest.py",    TMP / "ms-socks.db"),
-    ("tests/reporttest.py",   TMP / "ms-rep.db"),
-    ("tests/slacktest.py",    TMP / "ms-slack.db"),
-    ("tests/slackchattest.py", TMP / "ms-slackchat.db"),
-    ("tests/agenttest.py",    TMP / "ms-agent.db"),
-    ("tests/claimracetest.py", TMP / "ms-claimrace.db"),
-    ("tests/enumeratetest.py", TMP / "ms-enum.db"),
-    ("tests/scopetest.py",     TMP / "ms-scope.db"),
-    ("tests/mergetest.py",     TMP / "ms-merge.db"),
-    ("tests/sharetest.py",     TMP / "ms-share.db"),
-    ("tests/ipv6test.py",      TMP / "ms-ipv6.db"),
-    ("tests/colortest.py",     TMP / "ms-color.db"),
-    ("tests/weborigintest.py", TMP / "ms-weborigin.db"),
-    ("tests/leadtest.py",      TMP / "ms-lead.db"),
-    ("tests/tagtest.py",       TMP / "ms-tag.db"),
-    ("tests/pocrequesttest.py", TMP / "ms-pocreq.db"),
-    ("tests/vulnlifecycletest.py", TMP / "ms-vlife.db"),
+    "tests/poctest.py",
+    "tests/pocbuildtest.py",
+    "tests/pocscripttest.py",
+    "tests/cttest.py",
+    "tests/projecttest.py",
+    "tests/timelinetest.py",
+    "tests/edittest.py",
+    "tests/profiletest.py",
+    "tests/dnstest.py",
+    "tests/scantest.py",
+    "tests/importtest.py",
+    "tests/webtest.py",
+    "tests/sockstest.py",
+    "tests/reporttest.py",
+    "tests/slacktest.py",
+    "tests/slackchattest.py",
+    "tests/agenttest.py",
+    "tests/claimracetest.py",
+    "tests/enumeratetest.py",
+    "tests/scopetest.py",
+    "tests/mergetest.py",
+    "tests/sharetest.py",
+    "tests/ipv6test.py",
+    "tests/colortest.py",
+    "tests/weborigintest.py",
+    "tests/leadtest.py",
+    "tests/tagtest.py",
+    "tests/pocrequesttest.py",
+    "tests/vulnlifecycletest.py",
     # No server: query-shape decisions, asserted directly.
-    ("tests/dbperftest.py",     TMP / "ms-dbperf.db"),
-    ("tests/audittest.py",     TMP / "ms-audit.db"),
-    ("tests/vulnfeedtest.py",  TMP / "ms-vuln.db"),
-    ("tests/nsetest.py",       TMP / "ms-nse.db"),
-    ("tests/roetest.py",       TMP / "ms-roe.db"),
-    ("tests/lifecycletest.py", TMP / "ms-life.db"),
-    ("tests/mcptest.py",       TMP / "ms-mcp.db"),
-    ("tests/eventstest.py",    TMP / "ms-events.db"),
-    ("tests/automationtest.py", TMP / "ms-auto2.db"),
-    ("tests/portcoveragetest.py", TMP / "ms-portcov.db"),
-    ("tests/webdiscoverytest.py", TMP / "ms-webdisc.db"),
-    ("tests/geoiptest.py",     TMP / "ms-geoip.db"),
-    ("tests/countrytest.py",   TMP / "ms-country.db"),
-    ("tests/assettest.py",     TMP / "ms-asset.db"),
-    ("tests/c2test.py",        TMP / "ms-c2.db"),
+    "tests/dbperftest.py",
+    "tests/audittest.py",
+    "tests/vulnfeedtest.py",
+    "tests/nsetest.py",
+    "tests/roetest.py",
+    "tests/lifecycletest.py",
+    "tests/mcptest.py",
+    "tests/eventstest.py",
+    "tests/automationtest.py",
+    "tests/portcoveragetest.py",
+    "tests/webdiscoverytest.py",
+    "tests/geoiptest.py",
+    "tests/countrytest.py",
+    "tests/assettest.py",
+    "tests/c2test.py",
 ]
 
 
@@ -125,13 +154,95 @@ def wait_up(port: int, proc: subprocess.Popen, timeout: float = 25.0) -> bool:
     return False
 
 
-def run(suite: str, db: pathlib.Path) -> tuple[int, int, str]:
-    for p in (db, db.with_suffix(db.suffix + "-wal"), db.with_suffix(db.suffix + "-shm")):
-        p.unlink(missing_ok=True)
+# ------------------------------------------------------------ the server
+@contextlib.contextmanager
+def postgres():
+    """-> an admin URL for a server the suites may create databases on.
 
+    ODDJOB_TEST_PG if set; otherwise a container started here and
+    removed on the way out, however the run ends.
+    """
+    given = os.environ.get("ODDJOB_TEST_PG", "").strip()
+    if given:
+        yield _pg.sync_url(given)
+        return
+
+    name = f"oddjob-test-pg-{os.getpid()}"
+    try:
+        subprocess.run(
+            ["docker", "run", "-d", "--rm", "--name", name,
+             "-e", "POSTGRES_USER=oddjob", "-e", "POSTGRES_PASSWORD=oddjob",
+             "-p", "127.0.0.1::5432", PG_IMAGE,
+             # Throwaway data: durability buys nothing and costs minutes.
+             "-c", "fsync=off", "-c", "synchronous_commit=off",
+             "-c", "full_page_writes=off", "-c", "max_connections=300"],
+            check=True, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SystemExit("runtests: no ODDJOB_TEST_PG and no `docker` to start "
+                         "a Postgres with. Set ODDJOB_TEST_PG to an admin URL, "
+                         "e.g. postgresql://oddjob:oddjob@127.0.0.1:5432/postgres") from None
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(f"runtests: could not start {PG_IMAGE}: "
+                         f"{e.stderr.strip()}") from None
+    try:
+        port = subprocess.run(["docker", "port", name, "5432/tcp"], check=True,
+                              capture_output=True, text=True
+                              ).stdout.split()[0].rsplit(":", 1)[1]
+        url = f"postgresql://oddjob:oddjob@127.0.0.1:{port}/postgres"
+        # Over TCP, not pg_isready in the container: the image's init
+        # runs a temporary server on the unix socket only, then restarts.
+        # A TCP answer is the real one.
+        end = time.time() + 60
+        while True:
+            try:
+                _pg.connect(url).close()
+                break
+            except Exception:
+                if time.time() > end:
+                    raise SystemExit(f"runtests: {PG_IMAGE} never accepted "
+                                     f"connections") from None
+                time.sleep(0.5)
+        print(f"  postgres: throwaway {PG_IMAGE} on 127.0.0.1:{port}")
+        yield url
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def db_name(suite: str) -> str:
+    stem = suite.rsplit("/", 1)[-1].removesuffix(".py")
+    return f"oddjob_test_{re.sub(r'[^a-z0-9]', '_', stem.lower())}_{os.getpid()}"
+
+
+def migrate(url: str) -> str | None:
+    """`alembic upgrade head` on a suite's database. -> the error, if any."""
+    env = {**os.environ, "ODDJOB_DATABASE_URL": url, "ODDJOB_QUIET_ALEMBIC": "1"}
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                       cwd=HERE, env=env, capture_output=True, text=True,
+                       timeout=300)
+    return None if r.returncode == 0 else (r.stdout + r.stderr)[-1500:]
+
+
+def run(suite: str, admin: str) -> tuple[int, int, str]:
+    name = db_name(suite)
+    # A run killed part-way leaves its database behind, and the pid in
+    # the name can come round again.
+    _pg.drop_database(admin, name)
+    url = _pg.create_database(admin, name)
+    try:
+        err = migrate(url)
+        if err:
+            return 0, 1, f"alembic upgrade head failed for {suite}\n{err}"
+        return _serve_and_run(suite, url)
+    finally:
+        _pg.drop_database(admin, name)
+
+
+def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
     port = free_port()
     env = {**os.environ,
-           "ODDJOB_DB": str(db),
+           # The database this run created for this suite; see the
+           # module docstring for why nothing else can end up here.
+           "ODDJOB_DATABASE_URL": url,
            "ODDJOB_SECRET": "test-secret-not-for-use",
            "ODDJOB_TEST_BASE": f"http://127.0.0.1:{port}",
            "ODDJOB_TEST_SMTP_PORT": str(free_port()),
@@ -168,14 +279,6 @@ def run(suite: str, db: pathlib.Path) -> tuple[int, int, str]:
     slack_port = free_port()
     env["ODDJOB_TEST_SLACK_PORT"] = str(slack_port)
     env["ODDJOB_SLACK_API"] = f"http://127.0.0.1:{slack_port}"
-    # ODDJOB_DATABASE_URL beats ODDJOB_DB in app/db.py, so a shell that
-    # has the production DSN exported — which is exactly the shell you
-    # are in after sourcing pg.env to run the app — would silently point
-    # every suite at the real database. It happened: eleven suites ran
-    # against production and only stopped because /api/auth/setup
-    # refuses once a user exists. Tests get their own SQLite file, and
-    # nothing in the environment may override that.
-    env.pop("ODDJOB_DATABASE_URL", None)
     srv = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app",
          "--port", str(port), "--log-level", "warning"],
@@ -187,7 +290,11 @@ def run(suite: str, db: pathlib.Path) -> tuple[int, int, str]:
                 out = srv.stdout.read()[-1500:]
             return 0, 1, f"server for {suite} never came up\n{out}"
         try:
-            r = subprocess.run([sys.executable, suite], cwd=HERE, env=env,
+            # The suite process only, never the server: several suites
+            # drive `app` in-process with one asyncio.run() per section,
+            # and a pooled asyncpg connection cannot cross loops.
+            r = subprocess.run([sys.executable, suite], cwd=HERE,
+                               env={**env, "ODDJOB_DB_NULLPOOL": "1"},
                                capture_output=True, text=True, timeout=SUITE_TIMEOUT)
         except subprocess.TimeoutExpired as e:
             # A hung suite used to take the whole runner down: this
@@ -219,15 +326,13 @@ def run(suite: str, db: pathlib.Path) -> tuple[int, int, str]:
 
 def main() -> int:
     only = sys.argv[1:]
-    tp = tf = 0
-    bad: list[str] = []
 
     # A filter that matches nothing used to print "0 passed, 0 failed"
     # and exit 0, so a mistyped suite name was indistinguishable from a
     # clean run — including in CI, where nobody reads the zero.
     if only:
         known = {"migrationtest", "migrationtest.py"}
-        for suite, _ in SUITES:
+        for suite in SUITES:
             n = suite.rsplit("/", 1)[-1]
             known |= {n, n.removesuffix(".py")}
         unknown = [a for a in only if a not in known]
@@ -235,18 +340,27 @@ def main() -> int:
             print(f"no such suite: {', '.join(unknown)}")
             print("available: " + ", ".join(
                 sorted(s.rsplit('/', 1)[-1].removesuffix('.py')
-                       for s in [x[0] for x in SUITES]) + ["migrationtest"]))
+                       for s in SUITES) + ["migrationtest"]))
             return 2
+
+    # SIGTERM (CI cancelling, `timeout`) would otherwise kill this
+    # process without unwinding, and the throwaway container with it
+    # would be left running.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    with postgres() as admin:
+        return _main(only, admin)
+
+
+def _main(only: list[str], admin: str) -> int:
+    tp = tf = 0
+    bad: list[str] = []
 
     # Runs first and without a server: if the migrations do not build the
     # models, every suite below is testing a schema no deployment will have.
     if not only or "migrationtest" in only or "migrationtest.py" in only:
-        # Same isolation as every other suite: this one builds a SQLite
-        # file from the migrations and inspects it, so an inherited
-        # production DSN sends alembic somewhere else entirely and the
-        # file comes back empty.
-        mig_env = {k: v for k, v in os.environ.items()
-                   if k != "ODDJOB_DATABASE_URL"}
+        # It makes its own databases on the same server, so it gets the
+        # admin URL rather than one database.
+        mig_env = {**os.environ, "ODDJOB_TEST_PG": admin}
         r = subprocess.run([sys.executable, "tests/migrationtest.py"], cwd=HERE,
                            env=mig_env, capture_output=True, text=True, timeout=600)
         out = r.stdout + r.stderr
@@ -258,19 +372,20 @@ def main() -> int:
               f"{p:>3} passed, {f} failed")
         if f:
             bad.append("--- migrationtest.py ---\n"
-                       + "\n".join(ln for ln in out.splitlines() if "FAIL" in ln))
-    for suite, db in SUITES:
+                       + ("\n".join(ln for ln in out.splitlines() if "FAIL" in ln)
+                          or out[-1500:]))
+    for suite in SUITES:
         name = suite.rsplit("/", 1)[-1]
         if only and name not in only and name.removesuffix(".py") not in only:
             continue
-        import time as _t
-        _t0 = _t.time()
-        p, f, detail = run(suite, db)
-        _el = _t.time() - _t0
+        t0 = time.time()
+        p, f, detail = run(suite, admin)
+        el = time.time() - t0
         tp += p
         tf += f
         mark = "ok  " if f == 0 else "FAIL"
-        print(f"  {mark} {name:<16} {p:>3} passed, {f} failed  ({_el:.0f}s)")
+        print(f"  {mark} {name:<16} {p:>3} passed, {f} failed  ({el:.0f}s)",
+              flush=True)
         if f and detail:
             bad.append(f"--- {name} ---\n{detail}")
     for b in bad:

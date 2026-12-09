@@ -112,26 +112,31 @@ open http://127.0.0.1:8000
 First run creates the admin account. Everything after that needs a
 session.
 
-That is the whole install. You get PostgreSQL rather than SQLite which
-matters the moment a long import and a background worker want to write at
-the same time and the UI already built, and the Ghost binaries for every
-platform built and ready to hand out.
+That is the whole install. You get PostgreSQL, the UI already built, and
+the Ghost binaries for every platform built and ready to hand out.
 
 ### From a checkout, if you must
 
 Useful for working *on* Oddjob; more moving parts than you want on an
 engagement.
 
+Oddjob runs on PostgreSQL only. Start the compose file's database and
+point the backend at it:
+
 ```bash
-# API, which also serves the built UI
+cp .env.example .env            # set POSTGRES_PASSWORD
+docker compose up -d db         # Postgres on 127.0.0.1:5433
+export ODDJOB_DATABASE_URL=postgresql://oddjob:<password>@127.0.0.1:5433/oddjob
+
+# API, which also serves the built UI; migrations are applied on startup
 cd backend && uv run uvicorn app.main:app --reload
 
 # UI in dev mode, hot reload, /api proxied to the backend
 cd frontend && npm install && npm run dev
 ```
 
-SQLite by default. See [Running on PostgreSQL](#running-on-postgresql)
-to point it at a real database.
+Without `ODDJOB_DATABASE_URL` the backend refuses to start and says how
+to get a database. See [Running on PostgreSQL](#running-on-postgresql).
 
 ### Hooks
 
@@ -464,7 +469,7 @@ claude mcp add oddjob --env ODDJOB_API_KEY=msk_... -- \
 **It is a thin client over the HTTP API, not a second way into the
 database.** Every call carries the API key, so the server applies
 exactly the same per-project ACL it applies to the browser. An MCP
-server talking straight to SQLite would silently bypass the whole
+server talking straight to the database would silently bypass the whole
 authorisation model — which is the obvious way to build one, and wrong.
 
 The key's ACL is the boundary. A key with `readonly` on one engagement
@@ -604,18 +609,20 @@ Two rules worth knowing:
 
 ## Running on PostgreSQL
 
-SQLite takes one writer at a time, which a long import and a background
-worker will fight over. `docker compose up` gives you PostgreSQL
-already wired in; to point an existing checkout at one yourself:
+PostgreSQL is the only database Oddjob runs on. `docker compose up` gives
+you one already wired in; `docker compose up -d db` starts just the
+database for a checkout, on `127.0.0.1:5433`:
 
 ```bash
-docker run -d --name oddjob-pg -e POSTGRES_USER=oddjob \
-  -e POSTGRES_PASSWORD=... -e POSTGRES_DB=oddjob \
-  -v oddjob-pgdata:/var/lib/postgresql/data -p 127.0.0.1:5433:5432 postgres:17
-
 export ODDJOB_DATABASE_URL=postgresql://oddjob:...@127.0.0.1:5433/oddjob
-cd backend && uv run alembic upgrade head
-uv run python pgcopy.py --to "$ODDJOB_DATABASE_URL"   # existing data, optional
+cd backend && uv run alembic upgrade head      # startup does this too
+```
+
+SQLite was supported until the data outgrew it. A database file from
+those days can still be copied across, read with Python's own sqlite3:
+
+```bash
+uv run python pgcopy.py --source sqlite:///path/to/oddjob.db --to "$ODDJOB_DATABASE_URL"
 ```
 
 The DSN is an environment variable, not a setting: the settings table

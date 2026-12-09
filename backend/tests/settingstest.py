@@ -118,7 +118,6 @@ check("a URL with no database name is named as such",
       r["ok"] is False and "database" in r["detail"], str(r["detail"])[:70])
 
 # Store one directly so the masking path can be checked without a live server.
-import sqlite3 as _s3  # noqa
 st,_=call("/api/settings","PATCH",{"values":{"db.external_note":"customer-owned"}},token=admin)
 check("an ungated field in the same group still saves", st==200, f"status={st}")
 

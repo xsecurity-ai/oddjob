@@ -87,7 +87,7 @@ async def _database(session: AsyncSession) -> dict:
         pass
 
     # Row counts an admin actually asks for, and the ones that explain a
-    # slow page. Cheap on every supported backend.
+    # slow page.
     try:
         counts = {}
         for label, model in (("projects", Project), ("targets", Target),
@@ -99,13 +99,12 @@ async def _database(session: AsyncSession) -> dict:
     except Exception as e:                       # noqa: BLE001
         out["rows_error"] = str(e)[:200]
 
-    if engine.dialect.name == "postgresql":
-        try:
-            out["size"] = (await session.execute(text(
-                "SELECT pg_size_pretty(pg_database_size(current_database()))"
-            ))).scalar_one()
-        except Exception:                        # noqa: BLE001
-            pass
+    try:
+        out["size"] = (await session.execute(text(
+            "SELECT pg_size_pretty(pg_database_size(current_database()))"
+        ))).scalar_one()
+    except Exception:                            # noqa: BLE001
+        pass
     return out
 
 

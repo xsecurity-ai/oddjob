@@ -171,16 +171,17 @@ check("an unknown format is refused",
       call(f"/api/reports/{full['id']}/download?format=txt", token=admin)[0] == 422)
 
 print("\n== content ==")
-import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from _pg import connect
+
 from app.reports.model import ReportDoc
 
-db = sqlite3.connect(os.environ.get("ODDJOB_DB", "/tmp/ms-rep.db"))
+db = connect()
 doc = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=?", (full["id"],)).fetchone()[0]))
+    db.execute("select content from reports where id=%s", (full["id"],)).fetchone()[0]))
 heads = [s.heading for s in doc.sections]
 check("sections in order", heads == ["Executive Summary", "Scope", "Findings",
                                      "Appendix A: Targets Found"], str(heads))
@@ -221,14 +222,14 @@ print("\n== severity threshold ==")
 everything = wait(call("/api/reports?project=REP", "POST",
                        {"kind": "findings", "min_severity": "info"}, token=admin)[1]["id"])
 d2 = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=?", (everything["id"],)).fetchone()[0]))
+    db.execute("select content from reports where id=%s", (everything["id"],)).fetchone()[0]))
 f2 = [f for s in d2.sections for b in s.blocks for f in b.findings if b.kind == "findings"]
 check("asking for everything includes informational",
       any(f.severity == "info" for f in f2), str([f.severity for f in f2]))
 crit = wait(call("/api/reports?project=REP", "POST",
                  {"kind": "findings", "min_severity": "critical"}, token=admin)[1]["id"])
 d3 = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=?", (crit["id"],)).fetchone()[0]))
+    db.execute("select content from reports where id=%s", (crit["id"],)).fetchone()[0]))
 f3 = [f for s in d3.sections for b in s.blocks for f in b.findings if b.kind == "findings"]
 check("critical-only means critical only",
       [f.severity for f in f3] == ["critical"], str([f.severity for f in f3]))
