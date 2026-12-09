@@ -50,11 +50,20 @@ from dataclasses import dataclass, field
 
 import httpx
 
-#: Where a lookup may be sent. One entry, named rather than defaulted,
-#: so turning this on is a choice about a specific third party.
+#: Where a lookup may be sent, named rather than defaulted, so turning
+#: this on is a choice about specific third parties. `ct.source` names
+#: one, or several separated by commas; several are asked in turn and
+#: their names merged, since each aggregator misses certificates the
+#: other has.
 SOURCES: dict[str, str] = {
     "crt.sh": "https://crt.sh/?q=%25.{domain}&output=json",
+    # SSLMate's Cert Spotter. Keyless works at a low hourly rate; a key
+    # in `ct.certspotter_key` raises it. Paged with `after`.
+    "certspotter": ("https://api.certspotter.com/v1/issuances?domain={domain}"
+                    "&include_subdomains=true&expand=dns_names"),
 }
+#: Cert Spotter pages; this bounds one lookup.
+CERTSPOTTER_PAGES = 20
 
 #: Not implemented, and here so the next person does not have to
 #: rediscover why. Google, Cloudflare and the other log operators
@@ -96,6 +105,9 @@ class Found:
     #: Said plainly when the lookup could not be made, so "found
     #: nothing" and "could not ask" stay different answers.
     error: str | None = None
+    #: With several sources: the ones that could not be asked, when at
+    #: least one could. The names are real but may be incomplete.
+    partial: str | None = None
 
 
 def enabled(cfg: dict) -> bool:
@@ -109,12 +121,24 @@ def enabled(cfg: dict) -> bool:
     return bool(cfg.get("ct.enabled"))
 
 
+def sources(cfg: dict) -> list[tuple[str, str]]:
+    """-> [(source name, url template)] for every configured source.
+
+    `ct.source` is one name or a comma-separated list. An unknown name
+    is ignored rather than guessed at.
+    """
+    out = []
+    for name in str(cfg.get("ct.source") or "").split(","):
+        name = name.strip().lower()
+        if name in SOURCES and name not in [n for n, _ in out]:
+            out.append((name, SOURCES[name]))
+    return out
+
+
 def source_url(cfg: dict) -> tuple[str, str] | None:
-    """-> (source name, url template), or None if not configured."""
-    name = str(cfg.get("ct.source") or "").strip()
-    if name not in SOURCES:
-        return None
-    return name, SOURCES[name]
+    """-> the first configured (source name, url template), or None."""
+    got = sources(cfg)
+    return got[0] if got else None
 
 
 def clean(raw) -> tuple[list[str], int]:
@@ -159,13 +183,63 @@ async def lookup(cfg: dict, domain: str) -> Found:
             "Certificate Transparency lookups are off. Turning them on sends "
             "this engagement's domain names to a third party, which needs to "
             "be an explicit decision — see Site settings.")
-    picked = source_url(cfg)
-    if picked is None:
+    picked = sources(cfg)
+    if not picked:
         raise Disabled(
             "No Certificate Transparency source is configured. Choose one in "
             "Site settings; the choice is which third party the domain goes "
             f"to, and the options are: {', '.join(SOURCES)}.")
-    name, template = picked
+    if len(picked) == 1:
+        return await _one(cfg, d, *picked[0])
+    # Several: ask each, merge. An error is kept only if nothing answered,
+    # and named alongside the names otherwise -- "certspotter could not
+    # be asked" must not vanish just because crt.sh did answer.
+    found = [await _one(cfg, d, n, t) for n, t in picked]
+    ok = [f for f in found if not f.error]
+    names, _ = clean([n for f in ok for n in f.names])
+    errors = "; ".join(f.error for f in found if f.error) or None
+    return Found(domain=d, source="+".join(n for n, _ in picked),
+                 names=names, unusable=sum(f.unusable for f in found),
+                 error=errors if not ok else None,
+                 partial=errors if ok and errors else None)
+
+
+async def _certspotter(cfg: dict, d: str, template: str) -> list[str]:
+    """Every dns_name Cert Spotter has for `d`, following its pages."""
+    headers = {}
+    if key := str(cfg.get("ct.certspotter_key") or "").strip():
+        headers["Authorization"] = f"Bearer {key}"
+    raw: list[str] = []
+    after = None
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
+                                 headers=headers) as c:
+        for _ in range(CERTSPOTTER_PAGES):
+            url = template.format(domain=d) + (f"&after={after}" if after else "")
+            r = await c.get(url)
+            r.raise_for_status()
+            rows = r.json()
+            if not isinstance(rows, list):
+                raise ValueError("certspotter returned something that is not a list")
+            if not rows:
+                break
+            for row in rows:
+                if isinstance(row, dict):
+                    raw.extend(str(n) for n in (row.get("dns_names") or []))
+            after = rows[-1].get("id") if isinstance(rows[-1], dict) else None
+            if not after:
+                break
+    return raw
+
+
+async def _one(cfg: dict, d: str, name: str, template: str) -> Found:
+    if name == "certspotter":
+        try:
+            raw = await _certspotter(cfg, d, template)
+        except (httpx.HTTPError, ValueError, OSError) as e:
+            return Found(domain=d, source=name,
+                         error=f"{name} could not be asked: {e}")
+        names, bad = clean(raw)
+        return Found(domain=d, source=name, names=names, unusable=bad)
 
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT,

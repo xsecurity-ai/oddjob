@@ -170,10 +170,18 @@ SPEC = [
      "default": "",
      "help": "Which third party the domain is sent to. Deliberately has no "
              "default: choosing it IS the decision. Currently supported: "
-             "crt.sh. Names found are reported for a person to rule on and "
+             "crt.sh, certspotter — or both, comma-separated "
+             "(\"crt.sh,certspotter\"), which asks each and merges what "
+             "they find. Names found are reported for a person to rule on and "
              "are never turned into targets on their own — a shared or "
              "wildcard certificate names other people's hosts, and a name "
              "in a log is not evidence anybody agreed to be scanned."},
+    {"key": "ct.certspotter_key", "group": "Site",
+     "label": "Cert Spotter API key", "type": "secret",
+     "default": "",
+     "help": "Optional. Cert Spotter answers without a key at a low hourly "
+             "rate; a key from sslmate.com raises it. Only used when "
+             "certspotter is a Certificate Transparency source."},
     {"key": "archive.enabled", "group": "Site",
      "label": "Archived-URL lookups", "type": "bool",
      "default": False,
