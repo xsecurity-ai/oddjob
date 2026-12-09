@@ -20,14 +20,14 @@ Downgrade drops the column. The normalised priorities stay normalised:
 they are valid values for the old code too.
 
 Revision ID: 2d330316ee3b
-Revises: d3a8e5f17c42
+Revises: e9b4c27a1f63
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "2d330316ee3b"
-down_revision = "d3a8e5f17c42"
+down_revision = "e9b4c27a1f63"
 branch_labels = None
 depends_on = None
 

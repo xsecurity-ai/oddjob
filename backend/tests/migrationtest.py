@@ -414,7 +414,7 @@ with scratch("cloudsite") as (url, env):
 # keeps the arranged order as `queue_pos`. Named, for the reason the
 # address section above names its revision.
 with scratch("taskbands") as (url, env):
-    BEFORE, UNDER = "d3a8e5f17c42", "2d330316ee3b"
+    BEFORE, UNDER = "e9b4c27a1f63", "2d330316ee3b"
     print("\n== priority bands, over a queue the old reorder had touched ==")
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", BEFORE],
                    cwd=BACKEND, env=env, capture_output=True, text=True,
