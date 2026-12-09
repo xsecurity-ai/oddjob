@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Agent, AgentTask, CloudAccount, GhostBlock
-from .scopegate import task_hosts
+from .scopegate import as_host, task_hosts
 
 log = logging.getLogger("oddjob.cloudblock")
 
@@ -151,7 +151,10 @@ async def _requeue_on_host(session: AsyncSession, agent: Agent, host: str,
             args = json.loads(t.args) if t.args else {}
         except ValueError:
             args = {}
-        hosts = {h.lower() for h in task_hosts(args if isinstance(args, dict) else {})}
+        # Reduced to bare hosts: a task may name `https://h/login` or
+        # `h:8443`, and a block is reported against the name alone.
+        hosts = {as_host(h).lower()
+                 for h in task_hosts(args if isinstance(args, dict) else {})}
         if host not in hosts:
             continue
         t.status = "queued"

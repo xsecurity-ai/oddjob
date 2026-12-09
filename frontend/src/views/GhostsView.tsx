@@ -11,6 +11,9 @@ import LanIcon from '@mui/icons-material/Lan'
 import EditIcon from '@mui/icons-material/EditOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
+import AutorenewIcon from '@mui/icons-material/Autorenew'
+import CloudIcon from '@mui/icons-material/CloudOutlined'
+import DeleteForeverIcon from '@mui/icons-material/DeleteForeverOutlined'
 import type { ColumnDef } from '../lib/columns'
 import { splitVersion } from '../lib/cellFacts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -27,6 +30,7 @@ import { neon, glow, TAB_SX } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
 import { GhostDebugView } from './GhostDebugView'
 import { CountryPicker } from '../components/CountryPicker'
+import { CloudAccountDialog } from '../components/CloudAccountPanel'
 import { useRouteParam, useTab } from '../lib/route'
 
 /** The tabs this view renders. Module-level for the same reason as
@@ -66,6 +70,19 @@ const IP_SOURCE: Record<string, string> = {
   interface: 'an interface on the host',
   unknown: 'could not be determined',
 }
+
+/** A provisioned ghost's instance state. `running` is the healthy
+ *  one; `cycling` is a fresh address being bound and is not a fault. */
+const CLOUD_COLOR: Record<string, string> = {
+  provisioning: neon.cyan, running: neon.green, cycling: neon.yellow,
+  error: neon.red, terminating: neon.orange, terminated: neon.muted,
+}
+
+/** Whether the instance is there to act on. A cycle or terminate
+ *  against one already going away would only come back refused. */
+const cloudLive = (a: GhostAgent) =>
+  a.cloud_account_id != null
+  && !['terminating', 'terminated'].includes(a.cloud_state ?? '')
 
 /** "4m ago" — a heartbeat is only useful relative to now. */
 function ago(iso: string | null): string {
@@ -128,8 +145,14 @@ function Sparkline({ values, color, label }: {
 }
 
 /** Detail panel shown when a ghost name is clicked. */
-function GhostDetailPanel({ agent, onClose }: {
+function GhostDetailPanel({ agent, onClose, canCycle, canTerminate,
+                            cycling, cycleError, onCycle, onTerminate }: {
   agent: GhostAgent; onClose: () => void
+  /** `user` on the project may move an address; only `admin` may
+   *  destroy the instance. */
+  canCycle: boolean; canTerminate: boolean
+  cycling: boolean; cycleError: string | null
+  onCycle: () => void; onTerminate: () => void
 }) {
   const hist = agent.pressure_history ?? []
   const cpuVals = hist.map(h => h.cpu)
@@ -195,8 +218,110 @@ function GhostDetailPanel({ agent, onClose }: {
             </Box>
           )}
         </Stack>
+
+        {agent.cloud_account_id != null && (
+          <>
+            <Divider sx={{ borderColor: alpha(neon.muted, 0.2), my: 1.5 }} />
+            <CloudDetail agent={agent} canCycle={canCycle}
+              canTerminate={canTerminate} cycling={cycling}
+              cycleError={cycleError} onCycle={onCycle}
+              onTerminate={onTerminate} />
+          </>
+        )}
+        {(agent.active_blocks ?? []).length > 0 && (
+          <>
+            <Divider sx={{ borderColor: alpha(neon.muted, 0.2), my: 1.5 }} />
+            <BlockList agent={agent} />
+          </>
+        )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** The cloud half of the detail panel: where the instance is, what
+ *  state Oddjob last saw it in, and how often its address has moved. */
+function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
+                       onCycle, onTerminate }: {
+  agent: GhostAgent; canCycle: boolean; canTerminate: boolean
+  cycling: boolean; cycleError: string | null
+  onCycle: () => void; onTerminate: () => void
+}) {
+  const state = agent.cloud_state ?? 'unknown'
+  const live = cloudLive(agent)
+  return (
+    <Stack spacing={0.75}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <CloudIcon sx={{ fontSize: 16, color: neon.cyan }} />
+        <Typography sx={{ fontSize: 11, color: neon.cyan, fontWeight: 600 }}>
+          AWS
+        </Typography>
+        <Chip size="small" label={state} sx={{ height: 18, fontSize: 10,
+          color: CLOUD_COLOR[state] ?? neon.muted,
+          bgcolor: alpha(CLOUD_COLOR[state] ?? neon.muted, 0.14) }} />
+      </Stack>
+      <Typography sx={{ fontSize: 11, color: neon.muted }}>
+        Instance: {agent.cloud_instance_id ?? '—'} · {agent.cloud_region ?? '—'}
+      </Typography>
+      <Typography sx={{ fontSize: 11, color: neon.muted }}>
+        Public IP: <Box component="span" sx={{ color: neon.text,
+          fontFamily: 'ui-monospace, monospace' }}>{agent.outbound_ip ?? '—'}</Box>
+        {' · '}Cycled {agent.cloud_ip_cycles ?? 0} time(s)
+        {agent.cloud_ip_cycled_at ? `, last ${ago(agent.cloud_ip_cycled_at)}` : ''}
+      </Typography>
+      {agent.cloud_note && (
+        <Alert severity={state === 'error' ? 'error' : 'info'} sx={{ fontSize: 11.5, py: 0 }}>
+          {agent.cloud_note}
+        </Alert>
+      )}
+      {live && (canCycle || canTerminate) && (
+        <Stack direction="row" spacing={1} sx={{ pt: 0.5 }}>
+          {canCycle && (
+            <Button size="small" variant="outlined" startIcon={<AutorenewIcon />}
+              disabled={cycling || state === 'cycling'} onClick={onCycle}
+              sx={{ color: neon.yellow, borderColor: alpha(neon.yellow, 0.5) }}>
+              {cycling || state === 'cycling' ? 'Cycling…' : 'Cycle IP'}
+            </Button>
+          )}
+          {canTerminate && (
+            <Button size="small" variant="outlined" startIcon={<DeleteForeverIcon />}
+              onClick={onTerminate}
+              sx={{ color: neon.red, borderColor: alpha(neon.red, 0.5) }}>
+              Terminate
+            </Button>
+          )}
+        </Stack>
+      )}
+      {cycleError && <Alert severity="error" sx={{ fontSize: 11.5 }}>{cycleError}</Alert>}
+    </Stack>
+  )
+}
+
+/** Hosts refusing this ghost right now, from its own baseline. The
+ *  dispatcher is steering their work to other ghosts while these last. */
+function BlockList({ agent }: { agent: GhostAgent }) {
+  const blocks = agent.active_blocks ?? []
+  return (
+    <Box>
+      <Typography sx={{ fontSize: 10, color: neon.muted, mb: 0.5 }}>
+        Blocked by {blocks.length} host(s) — their work goes to other ghosts meanwhile:
+      </Typography>
+      {blocks.map((b) => (
+        <Box key={b.host} sx={{ fontSize: 10.5, lineHeight: 1.5,
+                                fontFamily: "'Share Tech Mono', monospace" }}>
+          <Box component="span" sx={{ color: neon.red }}>{b.host}</Box>
+          <Box component="span" sx={{ color: neon.text }}>
+            {' '}{b.waf ?? (b.status ? `HTTP ${b.status}` : 'refused')}
+          </Box>
+          {b.evidence && (
+            <Box component="span" sx={{ color: neon.muted }}> · {b.evidence}</Box>
+          )}
+          <Box component="span" sx={{ color: neon.muted }}>
+            {' '}· since {ago(b.first_seen)}{b.hits > 1 ? ` · ×${b.hits}` : ''}
+          </Box>
+        </Box>
+      ))}
+    </Box>
   )
 }
 
@@ -942,6 +1067,8 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const [proxyFor, setProxyFor] = useState<GhostAgent | null>(null)
   const [editing, setEditing] = useState<GhostAgent | null>(null)
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const [confirmTerminate, setConfirmTerminate] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
   // is deployed" and it no longer is. The record stays — it holds the
   // output of scans that ran — so it is hidden rather than deleted,
@@ -990,6 +1117,21 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       if (a.proxy_enabled) setProxyFor(a)
     },
   })
+  // Cloud ghosts. Cycling is `user` on the project (moving an address a
+  // target has learned is routine); terminating is `admin`.
+  const cycleIp = useMutation({
+    mutationFn: (id: number) => api.cycleCloudIp(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
+  })
+  const terminate = useMutation({
+    mutationFn: (id: number) => api.terminateCloud(id),
+    onSuccess: () => {
+      setConfirmTerminate(null)
+      qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+      qc.invalidateQueries({ queryKey: ['ghost-cloud', project] })
+      qc.invalidateQueries({ queryKey: ['ghost-routing', project] })
+    },
+  })
   const setParallel = useMutation({
     mutationFn: ({ id, n }: { id: number; n: number }) =>
       api.patchAgent(project as string, id, { parallel_override: n }),
@@ -997,6 +1139,10 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   })
 
   const all = data ?? []
+  // The panel follows the live row, so a cycle or a new block shows
+  // without closing and reopening it.
+  const detail = detailFor
+    ? all.find((a) => a.id === detailFor.id) ?? detailFor : null
   const killed = all.filter((a) => a.status === 'disabled')
   const rows = showKilled ? all : all.filter((a) => a.status !== 'disabled')
 
@@ -1275,6 +1421,83 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             </Stack>
           </Tooltip>
         );
+      },
+    },
+    {
+      // Only for ghosts Oddjob launched. Shown whenever any are in the
+      // fleet; a hand-deployed ghost reads "—" here, not a fault.
+      field: 'cloud_state', headerName: 'Cloud', width: 200,
+      valueGetter: (v) => v ?? '',
+      renderCell: (p) => {
+        const row = p.row as GhostAgent
+        const blocks = row.active_blocks ?? []
+        const blockChip = blocks.length > 0 && (
+          <Tooltip title={
+            <Box component="span">
+              {blocks.map((b) => (
+                <Box key={b.host} component="span" sx={{ display: 'block' }}>
+                  {b.host} — {b.waf ?? (b.status ? `HTTP ${b.status}` : 'refused')}
+                  {b.evidence ? ` (${b.evidence})` : ''} · since {ago(b.first_seen)}
+                </Box>
+              ))}
+            </Box>
+          }>
+            <Chip size="small" label={`${blocks.length} blocked`}
+              onClick={() => setDetailFor(row)} sx={{
+                height: 17, fontSize: 9.5, color: neon.red,
+                bgcolor: alpha(neon.red, 0.14) }} />
+          </Tooltip>
+        )
+        if (row.cloud_account_id == null) {
+          return blockChip || (
+            <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
+          )
+        }
+        const state = row.cloud_state ?? 'unknown'
+        const color = CLOUD_COLOR[state] ?? neon.muted
+        const live = cloudLive(row)
+        const busy = (cycleIp.isPending && cycleIp.variables === row.id)
+                     || state === 'cycling'
+        return (
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+            <Tooltip title={
+              `${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}\n`
+              + `IP cycled ${row.cloud_ip_cycles ?? 0} time(s)`
+              + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
+              + (row.cloud_note ? `\n${row.cloud_note}` : '')}>
+              <Chip size="small" label={state} sx={{
+                height: 17, fontSize: 9.5, color,
+                bgcolor: alpha(color, 0.14) }} />
+            </Tooltip>
+            {(row.cloud_ip_cycles ?? 0) > 0 && (
+              <Tooltip title={`Address rotated ${row.cloud_ip_cycles} time(s)`
+                + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')}>
+                <Box sx={{ color: neon.muted, fontSize: 10.5 }}>
+                  ↻{row.cloud_ip_cycles}
+                </Box>
+              </Tooltip>
+            )}
+            {blockChip}
+            {live && canWrite(project) && (
+              <Tooltip title="Cycle IP — bind a fresh public address">
+                <span>
+                  <IconButton size="small" disabled={busy}
+                    onClick={() => cycleIp.mutate(row.id)}>
+                    <AutorenewIcon sx={{ fontSize: 16,
+                      color: busy ? alpha(neon.muted, 0.5) : neon.yellow }} />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
+            {live && admin && (
+              <Tooltip title="Terminate the instance">
+                <IconButton size="small" onClick={() => setConfirmTerminate(row)}>
+                  <DeleteForeverIcon sx={{ fontSize: 16, color: neon.red }} />
+                </IconButton>
+              </Tooltip>
+            )}
+          </Stack>
+        )
       },
     },
     {
@@ -1568,6 +1791,13 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 Deploy a Ghost
               </Button>
             )}
+            {admin && (
+              <Button size="small" startIcon={<CloudIcon />}
+                onClick={() => setCloudOpen(true)}
+                sx={{ color: neon.cyan }}>
+                AWS account
+              </Button>
+            )}
             {killed.length > 0 && (
               <Button size="small" onClick={() => setShowKilled((v) => !v)}
                 sx={{ color: neon.muted, fontSize: 11 }}>
@@ -1601,9 +1831,56 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           onClose={() => setEditing(null)} />
       )}
 
-      {detailFor && (
-        <GhostDetailPanel agent={detailFor} onClose={() => setDetailFor(null)} />
+      {detail && (
+        <GhostDetailPanel agent={detail} onClose={() => setDetailFor(null)}
+          canCycle={canWrite(project)} canTerminate={admin}
+          cycling={cycleIp.isPending && cycleIp.variables === detail.id}
+          cycleError={cycleIp.error && cycleIp.variables === detail.id
+            ? String(cycleIp.error) : null}
+          onCycle={() => cycleIp.mutate(detail.id)}
+          onTerminate={() => setConfirmTerminate(detail)} />
       )}
+
+      {cloudOpen && (
+        <CloudAccountDialog project={project} onClose={() => setCloudOpen(false)} />
+      )}
+
+      <Dialog open={!!confirmTerminate}
+        onClose={() => { setConfirmTerminate(null); terminate.reset() }}>
+        <DialogTitle sx={{ color: neon.red }}>
+          Terminate {confirmTerminate?.name}?
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ color: neon.text }}>
+            The EC2 instance {confirmTerminate?.cloud_instance_id ?? ''} is
+            destroyed and its public address released. The ghost is retired
+            and stops taking work.
+          </Typography>
+          <Divider sx={{ my: 1.5, borderColor: alpha(neon.cyan, 0.15) }} />
+          <Typography variant="body2" sx={{ color: neon.muted }}>
+            Everything it has already found stays, as does its record.
+          </Typography>
+          {(confirmTerminate?.running_tasks ?? 0) > 0 && (
+            <Alert severity="warning" sx={{ mt: 1.5 }}>
+              {confirmTerminate?.running_tasks} task(s) are running on it right
+              now and will not report.
+            </Alert>
+          )}
+          {terminate.error ? <Alert severity="error" sx={{ mt: 1.5 }}>
+            {String(terminate.error)}</Alert> : null}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => { setConfirmTerminate(null); terminate.reset() }}
+            sx={{ color: neon.muted }}>
+            Cancel
+          </Button>
+          <Button disabled={terminate.isPending}
+            onClick={() => confirmTerminate && terminate.mutate(confirmTerminate.id)}
+            sx={{ color: neon.red }}>
+            {terminate.isPending ? 'Terminating…' : 'Terminate it'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={!!confirmKill} onClose={() => setConfirmKill(null)}>
         <DialogTitle sx={{ color: neon.red }}>
