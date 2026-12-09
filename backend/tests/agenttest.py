@@ -4116,6 +4116,25 @@ check("the agent queues at interactive priority, ahead of the backlog",
       _aio.run(_agent_task_priority()) == 100)
 
 
+async def _agent_web_urls(**kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "ALPHA"))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role="admin")}
+        return await tools["list_web_urls"].fn(**kw)
+# Called in-process, a router parameter the wrapper forgets to pass
+# arrives as the `Query(...)` default object -- truthy -- so adding a
+# filter to the route can break the agent's call without a type error.
+_wu_all = _aio.run(_agent_web_urls())
+check("the agent's list_web_urls still answers with no filter",
+      isinstance(_wu_all, dict) and "error" not in _wu_all
+      and "items" in _wu_all, str(_wu_all)[:160])
+_wu_p = _aio.run(_agent_web_urls(has_params=True, param="id"))
+check("...and takes has_params and param",
+      isinstance(_wu_p, dict) and "error" not in _wu_p
+      and all("?" in i["url"] for i in _wu_p.get("items", [])), str(_wu_p)[:160])
+
+
 print("\n== an old queue being worked through is a backlog, not a stall ==")
 # The Health card used to say "N task(s) queued over an hour -- no ghost
 # has taken them" for any old task, while the ghosts were finishing

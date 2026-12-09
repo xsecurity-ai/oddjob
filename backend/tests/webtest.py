@@ -1867,4 +1867,124 @@ check("stripping something that is not a screenshot result changes nothing",
       _shotmod.without_images("not json at all") == "not json at all")
 
 
+# ============================================ control characters, DAST picks
+# A URL holding a backspace and a tab was stored and listed: the archive
+# import percent-DEcoded `%08%09` into the path. And there was no way to
+# ask for "URLs with a query string", which is what DAST is fed.
+print("\n== control characters are refused at the boundary ==")
+from app import archived as _arch  # noqa: E402
+from app import weburl as _wu  # noqa: E402
+
+for _bad in ("http://api.acme.example/OOPU\b\t**IS",
+             "http://api.acme.example/a\tb",      # urlsplit would DELETE the tab
+             "http://api.acme.example/a\x7fb",
+             "http://api.acme.example/a\x85b"):
+    try:
+        _wu.parse(_bad)
+        check(f"weburl.parse refuses {_bad!r}", False, "accepted")
+    except _wu.BadUrl:
+        check(f"weburl.parse refuses {_bad!r}", True)
+check("...and still takes an ordinary URL with a query",
+      _wu.parse("https://api.acme.example/s?q=a b&id=2").url
+      == "https://api.acme.example/s?q=a b&id=2")
+_kept, _skipped, _ = _arch.clean(
+    [["original"], ["https://api.acme.example/OOPU%08%09**IS"],
+     ["https://api.acme.example/ok?id=1"]], "acme.example")
+check("the archive cleaner drops a URL that DEcodes to control characters",
+      _kept == ["https://api.acme.example/ok?id=1"] and _skipped == 1,
+      (_kept, _skipped))
+
+_D = "DAST"
+call("/api/projects", "POST", {"code": _D, "name": _D}, token=admin)
+call(f"/api/targets?project={_D}", "POST", {"host": "api.acme.example"}, token=admin)
+_dt = call(f"/api/targets?project={_D}&q=api.acme.example&limit=1",
+           token=admin)[1]["items"][0]["id"]
+st, _ = call("/api/web", "POST", {"target_id": _dt,
+                                  "url": "http://api.acme.example/OOPU\b\t**IS"},
+             token=admin)
+check("POST /api/web refuses a URL with control characters", st == 422, f"status={st}")
+st, r = imp(json.dumps({"url": "http://api.acme.example/x\by", "input": "api.acme.example",
+                        "port": 80, "scheme": "http", "status_code": 200}),
+            project=_D)
+check("an import does not store one either",
+      st == 200 and r["urls_created"] == 0, (st, r))
+
+for _u, _m in (("https://api.acme.example/", "GET"),
+               ("https://api.acme.example/search?q=x", "GET"),
+               ("https://api.acme.example/item?ID=7&view=full", "GET"),
+               ("https://api.acme.example/page?uid=3", "GET"),
+               ("https://api.acme.example/id/5", "GET"),
+               ("https://api.acme.example/flag?debug", "GET"),
+               ("https://api.acme.example/login", "POST"),
+               ("https://api.acme.example/file_name", "GET")):
+    call("/api/web", "POST", {"target_id": _dt, "url": _u, "method": _m,
+                              "status_code": 200}, token=admin)
+
+# A row stored before the check existed. Written straight into the
+# table, because no route will write one any more -- which is the point.
+from _pg import connect as _pgconnect  # noqa: E402
+
+_junk = "http://api.acme.example/OOPU\b\t**IS"
+with _pgconnect() as _con:
+    _con.execute(
+        "INSERT INTO web_addresses (target_id, url, url_hash, exchange_hash, "
+        "scheme, port, path, method, crawled, sources, created_at, updated_at) "
+        "VALUES (%s, %s, %s, %s, 'http', 80, '/OOPU', '', false, 'archive', "
+        "now(), now())",
+        (_dt, _junk, _wu.url_key(_junk), _wu.exchange_key("", _junk, None, None)))
+    _stored = _con.execute("SELECT count(*) FROM web_addresses WHERE url = %s",
+                           (_junk,)).fetchone()[0]
+check("(the legacy garbage row is in the table)", _stored == 1, _stored)
+
+
+def _urls(path):
+    st, page = call(path, token=admin)
+    return st, page, sorted(i["url"] for i in (page or {}).get("items", []))
+
+
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}")
+check("the grouped listing hides a stored control-character URL",
+      st == 200 and _junk not in us and pg_["total"] == 8, (st, pg_.get("total"), us))
+st, pg_, us = _urls(f"/api/web?project={_D}")
+check("...so does the flat listing", _junk not in us and pg_["total"] == 8,
+      pg_.get("total"))
+check("...and the stats header",
+      call(f"/api/web/stats?project={_D}", token=admin)[1]["total"] == 8)
+with _pgconnect() as _con:
+    check("...without deleting it -- it is client data",
+          _con.execute("SELECT count(*) FROM web_addresses WHERE url = %s",
+                        (_junk,)).fetchone()[0] == 1)
+
+print("\n== selecting parameterised URLs for DAST ==")
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&has_params=true")
+check("has_params=true keeps only URLs with a query string",
+      us == ["https://api.acme.example/flag?debug",
+             "https://api.acme.example/item?ID=7&view=full",
+             "https://api.acme.example/page?uid=3",
+             "https://api.acme.example/search?q=x"]
+      and pg_["total"] == 4, (pg_.get("total"), us))
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&has_params=false")
+check("has_params=false is the complement", pg_["total"] == 4
+      and all("?" not in u for u in us), us)
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&param=id")
+check("param=id matches that NAME, case-insensitively, and not uid or a path",
+      us == ["https://api.acme.example/item?ID=7&view=full"], us)
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&param=view")
+check("...anywhere in the query string", us == [
+    "https://api.acme.example/item?ID=7&view=full"], us)
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&param=debug")
+check("...including a bare flag with no value", us == [
+    "https://api.acme.example/flag?debug"], us)
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&param=.%2A")
+check("...and the name is literal, not a pattern", st == 200 and us == [], (st, us))
+st, pg_, us = _urls(f"/api/web?project={_D}&has_params=true")
+check("the flat listing takes the same filter", pg_["total"] == 4, pg_.get("total"))
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&q=%3F")
+check("search for `?` is literal and finds the query strings",
+      pg_["total"] == 4, pg_.get("total"))
+st, pg_, us = _urls(f"/api/web/grouped?project={_D}&q=file_")
+check("search for `_` is literal, not a wildcard",
+      us == ["https://api.acme.example/file_name"], us)
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

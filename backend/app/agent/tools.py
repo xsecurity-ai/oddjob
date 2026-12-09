@@ -955,16 +955,22 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           limit=max(1, min(int(limit), MAX_ROWS)), offset=0,
                           user=user, session=session)
 
-    async def list_web_urls(search: str = "", limit: int = 100) -> dict:
+    async def list_web_urls(search: str = "", limit: int = 100,
+                            has_params: bool | None = None,
+                            param: str = "") -> dict:
         """One row per URL rather than per captured exchange."""
         from ..routers.web import list_web_grouped
         if (bad := _confined()):
             return bad
+        # Every Query-defaulted parameter is passed explicitly: called
+        # in-process, an omitted one would arrive as the `Query(...)`
+        # object itself, which is truthy.
         return await _via(list_web_grouped,
                           project=project.code if project else None,
                           host=None, q=search or None, status_code=None,
                           status_in=None, scheme=None, crawled=None,
-                          found_by=None, filters=None, logic="and",
+                          found_by=None, has_params=has_params,
+                          param=param or None, filters=None, logic="and",
                           sort="url", order="asc",
                           limit=max(1, min(int(limit), 500)), offset=0,
                           user=user, session=session)
@@ -1512,8 +1518,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "URLs, one row each, with the methods and statuses seen. The "
              "inventory view. `list_web_addresses` is one row per captured "
              "exchange, which is what you want for evidence and not for "
-             "counting.",
-             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
+             "counting. `has_params=true` keeps only URLs with a query "
+             "string -- the DAST candidates -- and `param` narrows to one "
+             "parameter name.",
+             _obj({"search": {"type": "string"}, "limit": {"type": "integer"},
+                   "has_params": {"type": "boolean"},
+                   "param": {"type": "string"}}),
              list_web_urls),
         Tool("explore",
              "Every host answering on one port, or running one service, "

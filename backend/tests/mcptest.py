@@ -501,6 +501,28 @@ check("...counting the hits", adm["hits"] == 2, adm)
 check("...and listing what was seen across them",
       sorted(adm["methods"]) == ["GET", "POST"]
       and sorted(adm["statuses"]) == [401, 403], adm)
+# The DAST question: which URLs take input. Two with a query string,
+# two without, and a parameter name that only one of them carries.
+for u in ("https://web.acme.example/search?q=x&id=3",
+          "https://web.acme.example/page?uid=9"):
+    call("/api/web", "POST", {"target_id": tid_web, "url": u, "method": "GET",
+                              "status_code": 200}, token=admin)
+wp_ = run(M.list_web_urls(project="MCPT", has_params=True))
+check("list_web_urls has_params=true returns only query-string URLs",
+      wp_["total"] == 2 and all("?" in i["url"] for i in wp_["items"]), wp_)
+wn_ = run(M.list_web_urls(project="MCPT", has_params=False))
+check("...has_params=false the rest", wn_["total"] == 2
+      and all("?" not in i["url"] for i in wn_["items"]), wn_)
+wi_ = run(M.list_web_urls(project="MCPT", param="id"))
+check("...param narrows to one parameter name (not uid)",
+      [i["url"] for i in wi_["items"]]
+      == ["https://web.acme.example/search?q=x&id=3"], wi_)
+wc_ = run(M.list_web_urls(project="MCPT", has_params=True, compact=True))
+check("...compact returns url, host, methods and statuses only",
+      wc_["items"] and set(wc_["items"][0]) == {"host", "url", "methods", "statuses"},
+      wc_["items"][:1])
+check("search for a literal `?` finds them too",
+      run(M.list_web_urls(project="MCPT", search="?"))["total"] == 2)
 
 print("\n--- rank_targets: project-wide, over the shared rule ---")
 run(M.add_target("MCPT", "198.51.100.25"))
