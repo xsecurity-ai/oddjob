@@ -182,7 +182,17 @@ export interface Target {
   total_pocs: number; total_ports: number
   /** Number of web addresses recorded for this target. */
   web_count: number
+  /** Open services recognised as web servers, crawled or not. */
+  web_services?: number
   created_at: string; updated_at: string
+}
+
+/** One web server on a target: an origin to open. */
+export interface WebOrigin {
+  url: string; port: number | null; title: string | null
+  status_code: number | null
+  /** Pages recorded under it; 0 for a web service nobody has crawled. */
+  pages: number
 }
 
 /** The state of, or the result of, locating a project's addresses.
@@ -2637,6 +2647,10 @@ export const api = {
   /** Make this target a member of another engagement too — one live
    *  row, not a copy. Admin on both. Across clients the server wants
    *  `confirm` = "THIS,OTHER" and answers 428 until it gets it. */
+  /** Every web server on a target, one per scheme://host:port/. */
+  webOrigins: (project: string, host: string) =>
+    req<WebOrigin[]>(`/api/targets/${encodeURIComponent(project)}/`
+                     + `${encodeURIComponent(host)}/web-origins`),
   /** The sixteen target colours and this engagement's legend for them. */
   targetColors: (project: string) =>
     req<TargetColors>(`/api/projects/${encodeURIComponent(project)}/target-colors`),
