@@ -59,6 +59,7 @@ from .. import (
     countrygate,
     geoip,
     heap,
+    katanaargs,
     listeners,
     lookuphistory,
     pocscript,
@@ -1618,6 +1619,18 @@ async def _import_names(session: AsyncSession, pr: Project, t: AgentTask,
             "already_existed": existed, "out_of_scope": refused}
 
 
+def _prepare_args(kind: str, args: dict | None) -> dict:
+    """A task's arguments with its kind's defaults applied and checked.
+
+    Only katana has any today -- see app/katanaargs.py. A 422, because
+    the refusals are all about the request, not about the project.
+    """
+    try:
+        return katanaargs.prepare(kind, args)
+    except katanaargs.KatanaArgError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 async def _assert_task_in_scope(session: AsyncSession, pr: Project,
                                 kind: str, args: dict | None) -> None:
     """Refuse a task the authorisation does not cover.
@@ -2640,7 +2653,7 @@ async def create_task(agent_id: int, body: TaskIn,
                      f"{', '.join(INSTALLABLE)}")
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
-    task_args = dict(body.args or {})
+    task_args = _prepare_args(body.kind, body.args)
     # Credentials for the target this task names, when there are any.
     # Merged last so an argument the operator sent still wins over the
     # store; only web kinds read them — see CRED_TASK_KINDS.
@@ -2819,6 +2832,9 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
     # The whole call fails rather than a subject: these arguments
     # apply to every task the batch would create, so there is no
     # subset of it that is allowed.
+    # katana's defaults, and a refusal of any argument that would
+    # widen its scope, before anything is checked or queued.
+    args = _prepare_args(kind, args)
     _rest = {k: v for k, v in (args or {}).items()
              if k not in scopegate.TARGET_KEYS}
     _bad = scopegate.check_task_targets(idx, _rest) if idx.defined else None
@@ -3039,7 +3055,7 @@ async def create_pooled_task(body: TaskIn,
                  "`region` — or queue it against a specific agent")
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
-    task_args = dict(body.args or {})
+    task_args = _prepare_args(body.kind, body.args)
     # Same merge as the agent-addressed path: a credential on file for
     # the target this task names goes with it.
     if body.kind in CRED_TASK_KINDS:

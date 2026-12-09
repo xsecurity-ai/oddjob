@@ -72,6 +72,8 @@ SUITES = [
     # Also no server: the credential-to-arguments folding, asserted
     # against the function itself.
     "tests/credauthtest.py",
+    # Also no server: katana's task defaults and argument refusals.
+    "tests/katanaargstest.py",
     # Also no server: a pure function over a message list.
     "tests/budgettest.py",
     # Also no server: a function over a Poc and a payload.

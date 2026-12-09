@@ -78,7 +78,7 @@ from dataclasses import dataclass, field, replace
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import clouds, geoip
+from . import clouds, geoip, katanaargs
 from . import domains as gen
 from .credauth import host_of
 from .db import SessionLocal
@@ -1307,6 +1307,16 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
             h = host_of(str(host[0])) if host else None
             if h and h in snap.creds:
                 args.update(snap.creds[h])
+        # The same per-kind defaults a hand-queued task gets -- for
+        # katana, the crawl profile in app/katanaargs.py. Nothing a
+        # policy builds can fail the check; if one ever does, the
+        # candidate is skipped rather than queued without it.
+        try:
+            args = katanaargs.prepare(c.kind, args)
+        except katanaargs.KatanaArgError:
+            log.warning("automation: %s candidate %s refused: bad args",
+                        c.kind, c.subject)
+            continue
         t = AgentTask(agent_id=None, project_id=pr.id, requested_by=None,
                       kind=c.kind, args=json.dumps(args),
                       import_as=_import_as(c.kind), status="queued")

@@ -164,6 +164,13 @@ class ParsedVuln(_Scrubbed):
     #: within the repo and the line number. NULL for network findings.
     file_path: str | None = None
     line_number: int | None = None
+    #: The credential behind a secret finding, for `finding_secrets`
+    #: -- NEVER for the description, which is listed, exported and
+    #: pasted into Slack. See models.FindingSecret. The ingest stores
+    #: it beside the finding, keyed to it, with where it was found.
+    secret: str | None = None
+    secret_detector: str | None = None
+    secret_url: str | None = None
 
 
 @dataclass

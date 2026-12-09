@@ -133,6 +133,19 @@ check("...and is not refused by the scope gate",
       (q or {}).get("queued") == 1 and not (q or {}).get("refused"),
       str(q)[:200])
 
+# A crawl may narrow its scope and may never widen it. katana's `dn`
+# field scope is a keyword match that admits look-alike domains.
+st, q = call("/api/ghosts/tasks/bulk?project=WEBD", "POST",
+             {"kind": "katana", "subjects": ["https://10.9.8.2/"],
+              "args": {"field_scope": "dn"}}, token=admin)
+check("a katana task asking to widen its scope is refused", st == 422,
+      f"{st} {str(q)[:160]}")
+st, q = call("/api/ghosts/tasks/bulk?project=WEBD", "POST",
+             {"kind": "katana", "subjects": ["https://10.9.8.2/"],
+              "args": {"scope": [r"^https://10\.9\.8\.2/app/"]}}, token=admin)
+check("...while a narrowing URL regex is accepted, not read as a host",
+      st == 201 and (q or {}).get("queued") == 1, f"{st} {str(q)[:200]}")
+
 st, r2 = pending()
 owes2 = {x["url"]: x["owes"] for x in r2.get("urls", [])}
 check("the crawled URL now owes only gobuster",
