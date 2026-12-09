@@ -41,15 +41,9 @@ from ..timeline import record
 def _conflict_insert(session, model):
     """An INSERT that can carry `on_conflict_do_nothing`.
 
-    Postgres and SQLite both support it, from different modules, and
-    the generic `insert()` supports it from neither. Chosen per
-    session so the same code runs against the deployment database and
-    the test one.
+    The generic `insert()` cannot; the Postgres dialect's can.
     """
-    if session.get_bind().dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert as _ins
-    else:
-        from sqlalchemy.dialects.sqlite import insert as _ins
+    from sqlalchemy.dialects.postgresql import insert as _ins
     return _ins(model)
 
 

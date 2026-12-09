@@ -15,16 +15,22 @@ broken in production:
                 still lands on its own id; a bound parameter sharing
                 a column's name collides and writes the wrong row.
 
-  the indexes   the trigram indexes are Postgres-only and the drops
-                are not. A migration that skipped the drops off
-                Postgres would leave SQLite reporting schema drift
-                for ever.
+  the indexes   the trigram indexes are guarded and the drops are
+                not. (The guard dates from SQLite; the drops being
+                unconditional is still what keeps the schema and
+                the models in step.)
+
+The database half runs on the suite's own Postgres, emptied before
+each section (`_pg.emptied_engine`), so ids start at 1 as they did on
+the in-memory SQLite these sections were first written against.
 """
 import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import asyncio
+
+from _pg import emptied_engine
 
 ok = fail = 0
 
@@ -137,10 +143,8 @@ from app.models import CveRecord  # noqa: E402
 
 
 async def bulk():
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    eng = create_async_engine("sqlite+aiosqlite://")
-    async with eng.begin() as c:
-        await c.run_sync(CveRecord.metadata.create_all)
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    eng = await emptied_engine()
     mk = async_sessionmaker(eng, expire_on_commit=False)
     async with mk() as s:
         for i in range(5):
@@ -166,7 +170,7 @@ async def bulk():
 
 asyncio.run(bulk())
 
-print("\n--- the migration leaves no drift on either engine ---")
+print("\n--- the migration leaves no drift ---")
 import re  # noqa: E402
 
 mig = (_pathlib.Path(__file__).resolve().parents[1]
@@ -177,7 +181,7 @@ gin = up[up.index("if _pg():"):up.index("for name, table in _DROP:")]
 check("the trigram creation is Postgres-only",
       "gin_trgm_ops" in gin and "_pg()" in gin)
 after = up[up.index("for name, table in _DROP:"):]
-check("the drops run on every engine, or SQLite drifts for ever",
+check("the drops are unconditional",
       "_pg()" not in after, after[:60])
 check("and so do the foreign-key indexes", "_FK" in after)
 # A unique index enforces a constraint; "never scanned" says nothing
@@ -197,10 +201,8 @@ from app.tasking import DEFAULT_OUTPUT_RETAIN_DAYS, prune_task_output  # noqa: E
 
 
 async def retention():
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    eng = create_async_engine("sqlite+aiosqlite://")
-    async with eng.begin() as c:
-        await c.run_sync(AgentTask.metadata.create_all)
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    eng = await emptied_engine()
     mk = async_sessionmaker(eng, expire_on_commit=False)
     old_at = datetime.now(UTC) - timedelta(days=DEFAULT_OUTPUT_RETAIN_DAYS + 1)
     new_at = datetime.now(UTC)
@@ -359,7 +361,6 @@ import asyncio as _aio  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
     async_sessionmaker,
-    create_async_engine,
 )
 
 from app.models import Target, WebAddress  # noqa: E402
@@ -367,9 +368,7 @@ from app.webtargets import discoverable  # noqa: E402
 
 
 async def shared_origin():
-    eng = create_async_engine("sqlite+aiosqlite://")
-    async with eng.begin() as c:
-        await c.run_sync(Target.metadata.create_all)
+    eng = await emptied_engine()
     mk = async_sessionmaker(eng, expire_on_commit=False)
     async with mk() as s:
         s.add(Project(code="ORG", name="Origins"))

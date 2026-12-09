@@ -15,14 +15,16 @@ import sys as _sys
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import json
 import os
-import sqlite3
 import time as _time
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
 
+from _pg import connect as _pgconnect
+
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8016")
-DB = os.environ.get("ODDJOB_DB", "")
+#: The suite's own database, which runtests.py created for this run.
+DB = os.environ.get("ODDJOB_DATABASE_URL", "")
 ok = fail = 0
 
 
@@ -213,13 +215,13 @@ for bad in (0, -5):
 call("/api/settings", "PATCH",
      {"values": {"audit.retain_days": 30}}, token=admin)
 
-if DB and _pathlib.Path(DB).exists():
-    # Reach into the suite's own SQLite file to age an entry, which is
+if DB:
+    # Reach into the suite's own database to age an entry, which is
     # the only way to test a window measured in days without waiting one.
-    con = sqlite3.connect(DB)
-    old = (datetime.now(UTC) - timedelta(days=99)).isoformat()
+    con = _pgconnect()
+    old = datetime.now(UTC) - timedelta(days=99)
     con.execute("INSERT INTO audit_events (at, source, action, detail) "
-                "VALUES (?,?,?,?)", (old, "backend", "test.ancient", "aged"))
+                "VALUES (%s,%s,%s,%s)", (old, "backend", "test.ancient", "aged"))
     con.commit()
     n_before = con.execute("SELECT COUNT(*) FROM audit_events "
                            "WHERE action='test.ancient'").fetchone()[0]
@@ -227,7 +229,7 @@ if DB and _pathlib.Path(DB).exists():
     check("an aged entry can be planted", n_before == 1, str(n_before))
 
     import asyncio
-    os.environ["ODDJOB_DB"] = DB
+
     from app.audit import prune
     from app.db import SessionLocal
 
@@ -237,7 +239,7 @@ if DB and _pathlib.Path(DB).exists():
     removed = asyncio.run(_sweep())
     check("the sweep removes what is past the window", removed >= 1, str(removed))
 
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     left = con.execute("SELECT COUNT(*) FROM audit_events "
                        "WHERE action='test.ancient'").fetchone()[0]
     recent = con.execute("SELECT COUNT(*) FROM audit_events "
@@ -262,15 +264,12 @@ print("\n== an oversized value cannot destroy what it is auditing ==")
 # project is not created, and the reason is the length of the log entry
 # about it.
 #
-# These suites run on SQLite, which does not enforce varchar widths, so
-# "the caller survived" would pass here with or without the fix and
-# proves nothing. What is asserted instead is that the value arrives
-# CLIPPED, which is backend-independent and is the actual behaviour the
-# Postgres deployment needs.
-if DB and _pathlib.Path(DB).exists():
+# Postgres enforces varchar widths, so "the caller survived" is itself
+# the regression check; the value arriving CLIPPED is asserted as well,
+# because that is the behaviour that makes it survive.
+if DB:
     import asyncio as _aio2
 
-    os.environ["ODDJOB_DB"] = DB
     from app.audit import _WIDTH, record
     from app.db import SessionLocal as _SL
 
@@ -291,7 +290,7 @@ if DB and _pathlib.Path(DB).exists():
     survived = _aio2.run(_oversized())
     check("the caller's commit goes through", survived is True)
 
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     row = con.execute(
         "SELECT source, action, username, method, project_code, "
         "length(detail) FROM audit_events WHERE source LIKE 'xxx%' "
@@ -321,7 +320,7 @@ if DB and _pathlib.Path(DB).exists():
                          path="/api/" + "ab/" * 900)
             await s.commit()
     _aio2.run(_longpath())
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     plen = con.execute("SELECT length(path) FROM audit_events "
                        "WHERE action='test.longpath'").fetchone()[0]
     con.close()
@@ -335,7 +334,7 @@ if DB and _pathlib.Path(DB).exists():
                          username="", method="", project_code="")
             await s.commit()
     _aio2.run(_empty())
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     nulls = con.execute(
         "SELECT username IS NULL, method IS NULL, project_code IS NULL "
         "FROM audit_events WHERE action='test.empty'").fetchone()
@@ -345,7 +344,7 @@ if DB and _pathlib.Path(DB).exists():
 
     # Housekeeping: these are deliberate junk rows and the suite goes on
     # to assert things about what the trail contains.
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     con.execute("DELETE FROM audit_events WHERE source LIKE 'xxx%' "
                 "OR action IN ('test.longpath','test.empty')")
     con.commit()
@@ -356,7 +355,7 @@ if DB and _pathlib.Path(DB).exists():
             await record(s, "backend", "test.normal", detail="unremarkable")
             await s.commit()
     _aio2.run(_ok_still())
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     normal = con.execute("SELECT source, action FROM audit_events "
                          "WHERE action='test.normal'").fetchone()
     con.execute("DELETE FROM audit_events WHERE action='test.normal'")
@@ -953,8 +952,7 @@ check("_row clips action to its column", len(_long["action"]) == 64,
       len(_long["action"]))
 
 
-if DB and _pathlib.Path(DB).exists():
-    os.environ["ODDJOB_DB"] = DB
+if DB:
 
     # A batch is all-or-nothing, so one row the database refuses would
     # take every good entry beside it down with it. `_flush` retries
@@ -971,7 +969,7 @@ if DB and _pathlib.Path(DB).exists():
         await sp._flush([good[0], good[1], bad, good[2], good[3]])
 
     _aio.run(_poisoned())
-    con = sqlite3.connect(DB)
+    con = _pgconnect()
     _good = con.execute("SELECT COUNT(*) FROM audit_events "
                         "WHERE action='spool.good'").fetchone()[0]
     _bad = con.execute("SELECT COUNT(*) FROM audit_events "
@@ -988,9 +986,9 @@ if DB and _pathlib.Path(DB).exists():
     call(_probe)
     _seen = 0
     for _ in range(50):                      # up to 5s; it is asynchronous now
-        con = sqlite3.connect(DB)
+        con = _pgconnect()
         _seen = con.execute("SELECT COUNT(*) FROM audit_events "
-                            "WHERE path=?", (_probe,)).fetchone()[0]
+                            "WHERE path=%s", (_probe,)).fetchone()[0]
         con.close()
         if _seen:
             break
@@ -1001,15 +999,14 @@ if DB and _pathlib.Path(DB).exists():
     # The entry says when the REQUEST happened. Stamped at flush time a
     # burst would compress into one instant and reorder against
     # everything `record` wrote synchronously beside it.
-    con = sqlite3.connect(DB)
-    _at = con.execute("SELECT at FROM audit_events WHERE path=? LIMIT 1",
+    con = _pgconnect()
+    _at = con.execute("SELECT at FROM audit_events WHERE path=%s LIMIT 1",
                       (_probe,)).fetchone()
     con.close()
     check("...stamped with the time of the request, not of the write",
           _at is not None and abs(
               (datetime.now(UTC)
-               - datetime.fromisoformat(_at[0]).replace(tzinfo=UTC)
-               ).total_seconds()) < 60, _at)
+               - _at[0]).total_seconds()) < 60, _at)
 
 # ---------------------------------------------------------------------
 # The mailer's cleanup must not eat the real error.

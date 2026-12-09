@@ -7,7 +7,8 @@
 **/__pycache__
 **/*.py[cod]
 
-# Never. These are the database, the session key and the DSN.
+# Never. Database files (from the SQLite days, or a dump), the session
+# key and the DSN.
 **/*.db
 **/*.db-shm
 **/*.db-wal

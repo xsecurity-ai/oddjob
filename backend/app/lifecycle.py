@@ -101,7 +101,7 @@ class Verdict:
 
 
 def _aware(d: datetime | None) -> datetime | None:
-    """SQLite hands back naive datetimes. Everything here is UTC."""
+    """A naive datetime is UTC. Everything here is UTC."""
     if d is None:
         return None
     from datetime import UTC

@@ -1,14 +1,9 @@
-"""Async SQLite engine and session plumbing.
+"""Async engine and session plumbing. PostgreSQL only.
 
-Three PRAGMAs are set on every new connection, and all three matter:
-
-  foreign_keys=ON   SQLite defaults this OFF, per connection. Without it the
-                    ON DELETE CASCADE declared on services/vulns/pocs is
-                    silently ignored and deleting a target orphans its rows.
-  journal_mode=WAL  Lets reads proceed while a bulk import is writing. Without
-                    it the UI blocks for the length of a 6,000-row load.
-  busy_timeout      Waits for a lock instead of failing instantly with
-                    "database is locked" when a write overlaps a read.
+SQLite was supported until the data outgrew it: one writer at a time,
+VARCHAR lengths ignored, NUL bytes stored in text, naive timestamps. All
+of those differences were bugs waiting for the first real deployment, so
+there is now one engine and the tests run on it too.
 """
 from __future__ import annotations
 
@@ -16,45 +11,69 @@ import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from .models import Base
 
-DB_PATH = Path(os.environ.get("ODDJOB_DB", Path(__file__).resolve().parents[1] / "oddjob.db"))
+#: Shown, verbatim, when there is no usable database URL. One message, and
+#: it says how to get a database rather than only that there is none.
+_HOW = (
+    "Oddjob needs PostgreSQL. Start the one in the compose file and point\n"
+    "ODDJOB_DATABASE_URL at it:\n"
+    "\n"
+    "  cp .env.example .env          # set POSTGRES_PASSWORD\n"
+    "  docker compose up -d db       # listens on 127.0.0.1:5433\n"
+    "  export ODDJOB_DATABASE_URL=postgresql://oddjob:<password>@127.0.0.1:5433/oddjob\n"
+)
 
-# A customer running on their own Postgres sets this. It has to come from
-# the ENVIRONMENT and not from Site Config, and the reason is structural:
-# the settings table lives in the database, so a connection string stored
-# there could not be read until after the connection it describes is
-# already open. Site Config can hold, mask, test and migrate to a DSN —
-# but the switch itself is a startup decision.
-_EXTERNAL = (os.environ.get("ODDJOB_DATABASE_URL") or "").strip()
 
-if _EXTERNAL:
-    DATABASE_URL = _EXTERNAL
+def _resolve(raw: str) -> str:
+    """-> the async SQLAlchemy URL, or exit with the reason.
+
+    SystemExit rather than an exception: this is a configuration error at
+    startup, and a forty-line traceback around one sentence is how the
+    sentence gets missed.
+    """
+    url = (raw or "").strip()
+    if not url:
+        raise SystemExit("ODDJOB_DATABASE_URL is not set.\n\n" + _HOW)
     # Accept the plain forms people paste and route them to the async driver.
-    for _prefix in ("postgresql://", "postgres://"):
-        if DATABASE_URL.startswith(_prefix):
-            DATABASE_URL = "postgresql+asyncpg://" + DATABASE_URL[len(_prefix):]
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            url = "postgresql+asyncpg://" + url[len(prefix):]
             break
-else:
-    DATABASE_URL = f"sqlite+aiosqlite:///{DB_PATH}"
+    if not url.startswith("postgresql+"):
+        scheme = url.split("://", 1)[0] if "://" in url else url[:20]
+        raise SystemExit(
+            f"ODDJOB_DATABASE_URL is a {scheme!r} URL; only PostgreSQL is "
+            f"supported (SQLite support was removed).\n\n" + _HOW)
+    return url
 
-IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+# It has to come from the ENVIRONMENT and not from Site Config, and the
+# reason is structural: the settings table lives in the database, so a
+# connection string stored there could not be read until after the
+# connection it describes is already open. Site Config can hold, mask,
+# test and migrate to a DSN — but the switch itself is a startup decision.
+DATABASE_URL = _resolve(os.environ.get("ODDJOB_DATABASE_URL", ""))
+
 
 #: Safe to print or serve: the password is never in it.
 def display_url() -> str:
-    if IS_SQLITE:
-        return str(DB_PATH)
     from .dsn import mask
     return mask(DATABASE_URL)
 
 
-if IS_SQLITE:
-    engine = create_async_engine(DATABASE_URL, echo=False, future=True)
+if os.environ.get("ODDJOB_DB_NULLPOOL") == "1":
+    # For a process that calls asyncio.run() more than once -- the test
+    # suites that drive `app` in-process, a one-off script. An asyncpg
+    # connection belongs to the event loop that opened it, so a pooled
+    # one handed to the next loop fails with "attached to a different
+    # loop". The server never sets this.
+    from sqlalchemy.pool import NullPool
+    engine = create_async_engine(DATABASE_URL, echo=False, future=True,
+                                 poolclass=NullPool)
 else:
-    # Postgres needs a real pool; SQLite's default is right for a file.
     # pre_ping because a customer's database sits behind a network that
     # will silently drop an idle connection and hand back a dead socket.
     engine = create_async_engine(
@@ -64,19 +83,6 @@ else:
         pool_pre_ping=True, pool_recycle=1800)
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
-
-
-if IS_SQLITE:
-    @event.listens_for(engine.sync_engine, "connect")
-    def _sqlite_pragmas(dbapi_conn, _record):
-        """SQLite-only. PRAGMA is not SQL — running these against Postgres
-        is a syntax error on every single connection."""
-        cur = dbapi_conn.cursor()
-        cur.execute("PRAGMA foreign_keys=ON")
-        cur.execute("PRAGMA journal_mode=WAL")
-        cur.execute("PRAGMA synchronous=NORMAL")
-        cur.execute("PRAGMA busy_timeout=10000")
-        cur.close()
 
 
 def _check_drift(sync_conn) -> None:

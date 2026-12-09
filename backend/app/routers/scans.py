@@ -11,7 +11,6 @@ Re-running a scan updates what is there; a wider scan next week adds to it.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import os
@@ -24,7 +23,6 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
@@ -1250,53 +1248,18 @@ async def _run_stream(session: AsyncSession, project: Project, path: str,
     return agg
 
 
-#: How many times a chunk is retried when SQLite reports the database
-#: locked, and the backoff between attempts.
-_LOCK_TRIES = 6
-_LOCK_BACKOFF = 0.25
-
-
 async def _write_chunk(session: AsyncSession, project: Project, scan,
                        detected: str, source: str, policy: Policy
                        ) -> ImportResult:
-    """Ingest and commit one chunk, retrying while the database is locked.
+    """Ingest and commit one chunk.
 
-    SQLite takes one writer at a time. The agent's remediation worker is
-    a second one, and it is what broke the first full-size import of the
-    2.5 GB history: a chunk commit lost the race, `busy_timeout` ran out
-    and the whole upload died with a 500 after about 6,000 rows.
-
-    Retrying is safe because ingest is an upsert keyed on
-    (target, url, method) -- replaying a chunk that half-applied
-    converges on the same rows rather than duplicating them.
+    Ingest is an upsert keyed on (target, url, method), so re-running an
+    import that died part-way converges on the same rows rather than
+    duplicating them.
     """
-    delay = _LOCK_BACKOFF
-    for attempt in range(_LOCK_TRIES):
-        try:
-            part = await ingest(session, project, scan, detected, source, policy)
-            await session.commit()
-            return part
-        except OperationalError as e:
-            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
-                raise
-            await session.rollback()
-            # A rollback expires every loaded object, `project` included,
-            # so the retry's first touch of `project.code` would try to
-            # reload it from sync context and raise MissingGreenlet --
-            # turning a recoverable lock into a 500. Reload it here,
-            # inside async context, before trying again.
-            with contextlib.suppress(Exception):
-                await session.refresh(project)
-            if attempt == _LOCK_TRIES - 1:
-                raise HTTPException(
-                    503,
-                    f"the database stayed locked by another writer through "
-                    f"{_LOCK_TRIES} attempts. Anything imported before this "
-                    f"point is committed; re-running the import will resume "
-                    f"rather than duplicate.") from e
-            await asyncio.sleep(delay)
-            delay *= 2
-    raise AssertionError("unreachable")
+    part = await ingest(session, project, scan, detected, source, policy)
+    await session.commit()
+    return part
 
 
 async def _run(session: AsyncSession, project: Project, text: str, fmt: str,

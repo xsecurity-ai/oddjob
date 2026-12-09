@@ -218,8 +218,8 @@ export function ImportView({ project }: { project: string | null }) {
 
   const take = async (files: FileList | File[]) => {
     // Sequential, not Promise.all: each import is one transaction against
-    // the same project, and firing twenty at once just makes SQLite
-    // serialise them while the progress display lies about it.
+    // the same project, and firing twenty at once just makes them contend
+    // for the same rows while the progress display lies about it.
     //
     // Every file goes up as a stream. This used to be
     // `runOne(f.name, await f.text())`, which has a silent cliff:

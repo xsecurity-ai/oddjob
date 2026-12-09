@@ -403,8 +403,7 @@ def _sev_counts() -> list:
     """
     # `count(CASE WHEN ... THEN 1 END)` rather than `sum(CASE ... ELSE 0)`:
     # count ignores the NULL the CASE falls through to, so there is no
-    # empty-group NULL to coalesce away, and it reads the same on
-    # SQLite and Postgres.
+    # empty-group NULL to coalesce away.
     return [
         func.count(case((Vuln.severity == sev, 1))).label(sev)
         for sev in ROLLUP_SEVERITIES

@@ -9,11 +9,8 @@ each. Every copy RAN -- the client was scanned once per copy -- and
 every copy but the last writer's was refused with "no such task for
 this agent" when it reported, so its result was thrown away.
 
-HTTP only, on purpose. This suite runs in the Postgres CI job, which is
-the only place the race exists: SQLite serialises writers on the file,
-so the same sequence there never interleaves and this suite passes on
-SQLite whether or not the claim is atomic. It is in runtests.py anyway,
-so a change that breaks the hand-over outright still fails locally.
+HTTP only, on purpose: the race is between concurrent heartbeats against
+one Postgres, and that is exactly what this drives.
 """
 
 # Run from anywhere: the suites import `app`, which lives one level up.
@@ -148,8 +145,8 @@ for attempt in range(3):
 
 # A result whose measured cost passes 2^31 bytes. A full-port nmap with
 # scripts peaks past 2 GiB; with int32 columns the insert overflowed on
-# Postgres (SQLite never notices), the endpoint returned 500, and the
-# agent retried a finished scan forever. This suite runs on Postgres.
+# Postgres, the endpoint returned 500, and the agent retried a finished
+# scan forever.
 print("== resource counters past int32 ==")
 _q, handed = run_round(GHOSTS, rounds=1)
 big = [(k, tid) for k, ids in handed.items() for tid in ids][:1]

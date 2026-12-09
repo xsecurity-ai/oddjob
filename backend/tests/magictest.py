@@ -200,12 +200,13 @@ import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from datetime import UTC, datetime
 
+from _pg import sa_url
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 
 from app.models import MagicLink
 
-_eng = create_engine("sqlite:///" + os.environ.get("ODDJOB_DB", "/tmp/ms-m.db"))
+_eng = create_engine(sa_url())
 with Session(_eng) as _s:
     _s.execute(update(MagicLink).values(
         used_at=None, expires_at=datetime(2020, 1, 1, tzinfo=UTC)))
@@ -235,7 +236,7 @@ check("invite sends", st == 200 and r["ok"] is True, str(r)[:80])
 # expiry window directly instead of trusting the email's wording.
 from app.routers import magic as _magic
 
-_eng2 = create_engine("sqlite:///" + os.environ.get("ODDJOB_DB", "/tmp/ms-m.db"))
+_eng2 = create_engine(sa_url())
 with Session(_eng2) as _s:
     _rows = _s.execute(
         select(MagicLink).where(MagicLink.purpose == "invite")

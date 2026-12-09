@@ -25,7 +25,6 @@ import asyncio
 import logging
 
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import SessionLocal
@@ -171,31 +170,6 @@ def _clean(text: str) -> str | None:
     return t[:MAX_OUTPUT]
 
 
-async def _commit(session, what: str) -> None:
-    """Commit, waiting out another writer rather than losing the work.
-
-    SQLite takes one writer at a time and a bulk import is the other
-    one. Observed during a 2.5 GB proxy-history import: this commit
-    raised "database is locked", the iteration was abandoned, and the
-    model's answer -- already paid for -- was thrown away. The import
-    chunks retry for the same reason; so does this.
-    """
-    delay = 0.25
-    for attempt in range(6):
-        try:
-            await session.commit()
-            return
-        except OperationalError as e:
-            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
-                raise
-            await session.rollback()
-            if attempt == 5:
-                log.warning("gave up committing %s: database stayed locked", what)
-                raise
-            await asyncio.sleep(delay)
-            delay *= 2
-
-
 async def _one(min_severity: str) -> str:
     """Handle a single finding. -> 'done' | 'skipped' | 'empty' | 'error'."""
     async with SessionLocal() as session:
@@ -208,7 +182,7 @@ async def _one(min_severity: str) -> str:
         if project is None:
             vuln.remediation_attempts = MAX_ATTEMPTS
             vuln.remediation_error = "the finding's project no longer exists"
-            await _commit(session, f"vuln {vuln.id}")
+            await session.commit()
             return "skipped"
 
         vuln.remediation_attempts = (vuln.remediation_attempts or 0) + 1
@@ -216,7 +190,7 @@ async def _one(min_severity: str) -> str:
             raw = await _ask(session, project, vuln, target.host)
         except Exception as e:
             vuln.remediation_error = f"{type(e).__name__}: {e}"[:500]
-            await _commit(session, f"vuln {vuln.id}")
+            await session.commit()
             log.warning("remediation for vuln %s failed: %s", vuln.id, e)
             return "error"
 
@@ -226,13 +200,13 @@ async def _one(min_severity: str) -> str:
             # it done rather than retrying forever on a coverage record.
             vuln.remediation_attempts = MAX_ATTEMPTS
             vuln.remediation_error = "the agent judged that no remediation applies"
-            await _commit(session, f"vuln {vuln.id}")
+            await session.commit()
             return "skipped"
 
         vuln.remediation = text
         vuln.remediation_source = "agent"
         vuln.remediation_error = None
-        await _commit(session, f"vuln {vuln.id}")
+        await session.commit()
         await broker.publish("vulns", action="remediation", id=vuln.id,
                              project=project.code)
         return "done"

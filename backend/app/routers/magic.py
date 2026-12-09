@@ -197,7 +197,7 @@ async def redeem(token: str, session: AsyncSession = Depends(get_session)):
         raise HTTPException(400, "this link is not valid")
     if link.used_at is not None:
         raise HTTPException(400, "this link has already been used")
-    # SQLite can hand back a naive datetime; compare like with like.
+    # Compare like with like, should the value ever arrive naive.
     exp = link.expires_at if link.expires_at.tzinfo else link.expires_at.replace(tzinfo=UTC)
     if exp < now:
         raise HTTPException(400, "this link has expired — request a new one")

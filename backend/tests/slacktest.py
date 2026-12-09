@@ -1099,7 +1099,7 @@ check("nobody needs a mapped slack handle for the post to go out",
 # Driven in-process rather than through HTTP: the digest is a background
 # loop with no endpoint, and the alternative — adding one so a test could
 # poke it — would be API surface that exists only for the test. The suite
-# already has `app` importable and the same ODDJOB_DB the server is using,
+# already has `app` importable and the same database the server is using,
 # so `tick()` runs against exactly the rows the endpoints above wrote.
 print("\n== the five-minute target digest ==")
 import asyncio
@@ -1133,7 +1133,7 @@ check("nor the discovery entry, which is already the ADDED half",
       not timeline_mod.is_notable("discovered", "added to DGST by hand"))
 
 # One loop, reused. A fresh `asyncio.run` per call would leave the
-# aiosqlite pool holding connections bound to a loop that has closed.
+# asyncpg pool holding connections bound to a loop that has closed.
 _loop = asyncio.new_event_loop()
 
 

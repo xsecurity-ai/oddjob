@@ -5,6 +5,8 @@ Notes for Claude. Everything here was learned by getting it wrong first.
 ## Run and test
 
 ```bash
+docker compose up -d db                               # Postgres, 127.0.0.1:5433
+export ODDJOB_DATABASE_URL=postgresql://oddjob:<pw>@127.0.0.1:5433/oddjob
 cd backend  && uv run uvicorn app.main:app --reload   # API, serves the built UI
 cd frontend && npm run dev                            # UI, /api proxied
 
@@ -17,7 +19,11 @@ cd frontend && npm run build && node test/bundle.check.mjs   # needs dist/
 
 Backend suites live in `backend/tests/`; `runtests.py` stays at the
 backend root because it is the command you type. Each suite gets its own
-server, port and SQLite file.
+server, port and Postgres database (`CREATE DATABASE`, `alembic upgrade
+head`, run, `DROP`). The server is `ODDJOB_TEST_PG` (an admin URL) if
+set, otherwise a throwaway `postgres:18-alpine` container runtests starts
+and removes — so Docker has to be running. A suite that pokes its
+database directly uses `tests/_pg.py`, not a driver of its own.
 
 **The backend suite needs `frontend/dist` to exist.** It asserts the
 sign-in page, the SPA routes and the favicons are served. Without a
@@ -37,10 +43,13 @@ CI fails the build on both. Check before staging, not after.
 
 ## Things that will bite
 
-**SQLite forgives what Postgres does not.** It ignores `VARCHAR`
-lengths and stores NUL bytes in text. A column declared `String(2048)`
-held an 8,221-character URL for months. Captured HTTP responses contain
-NUL. Run the Postgres CI job before believing a schema change.
+**Postgres only. SQLite support was removed** because it forgave what
+Postgres does not — it ignored `VARCHAR` lengths and stored NUL bytes in
+text, so a `String(2048)` held an 8,221-character URL for months.
+Captured HTTP responses contain NUL; scrub them. Do not add a dialect
+branch: there is one engine, and the tests run on it. Old migrations
+still carry dead `if sqlite:` branches — leave them, production has run
+those revisions.
 
 **A Postgres btree entry caps near 2.7 KB.** Long text cannot be
 indexed at all — the INSERT fails, not the query. `url` is unbounded
@@ -55,19 +64,20 @@ delete and did not finish in ten minutes.
 one with no default at all fails outright — add nullable, backfill, then
 set `NOT NULL`.
 
-**Autogenerate diffs against whatever `ODDJOB_DB` points at.** Generate
-against a database built from the migrations, never the dev one, or a
-column added out of band never reaches a migration. Strip the phantom
-`server_default` round-trips it proposes: on SQLite `alter_column` means
-`batch_alter_table`, which copies the whole table.
+**Autogenerate diffs against whatever `ODDJOB_DATABASE_URL` points at.**
+Generate against a fresh database built from the migrations, never the
+dev one, or a column added out of band never reaches a migration. Strip
+any phantom `server_default` round-trips it proposes.
 
 **Never hand-list fields.** `_out` in the projects router and the tuples
 in `bulk.py` both silently dropped a column that was being stored
 correctly (`codename`, `remediation`). Derive them from the schema.
 
-**`ODDJOB_DATABASE_URL` beats `ODDJOB_DB`.** It is exported in the same
-shell you use to run the app, so it will point your tests at production
-if nothing strips it. `runtests.py` strips it; keep it that way.
+**`ODDJOB_DATABASE_URL` is exported in the shell you run the app from**,
+so it will point your tests at production if nothing strips it.
+`runtests.py` deletes it from its own environment first thing, and only
+ever sets it again to a database it has just `CREATE`d; keep it that way.
+Never run a suite directly with the production URL exported.
 
 **React hooks after an early return** blank the page at runtime and
 typecheck fine. `test/hooks.check.mjs` catches it.

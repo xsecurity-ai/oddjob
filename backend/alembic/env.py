@@ -1,19 +1,15 @@
 """Alembic environment.
 
-Two things here are not boilerplate and matter:
-
 **The URL comes from the app, not from alembic.ini.** `app.db` already
-works out whether this deployment is on SQLite or on a customer's
-Postgres, including turning a pasted `postgresql://` into the async
-driver. Duplicating that logic in a second place is how the migration
-runner ends up pointed at a different database than the application.
+reads ODDJOB_DATABASE_URL, refuses anything that is not Postgres, and
+turns a pasted `postgresql://` into the async driver. Duplicating that
+logic in a second place is how the migration runner ends up pointed at a
+different database than the application.
 
-**`render_as_batch` for SQLite.** SQLite cannot ALTER a column — it has
-no DROP COLUMN before 3.35 and still cannot change a type or add a
-constraint. Batch mode makes Alembic rebuild the table instead: create a
-new one, copy the rows, swap. Without it, every migration that is not a
-plain ADD COLUMN fails on SQLite and works on Postgres, which is the
-worst possible place for the two to diverge.
+Some old revisions still carry `if sqlite:` branches. They are dead
+(nothing can connect to SQLite any more) and are left in place rather
+than edited, because production has already run those revisions and a
+migration is history, not code to tidy.
 """
 from __future__ import annotations
 
@@ -42,24 +38,21 @@ config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 
-IS_SQLITE = DATABASE_URL.startswith("sqlite")
-
 
 #: Indexes that exist in the DATABASE but cannot exist in the model.
 #:
 #: `gin_trgm_ops` is a Postgres operator class. SQLAlchemy can express
 #: it -- `postgresql_using="gin"`, `postgresql_ops=...` -- but an
-#: `Index` in the metadata is emitted against every engine, and SQLite
-#: has no GIN and no pg_trgm. Declaring them would break the test
-#: suites; not declaring them makes autogenerate want to DROP them on
-#: Postgres, which is how this was discovered: `alembic check` passed
-#: on SQLite, where they do not exist, and failed on Postgres, where
-#: they do.
+#: index in the metadata would also need the pg_trgm extension, which
+#: only the migration creates. Not declaring them makes autogenerate
+#: want to DROP them, which is how this was discovered.
 #:
 #: So they are owned by migration `e7a3f92c81d4` alone and excluded
 #: from comparison here. The cost of that is real and worth stating:
-#: nothing will tell you if one is dropped by hand. The alternative
-#: was a model that cannot be created on the engine the tests run on.
+#: nothing will tell you if one is dropped by hand. (They were kept out
+#: of the models originally because the tests ran on SQLite; moving
+#: them into the models now that they do not is possible, and is a
+#: separate change.)
 _MIGRATION_ONLY_INDEXES = {
     "ix_cve_records_products_trgm",
     "ix_cve_records_cpes_trgm",
@@ -77,9 +70,6 @@ def _configure(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        # See the module docstring: without this, SQLite and Postgres
-        # diverge on anything beyond ADD COLUMN.
-        render_as_batch=IS_SQLITE,
         compare_type=True,
         compare_server_default=_same_default,
         include_object=_include_object,
@@ -89,16 +79,14 @@ def _configure(connection: Connection) -> None:
 def _same_default(context, inspected_column, metadata_column,
                   inspected_default, metadata_default,
                   rendered_metadata_default):
-    """Whether two server defaults really differ, for SQLite.
+    """Whether two server defaults really differ.
 
-    SQLite reflects a default back wrapped in parentheses: a column
-    declared `DEFAULT ''` comes back as `('')`, and `DEFAULT 0` as
-    `(0)`. With `compare_server_default=True` that cosmetic difference
-    reads as a change, so every autogenerate proposed an `alter_column`
-    that does nothing -- and on SQLite `alter_column` means
-    `batch_alter_table`, which COPIES THE WHOLE TABLE. On
-    `web_addresses`, holding a proxy history at up to 64 KB per row,
-    that is a multi-gigabyte rewrite to change nothing.
+    A reflected default can come back wrapped in parentheses or quotes
+    that the model does not write: `('')` for `''`, `(0)` for `0`. With
+    `compare_server_default=True` that cosmetic difference reads as a
+    change, and autogenerate proposes an `alter_column` that does
+    nothing. (Written for SQLite, which did this to every default; kept
+    because it only ever narrows a false positive.)
 
     Returning None falls through to Alembic's own comparison, so a
     genuine default change is still caught.
@@ -124,7 +112,6 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=IS_SQLITE,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -151,8 +138,7 @@ def run_migrations_online() -> None:
     # The app's startup hands us a live connection through
     # config.attributes. Use it rather than opening a second one: we are
     # already inside its transaction and inside a running event loop, so
-    # creating another engine here would both deadlock SQLite and fail on
-    # asyncio.run().
+    # creating another engine here would fail on asyncio.run().
     existing = config.attributes.get("connection")
     if existing is not None:
         do_run_migrations(existing)

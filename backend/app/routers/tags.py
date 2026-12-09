@@ -105,7 +105,10 @@ async def _tags_of(session: AsyncSession, et: str, ids: list[int]
         for eid, tag in (await session.execute(
                 select(Tag.entity_id, Tag.tag)
                 .where(Tag.entity_type == et, Tag.entity_id.in_(ids))
-                .order_by(Tag.tag))).all():
+                # COLLATE "C": byte order, so a row's tags come back in the
+                # same order on any database locale (a UTF-8 collation would
+                # otherwise sort "owned" before "Phase", unlike C/SQLite).
+                .order_by(Tag.tag.collate("C")))).all():
             out[eid].append(tag)
     return out
 
