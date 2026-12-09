@@ -115,7 +115,7 @@ export function TableGrid({
   selectable, rowSelection, onRowSelectionChange, empty,
   widths = {}, onWidth, renderDetail, expanded, onExpand,
   filterableFields, filterModel, onFilterChange,
-  onRowClick,
+  onRowClick, activeRowId,
 }: {
   /** One page of rows. `any` for the same reason MUI's own row type was
    *  `any`: a row is whatever the view's query returned. */
@@ -163,6 +163,7 @@ export function TableGrid({
    *  it — open a modal, navigate, ... A row with no handler is not
    *  clickable. */
   onRowClick?: (row: any) => void
+  activeRowId?: string | null
 }) {
   const byField = useMemo(
     () => new Map(columns.map((c) => [c.field, c])), [columns])
@@ -472,7 +473,8 @@ export function TableGrid({
                   position: 'absolute', top: 0, left: 0, width: '100%',
                   transform: `translateY(${vr.start}px)`,
                 }}>
-                <div role="row" className={ticked ? 'ticked' : undefined}
+                <div role="row" className={ticked || activeRowId === row.id ? 'ticked' : undefined}
+                  aria-selected={activeRowId == null ? undefined : activeRowId === row.id}
                   onClick={onRowClick ? () => onRowClick(row.original) : undefined}
                   style={onRowClick ? { cursor: 'pointer' } : undefined}>
                   {expands && (

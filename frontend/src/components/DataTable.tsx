@@ -44,7 +44,7 @@ export function DataTable({
   rows, columns, loading, error, initialSort, hiddenColumns, note,
   kind, project, canWrite = false, extraActions, tableId, server, getRowId,
   renderDetail, expanded, onExpand,
-  onSelectionChange, onRowClick,
+  onSelectionChange, onRowClick, activeRowId,
 }: {
   /** `any` because a row is whatever the view's query returned; this is
    *  what `GridRowsProp` defaulted to and the views rely on it. */
@@ -94,6 +94,8 @@ export function DataTable({
    *  it — open a modal, navigate, ... A row with no handler is not
    *  clickable. */
   onRowClick?: (row: any) => void
+  /** Highlight the row being inspected in a separate pane. */
+  activeRowId?: string | null
 }) {
   const qc = useQueryClient()
 
@@ -411,6 +413,7 @@ export function DataTable({
           expanded={expanded}
           onExpand={onExpand}
           onRowClick={onRowClick}
+          activeRowId={activeRowId}
           filterableFields={new Set(shownColumns.filter((c) => c.filterable !== false).map((c) => c.field))}
           filterModel={filterModel}
           onFilterChange={setFilterModel}

@@ -44,6 +44,7 @@ import { altHostnames, asnLabel, expiryNote, humanBytes, packetFacts,
 import { drawBody, renderable, split } from '../src/lib/httpPacket'
 import { anyUnseen, key, readingSession, reset as resetUnseen,
          sessionSpoke, snapshot } from '../src/lib/c2unseen'
+import { softwareApi } from '../src/lib/software'
 
 let pass = 0, fail = 0
 const check = (label: string, cond: boolean, extra = '') => {
@@ -1663,6 +1664,26 @@ console.log('\n== reading a captured HTTP exchange (AS DRAWN) ==')
         && f.finalUrl === 'https://a.acme.example/home' && f.http2 && eq(f.chain, ['301', '200']))
   check('packet facts: same final_url suppressed',
         packetFacts('https://a/', null, { final_url: 'https://a/' }).finalUrl === null)
+}
+
+console.log('\n== known software paging ==')
+{
+  const originalFetch = globalThis.fetch
+  const requests: URL[] = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), 'https://oddjob.example')
+    requests.push(url)
+    return Response.json(url.searchParams.get('offset') === '0'
+      ? { items: [{ id: 'one' }], total: 2, next_offset: 1 }
+      : { items: [{ id: 'two' }], total: 2, next_offset: null })
+  }
+  try {
+    const rows = await softwareApi.deployments('ACME & CO')
+    check('software rows include subsequent API pages', eq(rows.items.map(r => r.id), ['one', 'two']) && rows.total === 2)
+    check('software paging follows the server offset and preserves project scope',
+      requests.length === 2 && requests[1].searchParams.get('offset') === '1'
+      && requests.every(url => url.searchParams.get('project') === 'ACME & CO'))
+  } finally { globalThis.fetch = originalFetch }
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
