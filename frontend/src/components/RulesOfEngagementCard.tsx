@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, MenuItem, Paper, Stack, TextField, Tooltip,
-  Typography, alpha,
+  Alert, Box, Button, Checkbox, Chip, FormControlLabel, MenuItem, Paper,
+  Stack, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type Project } from '../lib/api'
@@ -75,6 +75,7 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
   const [starts, setStarts] = useState('')
   const [ends, setEnds] = useState('')
   const [ceiling, setCeiling] = useState('destructive')
+  const [validateSecrets, setValidateSecrets] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
 
@@ -82,6 +83,7 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
     setStarts(toLocalInput(project.engagement_starts_at))
     setEnds(toLocalInput(project.engagement_ends_at))
     setCeiling(project.max_impact ?? 'destructive')
+    setValidateSecrets(project.validate_secrets ?? true)
     // Keyed on the id, not on the object: a refetch builds a fresh one
     // every time and would overwrite a half-typed date.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -96,6 +98,7 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
   const save = useMutation({
     mutationFn: () => api.updateProject(project.code, {
       max_impact: ceiling,
+      validate_secrets: validateSecrets,
       // `datetime-local` gives a local wall-clock string; the server
       // stores UTC. The conversion happens once, here, where the
       // operator can see which value they typed — not per task from a
@@ -120,6 +123,7 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
   const dirtyDates =
     starts !== toLocalInput(project.engagement_starts_at)
     || ends !== toLocalInput(project.engagement_ends_at)
+    || validateSecrets !== (project.validate_secrets ?? true)
   // A null in a PATCH means "leave alone" on purpose, so emptying the
   // box and pressing Save does nothing to a date that is already set.
   // Said here rather than discovered.
@@ -184,6 +188,25 @@ export function RulesOfEngagementCard({ project }: { project: Project }) {
           testing", set it.
         </Typography>
       )}
+
+      {/* A request to a third party, not to the client, so it is an
+          authorisation of its own rather than a step on the ceiling.
+          A crawl still has to ask for it; this is what permits it. */}
+      <FormControlLabel sx={{ mt: 1.2 }}
+        control={<Checkbox size="small" checked={validateSecrets}
+          disabled={!writable}
+          onChange={(e) => setValidateSecrets(e.target.checked)} />}
+        label={<Box sx={{ fontSize: 13 }}>
+          Validate discovered secrets against their providers
+        </Box>} />
+      <Typography sx={{ fontSize: 11, color: alpha(neon.muted, 0.9), ml: 4 }}>
+        When a crawl that asked for it finds a key, it sends one read-only
+        request to the service that issued it (a GitHub token to
+        api.github.com, say) to confirm it is live. That request goes to
+        the provider, not the client, and is logged against the key's
+        owner. Every host contacted is recorded on the finding. Unticked,
+        no secret is ever sent anywhere.
+      </Typography>
 
       {emptied && (
         <Alert severity="info" variant="outlined" sx={{ mt: 1.5, fontSize: 11.5 }}>

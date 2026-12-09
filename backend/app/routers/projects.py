@@ -1058,7 +1058,7 @@ async def update_project(project: str, body: ProjectUpdate,
     was = pr.status
     before = {k: getattr(pr, k, None)
               for k in ("max_impact", "engagement_starts_at",
-                        "engagement_ends_at")}
+                        "engagement_ends_at", "validate_secrets")}
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
         # show the stored value, so saving any other field would wipe it.
@@ -1073,6 +1073,10 @@ async def update_project(project: str, body: ProjectUpdate,
         # says who did in the audit log.
         if k in ("engagement_starts_at", "engagement_ends_at") and v is None:
             continue
+        # A null is "not sent", not "forbid": the column is NOT NULL
+        # and an authorisation is changed by saying which way.
+        if k == "validate_secrets" and v is None:
+            continue
         setattr(pr, k, v)
     # A change to what the tool is PERMITTED to do, recorded
     # separately from the row itself. "Who widened the ceiling, and
@@ -1080,8 +1084,10 @@ async def update_project(project: str, body: ProjectUpdate,
     # only show the current value cannot answer it.
     for field, label in (("max_impact", "technique ceiling"),
                          ("engagement_starts_at", "engagement start"),
-                         ("engagement_ends_at", "engagement end")):
-        if field in data and data[field] != before.get(field):
+                         ("engagement_ends_at", "engagement end"),
+                         ("validate_secrets", "secret validation")):
+        if field in data and data[field] is not None \
+                and data[field] != before.get(field):
             await audit.record(
                 session, "ui", f"project.{field}", user=user,
                 project_code=pr.code,

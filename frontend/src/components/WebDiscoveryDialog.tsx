@@ -67,6 +67,11 @@ export function WebDiscoveryDialog({ project, onClose, onQueued }: {
   // the client and their CDNs, and a re-download is only worth it when
   // something has been deployed since the last run.
   const [refetchAssets, setRefetchAssets] = useState(false)
+  // Both off. Each changes what is SENT to the client rather than how
+  // much is read out of what comes back: a browser runs the site's own
+  // JavaScript, and form filling submits every form it finds.
+  const [headless, setHeadless] = useState(false)
+  const [formFill, setFormFill] = useState(false)
   // Authenticated discovery. Empty leaves the agent's defaults alone,
   // so an unauthenticated run is the no-extra-input case.
   const [username, setUsername] = useState('')
@@ -135,7 +140,13 @@ export function WebDiscoveryDialog({ project, onClose, onQueued }: {
         // on it, but the server enforces it independently and the
         // two must agree — otherwise ticking the box produces a list
         // the queue then silently declines.
-        const r = await queueEach(project, agent, kind, urls, auth, region,
+        // katana's switches go to katana only; gobuster would carry
+        // them as noise in its stored arguments.
+        const args = kind === 'katana'
+          ? { ...auth, ...(headless ? { headless: true } : {}),
+              ...(formFill ? { form_fill: true } : {}) }
+          : auth
+        const r = await queueEach(project, agent, kind, urls, args, region,
                                   false, sink)
         ids.push(...r.ids)
         failed.push(...r.failed)
@@ -270,6 +281,38 @@ export function WebDiscoveryDialog({ project, onClose, onQueued }: {
                   run calls for: a fingerprinted bundle changes its URL
                   and is picked up either way, but <code>app.js</code>
                   {' '}does not.
+                </Caveat>
+              )}
+            </>
+          )}
+
+          {mode !== 'gobuster' && (
+            <>
+              <FormControlLabel
+                control={<Checkbox size="small" checked={headless}
+                  onChange={(e) => setHeadless(e.target.checked)} />}
+                label={<Box sx={{ fontSize: 13 }}>
+                  Crawl with a headless browser
+                </Box>} />
+              <Caveat>
+                Renders each page and runs its JavaScript, so links a
+                single-page app builds at run time are found. Uses the
+                ghost's own Chromium; a ghost without one crawls normally
+                and says so in the result.
+              </Caveat>
+              <FormControlLabel
+                control={<Checkbox size="small" checked={formFill}
+                  onChange={(e) => setFormFill(e.target.checked)} />}
+                label={<Box sx={{ fontSize: 13 }}>
+                  Fill in and submit forms
+                </Box>} />
+              {formFill && (
+                <Caveat>
+                  Submits every form the crawl reaches — sign-ups,
+                  contact forms, searches — with placeholder values
+                  (<code>oddjob-test</code>, an <code>.invalid</code>
+                  address). That writes to the client's systems. Forms
+                  are always listed in the results without this.
                 </Caveat>
               )}
             </>

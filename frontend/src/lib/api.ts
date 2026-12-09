@@ -94,6 +94,9 @@ export interface Project {
    *  `destructive`, i.e. everything, because this arrived after
    *  engagements were already running. */
   max_impact: string
+  /** Whether a crawl may send a secret it found to the secret's
+   *  issuer to confirm it is live. Defaults to true. */
+  validate_secrets: boolean
   /** The token itself is never returned — only whether an override exists. */
   slack_token_set: boolean
   /** Whether a notification posted now would reach a channel: a token
@@ -2897,6 +2900,8 @@ export const api = {
     engagement_ends_at?: string | null
     /** read_only | state_changing | destructive. */
     max_impact?: string
+    /** See Project.validate_secrets. */
+    validate_secrets?: boolean
   }) =>
     req<Project>(`/api/projects/${encodeURIComponent(project)}`,
       { method: 'PATCH', body: JSON.stringify(body) }),

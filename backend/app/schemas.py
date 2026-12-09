@@ -182,6 +182,9 @@ class ProjectUpdate(BaseModel):
     engagement_starts_at: datetime | None = None
     engagement_ends_at: datetime | None = None
     max_impact: str | None = None
+    #: May a crawl send a secret it found to the secret's issuer to
+    #: check it is live. See Project.validate_secrets and app/roe.py.
+    validate_secrets: bool | None = None
 
     @field_validator("max_impact")
     @classmethod
@@ -346,6 +349,8 @@ class ProjectOut(ProjectBase):
     #: read_only | state_changing | destructive. The most intrusive
     #: technique this engagement permits.
     max_impact: str = "destructive"
+    #: See Project.validate_secrets.
+    validate_secrets: bool = True
     # The token itself is never returned — only whether an override exists.
     slack_token_set: bool = False
     # Whether a notification posted now would reach a channel: a token
