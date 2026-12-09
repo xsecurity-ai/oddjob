@@ -81,7 +81,13 @@ var Runners = map[string]Runner{
 	// already suspects on that host, which turns the run from
 	// discovery into confirmation.
 	"nuclei_confirm": runNuclei,
-	"httpx":          runHTTPX,
+	// nuclei in DAST / fuzzing mode: the `-dast` flag runs the fuzzing
+	// templates, which mutate parameters and send attack payloads. Its
+	// own kind (like nuclei_tech / nuclei_confirm) so dedupe is per
+	// (kind, subject); the findings import as `nuclei` like the rest.
+	// See runNucleiDAST.
+	"nuclei_dast": runNucleiDAST,
+	"httpx":       runHTTPX,
 	// One operator-edited request, written to a socket verbatim. Not
 	// an HTTP client: every runner above is free to use net/http
 	// because it composes its own requests, and this one must not,
@@ -90,6 +96,13 @@ var Runners = map[string]Runner{
 	"replay":     runReplay,
 	"nslookup":   runNSLookup,
 	"reverse_ip": runReverseIP,
+	// Bulk DNS through the dnsx LIBRARY: richer than nslookup (CNAME
+	// chains, wildcard filtering). Emits the same recon.Lookup JSON, so
+	// the server reviews and stores it the same gated way. See dnsx.go.
+	"dnsx": runDnsx,
+	// TLS/SSL posture, native crypto/tls, no binary. Weak protocols,
+	// ciphers and certificates become findings. See testssl.go.
+	"testssl": runTestssl,
 	// Source code analysis: clone a repo, run the tool, ship the
 	// native output home. The backend has an importer for each.
 	"semgrep":    runSemgrep,
@@ -1213,6 +1226,62 @@ func runNuclei(ctx context.Context, args map[string]any, workDir string) Result 
 		// An operator looking at a slow scan needs to see what it
 		// was told to do, where they are already looking.
 		Summary: fmt.Sprintf("nuclei over %d target(s), %d finding(s)%s",
+			len(tg), countLines(out), paced),
+		ExitCode: r.code}
+}
+
+// runNucleiDAST runs nuclei in DAST (fuzzing) mode.
+//
+// nuclei is run as a BINARY here, not a library — the `nuclei` runner
+// shells out to the installed binary (go install / brew / choco), so DAST
+// is simply the binary's own `-dast` flag rather than a library call. The
+// flag enables the fuzzing templates, which take a URL (ideally with
+// parameters), mutate those parameters and send attack payloads — SQLi,
+// XSS, SSTI, command injection and the like. That is an ACTIVE, injecting
+// technique, which is why app/roe.py classifies `nuclei_dast` as
+// state_changing and the scope gate and ROE ceiling both apply to it.
+//
+// Everything else is exactly the nuclei runner: same argv builder, same
+// pacing, same "exit non-zero with no output means it did not run, so do
+// not report a client clean" rule. The result imports as `nuclei`.
+// nucleiDASTArgv is nucleiArgv plus `-dast`. Split out so a test can
+// assert the fuzzing flag is present exactly once — added unless the
+// caller already put it in `extra`, so a task that spells it out is not
+// handed the flag twice.
+func nucleiDASTArgv(ctx context.Context, tg []string,
+	args map[string]any, path string) ([]string, string) {
+	argv, paced := nucleiArgv(ctx, tg, args, path)
+	if !hasFlag(extraArgs(args), "-dast") {
+		argv = append(argv, "-dast")
+	}
+	return argv, paced
+}
+
+func runNucleiDAST(ctx context.Context, args map[string]any, workDir string) Result {
+	tg := targets(args)
+	if len(tg) == 0 {
+		return failed("nuclei_dast needs `targets`")
+	}
+	if tools.Path("nuclei") == "" {
+		return failed("nuclei is not installed on this agent")
+	}
+	path, cleanup, err := outFile(workDir, "nuclei", "jsonl")
+	if err != nil {
+		return failed("staging output: %v", err)
+	}
+	defer cleanup()
+	argv, paced := nucleiDASTArgv(ctx, tg, args, path)
+	r := runCmd(ctx, timeout(args, 2*time.Hour), "nuclei", argv...)
+	out := readOut(path)
+	// As in runNuclei: nuclei exits 0 whether or not it matched, so a
+	// non-zero code with no output means it did not run — not that the
+	// estate is clean. The URL stays eligible to be tasked again.
+	if r.code != 0 && out == "" {
+		return failed("nuclei_dast did not run (exit %d): %s%s",
+			r.code, tail(r.stderr, 400), templateDiagnosis())
+	}
+	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
+		Summary: fmt.Sprintf("nuclei -dast over %d target(s), %d finding(s)%s",
 			len(tg), countLines(out), paced),
 		ExitCode: r.code}
 }
