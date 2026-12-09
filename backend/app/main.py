@@ -281,6 +281,10 @@ async def lifespan(app: FastAPI):
     # `account.rotate_minutes` (0 = off). Independent of the on-demand
     # cycle a block triggers -- both stamp `cloud_ip_cycled_at`, so a
     # block cycle also resets this clock and the two never double up.
+    #
+    # The same loop sweeps each account's Elastic IPs every
+    # cloudaws.SWEEP_EVERY: addresses a terminate or cycle could not
+    # release, and oddjob-tagged ones no Ghost holds (sweep_addresses).
     async def _cloud_ip_rotation():
         from datetime import UTC, datetime, timedelta
 
@@ -291,14 +295,19 @@ async def lifespan(app: FastAPI):
         from .events import broker
         from .models import Agent, CloudAccount, Project
 
+        # When each account's Elastic IPs were last swept. In memory: a
+        # restart sweeps everything once, which is harmless.
+        last_sweep: dict[int, datetime] = {}
+
         await asyncio.sleep(120)      # after the readiness window
         while True:
             try:
                 async with _Sess() as s:
-                    accts = (await s.execute(select(CloudAccount).where(
-                        CloudAccount.rotate_minutes > 0))).scalars().all()
+                    accts = (await s.execute(select(CloudAccount))).scalars().all()
                     now = datetime.now(UTC)
                     for acct in accts:
+                        if acct.rotate_minutes <= 0:
+                            continue
                         cutoff = now - timedelta(minutes=acct.rotate_minutes)
                         due = (await s.execute(select(Agent).where(
                             Agent.cloud_account_id == acct.id,
@@ -317,6 +326,32 @@ async def lifespan(app: FastAPI):
                                 print(f"cloud: rotated {a.name} -> {ip}")
                             except cloudaws.CloudError as e:
                                 print(f"cloud: rotate {a.name} failed: {e}")
+                    # Elastic IP sweep: recorded leaks and orphaned
+                    # oddjob-tagged addresses. Only for accounts that can
+                    # be reached at all; one failing account does not stop
+                    # the next.
+                    sweep_ids = [
+                        a.id for a in accts
+                        if a.access_key_id and a.secret_key_sealed
+                        and now - last_sweep.get(a.id, datetime.min.replace(
+                            tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
+                for acct_id in sweep_ids:
+                    last_sweep[acct_id] = now
+                    try:
+                        # Its own session, so one account's failure (and
+                        # rollback) cannot leave the next one's rows stale.
+                        async with _Sess() as s2:
+                            acct = await s2.get(CloudAccount, acct_id)
+                            if acct is None:
+                                continue
+                            res = await cloudaws.sweep_addresses(s2, acct)
+                        if res["released"] or res["still_leaked"]:
+                            print(f"cloud: EIP sweep account {acct_id}: "
+                                  f"released {res['released']}, still "
+                                  f"leaked {res['still_leaked']}")
+                    except Exception as e:               # noqa: BLE001
+                        print(f"cloud: EIP sweep account {acct_id} "
+                              f"failed: {e}")
             except asyncio.CancelledError:
                 raise
             except Exception as e:                       # noqa: BLE001

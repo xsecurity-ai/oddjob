@@ -202,6 +202,53 @@ host you have compromised. The reasoning, the deployment modes, the
 routing policies and region configuration are all in the
 **[Ghost README](ghost/README.md)** read it before deploying one.
 
+### Cloud Ghosts on AWS
+
+Oddjob can launch Ghosts itself on an AWS account you set per engagement
+(Ghosts → AWS account; project admin). Each instance gets a tagged
+Elastic IP, which can be cycled on demand, on a block, or on a schedule.
+Oddjob waits for an instance to be `running` before binding its address,
+and terminates any instance that does not reach that point or cannot be
+given one. On terminate it detaches the address, then releases it, with a
+short retry. An address EC2 still refuses to release is recorded on the
+Ghost (`cloud_eip_leaked`). A sweep every ten minutes retries those
+addresses. It also releases unassociated addresses tagged `oddjob=ghost`
+that no Ghost holds. It never touches an address tagged otherwise, or
+one with no tags.
+
+**Test access** in the dialog runs `sts:GetCallerIdentity`, which needs no
+permission. If the policy also allows `servicequotas:GetServiceQuota`
+(and `GetAWSDefaultServiceQuota`), it shows how much Elastic IP quota is
+left as well.
+
+Give the key this policy and nothing more:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Resource": "*", "Action": [
+        "ec2:RunInstances", "ec2:DescribeInstances", "ec2:DescribeImages",
+        "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
+        "ec2:DescribeAddresses", "ec2:AllocateAddress",
+        "ec2:AssociateAddress", "ec2:DisassociateAddress",
+        "ec2:ReleaseAddress"] },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
+      "Condition": { "StringEquals": {
+        "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
+      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
+    { "Effect": "Allow", "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
+  ]
+}
+```
+
+`CreateTags` is limited to tags applied in the same call that creates the
+resource, so the key cannot retag anything that already exists.
+`TerminateInstances` only works on instances Oddjob tagged when it
+launched them.
+
 ---
 
 ## Browsing through a Ghost: the SOCKS proxy

@@ -558,6 +558,8 @@ class AgentOut(BaseModel):
     #: provisioning | running | cycling | error | terminating | terminated
     cloud_state: str | None = None
     cloud_note: str | None = None
+    #: Elastic IP allocation ids EC2 would not release; the sweep retries.
+    cloud_eip_leaked: list[str] = []
     cloud_ip_cycled_at: datetime | None = None
     cloud_ip_cycles: int = 0
     #: Hosts currently refusing this Ghost (open, within the cooldown):
@@ -893,7 +895,9 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         cloud_account_id=a.cloud_account_id,
         cloud_instance_id=a.cloud_instance_id,
         cloud_region=a.cloud_region, cloud_state=a.cloud_state,
-        cloud_note=a.cloud_note, cloud_ip_cycled_at=a.cloud_ip_cycled_at,
+        cloud_note=a.cloud_note,
+        cloud_eip_leaked=[x for x in (a.cloud_eip_leaked or "").split(",") if x],
+        cloud_ip_cycled_at=a.cloud_ip_cycled_at,
         cloud_ip_cycles=a.cloud_ip_cycles or 0,
         active_blocks=blocks or [])
 

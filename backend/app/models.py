@@ -3320,6 +3320,11 @@ class Agent(Base, TimestampMixin):
     #: can release the old address after binding the new one. NULL once no
     #: EIP is attached — a Ghost on its instance's ephemeral public IP.
     cloud_eip_alloc_id: Mapped[str | None] = mapped_column(String(32))
+    #: Elastic IP allocations of this Ghost's that EC2 would not release
+    #: (comma-separated) -- after a terminate or an IP cycle, through every
+    #: retry. Each is billed until it goes, so it is written down rather
+    #: than dropped; the periodic sweep in main.py retries and clears them.
+    cloud_eip_leaked: Mapped[str | None] = mapped_column(Text)
     #: provisioning | running | cycling | terminating | terminated | error.
     #: What Oddjob last did or saw for this instance, so a cycle in flight
     #: is not mistaken for a healthy Ghost and a failed launch is visible
