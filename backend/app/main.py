@@ -38,6 +38,7 @@ from .routers import (
     scans,
     services,
     settings,
+    tags,
     targets,
     vulnfeeds,
     web,
@@ -457,6 +458,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           vulnfeeds.router,
           health.router,
           leads.router,
+          tags.router,
           meta.router):
     app.include_router(r)
 

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import tags as tags_mod
 from .addresses import attach, normalise_address
 from .models import (
     AgentSession,
@@ -270,6 +271,8 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
         await session.execute(
             update(WebAddress).where(WebAddress.service_id == s.id)
             .values(service_id=keep.id))
+        # And its tags, which would otherwise go with it on the cascade.
+        await tags_mod.move(session, "service", s.id, keep.id)
         await session.delete(s)
 
     # Exact duplicates go; everything else moves. `exchange_hash` is
@@ -372,6 +375,7 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     # the DELETE reaches the database violates the constraint. Not a
     # scope decision: both names are already targets of this project
     # and were cleared when they were created.
+    await tags_mod.move(session, "target", src.id, dst.id)
     await session.delete(src)
     await session.flush()
     if chosen != dst.host.strip().lower():

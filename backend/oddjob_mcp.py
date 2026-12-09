@@ -1033,6 +1033,56 @@ async def propose_leads(project: str, kind: str, values: list[str],
                             "propose": True})
 
 
+@tool(agent_equivalent="list_tags")
+async def list_tags(project: str, type: str = "", q: str = "") -> Any:
+    """Every free-text tag used in this engagement, with how many targets,
+    findings (vulns) and services carry each. `type` narrows to one kind;
+    `q` to tags containing some text."""
+    return await _req("GET", "/api/tags",
+                      params={"project": project, "type": type or None,
+                              "q": q or None})
+
+
+@tool(agent_equivalent="tagged_items")
+async def tagged_items(project: str, tag: str, type: str = "",
+                       limit: int = 500) -> Any:
+    """Everything carrying one tag -- targets, findings (vulns) and services,
+    or only one `type` (target | vuln | service). The tag is matched exactly
+    as typed; use list_tags if unsure of the spelling. Each item lists all
+    of its tags. `counts` is the full set, `items` stops at `limit` per type.
+    """
+    return await _req("GET", "/api/tags/items",
+                      params={"project": project, "tag": tag,
+                              "type": type or None,
+                              "limit": max(1, min(int(limit or 500), 5000))})
+
+
+@tool(agent_equivalent="tag_items", writes=True)
+async def tag_items(project: str, type: str, tags: list[str],
+                    ids: list[int] | None = None,
+                    hosts: list[str] | None = None) -> Any:
+    """Put free-text tags on targets, findings (vulns) or services.
+
+    `type` is target | vuln | service. Targets by `hosts` or `ids`;
+    findings and services by `ids`. Tags are kept exactly as written, and
+    re-adding one a row already has is a no-op.
+    """
+    return await _req("POST", "/api/tags", params={"project": project},
+                      json={"type": type, "tags": list(tags),
+                            "ids": list(ids or []), "hosts": list(hosts or [])})
+
+
+@tool(agent_equivalent="untag_items", writes=True)
+async def untag_items(project: str, type: str, tags: list[str],
+                      ids: list[int] | None = None,
+                      hosts: list[str] | None = None) -> Any:
+    """Take free-text tags off targets, findings (vulns) or services.
+    Same arguments as tag_items."""
+    return await _req("POST", "/api/tags/remove", params={"project": project},
+                      json={"type": type, "tags": list(tags),
+                            "ids": list(ids or []), "hosts": list(hosts or [])})
+
+
 # =================================================================== the fleet
 # Everything below talks to /api/ghosts, which the product calls Ghost. The
 # whole subsystem was invisible over MCP until now: you could not see a
