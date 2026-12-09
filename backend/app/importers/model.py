@@ -257,6 +257,9 @@ class ParsedWebAddress(_Scrubbed):
     request: str | None = None
     response: str | None = None
     truncated: bool = False
+    #: Per-exchange facts with no column of their own; see
+    #: `WebAddress.extra`. Merged key by key into what the row holds.
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass

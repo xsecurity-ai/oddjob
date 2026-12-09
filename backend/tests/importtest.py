@@ -514,6 +514,132 @@ check("...and invents no certificate",
       not (d2["target"].get("extra") or {}).get("tls"),
       (d2["target"].get("extra") or {}).get("tls"))
 
+# --- httpx: everything the linked runner reports reaches a column ----
+#
+# A line in the shape ghost/internal/tasks/httpx.go writes: a followed
+# same-host redirect (http:80 -> https:443), the exchange as
+# `request`/`response`, and the per-exchange facts. Placeholder names
+# and TEST-NET-2 addresses only.
+print("\n== httpx (agent line, every probe) ==")
+HX_FULL = json.dumps({
+    "url": "http://full.acme.example", "input": "full.acme.example",
+    "host": "full.acme.example", "host_ip": "198.51.100.20", "port": "80",
+    "scheme": "http", "method": "GET", "status_code": 200, "title": "Acme Portal",
+    "webserver": "nginx/1.25", "content_type": "text/html", "content_length": 42,
+    "tech": ["Nginx", "WordPress"], "a": ["198.51.100.20"],
+    "aaaa": ["2001:db8::20"], "cname": ["edge.acme.example"],
+    "final_url": "https://full.acme.example/home", "chain_status_codes": [301, 200],
+    "hash": {"body_sha256": "a" * 64, "header_sha256": "b" * 64, "body_mmh3": "123"},
+    "lines": 3, "words": 9, "time": "12.5ms", "http2": False, "websocket": False,
+    "favicon": "857403617", "jarm_hash": "2ad2ad0002ad2ad",
+    "cpe": [{"product": "nginx", "vendor": "f5",
+             "cpe": "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*"}],
+    "wordpress": {"plugins": ["akismet"]},
+    "body_fqdn": ["cdn.acme.example"],
+    "knowledgebase": {"pHash": 0},
+    "tls": {"subject_cn": "full.acme.example", "subject_an": ["full.acme.example"],
+            "subject_org": ["Acme"], "serial": "01:02", "untrusted": False},
+    "request": "GET /home HTTP/1.1\r\nHost: full.acme.example\r\n"
+               "Cookie: [redacted]\r\n\r\n",
+    "response": "HTTP/1.1 200 OK\r\nServer: nginx/1.25\r\n"
+                "Set-Cookie: s=1; HttpOnly\r\n\r\n<title>Acme Portal</title>",
+    "chain": [
+        {"request-url": "http://full.acme.example", "status_code": 301,
+         "location": "https://full.acme.example/home",
+         "request": "GET / HTTP/1.1\r\nHost: full.acme.example\r\n\r\n",
+         "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                     "Location: https://full.acme.example/home\r\n\r\n"},
+        {"request-url": "https://full.acme.example/home", "status_code": 200}],
+})
+st, r = imp("HXF", HX_FULL)
+check("an agent httpx line imports", st == 200 and r["format"] == "httpx",
+      f"{st} {r.get('format') if isinstance(r, dict) else r}")
+d = detail("HXF", "full.acme.example")
+check("the address comes from `host_ip`, which v1.12 calls it",
+      d["target"]["ip_address"] == "198.51.100.20", d["target"]["ip_address"])
+check("...and the AAAA becomes one of its addresses",
+      "2001:db8::20" in json.dumps(d["target"]), str(d["target"].get("addresses")))
+svcs = {s["port"]: s for s in d["services"]}
+check("the port asked about says it redirected, not that it served the page",
+      "301" in (svcs.get(80, {}).get("banner") or ""), svcs.get(80, {}).get("banner"))
+check("...and the page facts land on the port the chain ended on",
+      "Acme Portal" in (svcs.get(443, {}).get("banner") or "")
+      and svcs.get(443, {}).get("product") == "nginx/1.25", str(svcs.get(443)))
+check("the CPE reaches the service's cpe column",
+      "cpe:2.3:a:f5:nginx" in str(svcs.get(443, {}).get("cpe")), str(svcs.get(443, {}).get("cpe")))
+tls = (d["target"].get("extra") or {}).get("tls") or {}
+check("the certificate's serial and org are kept now",
+      tls.get("serial") == "01:02" and tls.get("subject_org") == ["Acme"], tls)
+check("...and `untrusted: false` survives as false", tls.get("untrusted") is False, tls)
+
+rows = call("/api/web?project=HXF", token=admin)[1]["items"]
+by = {w["url"].rstrip("/"): w for w in rows}
+hop = by.get("http://full.acme.example")
+page = by.get("https://full.acme.example/home")
+check("each hop is its own exchange", hop is not None and page is not None,
+      str(sorted(by)))
+check("...the first hop recorded as the 301 it was",
+      hop and hop["status_code"] == 301 and not hop.get("title"), str(hop))
+check("...and the page under the URL that served it",
+      page and page["status_code"] == 200 and page["title"] == "Acme Portal"
+      and page["method"] == "GET" and "WordPress" in page["tech"], str(page))
+pk = call(f"/api/web/{page['id']}/packet", token=admin)[1] if page else {}
+check("the exchange is stored, headers and body together",
+      "<title>Acme Portal</title>" in (pk.get("response") or "")
+      and (pk.get("request") or "").startswith("GET /home"), str(pk)[:200])
+check("...the server's Set-Cookie kept as evidence",
+      "Set-Cookie: s=1; HttpOnly" in (pk.get("response") or ""))
+ex = pk.get("extra") or {}
+check("the hashes are stored on the exchange", (ex.get("hash") or {}).get("body_sha256") == "a" * 64, ex)
+check("...with the counts, the time and the chain",
+      ex.get("lines") == 3 and ex.get("words") == 9 and ex.get("time") == "12.5ms"
+      and ex.get("chain_status_codes") == [301, 200], ex)
+check("...a false HTTP/2 is an answer, kept", ex.get("http2") is False, ex)
+check("...and the WordPress plugins and the CPEs",
+      ex.get("wordpress") == {"plugins": ["akismet"]} and ex.get("cpe"), ex)
+check("names the body mentions are evidence on the row, not targets",
+      ex.get("body_fqdn") == ["cdn.acme.example"]
+      and call("/api/targets/HXF/cdn.acme.example/detail", token=admin)[0] == 404, ex)
+check("...and the noise is not kept", "knowledgebase" not in ex, ex)
+hpk = call(f"/api/web/{hop['id']}/packet", token=admin)[1] if hop else {}
+check("the hop's own exchange is stored with it",
+      "301 Moved Permanently" in (hpk.get("response") or ""), str(hpk)[:200])
+
+# httpx's CLI with `-irr` writes `raw_header` + `body` and no
+# `response` at all. The importer looked only for `response`, so every
+# such file stored the URL with an empty packet.
+print("\n== httpx (CLI -irr shape) ==")
+HX_CLI = json.dumps({
+    "url": "https://cli.acme.example", "input": "cli.acme.example",
+    "host": "cli.acme.example", "host_ip": "198.51.100.21", "port": "443",
+    "scheme": "https", "method": "GET", "status_code": 403, "title": "Denied",
+    "request": "GET / HTTP/1.1\r\nHost: cli.acme.example\r\n\r\n",
+    "raw_header": "HTTP/1.1 403 Forbidden\r\nServer: acme\r\n",
+    "body": "<title>Denied</title>",
+    "header": {"server": "acme"}})
+st, r = imp("HXC", HX_CLI)
+check("a CLI -irr line imports", st == 200, st)
+rows = call("/api/web?project=HXC", token=admin)[1]["items"]
+pk = call(f"/api/web/{rows[0]['id']}/packet", token=admin)[1] if rows else {}
+check("its raw_header and body become one stored response",
+      (pk.get("response") or "").startswith("HTTP/1.1 403 Forbidden")
+      and (pk.get("response") or "").endswith("<title>Denied</title>"),
+      repr((pk.get("response") or "")[:120]))
+check("...with the request beside it", (pk.get("request") or "").startswith("GET / "))
+check("...and the verb recorded", rows and rows[0]["method"] == "GET", str(rows[:1]))
+
+# A body the agent cut, or could not carry, says so.
+HX_CUT = json.dumps({
+    "url": "https://cut.acme.example", "input": "cut.acme.example",
+    "host": "cut.acme.example", "port": "443", "scheme": "https",
+    "status_code": 200, "response": "HTTP/1.1 200 OK\r\n\r\nabc",
+    "truncated": True})
+imp("HXC", HX_CUT)
+rows = [w for w in call("/api/web?project=HXC", token=admin)[1]["items"]
+        if "cut.acme.example" in w["url"]]
+pk = call(f"/api/web/{rows[0]['id']}/packet", token=admin)[1] if rows else {}
+check("a truncated exchange is flagged as truncated", pk.get("truncated") is True, str(pk)[:160])
+
 # ================================================================== masscan
 print("\n== masscan ==")
 MASS_LIST = """#masscan

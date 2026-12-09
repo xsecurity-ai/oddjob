@@ -36,8 +36,11 @@ import (
 // implementation nothing calls. It is also how the snap below came to
 // put v3.19.2 on one of our droplets, where a passive enumeration of
 // example.com did not finish inside five minutes.
+//
+// httpx is not here either, for the same reason: see
+// internal/tasks/httpx.go.
 var Baseline = []string{
-	"nmap", "masscan", "nuclei", "httpx",
+	"nmap", "masscan", "nuclei",
 }
 
 // Known is everything a Ghost will install at all. The server has its own
@@ -53,9 +56,10 @@ var Known = map[string]pkg{
 	// implementation on the host that nothing calls.
 	"nuclei": {apt: "", brew: "nuclei", choco: "nuclei", version: "-version",
 		gomod: "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"},
-	"httpx": {apt: "", brew: "", choco: "", version: "-version",
-		gomod:       "github.com/projectdiscovery/httpx/cmd/httpx@latest",
-		mustMention: "projectdiscovery"},
+	// httpx is linked in too (internal/tasks/httpx.go), and gone from
+	// here for the same reason. It is also the tool `mustMention` was
+	// written for: on a developer's machine the Python HTTP library's
+	// `httpx` CLI usually won the PATH. A library cannot be impostored.
 	// NOTE subfinder, ffuf, whatweb, dnsx and naabu were here and are
 	// gone. Not one of them had an entry in `tasks.Runners`, so a
 	// Ghost could be told to install five binaries that nothing could

@@ -1632,7 +1632,7 @@ async def packet(wid: int, user: User = Depends(get_current_user),
         id=row.id, url=row.url, method=row.method, status_code=row.status_code,
         host=t.host, request=row.request, response=row.response,
         truncated=bool(row.truncated), sources=row.sources, notes=row.notes,
-        screenshot=await _shot_for(session, row))
+        extra=row.extra, screenshot=await _shot_for(session, row))
 
 
 async def _shot_for(session: AsyncSession, row: WebAddress) -> WebShot | None:
