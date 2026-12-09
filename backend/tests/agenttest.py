@@ -3639,6 +3639,44 @@ _st, _x = call("/api/vulns/99999999/poc?project=POCP", "POST", {}, token=admin)
 check("a finding that does not exist is 404", _st == 404, f"status={_st}")
 
 
+print("\n== triaging a finding from the assistant ==")
+# The MCP server grew get_vuln / triage_vulns / set_vuln_severity; these
+# are the same three through the other front door, on the same endpoints.
+
+
+async def _in_project(code, tool_name, **kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == code))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role="user")}
+        return await tools[tool_name].fn(**kw)
+
+
+_g = _aio.run(_in_project("POCP", "get_finding", finding_id=_vid))
+check("get_finding returns the finding in full",
+      (_g or {}).get("title") == "Admin console open"
+      and "occurrences" in (_g or {}), str(_g)[:160])
+_g = _aio.run(_in_project("POCQ", "get_finding", finding_id=_vid))
+check("...and not from another engagement", "error" in (_g or {}), str(_g)[:120])
+_t = _aio.run(_in_project("POCP", "triage_findings", finding_ids=[_vid, 99999999],
+                          triage="false_positive", note="catch-all 200s"))
+check("triage_findings records the verdict",
+      (_t or {}).get("changed") == 1 and (_t or {}).get("refused") == [99999999],
+      str(_t)[:160])
+_t = _aio.run(_in_project("POCQ", "triage_findings", finding_ids=[_vid],
+                          triage="true_positive"))
+check("...and refuses a finding outside the engagement in view",
+      (_t or {}).get("changed") == 0 and (_t or {}).get("refused") == [_vid],
+      str(_t)[:160])
+_s = _aio.run(_in_project("POCP", "set_finding_severity", finding_id=_vid,
+                          severity="low", reason="behind VPN only"))
+check("set_finding_severity moves it", (_s or {}).get("changed") == 1, str(_s)[:160])
+_st, _one = call(f"/api/vulns/{_vid}", token=admin)
+check("...and both stick",
+      (_one or {}).get("triage") == "false_positive"
+      and (_one or {}).get("severity") == "low", str(_one)[:160])
+
+
 print("\n== giving freed memory back to the OS ==")
 # CPython frees to glibc and glibc mostly does not free to the kernel,
 # so a burst of allocation becomes a permanent high-water mark. This

@@ -657,8 +657,7 @@ async def get_target(project: str, host: str) -> Any:
                                             "name", "product", "version",
                                             "banner")}
                      for s in detail.get("services", [])],
-        "vulns": [{k: v.get(k) for k in ("id", "title", "severity", "status", "port",
-                                         "external_id")}
+        "vulns": [{k: v.get(k) for k in _VULN_ROW}
                   for v in detail.get("vulns", [])],
         "pocs": [{k: p.get(k) for k in ("title", "status", "exit_code", "path")}
                  for p in detail.get("pocs", [])],
@@ -836,16 +835,102 @@ async def port_summary(project: str | None = None, top: int = 20,
 
 
 # ----------------------------------------------------------- findings and web
+#: What a triager needs to see on each finding in a list: its id (to ask
+#: for more, or to act on it), where it is, the verdict so far, and when it
+#: was seen. `description` is NOT here -- NSE output and scanner evidence
+#: run to kilobytes a row, and a list of three hundred of them is a context
+#: window. `get_vuln` returns it for the one being looked at.
+_VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
+             "protocol", "external_id", "scanner", "lifecycle", "poc_state",
+             "created_at", "last_seen_at")
+
+
 @tool(agent_equivalent="list_findings")
 async def list_vulns(project: str | None = None, host: str | None = None,
                      severity: str | None = None, search: str | None = None,
+                     triage: str | None = None, title: str | None = None,
                      limit: int = 100) -> Any:
-    """Vulnerabilities. `severity` is critical|high|medium|low|info."""
+    """Vulnerabilities, one row per (finding, host), without the evidence.
+
+    `severity` is critical|high|medium|low|info. `triage` is
+    needs_investigating|true_positive|false_positive|verified_benign --
+    pass needs_investigating for what is still to be looked at. `title`
+    is an exact match (one family of findings); `search` is a substring
+    over host, title, description and external id.
+
+    Each row carries its `id`. Read why the scanner fired with
+    get_vuln(id), then record a verdict with triage_vulns or move the
+    severity with set_vuln_severity.
+    """
+    filters = (json.dumps([{"field": "triage", "op": "equals", "value": triage}])
+               if triage else None)
     return _rows(await _req("GET", "/api/vulns",
                             params={"limit": 20000, "project": project,
                                     "host": host, "severity": severity,
-                                    "q": search}),
-                 ("id", "host", "title", "severity", "status", "port", "external_id"), limit)
+                                    "title": title, "q": search,
+                                    "filters": filters}),
+                 _VULN_ROW, limit)
+
+
+@tool(agent_equivalent="get_finding")
+async def get_vuln(vuln_id: int, max_occurrences: int = 200) -> Any:
+    """One finding in full: description (the scanner's evidence, e.g. NSE
+    output), remediation, triage, lifecycle, proof state, and every other
+    host in the project carrying the same issue (`occurrences`).
+
+    Occurrences are matched on external_id when there is one, otherwise on
+    the exact title -- `grouped_by` says which. They are capped at
+    `max_occurrences`; `occurrences_total` is the real count.
+
+    `has_secret` says whether a credential is stored against the finding.
+    Its VALUE is never returned here or by any tool on this server: read it
+    in the UI, which audits the reveal.
+    """
+    d = await _req("GET", f"/api/vulns/{int(vuln_id)}")
+    if _failed(d):
+        return d
+    occ = d.get("occurrences") or []
+    cap = max(0, min(int(max_occurrences), 2000))
+    d["occurrences_total"] = len(occ)
+    if len(occ) > cap:
+        d["occurrences"] = occ[:cap]
+        d["occurrences_truncated"] = True
+    return d
+
+
+@tool(agent_equivalent="triage_findings", writes=True)
+async def triage_vulns(ids: list[int], triage: str,
+                       note: str | None = None) -> Any:
+    """Record a verdict on one or more findings. Needs `user` on each.
+
+    `triage` is needs_investigating|true_positive|false_positive|
+    verified_benign. `note` is the reason ("catch-all 200 from a load
+    balancer; every path answers"), and it is kept on each host's timeline
+    beside the change -- give one, because a false positive with no reason
+    is one somebody else has to re-check.
+
+    Checked per finding: `refused` names every id that was not found or
+    that the key cannot write to, and `changed` counts only the ones whose
+    verdict actually moved. Up to 2000 ids per call.
+    """
+    clean = [int(i) for i in ids or []]
+    if not clean:
+        return {"error": "no finding ids given"}
+    return await _req("POST", "/api/vulns/triage",
+                      json={"ids": clean, "triage": triage, "note": note})
+
+
+@tool(agent_equivalent="set_finding_severity", writes=True)
+async def set_vuln_severity(vuln_id: int, severity: str,
+                            reason: str | None = None) -> Any:
+    """Move a finding's severity off what the scanner reported. Needs `user`.
+
+    `severity` is critical|high|medium|low|info. `reason` is why, and it is
+    kept on the host's timeline beside the change. (edit_finding can also
+    set severity, but records no reason -- use this for a judgement.)
+    """
+    return await _req("PATCH", f"/api/vulns/{int(vuln_id)}/severity",
+                      json={"severity": severity, "reason": reason})
 
 
 @tool(agent_equivalent="add_finding", writes=True)

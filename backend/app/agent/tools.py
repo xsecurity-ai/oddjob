@@ -1151,6 +1151,26 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(reveal_secret, vuln_id=int(finding_id),
                           user=user, session=session)
 
+    async def get_finding(finding_id: int) -> dict:
+        """One finding in full -- the evidence behind it and every other
+        host carrying it. The endpoint the finding modal reads, so the
+        answer is the one the UI shows. Checked against the engagement in
+        view first, so a finding id from another engagement is "no such
+        finding" here rather than a read across the boundary."""
+        from ..routers.findings import get_vuln
+        own = (await session.execute(
+            select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id == int(finding_id), tscoped()))).first()
+        if own is None:
+            return {"error": f"no finding {finding_id} in this engagement"}
+        out = await _via(get_vuln, vuln_id=int(finding_id), user=user,
+                         session=session)
+        occ = out.get("occurrences") if isinstance(out, dict) else None
+        if isinstance(occ, list) and len(occ) > MAX_ROWS:
+            out["occurrences"] = occ[:MAX_ROWS]
+            out["occurrences_truncated"] = (f"showing {MAX_ROWS} of {len(occ)}")
+        return out
+
     async def list_credentials(search: str = "", limit: int = 50) -> dict:
         stmt = select(Credential).where(scoped(Credential.project_id))
         if search:
@@ -1420,6 +1440,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "`user` role and is written to the audit log.",
              _obj({"finding_id": {"type": "integer"}},
                   ["finding_id"]), get_finding_secret),
+        Tool("get_finding",
+             "One finding in full, by id: the description (the scanner's "
+             "evidence, e.g. NSE output), remediation, triage verdict, "
+             "lifecycle, proof state, and every other host carrying the "
+             "same issue. Read this before triaging.",
+             _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
+             get_finding),
         Tool("list_findings", "Search the findings. Filter by severity or host.",
              _obj({"severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
@@ -2276,6 +2303,46 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(edit_vuln, vuln_id=int(finding_id), body=VulnEdit(**patch),
                           user=user, session=session)
 
+    async def _own_findings(ids: list[int]) -> set[int]:
+        rows = (await session.execute(
+            select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id.in_(ids), tscoped()))).scalars().all()
+        return set(rows)
+
+    async def triage_findings(finding_ids: list[int], triage: str,
+                              note: str = "") -> dict:
+        from ..routers.findings import TriageIn, set_bulk_triage
+        if (bad := _needs("user")):
+            return bad
+        ids = [int(i) for i in finding_ids or []][:2000]
+        if not ids:
+            return {"error": "no finding ids given"}
+        # Narrowed to this engagement BEFORE the endpoint sees them. The
+        # endpoint checks each id against the caller's roles, which can
+        # span engagements; the assistant is acting in one.
+        own = await _own_findings(ids)
+        elsewhere = [i for i in ids if i not in own]
+        if not own:
+            return {"changed": 0, "refused": elsewhere}
+        out = await _via(set_bulk_triage,
+                         body=TriageIn(triage=triage, note=note or None,
+                                       ids=[i for i in ids if i in own]),
+                         user=user, session=session)
+        if isinstance(out, dict) and "refused" in out:
+            out["refused"] = sorted(set(out["refused"]) | set(elsewhere))
+        return out
+
+    async def set_finding_severity(finding_id: int, severity: str,
+                                   reason: str = "") -> dict:
+        from ..routers.findings import SeverityIn, set_severity
+        if (bad := _needs("user")):
+            return bad
+        if not await _own_findings([int(finding_id)]):
+            return {"error": f"no finding {finding_id} in this engagement"}
+        return await _via(set_severity, vuln_id=int(finding_id),
+                          body=SeverityIn(severity=severity, reason=reason or None),
+                          user=user, session=session)
+
     async def edit_service(service_id: int, name: str = "", product: str = "",
                            version: str = "", banner: str = "", notes: str = "",
                            state: str = "") -> dict:
@@ -2546,6 +2613,26 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "status": {"type": "string"},
                    "external_id": {"type": "string"}}, ["finding_id"]),
              edit_finding, writes=True),
+        Tool("triage_findings",
+             "Record a verdict on findings by id: needs_investigating, "
+             "true_positive, false_positive or verified_benign. Give a "
+             "`note` saying why -- it goes on each host's timeline beside "
+             "the change. `refused` names ids not in this engagement or "
+             "not writable; `changed` counts only verdicts that moved.",
+             _obj({"finding_ids": {"type": "array", "items": {"type": "integer"}},
+                   "triage": {"type": "string",
+                              "enum": ["needs_investigating", "true_positive",
+                                       "false_positive", "verified_benign"]},
+                   "note": {"type": "string"}}, ["finding_ids", "triage"]),
+             triage_findings, writes=True),
+        Tool("set_finding_severity",
+             "Move a finding's severity off what the scanner reported, with "
+             "a `reason` that goes on the host's timeline beside the change.",
+             _obj({"finding_id": {"type": "integer"},
+                   "severity": {"type": "string",
+                                "enum": ["critical", "high", "medium", "low", "info"]},
+                   "reason": {"type": "string"}}, ["finding_id", "severity"]),
+             set_finding_severity, writes=True),
         Tool("edit_service",
              "Edit a service's name, product, version, banner, state or notes. "
              "`service_id` is the `id` from get_host's services.",
