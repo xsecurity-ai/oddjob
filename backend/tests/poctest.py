@@ -88,6 +88,29 @@ check("a PoC that did not reproduce leaves the finding alone",
 check("...and the PoC's own status is not 'fixed' or 'closed'",
       r.status not in ("fixed", "closed", "resolved"), r.status)
 
+print("\n== every status a run can write can be read back ==")
+# A run that exits 1 writes `not_reproduced`; the response model only
+# allowed confirmed/unconfirmed, so one such PoC made the host detail
+# and list_pocs answer 500 for its whole host.
+import typing  # noqa: E402
+
+from app.schemas import PocOut, PocStatus  # noqa: E402
+
+_allowed = set(typing.get_args(PocStatus))
+for code in (0, 1, 2):
+    r = run(code)
+    check(f"exit {code} writes a status the API accepts ({r.status})",
+          r.status in _allowed, (r.status, _allowed))
+    try:
+        from datetime import UTC, datetime
+        now = datetime.now(UTC)
+        PocOut(id=1, target_id=1, title="t", status=r.status, host="app.acme.example",
+               project_code="ACME", created_at=now, updated_at=now)
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        ok = repr(e)
+    check(f"...and PocOut serialises it ({r.status})", ok is True, ok)
+
 print("\n== the three words the PoC column says ==")
 # Available means there is a SCRIPT. Confirmed means it ran here and
 # worked. Every other case is the middle state, which is the one the

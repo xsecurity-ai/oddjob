@@ -1410,7 +1410,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "test -- and the third is not the second.",
              _obj({"host": {"type": "string"},
                    "status": {"type": "string",
-                              "enum": ["confirmed", "unconfirmed"]},
+                              "enum": ["confirmed", "unconfirmed",
+                                       "not_reproduced"]},
                    "limit": {"type": "integer"}}), list_pocs),
         Tool("list_reports", "Reports generated for this engagement. Lists "
              "what exists and when; the rendered document is a download, "
