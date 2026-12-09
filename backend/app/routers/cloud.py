@@ -8,6 +8,7 @@ only whether one is on file.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -62,6 +63,14 @@ class CloudAccountOut(BaseModel):
     rotate_minutes: int
     #: How many Ghosts this account currently has launched.
     live_instances: int
+
+
+class CloudTestIn(BaseModel):
+    """Optional unsaved values to test. Any left out come from the stored
+    account; with no secret here the stored (sealed) one is used."""
+    access_key_id: str | None = None
+    secret_key: str | None = None
+    region: str | None = None
 
 
 class ProvisionIn(BaseModel):
@@ -159,6 +168,37 @@ async def delete_account(project: str = Query(...),
     await session.delete(acct)
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
+
+
+@router.post("/test", response_model=dict)
+async def test_access(body: CloudTestIn | None = None,
+                      project: str = Query(...),
+                      pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Check credentials with sts:GetCallerIdentity -- the stored ones, or
+    values typed into the form and not saved yet. Admin, like the account
+    itself: it exercises the operator's key. Answers 200 either way; `ok`
+    says whether AWS accepted the key. Never returns the secret."""
+    body = body or CloudTestIn()
+    acct = await _get_account(session, pr.id)
+    akid = (body.access_key_id or "").strip() or (acct.access_key_id if acct else None)
+    secret = (body.secret_key or "").strip() or (
+        cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None)
+    region = (body.region or "").strip() or (acct.region if acct else "us-east-1")
+    if not akid or not secret:
+        raise HTTPException(
+            409, "no access key and secret to test -- enter them, or save an "
+                 "account first (a stored secret cannot be opened if "
+                 "ODDJOB_SECRET changed)")
+    res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
+    await audit.record(
+        session, "ui", "cloud.test", user=user, project_code=pr.code,
+        detail=(f"tested AWS key {akid} in {region}: "
+                + (f"ok, account {res.get('account')}" if res.get("ok")
+                   else f"refused ({res.get('error_code')})")))
+    await session.commit()
+    return res
 
 
 @router.post("/provision", response_model=dict, status_code=201)

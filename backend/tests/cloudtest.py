@@ -8,18 +8,22 @@ Four things ride on this branch and each is asserted where it can be:
   * The cloud account is admin-only, and its secret access key is
     write-only: sealed at rest, never echoed, never in the audit log,
     and kept when a PUT leaves it out.
-  * Provision / cycle / terminate, in-process against a FAKE fleet. No
-    boto3, no AWS account, no network: `cloudaws` takes `fleet=` for
-    exactly this, and the HTTP routes that would build a real fleet are
-    only driven down paths that refuse before one is built.
+  * Provision / cycle / terminate / the Elastic IP sweep, in-process: a
+    real `AwsFleet` over a FAKE EC2 client that enforces EC2's state
+    rules (no associate on a pending instance, no release of a bound
+    address). No boto3, no AWS account, no network: `cloudaws` takes
+    `fleet=` for exactly this, and the HTTP routes that would build a
+    real fleet are only driven down paths that refuse before one is
+    built. The access test swaps `cloudaws.aws_client` for a fake STS.
   * A Ghost's block report, through the real heartbeat: the blocked
     work goes back to the pool, the reporting Ghost is not handed it
     again while the block stands, another Ghost is, and `cleared` lifts
     it.
 
-The rotation sweep in `main.py`'s lifespan is a closure on a two-minute
-startup delay and cannot be reached from here; only the setting that
-drives it (`rotate_minutes`) is asserted.
+The rotation loop in `main.py`'s lifespan is a closure on a two-minute
+startup delay and cannot be reached from here; what it calls
+(`cycle_ip`, `sweep_addresses`) is, and the setting that drives it
+(`rotate_minutes`).
 """
 
 # Run from anywhere: the suites import `app`, which lives one level up.
@@ -301,48 +305,187 @@ from app.models import Agent, AgentTask, CloudAccount, GhostBlock, Project  # no
 from app.routers.agents import BlockReport  # noqa: E402
 
 
-class FakeFleet:
-    """Records every call; never touches a network."""
+class FakeClientError(Exception):
+    """Shaped like botocore's ClientError: `.response["Error"]["Code"]`."""
+
+    def __init__(self, code, msg=""):
+        super().__init__(f"An error occurred ({code}): {msg or code}")
+        self.response = {"Error": {"Code": code, "Message": msg or code}}
+
+
+class FakeAws:
+    """One region of a pretend AWS account. Every fake client shares it, so
+    an instance launched by one fleet is there for the next -- as on EC2."""
 
     def __init__(self):
-        self.calls = []
+        self.instances = {}   # iid -> {"state", "tags"}
+        self.addresses = {}   # alloc -> {"ip", "assoc", "iid", "tags"}
         self.n = 0
-        self.fail_launch = False
-        self.fail_reassociate = False
-        self.fail_terminate = False
 
-    def resolve_ami(self):
-        self.calls.append(("resolve_ami",))
-        return "ami-resolved0001"
-
-    def launch(self, **kw):
-        self.calls.append(("launch", kw))
-        if self.fail_launch:
-            raise RuntimeError("InsufficientInstanceCapacity (fake)")
+    def next(self):
         self.n += 1
-        return f"i-fake{self.n:04d}"
+        return self.n
 
-    def _ip(self):
-        self.n += 1
-        return f"eipalloc-fake{self.n:04d}", f"203.0.113.{self.n}"
 
-    def allocate_and_associate(self, iid):
-        self.calls.append(("allocate_and_associate", iid))
-        return self._ip()
+AWS = FakeAws()
 
-    def reassociate(self, iid, old_alloc):
-        self.calls.append(("reassociate", iid, old_alloc))
-        if self.fail_reassociate:
-            raise RuntimeError("AddressLimitExceeded (fake)")
-        return self._ip()
 
-    def terminate(self, iid, alloc):
-        self.calls.append(("terminate", iid, alloc))
-        if self.fail_terminate:
-            raise RuntimeError("UnauthorizedOperation (fake)")
+def _tags(specs, kind):
+    return {t["Key"]: t["Value"] for s in specs or [] if s["ResourceType"] == kind
+            for t in s["Tags"]}
 
-    def names(self):
-        return [c[0] for c in self.calls]
+
+class FakeEc2:
+    """Enforces the EC2 state rules the real thing does: an address cannot
+    be associated with a pending instance, nor released while bound."""
+
+    def __init__(self, world, calls):
+        self.w, self.calls = world, calls
+        self.fail = {}            # method name -> exception to raise
+        self.waiter_timeout = False
+        self.release_busy = {}    # alloc -> releases still refused (lag)
+        self.release_stuck = set()
+        self.associate_fails = None   # an exception every associate raises
+
+    def _f(self, name):
+        if name in self.fail:
+            raise self.fail[name]
+
+    def run_instances(self, **kw):
+        self.calls.append(("run_instances", kw))
+        self._f("run_instances")
+        iid = f"i-fake{self.w.next():04d}"
+        self.w.instances[iid] = {"state": "pending",
+                                 "tags": _tags(kw.get("TagSpecifications"), "instance")}
+        return {"Instances": [{"InstanceId": iid, "State": {"Name": "pending"}}]}
+
+    def get_waiter(self, name):
+        ec2 = self
+
+        class W:
+            def wait(self, InstanceIds, WaiterConfig=None):
+                ec2.calls.append(("wait", name, tuple(InstanceIds), dict(WaiterConfig or {})))
+                if ec2.waiter_timeout:
+                    raise RuntimeError("Waiter InstanceRunning failed: Max attempts exceeded")
+                for i in InstanceIds:
+                    if ec2.w.instances[i]["state"] == "pending":
+                        ec2.w.instances[i]["state"] = "running"
+        return W()
+
+    def allocate_address(self, **kw):
+        self.calls.append(("allocate_address", kw))
+        self._f("allocate_address")
+        n = self.w.next()
+        alloc = f"eipalloc-fake{n:04d}"
+        self.w.addresses[alloc] = {
+            "ip": f"203.0.113.{n % 250 + 1}", "assoc": None, "iid": None,
+            "tags": _tags(kw.get("TagSpecifications"), "elastic-ip")}
+        return {"AllocationId": alloc, "PublicIp": self.w.addresses[alloc]["ip"]}
+
+    def associate_address(self, InstanceId, AllocationId, AllowReassociation=False):
+        self.calls.append(("associate_address", InstanceId, AllocationId))
+        inst = self.w.instances.get(InstanceId)
+        if inst is None or inst["state"] in ("terminated",):
+            raise FakeClientError("InvalidInstanceID.NotFound", InstanceId)
+        if self.associate_fails is not None:
+            raise self.associate_fails
+        if inst["state"] != "running":
+            # The exact code and wording EC2 returned on a real run.
+            raise FakeClientError(
+                "InvalidInstanceID",
+                f"The pending instance '{InstanceId}' is not in a valid state "
+                f"for this operation.")
+        addr = self.w.addresses.get(AllocationId)
+        if addr is None:
+            raise FakeClientError("InvalidAllocationID.NotFound", AllocationId)
+        if addr["assoc"] and not AllowReassociation:
+            raise FakeClientError("Resource.AlreadyAssociated")
+        for a in self.w.addresses.values():     # one EIP per instance here
+            if a["iid"] == InstanceId:
+                a["iid"] = a["assoc"] = None
+        addr["iid"] = InstanceId
+        addr["assoc"] = f"eipassoc-fake{self.w.next():04d}"
+        return {"AssociationId": addr["assoc"]}
+
+    def _shape(self, alloc, a):
+        out = {"AllocationId": alloc, "PublicIp": a["ip"], "Domain": "vpc",
+               "Tags": [{"Key": k, "Value": v} for k, v in a["tags"].items()]}
+        if a["assoc"]:
+            out["AssociationId"] = a["assoc"]
+            out["InstanceId"] = a["iid"]
+        return out
+
+    def describe_addresses(self, AllocationIds=None, Filters=None):
+        self.calls.append(("describe_addresses", tuple(AllocationIds or ()),
+                           tuple((f["Name"], tuple(f["Values"])) for f in Filters or ())))
+        if AllocationIds:
+            for x in AllocationIds:
+                if x not in self.w.addresses:
+                    raise FakeClientError("InvalidAllocationID.NotFound", x)
+            items = [(x, self.w.addresses[x]) for x in AllocationIds]
+        else:
+            items = list(self.w.addresses.items())
+        for f in Filters or ():
+            if f["Name"].startswith("tag:"):
+                k = f["Name"][4:]
+                items = [(x, a) for x, a in items if a["tags"].get(k) in f["Values"]]
+        return {"Addresses": [self._shape(x, a) for x, a in items]}
+
+    def disassociate_address(self, AssociationId):
+        self.calls.append(("disassociate_address", AssociationId))
+        for a in self.w.addresses.values():
+            if a["assoc"] == AssociationId:
+                a["assoc"] = a["iid"] = None
+                return {}
+        raise FakeClientError("InvalidAssociationID.NotFound", AssociationId)
+
+    def release_address(self, AllocationId):
+        self.calls.append(("release_address", AllocationId))
+        self._f("release_address")
+        a = self.w.addresses.get(AllocationId)
+        if a is None:
+            raise FakeClientError("InvalidAllocationID.NotFound", AllocationId)
+        if a["assoc"]:
+            raise FakeClientError("InvalidIPAddress.InUse", "address is associated")
+        if AllocationId in self.release_stuck:
+            raise FakeClientError("AuthFailure", "address is not yours (fake)")
+        if self.release_busy.get(AllocationId, 0) > 0:
+            self.release_busy[AllocationId] -= 1
+            raise FakeClientError("InvalidIPAddress.InUse", "still in use (lag)")
+        del self.w.addresses[AllocationId]
+        return {}
+
+    def terminate_instances(self, InstanceIds):
+        self.calls.append(("terminate_instances", tuple(InstanceIds)))
+        self._f("terminate_instances")
+        for i in InstanceIds:
+            # The address stays bound while it shuts down, as on EC2.
+            self.w.instances[i]["state"] = "shutting-down"
+        return {}
+
+
+class FakeSsm:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def get_parameter(self, Name):
+        self.calls.append(("get_parameter", Name))
+        return {"Parameter": {"Value": "ami-resolved0001"}}
+
+
+def FakeFleet(world=AWS):
+    """A REAL AwsFleet over a fake EC2: the fleet's own logic (waiter,
+    disassociate, release retry, tags) is what is under test."""
+    calls, sleeps = [], []
+    ec2 = FakeEc2(world, calls)
+    f = cloudaws.AwsFleet(region="us-east-1", ec2=ec2, ssm=FakeSsm(calls),
+                          sleep=sleeps.append)
+    f.ec2, f.calls, f.sleeps = ec2, calls, sleeps
+    return f
+
+
+def names(calls):
+    return [c[0] for c in calls]
 
 
 async def _load(s, code="CLOUD-1"):
@@ -350,6 +493,39 @@ async def _load(s, code="CLOUD-1"):
     acct = (await s.execute(select(CloudAccount).where(
         CloudAccount.project_id == pr.id))).scalar_one()
     return pr, acct
+
+
+# The fake enforces the rules, so a regression to "associate straight after
+# run_instances" or "release before detach" fails here, not on AWS.
+_f = FakeFleet()
+_iid = _f.launch(ami="ami-x", instance_type="t3.small", user_data="", name="rule-check",
+                 subnet_id=None, security_group_id=None, key_name=None)
+try:
+    _f.allocate_and_associate(_iid)
+    _rule = None
+except Exception as e:  # noqa: BLE001
+    _rule = e
+check("fake: associate on a pending instance raises InvalidInstanceID",
+      _rule is not None and cloudaws._err_code(_rule) == "InvalidInstanceID"
+      and "pending instance" in str(_rule), repr(_rule))
+check("...after the bounded associate retry", names(_f.calls).count("associate_address")
+      == cloudaws.ASSOCIATE_TRIES and _f.sleeps == [1.0, 2.0, 4.0], str(_f.sleeps))
+check("...and the address it allocated was released, not stranded",
+      not any(a["iid"] is None and a["tags"].get("Name") == "rule-check"
+              for a in AWS.addresses.values())
+      and "release_address" in names(_f.calls))
+_f.wait_running(_iid)
+_alloc, _ = _f.allocate_and_associate(_iid)
+try:
+    _f.ec2.release_address(AllocationId=_alloc)
+    _rule = None
+except Exception as e:  # noqa: BLE001
+    _rule = e
+check("fake: releasing a bound address raises InUse",
+      _rule is not None and cloudaws._err_code(_rule) == "InvalidIPAddress.InUse", repr(_rule))
+check("the fleet's own release detaches first and succeeds",
+      _f.release(_alloc) and _alloc not in AWS.addresses)
+_f.terminate_instance(_iid)
 
 
 async def provision_section():
@@ -372,7 +548,7 @@ async def provision_section():
         acct.ami_id = "ami-pinned0001"
         await s.commit()
         f2 = FakeFleet()
-        f2.fail_launch = True
+        f2.ec2.fail["run_instances"] = FakeClientError("InsufficientInstanceCapacity")
         bad = await cloudaws.provision(s, pr, acct, 1,
                                        server_url="https://oddjob.acme.example",
                                        fleet=f2)
@@ -380,7 +556,28 @@ async def provision_section():
                       for a in bad]
         res["f2"] = list(f2.calls)
 
-        # Ceiling: 2 running now, 4 allowed. The error row does not count.
+        # The waiter gives up: the instance is terminated, not left billing.
+        f5 = FakeFleet()
+        f5.ec2.waiter_timeout = True
+        slow = await cloudaws.provision(s, pr, acct, 1, server_url="x", fleet=f5)
+        res["slow"] = [(a.cloud_state, a.cloud_note, a.cloud_instance_id,
+                        a.cloud_eip_alloc_id) for a in slow]
+        res["f5"] = list(f5.calls)
+
+        # The association is refused outright (as on the real us-east-2 run,
+        # where every one of five failed): instance terminated, no EIP left.
+        f6 = FakeFleet()
+        f6.ec2.associate_fails = FakeClientError(
+            "InvalidInstanceID", "The pending instance 'i-x' is not in a valid "
+            "state for this operation.")
+        before = set(AWS.addresses)
+        refused = await cloudaws.provision(s, pr, acct, 1, server_url="x", fleet=f6)
+        res["refused"] = [(a.cloud_state, a.cloud_note, a.cloud_instance_id,
+                           a.cloud_eip_alloc_id) for a in refused]
+        res["f6"] = list(f6.calls)
+        res["f6_new_addrs"] = set(AWS.addresses) - before
+
+        # Ceiling: 2 running now, 4 allowed. Error rows do not count.
         f3 = FakeFleet()
         try:
             await cloudaws.provision(s, pr, acct, 3, server_url="x", fleet=f3)
@@ -396,6 +593,7 @@ async def provision_section():
         f4 = FakeFleet()
         more = await cloudaws.provision(s, pr, acct, 2, server_url="x", fleet=f4)
         res["fill"] = [a.cloud_state for a in more]
+        res["fill_ids"] = [a.id for a in more]
         try:
             await cloudaws.provision(s, pr, acct, 1, server_url="x", fleet=f4)
             res["full"] = None
@@ -421,30 +619,77 @@ check("enrolment token minted, agent offline until it calls in",
       all(m[9] and m[8] == "offline" for m in made))
 check("linked to the account and its region", all(m[10] and m[11] == "us-east-1" for m in made))
 calls = r["calls"]
-check("no pinned AMI -> resolved once", [c[0] for c in calls].count("resolve_ami") == 1)
-launches = [c[1] for c in calls if c[0] == "launch"]
-check("launched with the resolved AMI", all(k["ami"] == "ami-resolved0001" for k in launches))
+check("no pinned AMI -> resolved once", names(calls).count("get_parameter") == 1)
+launches = [c[1] for c in calls if c[0] == "run_instances"]
+check("launched with the resolved AMI", all(k["ImageId"] == "ami-resolved0001" for k in launches))
 check("user-data carries the server URL and the agent's name",
-      all("https://oddjob.acme.example" in k["user_data"] and k["name"] in k["user_data"]
+      all("https://oddjob.acme.example" in k["UserData"]
+          and _tags(k["TagSpecifications"], "instance")["Name"] in k["UserData"]
           for k in launches))
 check("user-data never carries the AWS secret",
-      not any(SECRET in k["user_data"] or SECRET2 in k["user_data"] for k in launches))
+      not any(SECRET in k["UserData"] or SECRET2 in k["UserData"] for k in launches))
+check("instances are tagged oddjob=ghost (the IAM terminate condition needs it)",
+      all(_tags(k["TagSpecifications"], "instance").get("oddjob") == "ghost" for k in launches))
 check("one launch per agent", len(launches) == 2)
+for m in made:
+    iid = m[3]
+    w = [i for i, c in enumerate(calls) if c[0] == "wait" and iid in c[2]]
+    asc = [i for i, c in enumerate(calls) if c[0] == "associate_address" and c[1] == iid]
+    check(f"{iid}: waited for `running` before associating",
+          w and asc and w[0] < asc[0], f"wait={w} associate={asc}")
+waits = [c for c in calls if c[0] == "wait"]
+check("the waiter is instance_running, bounded (<= 5 minutes)",
+      waits and all(c[1] == "instance_running" and c[3].get("Delay", 0) > 0
+                    and 0 < c[3]["Delay"] * c[3].get("MaxAttempts", 10**6) <= 300
+                    for c in waits), str(waits[:1]))
+allocs = [c[1] for c in calls if c[0] == "allocate_address"]
+etags = [_tags(k.get("TagSpecifications"), "elastic-ip") for k in allocs]
+check("every Elastic IP is tagged oddjob=ghost at allocation",
+      len(etags) == 2 and all(t.get("oddjob") == "ghost" for t in etags), str(etags))
+check("...with the agent's id and name",
+      sorted((t.get("oddjob:agent-id"), t.get("Name")) for t in etags)
+      == sorted((str(m[0]), m[1]) for m in made), str(etags))
+check("...and when it was allocated", all(t.get("oddjob:allocated") for t in etags))
+check("the instances are running in the fake",
+      all(AWS.instances[m[3]]["state"] == "running" for m in made))
 check("a pinned AMI skips the lookup",
-      "resolve_ami" not in [c[0] for c in r["f2"]]
-      and any(c[0] == "launch" and c[1]["ami"] == "ami-pinned0001" for c in r["f2"]))
+      "get_parameter" not in names(r["f2"])
+      and any(c[0] == "run_instances" and c[1]["ImageId"] == "ami-pinned0001" for c in r["f2"]))
 bad = r["bad"]
 check("a launch exception leaves an 'error' row, not a missing one",
       len(bad) == 1 and bad[0][0] == "error", str(bad))
 check("...with a note saying why", bad and "launch failed" in (bad[0][1] or "")
       and "InsufficientInstanceCapacity" in bad[0][1], str(bad))
 check("...and no instance or address", bad and bad[0][2] is None and bad[0][3] is None)
+slow = r["slow"]
+check("waiter timeout -> 'error' row naming the instance",
+      len(slow) == 1 and slow[0][0] == "error" and slow[0][2]
+      and "did not reach running" in (slow[0][1] or "")
+      and "instance terminated" in (slow[0][1] or ""), str(slow))
+check("...the instance was terminated",
+      slow and ("terminate_instances", (slow[0][2],)) in r["f5"]
+      and AWS.instances[slow[0][2]]["state"] == "shutting-down", str(r["f5"]))
+check("...and no address was allocated for it",
+      "allocate_address" not in names(r["f5"]) and slow[0][3] is None)
+ref = r["refused"]
+check("associate refused -> 'error' row with a note",
+      len(ref) == 1 and ref[0][0] == "error" and "InvalidInstanceID" in (ref[0][1] or "")
+      and "instance terminated" in (ref[0][1] or ""), str(ref))
+check("...the instance was terminated (not left running, as on the real run)",
+      ref and ("terminate_instances", (ref[0][2],)) in r["f6"]
+      and AWS.instances[ref[0][2]]["state"] == "shutting-down", str(r["f6"][-3:]))
+check("...and no Elastic IP left behind",
+      ref and ref[0][3] is None and r["f6_new_addrs"] == set()
+      and "release_address" in names(r["f6"]), str(r["f6_new_addrs"]))
+check("...after retrying the associate a bounded number of times",
+      names(r["f6"]).count("associate_address") == cloudaws.ASSOCIATE_TRIES)
 check("the ceiling raises CloudError", r["ceiling"] and "ceiling" in r["ceiling"], str(r["ceiling"]))
 check("...before any provider call", r["f3"] == [], str(r["f3"]))
 check("count 0 raises CloudError", r["zero"] is not None)
 check("an error row does not count toward the ceiling", r["fill"] == ["running", "running"],
       str(r["fill"]))
 check("full is full", r["full"] is not None and "4" in r["full"], str(r["full"]))
+FILL_IDS = r["fill_ids"]
 
 st, g = call(ACCT, token=admin)
 check("the account reports 4 live instances", (g or {}).get("live_instances") == 4,
@@ -460,19 +705,20 @@ async def cycle_section():
         a = await s.get(Agent, CLOUD_AID)
         old_ip, old_alloc, old_at = a.outbound_ip, a.cloud_eip_alloc_id, a.cloud_ip_cycled_at
         f = FakeFleet()
-        f.n = 100
         ip = await cloudaws.cycle_ip(s, a, acct, fleet=f)
         await s.refresh(a)
         out["first"] = {"ret": ip, "old_ip": old_ip, "ip": a.outbound_ip,
                         "cycles": a.cloud_ip_cycles, "state": a.cloud_state,
                         "src": a.outbound_ip_source, "alloc": a.cloud_eip_alloc_id,
                         "old_alloc": old_alloc, "moved": a.cloud_ip_cycled_at > old_at,
-                        "calls": list(f.calls)}
+                        "calls": list(f.calls), "leaked": a.cloud_eip_leaked,
+                        "bound": AWS.addresses.get(a.cloud_eip_alloc_id, {}).get("iid"),
+                        "iid": a.cloud_instance_id}
         ip2 = await cloudaws.cycle_ip(s, a, acct, fleet=f)
         await s.refresh(a)
         out["second"] = {"ret": ip2, "cycles": a.cloud_ip_cycles, "calls": list(f.calls)}
 
-        f.fail_reassociate = True
+        f.ec2.fail["allocate_address"] = FakeClientError("AddressLimitExceeded")
         before = a.outbound_ip
         try:
             await cloudaws.cycle_ip(s, a, acct, fleet=f)
@@ -486,6 +732,28 @@ async def cycle_section():
         a.cloud_state = "running"
         a.cloud_note = None
         await s.commit()
+
+        # EC2 lags: the burned address reads as in use twice, then lets go.
+        f = FakeFleet()
+        lag_alloc = a.cloud_eip_alloc_id
+        f.ec2.release_busy[lag_alloc] = 2
+        await cloudaws.cycle_ip(s, a, acct, fleet=f)
+        await s.refresh(a)
+        out["lag"] = {"gone": lag_alloc not in AWS.addresses, "sleeps": list(f.sleeps),
+                      "tries": f.calls.count(("release_address", lag_alloc)),
+                      "leaked": a.cloud_eip_leaked, "state": a.cloud_state}
+
+        # ...and one that never lets go is recorded, not dropped.
+        f = FakeFleet()
+        stuck = a.cloud_eip_alloc_id
+        f.ec2.release_stuck.add(stuck)
+        AWS_STUCK.add(stuck)
+        ip3 = await cloudaws.cycle_ip(s, a, acct, fleet=f)
+        await s.refresh(a)
+        out["stuck"] = {"alloc": stuck, "leaked": a.cloud_eip_leaked, "note": a.cloud_note,
+                        "state": a.cloud_state, "ip": a.outbound_ip, "ret": ip3,
+                        "tries": f.calls.count(("release_address", stuck)),
+                        "still": stuck in AWS.addresses}
 
         bare = Agent(project_id=acct.project_id, name="bare-cloudtest",
                      cloud_account_id=acct.id)
@@ -511,6 +779,7 @@ async def cycle_section():
     return out
 
 
+AWS_STUCK = set()      # addresses the cycle test leaves refusing release
 r = asyncio.run(cycle_section())
 f1 = r["first"]
 check("cycle_ip returns the new address", f1["ret"] == f1["ip"])
@@ -518,23 +787,38 @@ check("outbound_ip changed", f1["ip"] != f1["old_ip"], f"{f1['old_ip']} -> {f1['
 check("cloud_ip_cycles incremented to 1", f1["cycles"] == 1, str(f1["cycles"]))
 check("state back to running, source cloud-cycle",
       f1["state"] == "running" and f1["src"] == "cloud-cycle")
-check("the old allocation was handed to reassociate for release",
-      any(c[0] == "reassociate" and c[2] == f1["old_alloc"] for c in f1["calls"]),
-      str(f1["calls"]))
+check("the new address is bound to the same instance", f1["bound"] == f1["iid"])
+check("the old allocation was released",
+      ("release_address", f1["old_alloc"]) in f1["calls"]
+      and f1["old_alloc"] not in AWS.addresses, str(f1["calls"]))
+check("...and nothing recorded as leaked", f1["leaked"] is None)
 check("new allocation recorded", f1["alloc"] != f1["old_alloc"])
 check("cloud_ip_cycled_at moved forward", f1["moved"])
 check("a second cycle increments again", r["second"]["cycles"] == 2)
+rel = [c[1] for c in r["second"]["calls"] if c[0] == "release_address"]
 check("...and releases the FIRST cycle's allocation, not the original",
-      r["second"]["calls"][-1][2] == f1["alloc"], str(r["second"]["calls"][-1]))
+      rel and rel[-1] == f1["alloc"], str(rel))
 fl = r["fail"]
 check("a reassociate failure raises CloudError", fl is not None)
 check("...marks the ghost 'error' with a note",
       fl and fl["state"] == "error" and "ip cycle failed" in (fl["note"] or ""), str(fl))
 check("...and does not change the address or the count",
       fl and fl["ip"] == fl["before"] and fl["cycles"] == 2, str(fl))
+lag = r["lag"]
+check("release retry: an address EC2 still calls in use is released on a later try",
+      lag["gone"] and lag["tries"] == 3 and lag["sleeps"] == [1.0, 2.0]
+      and lag["leaked"] is None and lag["state"] == "running", str(lag))
+stk = r["stuck"]
+check("a release that never succeeds is bounded",
+      stk["tries"] == cloudaws.RELEASE_TRIES, str(stk["tries"]))
+check("...the cycle itself still succeeds", stk["state"] == "running" and stk["ret"] == stk["ip"])
+check("...and the leaked allocation is recorded on the row",
+      stk["leaked"] == stk["alloc"] and stk["still"], str(stk))
+check("...and said in the note", stk["alloc"] in (stk["note"] or ""), str(stk["note"]))
 check("cycle on a ghost with no instance raises CloudError", r["bare"] is not None)
 check("fleet_for with no secret raises CloudError", r["ff_none"] is not None)
 check("fleet_for with an unopenable secret raises CloudError", r["ff_foreign"] is not None)
+STUCK_CYCLE = stk["alloc"]
 
 
 async def terminate_section():
@@ -544,17 +828,32 @@ async def terminate_section():
         a = await s.get(Agent, OTHER_AID)
         iid, alloc = a.cloud_instance_id, a.cloud_eip_alloc_id
         f = FakeFleet()
-        f.fail_terminate = True
+        f.ec2.fail["terminate_instances"] = FakeClientError("UnauthorizedOperation")
         try:
             await cloudaws.terminate(s, a, acct, fleet=f)
             out["fail"] = None
         except cloudaws.CloudError:
             await s.refresh(a)
-            out["fail"] = (a.cloud_state, a.cloud_note, a.cloud_eip_alloc_id)
-        f.fail_terminate = False
+            out["fail"] = (a.cloud_state, a.cloud_note, a.cloud_eip_alloc_id,
+                           AWS.addresses.get(alloc, {}).get("iid"))
+        f = FakeFleet()
         await cloudaws.terminate(s, a, acct, fleet=f)
         await s.refresh(a)
-        out["ok"] = (a.cloud_state, a.cloud_eip_alloc_id, f.calls[-1], iid, alloc)
+        out["ok"] = (a.cloud_state, a.cloud_eip_alloc_id, list(f.calls), iid, alloc,
+                     a.cloud_eip_leaked, AWS.instances[iid]["state"],
+                     alloc in AWS.addresses)
+
+        # A terminate whose address EC2 will not let go of.
+        b = await s.get(Agent, FILL_IDS[0])
+        f = FakeFleet()
+        f.ec2.release_stuck.add(b.cloud_eip_alloc_id)
+        balloc = b.cloud_eip_alloc_id
+        await cloudaws.terminate(s, b, acct, fleet=f)
+        await s.refresh(b)
+        out["leak"] = {"alloc": balloc, "state": b.cloud_state, "leaked": b.cloud_eip_leaked,
+                       "note": b.cloud_note, "cur": b.cloud_eip_alloc_id,
+                       "sleeps": list(f.sleeps),
+                       "tries": f.calls.count(("release_address", balloc))}
         bare = Agent(project_id=acct.project_id, name="bare2")
         f2 = FakeFleet()
         await cloudaws.terminate(s, bare, acct, fleet=f2)
@@ -563,18 +862,257 @@ async def terminate_section():
 
 
 r = asyncio.run(terminate_section())
-check("a terminate failure is 'error' with a note, the address kept",
+check("a terminate failure is 'error' with a note, the address kept and still bound",
       r["fail"] and r["fail"][0] == "error" and "terminate failed" in (r["fail"][1] or "")
-      and r["fail"][2], str(r["fail"]))
-st_, alloc_after, last, iid, alloc = r["ok"]
+      and r["fail"][2] and r["fail"][3], str(r["fail"]))
+st_, alloc_after, tcalls, iid, alloc, leaked, istate, still = r["ok"]
 check("terminate sets 'terminated'", st_ == "terminated", str(st_))
 check("...and drops the allocation id", alloc_after is None)
-check("...after asking the fleet to terminate that instance and release that address",
-      last == ("terminate", iid, alloc), str(last))
+seq = [c for c in names(tcalls) if c in ("terminate_instances", "disassociate_address",
+                                         "release_address")]
+check("...terminates, THEN disassociates, THEN releases",
+      seq == ["terminate_instances", "disassociate_address", "release_address"], str(seq))
+check("...the association looked up by allocation id",
+      ("describe_addresses", (alloc,), ()) in tcalls, str(tcalls))
+check("...the instance is shutting down and the address is gone",
+      istate == "shutting-down" and not still)
+check("...nothing leaked", leaked is None)
+lk = r["leak"]
+check("a terminate whose release keeps failing still terminates",
+      lk["state"] == "terminated" and lk["cur"] is None, str(lk))
+check("...after a bounded retry with backoff",
+      lk["tries"] == cloudaws.RELEASE_TRIES and lk["sleeps"] == [1.0, 2.0, 4.0, 8.0], str(lk))
+check("...records the leaked allocation on the row", lk["leaked"] == lk["alloc"], str(lk))
+check("...and says so in the note", lk["alloc"] in (lk["note"] or ""), str(lk["note"]))
 check("terminate of a non-cloud ghost is a no-op", r["bare"] == [])
 st, g = call(ACCT, token=admin)
-check("live_instances drops to 3 after a terminate",
-      (g or {}).get("live_instances") == 3, str((g or {}).get("live_instances")))
+check("live_instances drops to 2 after two terminates",
+      (g or {}).get("live_instances") == 2, str((g or {}).get("live_instances")))
+st, gl = call("/api/ghosts?project=CLOUD-1", token=admin)
+_rows = gl if isinstance(gl, list) else (gl or {}).get("items") or (gl or {}).get("agents") or []
+_leak_row = next((x for x in _rows if x.get("id") == FILL_IDS[0]), None)
+check("the ghost list reports the leaked allocation",
+      _leak_row is not None and _leak_row.get("cloud_eip_leaked") == [lk["alloc"]],
+      str(_leak_row and _leak_row.get("cloud_eip_leaked")))
+STUCK_TERM = lk["alloc"]
+
+# =====================================================================
+print("\n== the Elastic IP sweep ==")
+
+
+def _seed(tags, bound_to=None):
+    n = AWS.next()
+    alloc = f"eipalloc-seed{n:04d}"
+    AWS.addresses[alloc] = {"ip": f"198.51.100.{n % 250 + 1}", "assoc": None,
+                            "iid": None, "tags": dict(tags)}
+    if bound_to:
+        AWS.addresses[alloc]["iid"] = bound_to
+        AWS.addresses[alloc]["assoc"] = f"eipassoc-seed{n:04d}"
+    return alloc
+
+
+OLD = (datetime.now(UTC) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+NOW = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+seed = {
+    "orphan": _seed({"oddjob": "ghost", "oddjob:allocated": OLD}),
+    "orphan_untimed": _seed({"oddjob": "ghost"}),
+    "fresh": _seed({"oddjob": "ghost", "oddjob:allocated": NOW}),
+    "untagged": _seed({}),
+    "foreign": _seed({"oddjob": "other", "oddjob:allocated": OLD}),
+    "named_other": _seed({"Name": "someone-elses", "owner": "ghost"}),
+    "bound": _seed({"oddjob": "ghost", "oddjob:allocated": OLD},
+                   bound_to="i-not-ours-0001"),
+}
+
+
+async def sweep_section():
+    out = {}
+    async with SessionLocal() as s:
+        _, acct = await _load(s)
+        live = await s.get(Agent, CLOUD_AID)
+        cur = live.cloud_eip_alloc_id
+        # Make the live ghost's own address read unassociated (as during a
+        # cycle): the sweep must still leave it alone because a row names it.
+        AWS.addresses[cur]["tags"]["oddjob:allocated"] = OLD
+        saved = (AWS.addresses[cur]["assoc"], AWS.addresses[cur]["iid"])
+        AWS.addresses[cur]["assoc"] = AWS.addresses[cur]["iid"] = None
+
+        f = FakeFleet()
+        for x in AWS_STUCK | {STUCK_TERM}:
+            f.ec2.release_stuck.add(x)
+        out["first"] = await cloudaws.sweep_addresses(
+            s, acct, fleet_for_region=lambda region: f)
+        out["after_first"] = set(AWS.addresses)
+        rows = (await s.execute(select(Agent).where(
+            Agent.cloud_eip_leaked.is_not(None)))).scalars().all()
+        out["leaked_rows_1"] = sorted((a.id, a.cloud_eip_leaked) for a in rows)
+
+        # EC2 relents: the recorded leaks go, and the rows are cleared.
+        f2 = FakeFleet()
+        out["second"] = await cloudaws.sweep_addresses(
+            s, acct, fleet_for_region=lambda region: f2)
+        rows = (await s.execute(select(Agent).where(
+            Agent.cloud_eip_leaked.is_not(None)))).scalars().all()
+        out["leaked_rows_2"] = [(a.id, a.cloud_eip_leaked) for a in rows]
+        out["after_second"] = set(AWS.addresses)
+        out["cur"] = cur
+        AWS.addresses[cur]["assoc"], AWS.addresses[cur]["iid"] = saved
+
+        # And rotation still works after all of it.
+        f3 = FakeFleet()
+        before = live.outbound_ip
+        ip = await cloudaws.cycle_ip(s, live, acct, fleet=f3)
+        await s.refresh(live)
+        out["rotate"] = (before, ip, live.cloud_state, cur in AWS.addresses,
+                         AWS.addresses.get(live.cloud_eip_alloc_id, {}).get("iid")
+                         == live.cloud_instance_id)
+    return out
+
+
+r = asyncio.run(sweep_section())
+a1 = r["after_first"]
+check("sweep releases an old, unassociated, oddjob-tagged orphan",
+      seed["orphan"] not in a1 and seed["orphan"] in r["first"]["released"], str(r["first"]))
+check("...and one with no allocation time (treated as old)", seed["orphan_untimed"] not in a1)
+check("...but not one allocated moments ago (a provision mid-bind)", seed["fresh"] in a1)
+check("...nor an untagged address", seed["untagged"] in a1)
+check("...nor one tagged oddjob=<something else>", seed["foreign"] in a1)
+check("...nor one tagged otherwise", seed["named_other"] in a1)
+check("...nor a tagged one that is bound to an instance", seed["bound"] in a1)
+check("...nor a live ghost's current address, even unassociated", r["cur"] in a1)
+check("a recorded leak EC2 still refuses stays recorded",
+      sorted(r["first"]["still_leaked"]) == sorted([STUCK_CYCLE, STUCK_TERM])
+      and dict(r["leaked_rows_1"]).get(FILL_IDS[0]) == STUCK_TERM
+      and dict(r["leaked_rows_1"]).get(CLOUD_AID) == STUCK_CYCLE,
+      f"{r['first']} {r['leaked_rows_1']}")
+check("once EC2 lets go, recorded leaks are released",
+      STUCK_CYCLE not in r["after_second"] and STUCK_TERM not in r["after_second"]
+      and {STUCK_CYCLE, STUCK_TERM} <= set(r["second"]["released"]), str(r["second"]))
+check("...and the rows are cleared", r["leaked_rows_2"] == [], str(r["leaked_rows_2"]))
+check("the second sweep still leaves every non-orphan alone",
+      all(seed[k] in r["after_second"]
+          for k in ("fresh", "untagged", "foreign", "named_other", "bound"))
+      and r["cur"] in r["after_second"])
+before, ip, rst, cur_still, bound = r["rotate"]
+check("a rotation cycle after the sweep still works",
+      ip and ip != before and rst == "running" and not cur_still and bound, str(r["rotate"]))
+
+# =====================================================================
+print("\n== test access (sts get-caller-identity), against a fake ==")
+from app.models import AuditEvent, User  # noqa: E402
+from app.routers import cloud as cloud_router  # noqa: E402
+
+GOOD_KEYS = {(AKID, SECRET2), ("AKID-UNSAVED-0001", "unsaved-secret-not-real-1234")}
+STS_CALLS = []
+
+
+class FakeSts:
+    def __init__(self, akid, secret):
+        self.k = (akid, secret)
+
+    def get_caller_identity(self):
+        STS_CALLS.append(self.k[0])
+        if self.k not in GOOD_KEYS:
+            raise FakeClientError("InvalidClientTokenId",
+                                  "The security token included in the request is invalid.")
+        return {"Account": "123456789012", "UserId": "AIDAFAKE" + self.k[0][-4:],
+                "Arn": f"arn:aws:iam::123456789012:user/{self.k[0].lower()}"}
+
+
+class FakeQuotas:
+    def __init__(self, deny):
+        self.deny = deny
+
+    def get_service_quota(self, ServiceCode, QuotaCode):
+        if self.deny:
+            raise FakeClientError("AccessDeniedException", "not authorized")
+        assert (ServiceCode, QuotaCode) == ("ec2", "L-0263D0A3")
+        raise FakeClientError("NoSuchResourceException", "no applied quota")
+
+    def get_aws_default_service_quota(self, ServiceCode, QuotaCode):
+        return {"Quota": {"Value": 5.0}}
+
+
+QUOTA_DENY = [False]
+
+
+def fake_client(service, akid, secret, region):
+    if service == "sts":
+        return FakeSts(akid, secret)
+    if service == "service-quotas":
+        return FakeQuotas(QUOTA_DENY[0])
+    if service == "ec2":
+        return FakeEc2(AWS, [])
+    raise AssertionError(service)
+
+
+async def access_section():
+    out = {}
+    real = cloudaws.aws_client
+    cloudaws.aws_client = fake_client
+    try:
+        async with SessionLocal() as s:
+            pr, acct = await _load(s)
+            root = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
+
+            async def run(body):
+                return await cloud_router.test_access(
+                    body, project=pr.code, pr=pr, user=root, session=s)
+
+            out["stored"] = await run(None)
+            QUOTA_DENY[0] = True
+            out["stored_denied"] = await run(cloud_router.CloudTestIn())
+            QUOTA_DENY[0] = False
+            out["unsaved"] = await run(cloud_router.CloudTestIn(
+                access_key_id="AKID-UNSAVED-0001",
+                secret_key="unsaved-secret-not-real-1234", region="us-east-2"))
+            out["bad"] = await run(cloud_router.CloudTestIn(
+                access_key_id="AKID-WRONG-0001", secret_key="wrong-secret-not-real-5678"))
+            out["audit"] = [e.detail for e in (await s.execute(select(AuditEvent).where(
+                AuditEvent.action == "cloud.test"))).scalars()]
+            out["stored_unchanged"] = (await s.get(CloudAccount, acct.id)).access_key_id
+    finally:
+        cloudaws.aws_client = real
+    return out
+
+
+r = asyncio.run(access_section())
+sto = r["stored"]
+check("stored credentials: ok with account and ARN",
+      sto.get("ok") is True and sto.get("account") == "123456789012"
+      and "arn:aws:iam::" in (sto.get("arn") or "") and sto.get("user_id")
+      and sto.get("region") == "us-east-1", str(sto))
+check("...and the EIP quota when readable (default quota, live count)",
+      sto.get("eip_quota") == 5 and isinstance(sto.get("eip_in_use"), int)
+      and sto.get("eip_room") == 5 - sto["eip_in_use"], str(sto))
+sd = r["stored_denied"]
+check("quota AccessDenied is a note, not a failure",
+      sd.get("ok") is True and "quota not readable" in (sd.get("eip_note") or "")
+      and "servicequotas:GetServiceQuota" in sd["eip_note"] and "eip_quota" not in sd, str(sd))
+un = r["unsaved"]
+check("unsaved values are tested as typed (key and region)",
+      un.get("ok") is True and "akid-unsaved-0001" in (un.get("arn") or "")
+      and un.get("region") == "us-east-2", str(un))
+check("...without saving them", r["stored_unchanged"] == AKID)
+bd = r["bad"]
+check("bad credentials: ok false with the AWS error code",
+      bd.get("ok") is False and bd.get("error_code") == "InvalidClientTokenId"
+      and bd.get("message"), str(bd))
+allout = json.dumps(r, default=str)
+check("no secret in any response or audit line",
+      all(x not in allout for x in (SECRET, SECRET2, "unsaved-secret-not-real-1234",
+                                    "wrong-secret-not-real-5678")))
+check("every test is audited", len(r["audit"]) >= 4 and any("refused" in d for d in r["audit"]),
+      str(r["audit"]))
+st, _ = call("/api/ghosts/cloud/test?project=CLOUD-2", "POST", {}, token=admin)
+check("test with nothing to test is 409 (before any AWS call)", st == 409, f"status={st}")
+for who, tok in (("user", bob), ("readonly", carol)):
+    st, rr = call("/api/ghosts/cloud/test?project=CLOUD-1", "POST", {}, token=tok)
+    check(f"{who} cannot test the account's access", st == 403, f"status={st}")
+    check("...and the refusal carries no secret", SECRET2 not in json.dumps(rr, default=str))
+st, _ = call("/api/ghosts/cloud/test?project=CLOUD-1", "POST", {}, token=dave)
+check("a non-member cannot test it", st in (403, 404), f"status={st}")
+
 
 print("\n== cloud ghost routes check the role on the GHOST's project ==")
 st, _ = call(f"/api/ghosts/cloud/{CLOUD_AID}/cycle", "POST", token=carol)

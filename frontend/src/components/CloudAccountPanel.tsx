@@ -5,7 +5,8 @@ import {
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, type CloudAccount, type CloudAccountIn, type CloudProvisionResult,
+  api, type CloudAccessTest, type CloudAccount, type CloudAccountIn,
+  type CloudProvisionResult,
 } from '../lib/api'
 import { neon } from '../theme'
 
@@ -155,6 +156,51 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
   )
 }
 
+/** The least the key needs. Kept beside the README's copy; the server
+ *  calls nothing outside it (Service Quotas is optional, for the access
+ *  test's quota line). */
+export const CLOUD_IAM_POLICY = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Resource": "*", "Action": [
+        "ec2:RunInstances", "ec2:DescribeInstances", "ec2:DescribeImages",
+        "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
+        "ec2:DescribeAddresses", "ec2:AllocateAddress",
+        "ec2:AssociateAddress", "ec2:DisassociateAddress",
+        "ec2:ReleaseAddress"] },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
+      "Condition": { "StringEquals": {
+        "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
+      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
+    { "Effect": "Allow", "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
+  ]
+}`
+
+function AccessResult({ r }: { r: CloudAccessTest }) {
+  return (
+    <Alert severity={r.ok ? 'success' : 'error'} sx={{ mt: 1.5, fontSize: 12 }}>
+      {r.ok ? (
+        <>
+          <Box>Key works — account {r.account} ({r.region})</Box>
+          <Box sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>{r.arn}</Box>
+          <Box sx={{ color: neon.muted }}>
+            {r.eip_quota !== undefined
+              ? `Elastic IPs: ${r.eip_in_use ?? '?'} of ${r.eip_quota} in use, room for ${r.eip_room}.`
+              : r.eip_note}
+          </Box>
+        </>
+      ) : (
+        <>
+          <Box>AWS refused the key{r.error_code ? ` (${r.error_code})` : ''}.</Box>
+          {r.message && <Box sx={{ color: neon.muted }}>{r.message}</Box>}
+        </>
+      )}
+    </Alert>
+  )
+}
+
 function ProvisionResult({ r }: { r: CloudProvisionResult }) {
   return (
     <Alert severity={r.failed ? (r.launched ? 'warning' : 'error') : 'success'}
@@ -186,6 +232,7 @@ export function CloudAccountDialog({ project, onClose }: {
   const [draft, setDraft] = useState<CloudDraft | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [count, setCount] = useState('1')
+  const [showPolicy, setShowPolicy] = useState(false)
 
   // Seed the form once the account (or its absence) is known. Only
   // once: an SSE refetch mid-edit must not overwrite what is being typed.
@@ -215,6 +262,15 @@ export function CloudAccountDialog({ project, onClose }: {
       refresh()
     },
   })
+  // Test what is in the form: typed values win, blanks fall back to what
+  // the server has stored (the secret above all, which it never sends).
+  const test = useMutation({
+    mutationFn: (d: CloudDraft) => api.testCloudAccess(project, {
+      ...(d.access_key_id.trim() ? { access_key_id: d.access_key_id.trim() } : {}),
+      ...(d.secret_key.trim() ? { secret_key: d.secret_key.trim() } : {}),
+      ...(d.region.trim() ? { region: d.region.trim() } : {}),
+    }),
+  })
   const provision = useMutation({
     mutationFn: (n: number) => api.provisionCloud(project, n),
     onSettled: refresh,
@@ -231,8 +287,19 @@ export function CloudAccountDialog({ project, onClose }: {
       <DialogContent>
         <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
           Ghosts launched here run on this account and bill to it. The
-          secret key is sealed on the server and never shown again.
+          secret key is sealed on the server and never shown again. The key
+          needs EC2 instance and Elastic IP actions, nothing more{' '}
+          <Box component="span" onClick={() => setShowPolicy(!showPolicy)}
+            sx={{ color: neon.cyan, cursor: 'pointer', textDecoration: 'underline' }}>
+            {showPolicy ? '(hide IAM policy)' : '(show IAM policy)'}
+          </Box>.
         </Typography>
+        {showPolicy && (
+          <Box component="pre" sx={{ fontSize: 11, color: neon.text, mb: 1.5, p: 1,
+            overflowX: 'auto', border: `1px solid ${alpha(neon.cyan, 0.2)}` }}>
+            {CLOUD_IAM_POLICY}
+          </Box>
+        )}
         {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{String(error)}</Alert> : null}
         {acct && (
           <Typography sx={{ fontSize: 12, color: neon.text, mb: 1.5 }}>
@@ -258,6 +325,9 @@ export function CloudAccountDialog({ project, onClose }: {
         )}
         {remove.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
           {String(remove.error)}</Alert> : null}
+        {test.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
+          {String(test.error)}</Alert> : null}
+        {test.data && !test.isPending && <AccessResult r={test.data} />}
 
         <Divider sx={{ my: 2, borderColor: alpha(neon.cyan, 0.15) }} />
         <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 11,
@@ -320,6 +390,11 @@ export function CloudAccountDialog({ project, onClose }: {
           </Button>
         )}
         <Button onClick={onClose} sx={{ color: neon.muted }}>Close</Button>
+        <Button disabled={!draft || test.isPending}
+          onClick={() => draft && test.mutate(draft)}
+          sx={{ color: neon.cyan }}>
+          {test.isPending ? 'Testing…' : 'Test access'}
+        </Button>
         <Button disabled={!draft || !!problem || save.isPending}
           onClick={() => draft && save.mutate(draft)}
           sx={{ color: neon.green }}>
