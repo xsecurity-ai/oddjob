@@ -11,14 +11,14 @@ Both nullable with no default: NULL is "never said", which dispatch
 reads as unknown, and is exactly what every existing row means.
 
 Revision ID: e9b4c27a1f63
-Revises: d3a8e5f17c42
+Revises: a9f31c7e52b8
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "e9b4c27a1f63"
-down_revision = "d3a8e5f17c42"
+down_revision = "a9f31c7e52b8"
 branch_labels = None
 depends_on = None
 
