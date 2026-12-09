@@ -28,7 +28,13 @@ type Lookup struct {
 	NS    []string `json:"ns,omitempty"`
 	TXT   []string `json:"txt,omitempty"`
 	PTR   []string `json:"ptr,omitempty"`
-	Error string   `json:"error,omitempty"`
+	// Every record type at the name (see dnsall.go), including the ones
+	// above. Absent from results made before 0.4.21's Ghost.
+	Records []Record `json:"records,omitempty"`
+	// How many record types could not be asked. Non-zero means
+	// `records` is a floor, not a total.
+	RecordsFailed int    `json:"records_failed,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 // NSLookup resolves a name, or reverse-resolves an address.
@@ -38,7 +44,7 @@ type Lookup struct {
 // claims, and collapsing them records a gap in our coverage as a fact
 // about the target.
 func NSLookup(ctx context.Context, query string) *Lookup {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	out := &Lookup{Query: query}
@@ -85,6 +91,7 @@ func NSLookup(ctx context.Context, query string) *Lookup {
 	if txt, err := r.LookupTXT(ctx, query); err == nil {
 		out.TXT = txt
 	}
+	out.Records, out.RecordsFailed = AllRecords(ctx, query)
 	return out
 }
 

@@ -4971,6 +4971,21 @@ async def submit_result(task_id: int, body: ResultIn,
     # because "we could not test" is a result and must not be
     # mistaken for "it did not reproduce". A `failed` means the ghost
     # could not carry out the instruction at all.
+    if t.status == "done" and t.kind == "nslookup" and (t.output or "").strip():
+        # Every record type the lookup answered, kept on the target.
+        # Never fatal to the import: the addresses still flow through
+        # the lookup review either way. app/dnsrecords.py.
+        from .. import dnsrecords
+        try:
+            # A savepoint, so a failure here undoes only the records and
+            # never the task result around it.
+            async with session.begin_nested():
+                stored = await dnsrecords.store(session, t.project_id, t.output)
+            if stored:
+                await session.commit()
+        except Exception:                        # noqa: BLE001
+            log.exception("storing DNS records for task %s", t.id)
+
     if (t.status == "done" and t.kind == "poc"
             and (t.output or "").strip()):
         from ..pocwork import apply_result as apply_poc

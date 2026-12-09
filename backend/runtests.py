@@ -52,6 +52,7 @@ SUITES = [
     ("tests/cttest.py",       TMP / "ms-ct.db"),
     ("tests/projecttest.py",  TMP / "ms-proj.db"),
     ("tests/profiletest.py",  TMP / "ms-profile.db"),
+    ("tests/dnstest.py",      TMP / "ms-dns.db"),
     ("tests/scantest.py",     TMP / "ms-scan.db"),
     ("tests/importtest.py",   TMP / "ms-imp.db"),
     ("tests/webtest.py",      TMP / "ms-web.db"),

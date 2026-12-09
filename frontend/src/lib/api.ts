@@ -206,6 +206,16 @@ export interface LeadsCreated {
 }
 
 /** One web server on a target: an origin to open. */
+/** One DNS resource record seen at a target's name (nslookup). */
+export interface DnsRecord {
+  rtype: string
+  name: string
+  value: string
+  ttl: number | null
+  first_seen: string
+  last_seen: string
+}
+
 export interface WebOrigin {
   url: string; port: number | null; title: string | null
   status_code: number | null
@@ -2693,6 +2703,9 @@ export const api = {
   deleteLead: (project: string, id: number) =>
     req<{ ok: boolean }>(`/api/leads/${id}` + qs({ project }), { method: 'DELETE' }),
   /** Every web server on a target, one per scheme://host:port/. */
+  dnsRecords: (project: string, host: string) =>
+    req<DnsRecord[]>(`/api/targets/${encodeURIComponent(project)}/`
+                     + `${encodeURIComponent(host)}/dns`),
   webOrigins: (project: string, host: string) =>
     req<WebOrigin[]>(`/api/targets/${encodeURIComponent(project)}/`
                      + `${encodeURIComponent(host)}/web-origins`),
