@@ -15,7 +15,7 @@ import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { prune, describe as describeState, visibilityDiff } from '../src/lib/useTableState'
 import {
-  describeItem, filterableColumns, isArmed, nextSort, operatorsFor,
+  describeItem, filterableColumns, isArmed, nextSort, operatorsFor, valueForOperator,
   type ColumnDef, type FilterModel,
 } from '../src/lib/columns'
 import { filterRows, sortRows } from '../src/lib/tableOps'
@@ -1461,6 +1461,44 @@ console.log('\n== a rollup expansion shows each thing once ==')
   check('a settings change does reach Slack status',
         touches(['project-slack', 'X'], ['settings']))
   check('nothing pending touches nothing', !touches(['targets'], []))
+}
+
+// ---------------------------------------------------------------------
+// Filters that looked applied and filtered nothing.
+// ---------------------------------------------------------------------
+{
+  const cols: ColumnDef[] = [
+    { field: 'port', type: 'number' },
+    { field: 'verb', type: 'singleSelect', valueOptions: ['GET', 'POST'] },
+    { field: 'sev', valueGetter: (v: number) => v,
+      filterValue: (r: { word: string }) => r.word },
+    { field: 'kids', filterValue: (r: { kids: string[] }) => r.kids },
+  ]
+  const rows = [
+    { id: 1, port: 443, verb: 'POST', sev: 0, word: 'critical', kids: ['aws', 'slack'] },
+    { id: 2, port: null, verb: 'GET', sev: 3, word: 'low', kids: [] },
+    { id: 3, port: 8, verb: 'get', sev: 2, word: 'medium', kids: ['github'] },
+  ]
+  const ids = (m: FilterModel) => filterRows(rows, m, cols).map((r) => r.id).join(',')
+  const one = (field: string, operator: string, value: unknown): FilterModel =>
+    ({ items: [{ id: 1, field, operator, value }] })
+  check('an empty number cell is not 0: "port < 10" skips it',
+        ids(one('port', '<', '10')) === '3', ids(one('port', '<', '10')))
+  check('...and "= 0" does not match it', ids(one('port', '=', '0')) === '', ids(one('port', '=', '0')))
+  check('...but "!= 443" keeps it', ids(one('port', '!=', '443')) === '2,3', ids(one('port', '!=', '443')))
+  check('"is any of" with a single leftover value filters to it',
+        ids(one('verb', 'isAnyOf', 'POST')) === '1', ids(one('verb', 'isAnyOf', 'POST')))
+  check('filterValue is what a filter compares (word, not rank)',
+        ids(one('sev', 'is', 'critical')) === '1', ids(one('sev', 'is', 'critical')))
+  check('a list filterValue matches when any item does',
+        ids(one('kids', 'is', 'github')) === '3', ids(one('kids', 'is', 'github')))
+  const col = cols[1]
+  check('switching to "is any of" wraps a single value',
+        JSON.stringify(valueForOperator(col, 'isAnyOf', 'GET')) === '["GET"]')
+  check('switching to "is" keeps the first of a list',
+        valueForOperator(col, 'is', ['GET', 'POST']) === 'GET')
+  check('switching to "is empty" drops the value',
+        valueForOperator(col, 'isEmpty', 'GET') === undefined)
 }
 
 // ---------------------------------------------------------------------

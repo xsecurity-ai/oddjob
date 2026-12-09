@@ -322,7 +322,7 @@ export function GhostTasksTable({ project }: { project: string }) {
     },
     {
       field: 'kind', headerName: 'Kind', width: 110,
-      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'httpx', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'install'],
+      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'httpx', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'poc', 'shell', 'install'],
       renderCell: (p) => (
         <Chip size="small" label={p.value} sx={{
           height: 19, fontSize: 10.5, color: neon.cyan,
@@ -342,7 +342,9 @@ export function GhostTasksTable({ project }: { project: string }) {
     },
     {
       field: 'state', headerName: 'Status', width: 124,
-      type: 'singleSelect', valueOptions: ['queued', 'claimed', 'running', 'done', 'failed', 'cancelled'],
+      type: 'singleSelect', // The words the rows carry (agents.py `_STATE`), not the stored
+      // status: filtering on "done" matched nothing because rows say "complete".
+      valueOptions: ['awaiting', 'in progress', 'complete', 'failed', 'cancelled'],
       renderCell: (p) => {
         const c = STATE_COLOR[String(p.value)] ?? neon.muted
         return (

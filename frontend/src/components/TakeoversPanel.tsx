@@ -281,6 +281,10 @@ export function TakeoversPanel({ project }: { project: string | null }) {
     },
     {
       field: 'state', headerName: 'Triage', width: 190,
+      // A picker of the labels shown, holding the stored values: typing
+      // "False positive" into a text filter never matched `false_positive`.
+      type: 'singleSelect',
+      valueOptions: TRIAGE.map((t) => ({ value: t.value, label: t.label })),
       renderCell: (p) => {
         const row = p.row as Takeover
         return (

@@ -29,7 +29,7 @@ import AddIcon from '@mui/icons-material/Add'
 import CloseIcon from '@mui/icons-material/Close'
 import StorageIcon from '@mui/icons-material/StorageOutlined'
 import {
-  defaultOperator, filterableColumns, findOperator, operatorsFor,
+  defaultOperator, filterableColumns, findOperator, operatorsFor, valueForOperator,
   type ColumnDef, type FilterItem, type FilterModel, type ValueOption,
 } from '../lib/columns'
 import { neon } from '../theme'
@@ -195,7 +195,10 @@ export function TableFilterPanel({
         </TextField>
         <TextField select size="small" sx={{ ...field, width: 140 }}
           value={op ? item.operator : defaultOperator(byField.get(item.field))}
-          onChange={(e) => patch(i, { operator: e.target.value })}>
+          onChange={(e) => patch(i, {
+            operator: e.target.value,
+            value: valueForOperator(byField.get(item.field), e.target.value, item.value),
+          })}>
           {operatorsFor(byField.get(item.field)).map((o) => (
             <MenuItem key={o.value} value={o.value} sx={{ fontSize: 12 }}>
               {o.label}

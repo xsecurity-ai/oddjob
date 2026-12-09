@@ -12,7 +12,7 @@ from .. import addresses, audit, lifecycle, pocwork, webtargets
 from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
-from ..filtering import apply_filters
+from ..filtering import _clause, apply_filters
 from ..hosts import host_port, normalise_host
 from ..models import (
     ROLE_ORDER,
@@ -86,22 +86,6 @@ from .projects import resolve_project
 router = APIRouter(prefix="/api/targets", tags=["targets"])
 
 
-def _country_clause(code: str):
-    """Targets that have ANY address in the given country.
-
-    The column shows the first located address's country, but a filter
-    should match when any of the target's addresses is in the requested
-    country — a host behind a CDN answering in JP and US is still "in"
-    both countries for filtering purposes.
-    """
-    return (select(TargetAddress.id)
-            .join(target_address_links,
-                  target_address_links.c.address_id == TargetAddress.id)
-            .where(target_address_links.c.target_id == Target.id,
-                   TargetAddress.geo_country == code)
-            .exists())
-
-
 #: Columns the client may filter on. `geo_country` is special: it is not
 #: a plain column but an EXISTS subquery matching any of the target's
 #: addresses, so `_apply_target_filters` handles it separately.
@@ -110,89 +94,80 @@ def _country_clause(code: str):
 _TARGET_FILTERABLE: dict[str, object] = {
     "host": Target.host,
     "kind": Target.kind,
-    "geo_country": None,  # sentinel: handled by _country_clause
-    "ip_address": None,   # sentinel: resolved in _apply_target_filters
+    "geo_country": None,  # any address's country: _country_filter
+    "ip_address": None,   # any address: _address_filter
     "alive": Target.alive,
     "hacked": Target.hacked,
     "color": Target.color,
 }
 
 
+def _any_address(pred):
+    """EXISTS: one of this target's addresses satisfies `pred`."""
+    q = (select(TargetAddress.id)
+         .join(target_address_links,
+               target_address_links.c.address_id == TargetAddress.id)
+         .where(target_address_links.c.target_id == Target.id))
+    if pred is not None:
+        q = q.where(pred)
+    return q.exists()
+
+
+def _country_filter(op: str, value):
+    """Country matches when ANY of the target's addresses is in it -- a
+    CDN-fronted host answering in JP and US is in both. Codes are stored
+    upper-case and compared that way, so a typed "us" works."""
+    has = TargetAddress.geo_country.isnot(None)
+    if op == "isEmpty":
+        return ~_any_address(has)
+    if op == "isNotEmpty":
+        return _any_address(has)
+    vals = [str(v).strip().upper() for v in (value if isinstance(value, list) else [value])
+            if str(v).strip()]
+    if not vals:
+        raise HTTPException(400, "a country filter needs a country code")
+    if op in ("is", "equals", "="):
+        return _any_address(TargetAddress.geo_country == vals[0])
+    if op == "isAnyOf":
+        return _any_address(TargetAddress.geo_country.in_(vals))
+    if op in ("not", "doesNotEqual", "!="):
+        return ~_any_address(TargetAddress.geo_country == vals[0])
+    raise HTTPException(400, f"operator {op!r} does not apply to 'geo_country'")
+
+
+#: For each negative operator, the positive one it negates.
+_NEGATES = {"doesNotContain": "contains", "doesNotEqual": "equals", "not": "is"}
+
+
+def _address_filter(op: str, value):
+    """IP matches when ANY of the target's addresses does, like Country.
+    It used to read only the first address, so a host was missed when
+    the address searched for was its second. "Does not contain X" means
+    no address contains X."""
+    if op == "isEmpty":
+        return ~_any_address(None)
+    if op == "isNotEmpty":
+        return _any_address(None)
+    pos = _NEGATES.get(op)
+    c = _clause(TargetAddress.address, pos or op, value, "ip_address")
+    if c is None:
+        raise HTTPException(400, f"operator {op!r} does not apply to 'ip_address'")
+    return ~_any_address(c) if pos else _any_address(c)
+
+
 def _apply_target_filters(stmt, raw: str | None, logic: str = "and"):
     """Apply chained column filters to the targets query.
 
-    `geo_country` is intercepted and translated into an EXISTS subquery
-    over the target's addresses (any address in the country matches).
-    All other fields are plain columns and go through `apply_filters`.
+    `geo_country` and `ip_address` are not columns on the target but
+    facts about any of its addresses; they go in through `custom` so
+    they join the same AND/OR as everything else. They used to be
+    applied separately -- always ORed among themselves and ANDed with
+    the rest -- which made "US AND DE" return hosts in either.
     """
-    if not (raw or "").strip():
-        return stmt
-    import json as _json
-    try:
-        items = _json.loads(raw)
-    except ValueError as e:
-        raise HTTPException(400, f"filters is not valid JSON: {e}") from e
-    if not isinstance(items, list):
-        raise HTTPException(400, "filters must be a JSON array")
-
-    geo_clauses = []
-    rest_items = []
-    for item in items:
-        if not isinstance(item, dict):
-            raise HTTPException(400, f"each filter must be an object, got {item!r}")
-        field = str(item.get("field") or "")
-        if field == "geo_country":
-            op = str(item.get("op") or item.get("operator") or "is")
-            value = item.get("value")
-            if op == "isEmpty":
-                # No address has a country.
-                from sqlalchemy import exists as _exists
-                from sqlalchemy import not_ as _not
-                geo_clauses.append(_not(_exists(
-                    select(TargetAddress.id)
-                    .join(target_address_links,
-                          target_address_links.c.address_id == TargetAddress.id)
-                    .where(target_address_links.c.target_id == Target.id,
-                           TargetAddress.geo_country.isnot(None)))))
-            elif op == "isNotEmpty":
-                from sqlalchemy import exists as _exists
-                geo_clauses.append(_exists(
-                    select(TargetAddress.id)
-                    .join(target_address_links,
-                          target_address_links.c.address_id == TargetAddress.id)
-                    .where(target_address_links.c.target_id == Target.id,
-                           TargetAddress.geo_country.isnot(None))))
-            elif value is None or value == "":
-                pass  # not armed yet
-            else:
-                vals = value if isinstance(value, list) else [str(value)]
-                if op in ("isAnyOf", "in"):
-                    from sqlalchemy import or_ as _or
-                    geo_clauses.append(_or(*[_country_clause(v) for v in vals]))
-                elif op in ("not", "doesNotEqual", "!="):
-                    from sqlalchemy import not_ as _not
-                    geo_clauses.append(_not(_country_clause(vals[0])))
-                else:  # is, equals, =
-                    geo_clauses.append(_country_clause(vals[0]))
-        elif field in _TARGET_FILTERABLE:
-            rest_items.append(item)
-        else:
-            raise HTTPException(
-                400, f"cannot filter on {field!r}. Filterable: "
-                     f"{', '.join(sorted(_TARGET_FILTERABLE))}")
-
-    from sqlalchemy import or_ as _or
-    if geo_clauses:
-        stmt = stmt.where(_or(*geo_clauses) if len(geo_clauses) > 1
-                          else geo_clauses[0])
-    if rest_items:
-        # Resolve the `ip_address` sentinel to its scalar subquery now
-        # that we are inside a function where `_first_address` is defined.
-        allowed = {k: v for k, v in _TARGET_FILTERABLE.items() if v is not None}
-        if "ip_address" in [str(i.get("field", "")) for i in rest_items]:
-            allowed["ip_address"] = _first_address()
-        stmt = apply_filters(stmt, _json.dumps(rest_items), allowed, logic)
-    return stmt
+    allowed = {k: v for k, v in _TARGET_FILTERABLE.items() if v is not None}
+    return apply_filters(stmt, raw, allowed, logic,
+                         custom={"geo_country": _country_filter,
+                                 "ip_address": _address_filter})
 
 
 def _counts_query():

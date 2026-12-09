@@ -124,7 +124,9 @@ export function WebAssetsPanel({ project }: { project: string | null }) {
   const columns: ColumnDef[] = useMemo(() => [
     {
       field: 'name', headerName: 'Library', flex: 1, minWidth: 160,
-      valueGetter: (v) => v ?? '',
+      // What the cell shows: the file's own name when it has no library
+      // name. Filtering read only the empty name and missed those rows.
+      valueGetter: (v, row) => v || (row as WebAsset).url?.split('/').pop() || '',
       // The way in to the file. A cell rather than a row click: the
       // row is also how you select, sort and copy, and making the
       // whole of it open a dialog takes those away.
@@ -135,7 +137,7 @@ export function WebAssetsPanel({ project }: { project: string | null }) {
                 color: neon.cyan, overflow: 'hidden', cursor: 'pointer',
                 textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                 '&:hover': { textDecoration: 'underline' } }}>
-          {p.value || (p.row as WebAsset).url?.split('/').pop() || '—'}
+          {p.value || '—'}
         </Box>
       ),
     },
@@ -169,7 +171,7 @@ export function WebAssetsPanel({ project }: { project: string | null }) {
     },
     {
       field: 'kind', headerName: 'Kind', width: 108,
-      type: 'singleSelect', valueOptions: Object.keys(KIND),
+      type: 'singleSelect', valueOptions: [...Object.keys(KIND), 'other'],
       renderCell: (p) => (
         <Chip size="small" label={p.value} sx={{
           height: 17, fontSize: 9.5,

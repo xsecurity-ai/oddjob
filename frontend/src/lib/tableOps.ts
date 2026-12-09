@@ -25,6 +25,17 @@ import {
 
 type Row = Record<string, unknown>
 
+/** What a filter compares for this column: `filterValue` when the
+ *  column has one, otherwise the shown value. */
+function filterValues(row: Row, col: ColumnDef | undefined, field: string): unknown[] {
+  if (typeof col?.filterValue === 'function') {
+    let v: unknown
+    try { v = col.filterValue(row) } catch { v = cellValue(row, col, field) }
+    return Array.isArray(v) ? (v.length ? v : ['']) : [v]
+  }
+  return [cellValue(row, col, field)]
+}
+
 /** The value a column shows for a row, honouring `valueGetter`. */
 export function cellValue(row: Row, col: ColumnDef | undefined, field: string): unknown {
   const raw = row[field]
@@ -55,10 +66,12 @@ function matches(value: unknown, op: string, target: unknown): boolean {
     case 'endsWith': return lower(value).endsWith(lower(target))
     case 'isEmpty': return empty(value)
     case 'isNotEmpty': return !empty(value)
-    case 'isAnyOf':
-      return Array.isArray(target)
-        ? target.length === 0 || target.some((t) => lower(value) === lower(t))
-        : true
+    case 'isAnyOf': {
+      // A single value (left over from switching the operator) is a list
+      // of one, not "match everything".
+      const list = Array.isArray(target) ? target : [target]
+      return list.length === 0 || list.some((t) => lower(value) === lower(t))
+    }
     case 'is':
       if (typeof value === 'boolean' || target === 'true' || target === 'false') {
         return empty(target) ? true : Boolean(value) === (str(target) === 'true')
@@ -69,12 +82,14 @@ function matches(value: unknown, op: string, target: unknown): boolean {
     case 'onOrAfter': return str(value) >= str(target)
     case 'before': return str(value) < str(target)
     case 'onOrBefore': return str(value) <= str(target)
-    case '=': return num(value) === num(target)
-    case '!=': return num(value) !== num(target)
-    case '>': return num(value) > num(target)
-    case '>=': return num(value) >= num(target)
-    case '<': return num(value) < num(target)
-    case '<=': return num(value) <= num(target)
+    // An empty cell is not 0: `Number('')` is, so "port < 10" used to
+    // match every row with no port. The server-side tables never did.
+    case '=': return !empty(value) && num(value) === num(target)
+    case '!=': return empty(value) || num(value) !== num(target)
+    case '>': return !empty(value) && num(value) > num(target)
+    case '>=': return !empty(value) && num(value) >= num(target)
+    case '<': return !empty(value) && num(value) < num(target)
+    case '<=': return !empty(value) && num(value) <= num(target)
     default:
       // Unknown operator: keep the row. Hiding data because we did not
       // recognise a filter is the one outcome worth ruling out.
@@ -109,14 +124,15 @@ export function filterRows<T extends Row>(
     if (items.length) {
       const results = items.map((i) => {
         const f = String(i.field)
-        return matches(cellValue(row, byField.get(f), f), String(i.operator), i.value)
+        return filterValues(row, byField.get(f), f)
+          .some((v) => matches(v, String(i.operator), i.value))
       })
       const pass = linkOr ? results.some(Boolean) : results.every(Boolean)
       if (!pass) return false
     }
     if (quick.length) {
       const haystack = searchable
-        .map((c) => lower(cellValue(row, c, c.field)))
+        .map((c) => filterValues(row, c, c.field).map(lower).join('\u0000'))
         .join('\u0000')
       const hits = quick.map((q) => haystack.includes(q))
       if (!(quickAll ? hits.every(Boolean) : hits.some(Boolean))) return false

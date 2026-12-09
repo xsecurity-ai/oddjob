@@ -483,6 +483,39 @@ check("...and picking several filters to any of them",
       f"{st}")
 
 
+def _hosts(filters, logic="and"):
+    import json as _j
+    import urllib.parse as _u
+    st, r = call("/api/targets?project=GEO&logic=" + logic + "&filters="
+                 + _u.quote(_j.dumps(filters)), token=admin)
+    return st, sorted(t["host"] for t in (r or {}).get("items", []))
+
+
+st, h = _hosts([{"field": "geo_country", "op": "is", "value": "JP"},
+                {"field": "geo_country", "op": "is", "value": "SG"}])
+check("two Country conditions AND: a host in both matches", "geo2.example" in h, f"{st} {h}")
+st, h = _hosts([{"field": "geo_country", "op": "is", "value": "JP"},
+                {"field": "geo_country", "op": "is", "value": "DE"}])
+check("...and a host in only one does not (was ORed)", h == [], f"{st} {h}")
+st, h = _hosts([{"field": "geo_country", "op": "is", "value": "JP"},
+                {"field": "host", "op": "contains", "value": "geo3"}], logic="or")
+check("Country OR another column honours OR",
+      "geo2.example" in h and "geo3.example" in h, f"{st} {h}")
+st, h = _hosts([{"field": "geo_country", "op": "is", "value": "jp"}])
+check("a typed lower-case country code matches", "geo2.example" in h, f"{st} {h}")
+st, _ = _hosts([{"field": "geo_country", "op": "contains", "value": "J"}])
+check("an operator Country cannot answer is a 400, not inverted rows", st == 400, st)
+st, h = _hosts([{"field": "ip_address", "op": "contains", "value": "100.8"}])
+check("IP matches any of the host's addresses, not just the first",
+      "geo2.example" in h, f"{st} {h}")
+st, h = _hosts([{"field": "ip_address", "op": "doesNotContain", "value": "100.8"}])
+check("...and 'does not contain' means none of them does", "geo2.example" not in h, f"{st} {h}")
+st, h = _hosts([{"field": "alive", "op": "isAnyOf", "value": ["true", "false"]}])
+check("'is any of' on a yes/no column answers rather than erroring", st == 200, st)
+st, h = _hosts([{"field": "host", "op": "isAnyOf", "value": ["GEO2.EXAMPLE"]}])
+check("'is any of' is case-insensitive, like 'is'", h == ["geo2.example"], f"{st} {h}")
+
+
 # --- the databases have to outlive the container ---------------------
 #
 # A download that lands in the writable layer is thrown away by the
