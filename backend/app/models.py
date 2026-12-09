@@ -2080,6 +2080,40 @@ class TargetShare(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
+class Tag(Base, TimestampMixin):
+    """A free-text tag on a target, a finding or a service.
+
+    Whatever the operator types, kept as typed (trimmed, nothing else):
+    "phase 2", "Needs retest", "owned by J". Matched exactly.
+
+    One row per (thing, tag). The thing is named twice on purpose:
+    `entity_type`/`entity_id` is what is unique and what the API
+    speaks, and exactly one of the three foreign keys is set so that
+    deleting the thing deletes its tags rather than leaving them
+    pointing at nothing. Tags hang off the row, not the project, so a
+    shared target carries the same tags in every engagement it is in.
+    """
+    __tablename__ = "tags"
+    __table_args__ = (
+        UniqueConstraint("entity_type", "entity_id", "tag",
+                         name="uq_tag_entity_tag"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: target | vuln | service
+    entity_type: Mapped[str] = mapped_column(String(8), index=True)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True)
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="CASCADE"), index=True)
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), index=True)
+    tag: Mapped[str] = mapped_column(String(200), index=True)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class Lead(Base, TimestampMixin):
     """Something learned that earlier enumeration could use.
 

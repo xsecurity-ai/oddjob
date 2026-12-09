@@ -1312,6 +1312,23 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                          "status", "source", "note")}
                       for r in rows[:lim]], lim, len(rows))
 
+    async def list_tags(type: str = "", q: str = "") -> dict:
+        from ..routers.tags import list_tags as _list
+        if project is None:
+            return {"error": "tags are read per engagement; pick a project"}
+        rows = await _via(_list, project=project.code, type=type or None,
+                          q=q or None, pr=project, session=session)
+        return rows if isinstance(rows, dict) else {"tags": rows}
+
+    async def tagged_items(tag: str, type: str = "", limit: int = 500) -> dict:
+        from ..routers.tags import tagged
+        if project is None:
+            return {"error": "tags are read per engagement; pick a project"}
+        return await _via(tagged, project=project.code, tag=tag,
+                          type=type or None,
+                          limit=max(1, min(int(limit or 500), 5000)),
+                          pr=project, session=session)
+
     reads = [
         Tool("list_ghost",
              "Ghost agents on this engagement: where each is deployed, "
@@ -1575,6 +1592,24 @@ def build(session: AsyncSession, project: Project | None, user: User,
                               "enum": ["", "proposed", "accepted", "rejected"]},
                    "kind": {"type": "string"},
                    "limit": {"type": "integer"}}), list_leads),
+        Tool("list_tags",
+             "Every free-text tag used in this engagement, with how many "
+             "targets, findings (vulns) and services carry each. Use for "
+             "\"what tags are there\", \"what have we tagged\". Read-only.",
+             _obj({"type": {"type": "string",
+                            "enum": ["", "target", "vuln", "service"]},
+                   "q": {"type": "string",
+                         "description": "only tags containing this text"}}),
+             list_tags),
+        Tool("tagged_items",
+             "Everything carrying one tag: targets, findings (vulns) and "
+             "services, or only one `type`. The tag is matched exactly as "
+             "typed -- call list_tags first if unsure of the spelling. Each "
+             "item comes with all of its tags. Read-only.",
+             _obj({"tag": {"type": "string"},
+                   "type": {"type": "string",
+                            "enum": ["", "target", "vuln", "service"]},
+                   "limit": {"type": "integer"}}, ["tag"]), tagged_items),
     ]
     if not allow_writes:
         return reads
@@ -2247,7 +2282,50 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                     for r in out["existing"]],
                 "refused": out["refused"]}
 
+    async def _tag_call(remove: bool, type: str, tags: list[str],
+                        ids: list[int] | None = None,
+                        hosts: list[str] | None = None) -> dict:
+        from ..routers.tags import TagIn, add_tags, remove_tags
+        if (bad := _needs("user")):
+            return bad
+        try:
+            body = TagIn(type=type, tags=list(tags or []),
+                         ids=[int(i) for i in (ids or [])],
+                         hosts=list(hosts or []))
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(remove_tags if remove else add_tags, body=body,
+                          project=project.code, pr=project, user=user,
+                          session=session)
+
+    async def tag_items(type: str, tags: list[str], ids: list[int] | None = None,
+                        hosts: list[str] | None = None) -> dict:
+        return await _tag_call(False, type, tags, ids, hosts)
+
+    async def untag_items(type: str, tags: list[str], ids: list[int] | None = None,
+                          hosts: list[str] | None = None) -> dict:
+        return await _tag_call(True, type, tags, ids, hosts)
+
+    _tag_schema = _obj({
+        "type": {"type": "string", "enum": ["target", "vuln", "service"]},
+        "tags": {"type": "array", "items": {"type": "string"},
+                 "description": "free text, kept exactly as written"},
+        "ids": {"type": "array", "items": {"type": "integer"}},
+        "hosts": {"type": "array", "items": {"type": "string"},
+                  "description": "targets only: by host instead of id"}},
+        ["type", "tags"])
+
     return reads + [
+        Tool("tag_items",
+             "Put free-text tags on targets, findings (vulns) or services. "
+             "Targets by `hosts` or `ids`; findings and services by `ids` "
+             "(from list_vulns / list_services / tagged_items). Tags are kept "
+             "exactly as written. Re-adding an existing tag is a no-op.",
+             _tag_schema, tag_items, writes=True),
+        Tool("untag_items",
+             "Take free-text tags off targets, findings (vulns) or services. "
+             "Same arguments as tag_items.",
+             _tag_schema, untag_items, writes=True),
         Tool("propose_leads",
              "Suggest inputs that earlier enumeration should be re-run with, "
              "from something you read: a blog post, a JS bundle, docs, an "
