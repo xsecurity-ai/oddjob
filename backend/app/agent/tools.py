@@ -38,7 +38,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch
+from .. import assetsearch, dnsrecords
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..models import (
     ROLE_ORDER,
@@ -336,6 +336,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
         gaps = []
         if not t.ip_addresses and t.kind == "host":
             gaps.append("no address resolved for this name")
+        if t.kind == "host" and not await dnsrecords.for_target(session, t.id):
+            gaps.append("no DNS records recorded; an nslookup task collects "
+                        "every record type")
         if t.alive is None:
             gaps.append("never probed — liveness is unknown, not false")
         if not svcs:
@@ -365,6 +368,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "web_addresses": [{"url": u, "status": sc, "title": ti}
                               for u, sc, ti in urls],
             "credentials_held": creds,
+            # Every record type at the name (A..URI, SOA, CAA, HTTPS,
+            # DNSSEC, _dmarc TXT), from nslookup results. Capped: a
+            # name with hundreds of TXT entries is not the point.
+            "dns_records": [{"type": r.rtype, "name": r.name, "value": r.value[:300],
+                             "last_seen": r.last_seen.isoformat()}
+                            for r in (await dnsrecords.for_target(session, t.id))[:200]],
             "in_scope": ruling.allowed,
             "scope_reason": None if ruling.allowed else ruling.reason,
             "recent_activity": [{"at": e.at.isoformat() if e.at else None,

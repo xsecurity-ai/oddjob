@@ -498,6 +498,7 @@ async def get_target(project: str, host: str) -> Any:
     detail = await _req("GET", f"/api/targets/{project}/{host}/detail")
     if _failed(detail):
         return detail
+    dns = await _req("GET", f"/api/targets/{project}/{host}/dns")
     return {
         "target": detail.get("target"),
         # product and version are carried deliberately: they are what
@@ -516,6 +517,9 @@ async def get_target(project: str, host: str) -> Any:
         "implants": [{k: i.get(k) for k in ("framework", "implant_id", "user",
                                             "integrity", "last_seen")}
                      for i in detail.get("implants", [])],
+        # Every DNS record type seen at the name (nslookup results).
+        "dns_records": [{k: r.get(k) for k in ("rtype", "name", "value", "last_seen")}
+                        for r in (dns if isinstance(dns, list) else [])][:200],
     }
 
 

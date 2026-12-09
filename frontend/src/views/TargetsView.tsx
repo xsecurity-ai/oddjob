@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert, Badge, Box, Button, Checkbox, Chip, Dialog, DialogContent,
-  DialogTitle, Divider, ListItemButton, Snackbar, Stack, Tab, Tabs, Tooltip,
+  DialogTitle, Divider, IconButton, ListItemButton, Snackbar, Stack, Tab, Tabs, Tooltip,
   Typography, alpha,
 } from '@mui/material'
 import ScanIcon from '@mui/icons-material/RadarOutlined'
@@ -32,6 +32,7 @@ import { WebDiscoveryDialog } from '../components/WebDiscoveryDialog'
 import { ProbeDialog } from '../components/ProbeDialog'
 import { TargetColorCell, TargetColorLegend } from '../components/TargetColors'
 import { OpenWebButton } from '../components/OpenWebButton'
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import { neon, glow, TAB_SX } from '../theme'
 import { useRouteParam, useTab } from '../lib/route'
 
@@ -471,6 +472,17 @@ export function TargetsView({ project }: { project: string | null }) {
               overflow: 'hidden', textOverflow: 'ellipsis',
             }}
           >{p.value}</Box>
+          {/* The host's own agent session: opens the host window with
+              the agent beside it. The session holds only this host's
+              context and Ghost work from it is bound to this host. */}
+          <Tooltip title="Work this host with the agent — a session that keeps only this host's context">
+            <IconButton size="small" aria-label={`agent session for ${p.row.host}`}
+              onClick={(e) => { e.stopPropagation(); open(p.row.project_code, p.row.host, { agent: true }) }}
+              sx={{ p: 0.25, color: alpha(neon.purple, 0.75),
+                    '&:hover': { color: neon.purple, filter: `drop-shadow(0 0 4px ${neon.purple})` } }}>
+              <AutoAwesomeIcon sx={{ fontSize: 15 }} />
+            </IconButton>
+          </Tooltip>
           {/* Web on this host: pages recorded or an open web service.
               One server opens directly; several offer a choice. */}
           {((p.row.web_count ?? 0) > 0 || (p.row.web_services ?? 0) > 0) && (

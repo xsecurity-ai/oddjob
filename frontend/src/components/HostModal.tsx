@@ -33,7 +33,7 @@ type Ctx = {
   /** Open it. NAVIGATES -- the URL is what actually opens the window,
    *  so a host clicked in a grid and a host in a pasted link take the
    *  same path and the address bar is never behind. */
-  open: (project: string, host: string) => void
+  open: (project: string, host: string, opts?: { agent?: boolean }) => void
   /** Render it. Called by App when the route says so, and by nothing
    *  else: if this set state directly from a click there would be two
    *  ways in and the bar would be one of them only sometimes. */
@@ -72,6 +72,40 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const dash = <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
+
+/** Every DNS record seen at the host's name, grouped by type. */
+function DnsSection({ project, host }: { project: string; host: string }) {
+  const { data } = useQuery({
+    queryKey: ['dns-records', project, host],
+    queryFn: () => api.dnsRecords(project, host),
+  })
+  const rows = data ?? []
+  return (
+    <Section title="DNS Records" count={rows.length}>
+      <Table size="small">
+        <TableHead><TableRow>
+          {['Type', 'Name', 'Value', 'TTL', 'Last seen'].map((h) =>
+            <TableCell key={h} sx={headSx}>{h}</TableCell>)}
+        </TableRow></TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={`${r.rtype}|${r.name}|${r.value}`} hover>
+              <TableCell sx={{ ...cellSx, color: neon.cyan, fontWeight: 700 }}>{r.rtype}</TableCell>
+              <TableCell sx={{ ...cellSx, color: r.name === host ? neon.muted : neon.text }}>
+                {r.name}
+              </TableCell>
+              <TableCell sx={{ ...cellSx, wordBreak: 'break-all', maxWidth: 520 }}>{r.value}</TableCell>
+              <TableCell sx={{ ...cellSx, color: neon.muted }}>{r.ttl ?? ''}</TableCell>
+              <TableCell sx={{ ...cellSx, color: neon.muted }}>
+                {r.last_seen.slice(0, 16).replace('T', ' ')}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Section>
+  )
+}
 
 function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
   return (
@@ -561,6 +595,9 @@ function Body({ project, host, onVuln }: {
       {/* ---- credentials ---- */}
       <CredentialsSection project={project} host={host} creds={data.credentials} />
 
+      {/* ---- dns ---- */}
+      <DnsSection project={project} host={host} />
+
       {/* ---- ports ---- */}
       <Section title="Open Ports" count={open.length}>
         <Table size="small">
@@ -716,12 +753,15 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
   // agent works the NEXT host with it too, and reopening it on every
   // click is the friction that stops a feature being used. The
   // session itself is the host's, on the server -- see TargetAgentPane.
-  const [agentOn, toggleAgent] = useStoredFlag('oddjob.host.agent', false)
+  const [agentOn, toggleAgent, setAgentOn] = useStoredFlag('oddjob.host.agent', false)
   const ctx = useMemo<Ctx>(() => ({
     // The search half rides along: a finding read from another view's
     // table stays open when the host window opens on top of it.
-    open: (project, host) => push({ ...parse(window.location.pathname, window.location.search),
-                                    project, host }),
+    open: (project, host, opts) => {
+      // The row's agent icon: open the host WITH its session showing.
+      if (opts?.agent) setAgentOn(true)
+      push({ ...parse(window.location.pathname, window.location.search), project, host })
+    },
     show: (project, host) => setAt({ project, host }),
     hide: () => setAt(null),
     close: () => {
@@ -736,7 +776,7 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
       delete r.expand
       push(r)
     },
-  }), [])
+  }), [setAgentOn])
 
   return (
     <HostModalCtx.Provider value={ctx}>

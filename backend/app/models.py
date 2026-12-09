@@ -2090,6 +2090,31 @@ class TargetShare(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
+class DnsRecord(Base):
+    """One DNS resource record seen at a target's name. app/dnsrecords.py.
+
+    Every type the Ghost asks for (A through URI, plus TXT at _dmarc.),
+    so `name` is the record's owner as answered -- usually the target's
+    host, but a CNAME chain or `_dmarc.` puts others here too.
+    """
+    __tablename__ = "dns_records"
+    __table_args__ = (UniqueConstraint("target_id", "rtype", "name", "value_sha",
+                                       name="uq_dns_record"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    rtype: Mapped[str] = mapped_column(String(12), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    value: Mapped[str] = mapped_column(Text)
+    #: SHA-256 of `value`, for the unique key: a TXT record can be longer
+    #: than an index entry may be.
+    value_sha: Mapped[str] = mapped_column(String(64))
+    ttl: Mapped[int | None] = mapped_column(Integer)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Tag(Base, TimestampMixin):
     """A free-text tag on a target, a finding or a service.
 
