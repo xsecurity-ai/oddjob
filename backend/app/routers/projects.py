@@ -391,7 +391,8 @@ async def create_project(body: ProjectCreateFull,
 
     # A target per in-scope host named on the create form, same rule as
     # the scope endpoint: fqdn and single IPs become targets, ranges and
-    # wildcards do not.
+    # wildcards do not. Flushed first so the gate reads this scope.
+    await session.flush()
     await _spawn_scope_targets(session, pr, user, new_in_scope)
 
     await audit.record(session, "ui", "project.create", user=user,
@@ -521,27 +522,51 @@ async def _spawn_scope_targets(
     """Create a target for each newly in-scope host that has none yet.
 
     `wanted` is (kind, value) for entries this request added to the IN
-    list. The value is in scope by construction — it is the scope entry
-    — so no gate is re-run here. Idempotent against every existing row
-    for the host, retired ones included, so a host is never resurrected
-    as a target just because its scope line was pasted again. Caller
-    commits."""
+    list. Caller flushes the scope rows first and commits after.
+
+    Skipped, each for a reason:
+
+      already a member   any row for the host in this project -- held
+                         or shared in, retired ones included -- so a
+                         host is never duplicated, nor resurrected just
+                         because its scope line was pasted again.
+                         Asked through `targetshare.in_project`: a
+                         shared-in host is a member too, and a
+                         `project_id ==` test would make a second row.
+      not allowed        the gate still rules. "Out wins": an address
+                         added to the in list inside an excluded range,
+                         or a name under an excluded zone, is in scope
+                         on paper and barred in fact, and create_target
+                         would refuse it. So does this.
+      a cloud provider   `bucket.s3.amazonaws.com`. The provider's zone
+      name               is not a client host, and a bucket the
+                         engagement owns is recorded as `kind="cloud"`
+                         with its provider by `assetwork._record_cloud`,
+                         which reads WHERE it was named. A bare host row
+                         made here first would take that provenance
+                         away. `automation.scope_hosts` drops the same
+                         names for the same reason.
+    """
     if not wanted:
         return []
     have = set((await session.execute(
-        select(Target.host).where(Target.project_id == pr.id))).scalars())
+        select(Target.host).where(in_project(pr.id)))).scalars())
+    idx = await index_for(session, pr.id)
     made: list[str] = []
     for kind, value in wanted:
-        if value in have:
+        if value in have or clouds.is_cloud_domain(value):
+            continue
+        ip = value if kind in ("ipv4", "ipv6") else None
+        if not idx.check(value, ip).allowed:
             continue
         t = Target(project_id=pr.id, host=value)
         session.add(t)
         await session.flush()
         have.add(value)
-        if kind in ("ipv4", "ipv6"):
+        if ip:
             # The entry IS the address; record it so the host is not a
             # bare name the scanners then have to re-learn.
-            await addresses.attach(session, t, [value])
+            await addresses.attach(session, t, [ip])
         await timeline_record(session, t.id, "discovered",
                               f"added to {pr.code} from scope", actor=user)
         made.append(value)

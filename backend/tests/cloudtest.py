@@ -133,6 +133,27 @@ st, _ = call("/api/projects/CLOUD-1/scope", "POST",
 check("a 'user' cannot add scope (so cannot spawn targets)",
       st == 403 and "sneaky.acme.example" not in targets_of("CLOUD-1"), f"status={st}")
 
+# Out wins: an address added to the IN list inside a range already on
+# the OUT list is barred, and create_target would refuse it — so the
+# scope path does not stand it up either.
+call("/api/projects/CLOUD-1/scope", "POST",
+     {"lines": ["198.51.100.128/25"], "included": False}, token=admin)
+st, _ = call("/api/projects/CLOUD-1/scope", "POST",
+             {"lines": ["198.51.100.200", "deep.wild.acme.example"]}, token=admin)
+have = targets_of("CLOUD-1")
+check("an in-list address inside an excluded range spawns nothing",
+      st == 200 and "198.51.100.200" not in have, f"status={st} {have}")
+check("...while a name in the same batch still does",
+      "deep.wild.acme.example" in have, str(have))
+
+# A cloud provider's name is left to the subsystem that records it as
+# `kind="cloud"` with its provider (assetwork._record_cloud).
+st, _ = call("/api/projects/CLOUD-1/scope", "POST",
+             {"lines": ["acme-assets.s3.amazonaws.com"]}, token=admin)
+check("a cloud-provider hostname in scope spawns no bare host row",
+      st == 200 and "acme-assets.s3.amazonaws.com" not in targets_of("CLOUD-1"),
+      f"status={st}")
+
 # =====================================================================
 print("\n== the cloud account: admin only, secret write-only ==")
 SECRET = "cloudtest-secret-access-key-not-real-0123456789"

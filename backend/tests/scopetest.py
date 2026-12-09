@@ -79,6 +79,16 @@ def hosts_in(code):
     return sorted(t["host"] for t in (r or {}).get("items", []))
 
 
+def drop_target(code, host):
+    """Remove the row scoping a named host created for it.
+
+    A named in-scope host becomes a target the moment it is scoped
+    (routers/projects.py, `_spawn_scope_targets`), so a POST for it
+    answers 409 before the gate is asked. Where a test is asking the
+    GATE about such a name, the row goes first."""
+    return call(f"/api/targets/{code}/{host}", "DELETE", token=admin)
+
+
 # ===================================================== nothing declared
 print("== a project with no scope lists enforces nothing ==")
 project("NOSCOPE")
@@ -104,6 +114,7 @@ check("a new host outside the list is refused", st == 422, f"status={st}")
 check("and the refusal names the host, not just 'out of scope'",
       "elsewhere.example" in str(r), str(r)[:160])
 
+drop_target("ALLOW", "portal.acme.example")
 st, _ = add_target("ALLOW", "portal.acme.example")
 check("a new host on the list is allowed", st == 201, f"status={st}")
 st, _ = add_target("ALLOW", "web01.acme.example", ip_address="203.0.113.10")
@@ -134,6 +145,7 @@ print("\n== out of scope always wins ==")
 project("TRUMP")
 add_scope("TRUMP", lines=["203.0.113.0/24", "portal.acme.example"])
 add_scope("TRUMP", lines=["203.0.113.5", "portal.acme.example"], included=False)
+drop_target("TRUMP", "portal.acme.example")
 
 st, r = add_target("TRUMP", "203.0.113.5")
 check("an address barred inside an in-scope range is barred, not allowed",
@@ -219,6 +231,7 @@ check("still kind 'fqdn', holding the name the operator typed",
 check("and the intent is stored on it, so it is one thing to undo",
       rows[0]["include_subdomains"] is True, str(rows[0])[:160])
 
+drop_target("SUBS", "acme.example")
 for host, want in (("acme.example", 201),        # the apex — the whole point
                    ("a.acme.example", 201),
                    ("deep.nested.acme.example", 201),
@@ -235,6 +248,7 @@ for host, want in (("acme.example", 201),        # the apex — the whole point
 print("\n-- without it, a name is still only itself --")
 project("NOSUBS")
 add_scope("NOSUBS", lines=["corp.com"])
+drop_target("NOSUBS", "corp.com")
 st, _ = add_target("NOSUBS", "corp.com")
 check("the name is in scope", st == 201, f"status={st}")
 st, _ = add_target("NOSUBS", "a.corp.com")
@@ -266,6 +280,7 @@ check("a barred name inside an in-scope zone is barred, not allowed",
 check("and the out entry is named", "secret.acme.example" in str(r), str(r)[:170])
 st, _ = add_target("SUBOUT", "other.acme.example")
 check("its sibling in the same zone is fine", st == 201, f"status={st}")
+drop_target("SUBOUT", "acme.example")
 st, _ = add_target("SUBOUT", "acme.example")
 check("and so is the apex the entry was written as", st == 201, f"status={st}")
 
@@ -290,6 +305,7 @@ project("SUBGEO")
 add_scope("SUBGEO", lines=["acme.example"], country="de",
           include_subdomains=True)
 add_scope("SUBGEO", countries=["de"], included=False)
+drop_target("SUBGEO", "acme.example")
 st, r = add_target("SUBGEO", "acme.example")
 check("the apex is barred by the country it was declared to be in",
       st == 403, f"status={st}")
@@ -374,6 +390,7 @@ check("a project can be created with it", st in (200, 201),
 st, _ = add_target("SUBNEW", "a.acme.example")
 check("the zone is in scope from the moment it is created", st == 201,
       f"status={st}")
+drop_target("SUBNEW", "acme.example")
 st, _ = add_target("SUBNEW", "acme.example")
 check("so is the apex", st == 201, f"status={st}")
 st, _ = add_target("SUBNEW", "notacme.example", ip_address="198.51.100.1")
@@ -1321,15 +1338,15 @@ call("/api/projects/CONF/scope", "POST", {"lines": [
     "a.acme.example", "b.acme.example", "c.acme.example",
     "lonely.acme.example",
 ]}, token=admin)
+# A named in-scope host is a target the moment it is scoped, so the
+# addresses are recorded onto those rows rather than POSTed as new.
 for h in ("a.acme.example", "b.acme.example", "c.acme.example"):
-    _st, _t = call("/api/targets?project=CONF", "POST",
-                   {"host": h, "ip_addresses": ["203.0.113.10"]},
-                   token=admin)
+    _st, _t = call(f"/api/targets/CONF/{h}", "PATCH",
+                   {"ip_addresses": ["203.0.113.10"]}, token=admin)
     check(f"{h} was created with its address",
           _st in (200, 201) and "203.0.113.10" in str(_t), f"{_st} {_t}")
-_st, _t = call("/api/targets?project=CONF", "POST",
-               {"host": "lonely.acme.example",
-                "ip_addresses": ["203.0.113.99"]}, token=admin)
+_st, _t = call("/api/targets/CONF/lonely.acme.example", "PATCH",
+               {"ip_addresses": ["203.0.113.99"]}, token=admin)
 check("the single-host target was created with its address",
       _st in (200, 201) and "203.0.113.99" in str(_t), f"{_st} {_t}")
 

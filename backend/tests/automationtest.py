@@ -1816,12 +1816,14 @@ async def scope_materialise():
         check("an excluded entry contributes nothing",
               "excluded.acme.example" not in want, sorted(want))
 
-        # Before any cycle: the project has no targets yet.
+        # Before any cycle: only the plain FQDN exists -- scoping a
+        # named host makes it a target at once (routers/projects.py,
+        # `_spawn_scope_targets`). The wildcard apex is the cycle's job.
         have = set((await s.execute(
             select(Target.host).where(
                 Target.project_id == pr.id))).scalars().all())
-        check("nothing is materialised before a cycle runs",
-              have == set(), sorted(have))
+        check("only the named host exists before a cycle runs",
+              have == {"app.acme.example"}, sorted(have))
 
         # With an agent online and kitchen sink on, one cycle
         # materialises the named hosts AND queues work for them.
