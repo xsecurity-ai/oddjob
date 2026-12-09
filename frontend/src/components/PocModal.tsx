@@ -1,11 +1,11 @@
 /**
  * One proof: the script, an editor, and a Run button.
  *
- * The script is a **nuclei template**, not a shell script, and that
- * is not an arbitrary choice — the agent image has no interpreter, so
- * a script is a proof that cannot run on a Ghost. It is also
- * declarative, which matters when a model wrote the first draft: YAML
- * with matchers cannot open a socket of its own choosing.
+ * The proof is a **nuclei template** by default, or a python or bash
+ * script. A template is declarative and runs as is. A script can do
+ * anything on the Ghost it runs on, so it runs only once a person has
+ * approved its exact text here; any edit needs approving again.
+ * (app/pocscript.py, ghost/internal/tasks/pocscript.go)
  *
  * Editing and running are deliberately separate, and Run saves first
  * when there are unsaved changes. Running the version on the server
@@ -20,12 +20,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Stack, TextField, Tooltip, Typography, alpha,
+  DialogContent, DialogTitle, MenuItem, Select, Stack, TextField, Tooltip,
+  Typography, alpha,
 } from '@mui/material'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import TerminalIcon from '@mui/icons-material/Terminal'
+import VerifiedUserIcon from '@mui/icons-material/VerifiedUser'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type PocDetail } from '../lib/api'
+import { api, type PocDetail, type PocLanguage } from '../lib/api'
 import { neon, glow } from '../theme'
 
 /** Colour per state. The middle one is deliberately not red: a proof
@@ -41,6 +43,14 @@ const STATE_COLOUR: Record<string, string> = {
  *  request this page can wait on. */
 const POLL_MS = 3000
 
+const LANG_LABEL: Record<PocLanguage, string> = {
+  nuclei: 'Nuclei template', python: 'Python script', bash: 'Bash script',
+}
+const SCRIPT_HELP =
+  'Runs on a Ghost as nobody. Target in $POC_TARGET / $POC_URL; a stored ' +
+  'credential, if used, in $POC_SECRET. Exit 0 = reproduced, 1 = not ' +
+  'reproduced, anything else (or a crash) = could not test.'
+
 export function PocModal({ project, pocId, title, onClose }: {
   project: string
   pocId: number
@@ -50,6 +60,7 @@ export function PocModal({ project, pocId, title, onClose }: {
 }) {
   const qc = useQueryClient()
   const [draft, setDraft] = useState<string | null>(null)
+  const [lang, setLang] = useState<PocLanguage>('nuclei')
   const [said, setSaid] = useState<string | null>(null)
   const [ran, setRan] = useState(false)
   const loaded = useRef<number | null>(null)
@@ -69,11 +80,12 @@ export function PocModal({ project, pocId, title, onClose }: {
     if (!poc.data || loaded.current === poc.data.id) return
     loaded.current = poc.data.id
     setDraft(poc.data.template ?? '')
+    setLang(poc.data.language ?? 'nuclei')
   }, [poc.data])
 
   const save = useMutation({
     mutationFn: (template: string) =>
-      api.savePoc(project, pocId, { template }),
+      api.savePoc(project, pocId, { template, language: lang }),
     onSuccess: (d) => {
       setSaid(null)
       loaded.current = null       // adopt what the server stored
@@ -82,6 +94,7 @@ export function PocModal({ project, pocId, title, onClose }: {
       // script un-confirms it.
       void qc.invalidateQueries({ queryKey: ['vulns'] })
       setDraft(d.template ?? '')
+      setLang(d.language ?? 'nuclei')
       loaded.current = d.id
     },
     onError: (e) => setSaid((e as Error).message),
@@ -93,12 +106,21 @@ export function PocModal({ project, pocId, title, onClose }: {
       // the stored version while a different one is on screen is
       // the kind of wrong that is very hard to notice.
       if (dirty && draft !== null) await api.savePoc(project, pocId,
-                                                      { template: draft })
+                                                      { template: draft, language: lang })
       return api.runPoc(project, pocId)
     },
     onSuccess: (r) => {
       setSaid(r.note)
       setRan(true)
+      void qc.invalidateQueries({ queryKey: ['poc', project, pocId] })
+    },
+    onError: (e) => setSaid((e as Error).message),
+  })
+
+  const approve = useMutation({
+    mutationFn: () => api.approvePoc(project, pocId, d?.script_sha256 ?? ''),
+    onSuccess: () => {
+      setSaid('Script approved. It can run now; any edit needs approving again.')
       void qc.invalidateQueries({ queryKey: ['poc', project, pocId] })
     },
     onError: (e) => setSaid((e as Error).message),
@@ -120,8 +142,12 @@ export function PocModal({ project, pocId, title, onClose }: {
 
   const d: PocDetail | undefined = poc.data
   const dirty = d !== undefined && draft !== null
-    && draft !== (d.template ?? '')
-  const runnable = (draft ?? '').trim().length > 0
+    && (draft !== (d.template ?? '') || lang !== (d.language ?? 'nuclei'))
+  const script = lang !== 'nuclei'
+  // A script runs only as approved, so it cannot be saved-and-run in
+  // one click: the saved text has to be read and approved first.
+  const needsApproval = script && (dirty || !d?.approved)
+  const runnable = (draft ?? '').trim().length > 0 && !needsApproval
 
   return (
     <Dialog open onClose={onClose} maxWidth="lg" fullWidth>
@@ -163,9 +189,30 @@ export function PocModal({ project, pocId, title, onClose }: {
               p: 2, display: 'flex', flexDirection: 'column', gap: 1,
             }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                <Typography variant="caption" sx={{ color: neon.muted, fontSize: 10.5, letterSpacing: '0.08em' }}>
-                  NUCLEI TEMPLATE
-                </Typography>
+                <Select size="small" value={lang} variant="standard"
+                  onChange={(e) => { setLang(e.target.value as PocLanguage); setSaid(null) }}
+                  sx={{ fontSize: 11, color: neon.muted, letterSpacing: '0.06em',
+                        textTransform: 'uppercase' }}>
+                  {(Object.keys(LANG_LABEL) as PocLanguage[]).map((k) => (
+                    <MenuItem key={k} value={k} sx={{ fontSize: 12 }}>
+                      {LANG_LABEL[k]}
+                    </MenuItem>
+                  ))}
+                </Select>
+                {script && !dirty && d.approved && (
+                  <Tooltip title={`Approved${d.approved_by ? ` by ${d.approved_by}` : ''}${
+                    d.approved_at ? ` at ${d.approved_at.slice(0, 16).replace('T', ' ')} UTC` : ''}`}>
+                    <Chip size="small" icon={<VerifiedUserIcon sx={{ fontSize: 12 }} />}
+                      label={`approved${d.approved_by ? ` · ${d.approved_by}` : ''}`} sx={{
+                        height: 18, fontSize: 9.5, color: neon.green,
+                        border: `1px solid ${alpha(neon.green, 0.5)}` }} />
+                  </Tooltip>
+                )}
+                {script && (dirty || !d.approved) && (
+                  <Chip size="small" label="not approved" sx={{
+                    height: 16, fontSize: 9, color: neon.red,
+                    border: `1px solid ${alpha(neon.red, 0.5)}` }} />
+                )}
                 {dirty && (
                   <Chip size="small" label="unsaved" sx={{
                     height: 16, fontSize: 9, color: neon.yellow,
@@ -178,6 +225,12 @@ export function PocModal({ project, pocId, title, onClose }: {
                   No script was written for this finding.
                   {d.verdict ? ` ${d.verdict}` : ''} You can write one below and run it.
                 </Alert>
+              )}
+
+              {script && (
+                <Typography sx={{ fontSize: 10.5, color: neon.muted, lineHeight: 1.5 }}>
+                  {SCRIPT_HELP}
+                </Typography>
               )}
 
               <TextField fullWidth multiline minRows={18} maxRows={30}
@@ -292,9 +345,9 @@ export function PocModal({ project, pocId, title, onClose }: {
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Typography sx={{ flex: 1, fontSize: 10.5, color: neon.muted,
                           lineHeight: 1.5 }}>
-          Runs on a Ghost, never from this server — the agent image has
-          nuclei and this host does not, and traffic from here comes
-          from the wrong address.
+          Runs on a Ghost, never from this server — traffic from here
+          comes from the wrong address.
+          {script && ' A script runs only once a person has approved its exact text.'}
         </Typography>
         <Button onClick={onClose} sx={{ color: neon.muted }}>Close</Button>
         <Button disabled={!dirty || save.isPending || draft === null}
@@ -302,12 +355,29 @@ export function PocModal({ project, pocId, title, onClose }: {
           sx={{ color: neon.cyan }}>
           {save.isPending ? 'Saving…' : 'Save'}
         </Button>
-        <Button variant="outlined" startIcon={<PlayArrowIcon />}
-          disabled={!runnable || run.isPending}
-          onClick={() => run.mutate()}
-          sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
-          {run.isPending ? 'Queueing…' : dirty ? 'Save and run' : 'Run'}
-        </Button>
+        {script && !dirty && d && !d.approved && (
+          <Tooltip title="You have read this exact script and it is safe to run against the target from a Ghost.">
+            <span>
+              <Button variant="outlined" startIcon={<VerifiedUserIcon />}
+                disabled={approve.isPending || !d.script_sha256}
+                onClick={() => approve.mutate()}
+                sx={{ color: neon.yellow, borderColor: alpha(neon.yellow, 0.5) }}>
+                {approve.isPending ? 'Approving…' : 'Approve script'}
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+        <Tooltip title={script && dirty ? 'Save, then approve the script before running it.'
+          : script && !d?.approved ? 'Approve the script before running it.' : ''}>
+          <span>
+            <Button variant="outlined" startIcon={<PlayArrowIcon />}
+              disabled={!runnable || run.isPending}
+              onClick={() => run.mutate()}
+              sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
+              {run.isPending ? 'Queueing…' : dirty ? 'Save and run' : 'Run'}
+            </Button>
+          </span>
+        </Tooltip>
         <Button variant="outlined"
           disabled={!d || d.state === 'Available, Confirmed' || confirm.isPending}
           onClick={() => setConfirmOpen(true)}

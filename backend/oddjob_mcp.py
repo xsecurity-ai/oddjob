@@ -219,18 +219,29 @@ async def list_pocs(project: str | None = None, host: str | None = None,
 async def create_poc(project: str, host: str, title: str,
                      status: str = "unconfirmed", path: str | None = None,
                      exit_code: int | None = None,
-                     notes: str | None = None) -> Any:
+                     notes: str | None = None,
+                     language: str = "nuclei",
+                     template: str | None = None) -> Any:
     """Record a proof of concept against a host.
 
     Defaults to `unconfirmed`, deliberately: claiming something was
     demonstrated is the operator's call, and a tool that defaults to
     `confirmed` would put that claim in a client's report without
     anyone making it.
+
+    `language` is nuclei (default), python or bash, and `template` is
+    the proof itself. A script is checked (python is compiled) and
+    stored UNAPPROVED: it does not run on a Ghost until a person
+    approves its exact text in the UI. There is no tool to approve one.
+    Scripts read the target from $POC_TARGET / $POC_URL and a stored
+    credential, if any, from $POC_SECRET; exit 0 = reproduced, 1 = not
+    reproduced, anything else = could not test.
     """
     return await _req("POST", "/api/pocs", params={"project": project},
                       json={"host": host, "title": title, "status": status,
                             "path": path, "exit_code": exit_code,
-                            "notes": notes})
+                            "notes": notes, "language": language,
+                            "template": template})
 
 
 # ================================================================== reports

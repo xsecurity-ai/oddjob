@@ -124,6 +124,9 @@ async def apply_result(session: AsyncSession, poc_id: int,
                      + (f" at {', '.join(at[:3])}" if at else ""))
     if why:
         parts.append(why)
+    # A script proof's own output: what it printed is the evidence.
+    if out := str(body.get("output") or "").strip():
+        parts.append("output:\n" + out[-3000:])
     poc.verdict = " — ".join(parts)[:4000]
 
     # `status` is the PoC's own lifecycle and is not the finding's.

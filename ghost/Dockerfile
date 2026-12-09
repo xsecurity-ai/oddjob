@@ -260,9 +260,14 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:05d24163df148be377275af8374c165
 # estate is a decision for whoever built that host, not for a task.
 # A ghost without one reports the kind as unaffordable and is never
 # offered the work.
+# python3 (with requests) and bash: interpreters for SCRIPT proofs
+# (`poc` tasks with language python or bash). A script runs only after
+# a person has approved its exact text on the server, and runs as
+# `nobody` -- see internal/tasks/pocscript.go and app/pocscript.py.
 RUN apk add --no-cache nmap gobuster bind-tools ca-certificates libpcap \
-      chromium \
- && ln -sf libpcap.so.1 /usr/lib/libpcap.so
+      chromium python-3.13 py3.13-requests bash \
+ && ln -sf libpcap.so.1 /usr/lib/libpcap.so \
+ && python3 -c "import requests" && bash -c true
 
 COPY --from=masscan /src/bin/masscan /usr/local/bin/masscan
 

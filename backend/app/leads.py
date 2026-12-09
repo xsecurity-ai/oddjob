@@ -124,7 +124,8 @@ def clean(kind: str, value: str) -> str:
     return v
 
 
-def version_ok(reported: str | None) -> bool:
+def version_ok(reported: str | None,
+               minimum: tuple[int, int, int] = MIN_GHOST_VERSION) -> bool:
     """Is this Ghost new enough for a lead re-run?
 
     "dev" and anything unparseable are allowed: a hand-built binary is
@@ -134,7 +135,7 @@ def version_ok(reported: str | None) -> bool:
     m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", (reported or "").strip())
     if not m:
         return True
-    return tuple(int(x) for x in m.groups()) >= MIN_GHOST_VERSION
+    return tuple(int(x) for x in m.groups()) >= minimum
 
 
 def is_lead_task(kind: str, args: dict) -> bool:

@@ -311,12 +311,23 @@ export interface PocDetail {
    *  records that a proof was attempted and could not be written,
    *  which is not the same as one nobody has asked for. */
   template: string | null
+  /** nuclei | python | bash */
+  language: PocLanguage
+  /** SHA-256 of `template`; approving sends it back. */
+  script_sha256: string | null
+  /** Scripts: is the current text the approved text? Always true for
+   *  a nuclei template, which needs no approval. */
+  approved: boolean
+  approved_by: string | null
+  approved_at: string | null
   target_url: string | null
   exit_code: number | null
   verdict: string | null
   validated_at: string | null
   updated_at: string | null
 }
+
+export type PocLanguage = 'nuclei' | 'python' | 'bash'
 
 /** One place the scope document says two things about a host. */
 export interface ScopeConflict {
@@ -1678,6 +1689,7 @@ export const api = {
    *  said was about the script that ran. */
   savePoc: (project: string, id: number, body: {
     template: string; title?: string; target_url?: string
+    language?: PocLanguage
   }) =>
     req<PocDetail>(`/api/pocs/${id}` + qs({ project }),
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -1692,6 +1704,11 @@ export const api = {
    *  outside the platform (browser, staging, curl) and tell the record
    *  so. Sets exit_code=0, validated_at=now; the operator's words
    *  become the verdict. */
+  /** Approve a script proof's exact text so it may run. `sha256` is
+   *  the `script_sha256` that was read; a changed script is refused. */
+  approvePoc: (project: string, id: number, sha256: string) =>
+    req<PocDetail>(`/api/pocs/${id}/approve` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ sha256 }) }),
   confirmPoc: (project: string, id: number, verdict: string) =>
     req<PocDetail>(`/api/pocs/${id}/confirm` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ verdict }) }),
