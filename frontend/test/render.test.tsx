@@ -21,6 +21,11 @@
  * react-dom/server, not a DOM: there is no jsdom in this project and
  * adding one to answer these would cost more than it returns. Nothing
  * here clicks anything — the pure half of that lives in logic.test.ts.
+ *
+ * The body is virtualised, and a server render attaches no refs, so the
+ * grid never sees a scroll element here. Its `initialRect` is what makes
+ * the first window of rows appear anyway — these row sets are a handful,
+ * well inside that window, so "every row" still means all of them.
  */
 import { renderToString } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'

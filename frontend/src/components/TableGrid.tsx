@@ -14,9 +14,27 @@
  * column becomes `minmax(minWidth, flex fr)` and a fixed one a pixel
  * track, so the row stops shrinking at the sum of the minimums and the
  * container scrolls sideways instead of crushing the text.
+ *
+ * Two things keep a thousand-row page responsive:
+ *
+ *   - The body is VIRTUALISED (`@tanstack/react-virtual`): only the rows
+ *     in view, plus a little overscan, are in the DOM. A page size of
+ *     1000 across ten columns is ~30 rows painted, not 1000 — which is
+ *     what makes first paint, scroll, ticking a box and re-sorting quick.
+ *     Row heights are MEASURED, so density and the expandable master-
+ *     detail rows size themselves.
+ *
+ *   - The grid template, the row height and the cell padding are CSS
+ *     custom properties, not values baked into the `sx` object. That
+ *     leaves `SHEET` static — Emotion serialises it once for the life of
+ *     the app, instead of on every render — and it lets a column resize
+ *     be IMPERATIVE: a pointermove writes one custom property on one
+ *     element (see `onHandleMove`) rather than re-rendering the grid
+ *     sixty times a second. The dragged width is committed to React
+ *     state only on release.
  */
 import {
-  Fragment, useCallback, useMemo, useRef, useState, type ReactNode,
+  useCallback, useEffect, useMemo, useRef, useState, type ReactNode,
 } from 'react'
 import { Box, Checkbox, Tooltip, Typography, alpha } from '@mui/material'
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
@@ -28,6 +46,7 @@ import {
   type ColumnDef as TanstackColumn, type OnChangeFn,
   type RowSelectionState, type VisibilityState,
 } from '@tanstack/react-table'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { cellValue } from '../lib/tableOps'
 import { EMPTY_FILTER, type ColumnDef, type Density, type FilterModel, type RowIdGetter, type SortModel } from '../lib/columns'
 import { MAX_WIDTH, MIN_WIDTH } from '../lib/useTableState'
@@ -40,6 +59,10 @@ const ROW: Record<Density, { h: number; py: number }> = {
   standard: { h: 44, py: 0.5 },
   comfortable: { h: 56, py: 0.9 },
 }
+
+/** MUI's spacing unit, so a density's `py` can become the pixel value a
+ *  CSS custom property needs. */
+const SPACING = 8
 
 /** The track a column occupies, and the width below which we scroll.
  *
@@ -64,6 +87,28 @@ const JUSTIFY = { left: 'flex-start', center: 'center', right: 'flex-end' } as c
 const TICK = 42
 /** The chevron gutter, when the table expands. */
 const CHEV = 30
+
+/** The `grid-template-columns` string and the width below which the row
+ *  scrolls sideways, for a given set of shown columns and a lookup for
+ *  the width each has been dragged to.
+ *
+ *  Pure and shared, so the memo that feeds the custom property and the
+ *  pointermove that overrides one column mid-drag produce byte-identical
+ *  templates — a release then commits the same string the drag was
+ *  already showing, with no flicker. */
+function templateFor(
+  cols: ColumnDef[], widthFor: (field: string) => number | undefined,
+  selectable: boolean, expands: boolean,
+): { template: string; min: number } {
+  const parts = cols.map((c) => track(c, widthFor(c.field)))
+  return {
+    template: (expands ? `${CHEV}px ` : '')
+      + (selectable ? `${TICK}px ` : '')
+      + (parts.map((p) => p.css).join(' ') || '1fr'),
+    min: (expands ? CHEV : 0) + (selectable ? TICK : 0)
+      + parts.reduce((n, p) => n + p.min, 0),
+  }
+}
 
 export function TableGrid({
   rows, columns, columnVisibility, sort, onSort, density, getRowId,
@@ -90,7 +135,7 @@ export function TableGrid({
   /** Widths the operator dragged, by field. */
   widths?: Record<string, number>
   /** Commit one. `null` restores the column's own default. Called on
-   *  release, not during the drag -- the drag is tracked locally so a
+   *  release, not during the drag -- the drag is tracked imperatively so a
    *  pointermove does not write to storage sixty times a second. */
   onWidth?: (field: string, px: number | null) => void
   /** Master-detail. Supplying this adds a chevron gutter and renders
@@ -98,9 +143,9 @@ export function TableGrid({
    *
    *  The detail is a sibling of the row rather than a cell inside it,
    *  because a row is one CSS grid and a cell cannot be wider than
-   *  its track. It is rendered only while open: a table of several
-   *  hundred rows each holding a mounted-but-hidden list is how a
-   *  page stops scrolling. */
+   *  its track. It is rendered only while open, and only for the
+   *  virtualised rows in view: a table of several hundred rows each
+   *  holding a mounted-but-hidden list is how a page stops scrolling. */
   renderDetail?: (row: any) => ReactNode
   /** Which row id is open. One at a time -- a table with twenty
    *  things unfolded is a worse way to read the same data. */
@@ -179,12 +224,27 @@ export function TableGrid({
     () => columns.filter((c) => columnVisibility[c.field] !== false),
     [columns, columnVisibility])
 
-  // The column being dragged right now, and how wide it is at this
-  // instant. Held here rather than pushed up on every pointermove:
-  // the state above persists to localStorage on change, and a drag
-  // would otherwise write it continuously for the length of the
-  // gesture. The committed value goes up once, on release.
-  const [live, setLive] = useState<{ field: string; w: number } | null>(null)
+  const expands = !!renderDetail
+
+  // The committed layout: the template and the scroll floor built from
+  // the widths that have actually been saved. The live drag does NOT
+  // feed this -- it writes the custom property straight to the DOM, so a
+  // gesture re-renders nothing (see `onHandleMove`). On release the width
+  // is committed, `widths` changes, and this recomputes to the identical
+  // string the drag was already showing.
+  const base = useMemo(
+    () => templateFor(shownColumns, (f) => widths[f], selectable, expands),
+    [shownColumns, widths, selectable, expands])
+
+  // The scroll container, and the custom property its rows read for their
+  // column tracks. Held on a ref so a drag can set it without a render.
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  // The field whose handle is being dragged, for the handle's own
+  // highlight only. It changes twice a gesture -- down and up -- not on
+  // every move, so unlike the old live-width state it costs two renders a
+  // drag rather than one per frame.
+  const [dragField, setDragField] = useState<string | null>(null)
   const drag = useRef<{ field: string; startX: number; startW: number } | null>(null)
 
   // The column a right-click is asking about, and where the menu anchors.
@@ -192,9 +252,17 @@ export function TableGrid({
   // grid's own instrument, opened from its own header.
   const [menuAt, setMenuAt] = useState<{ field: string; el: HTMLElement } | null>(null)
 
-  const widthOf = useCallback((field: string) => (
-    live && live.field === field ? live.w : widths[field]
-  ), [live, widths])
+  // Write one column's live width straight onto the scroll container's
+  // custom property, bypassing React. The committed template is applied
+  // the ordinary way -- as the `style` of the same element on every
+  // render (see the Box below) -- so a drag overrides it between renders
+  // and release re-renders with the identical value: the two never fight.
+  const applyTemplate = useCallback((tpl: string, min: number) => {
+    const el = scrollRef.current
+    if (!el) return
+    el.style.setProperty('--cols', tpl)
+    el.style.setProperty('--tablemin', `${min}px`)
+  }, [])
 
   const onHandleDown = useCallback((e: React.PointerEvent, field: string) => {
     // The handle sits inside a header that sorts on click. Without
@@ -204,7 +272,7 @@ export function TableGrid({
     const cell = (e.currentTarget as HTMLElement).closest('[role=columnheader]')
     const startW = (cell as HTMLElement | null)?.offsetWidth ?? 110
     drag.current = { field, startX: e.clientX, startW }
-    setLive({ field, w: startW })
+    setDragField(field)
     // Capture, so the drag survives the pointer leaving the 6px
     // handle -- which it does immediately, every time.
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
@@ -215,8 +283,13 @@ export function TableGrid({
     if (!d) return
     const w = Math.max(MIN_WIDTH,
                        Math.min(MAX_WIDTH, d.startW + (e.clientX - d.startX)))
-    setLive({ field: d.field, w })
-  }, [])
+    // Imperative, on purpose: write the one column's new track straight
+    // onto the scroll container's custom property. No setState, so the
+    // thousand rows below do not reconcile while the mouse moves.
+    const next = templateFor(
+      shownColumns, (f) => (f === d.field ? w : widths[f]), selectable, expands)
+    applyTemplate(next.template, next.min)
+  }, [shownColumns, widths, selectable, expands, applyTemplate])
 
   const onHandleUp = useCallback((e: React.PointerEvent) => {
     const d = drag.current
@@ -224,21 +297,9 @@ export function TableGrid({
     const w = Math.max(MIN_WIDTH,
                        Math.min(MAX_WIDTH, d.startW + (e.clientX - d.startX)))
     drag.current = null
-    setLive(null)
+    setDragField(null)
     onWidth?.(d.field, w)
   }, [onWidth])
-
-  const expands = !!renderDetail
-  const layout = useMemo(() => {
-    const parts = shownColumns.map((c) => track(c, widthOf(c.field)))
-    return {
-      template: (expands ? `${CHEV}px ` : '')
-        + (selectable ? `${TICK}px ` : '')
-        + (parts.map((p) => p.css).join(' ') || '1fr'),
-      min: (expands ? CHEV : 0) + (selectable ? TICK : 0)
-        + parts.reduce((n, p) => n + p.min, 0),
-    }
-  }, [shownColumns, selectable, expands, widthOf])
 
   const sortIndex = useMemo(() => {
     const m = new Map<string, { dir: 'asc' | 'desc'; place: number }>()
@@ -254,92 +315,57 @@ export function TableGrid({
     && bodyRows.every((r) => r.getIsSelected())
   const someTicked = selectable && !allTicked && bodyRows.some((r) => r.getIsSelected())
 
-  // Every row and cell rule lives on the one container, and the rows and
-  // cells themselves are plain divs. With a page size of 1000 and ten
-  // columns there are ten thousand cells on screen, and giving each one
-  // its own `sx` means ten thousand style objects for Emotion to
-  // serialise on every render. The MUI grid this replaces virtualised
-  // its rows and so never rendered that many; this one does not, so the
-  // per-element cost is the thing that has to be small.
-  const sheet = {
-    height: '100%', overflow: 'auto', position: 'relative',
-    fontFamily: `'Share Tech Mono', monospace`, color: neon.text,
+  // The window. Only the rows in view (plus overscan) are rendered;
+  // `measureElement` reads each one's real height, so density and an
+  // expanded detail row size themselves without being told a number.
+  const rowVirtualizer = useVirtualizer({
+    count: bodyRows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => h + 1,     // + the 1px row border
+    // The sticky header shares the scroll container and sits above the
+    // list, so the virtualiser's visible-range maths is off by the
+    // header's height -- it reads `scrollTop` as if row 0 began at the
+    // very top. The row POSITIONS are exact regardless (each sits at its
+    // measured offset inside `.tbody`, which the header has already pushed
+    // down); only the choice of which rows to keep mounted is shifted, and
+    // the overscan is far larger than one header, so no row is ever blank.
+    // This is why there is no `scrollMargin` here.
+    overscan: 10,
+    // The window to assume before the scroll element has been measured:
+    // the first client paint, and a server render (which never attaches a
+    // ref, so it would otherwise window to nothing and emit an empty
+    // table). A real measurement replaces it the moment the element
+    // mounts.
+    initialRect: { width: 1200, height: 900 },
+    getItemKey: useCallback(
+      (i: number) => bodyRows[i]?.id ?? i, [bodyRows]),
+  })
 
-    '& [role="row"]': {
-      display: 'grid', gridTemplateColumns: layout.template,
-    },
-    '& [role="cell"], & [role="columnheader"]': {
-      display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden',
-      // One line, always. `overflow: hidden` says the cell clips, and
-      // a wrapping cell does not clip -- it GROWS, taking the row and
-      // every row beside it with it. `minHeight` on the row is a
-      // floor, not a height, so one long hostname in a flex column
-      // silently made every row in the table two lines tall.
-      //
-      // A cell that genuinely wants several lines sets its own
-      // `whiteSpace`; the expanded detail is not a cell at all and is
-      // styled by `.detail` below, so it is unaffected.
-      whiteSpace: 'nowrap',
-      px: 1.25, py, fontSize: 12.5,
-    },
-    '& .tick': { display: 'flex', alignItems: 'center', justifyContent: 'center' },
-    // The chevron gutter. `cursor: pointer` only on the body ones --
-    // the header carries an empty cell purely to keep the columns
-    // aligned, and a pointer over it promises something it has not.
-    '& .chev': {
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      minWidth: 0, overflow: 'hidden',
-    },
-    '& .tbody .chev': { cursor: 'pointer' },
-    '& .tbody .chev:hover': { backgroundColor: alpha(neon.cyan, 0.12) },
-    // The detail, under its row and across the whole width. NOT a
-    // grid child: it sits between two `[role=row]` grids, so none of
-    // the column rules apply to it.
-    '& .detail': {
-      borderBottom: `1px solid ${alpha(neon.purple, 0.25)}`,
-      backgroundColor: alpha(neon.bgDeep, 0.45),
-      px: 1.25, py: 0.75,
-    },
+  // A density change moves every row's baseline height, so the estimates
+  // cached from the old density are wrong until each is re-measured.
+  // Re-measuring up front avoids a frame of mis-sized, overlapping rows.
+  useEffect(() => {
+    rowVirtualizer.measure()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [density])
 
-    '& .thead': {
-      position: 'sticky', top: 0, zIndex: 3,
-      backgroundColor: neon.bgDeep,
-      borderBottom: `1px solid ${alpha(neon.cyan, 0.45)}`,
-    },
-    '& [role="columnheader"]': { minHeight: 36, userSelect: 'none' },
-    '& [role="columnheader"].sortable': { cursor: 'pointer' },
-    '& [role="columnheader"].sortable:hover': {
-      backgroundColor: alpha(neon.cyan, 0.07),
-    },
-    '& .head-label': {
-      fontFamily: `'Orbitron', sans-serif`, fontSize: 11, fontWeight: 700,
-      letterSpacing: '0.14em', textTransform: 'uppercase',
-      color: neon.cyan, textShadow: glow(neon.cyan, 0.55),
-      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-    },
-
-    '& .tbody [role="row"]': {
-      minHeight: h,
-      borderBottom: `1px solid ${alpha(neon.purple, 0.12)}`,
-    },
-    '& .tbody [role="row"]:hover': { backgroundColor: alpha(neon.pink, 0.09) },
-    '& .tbody [role="row"].ticked': { backgroundColor: alpha(neon.cyan, 0.12) },
-    '& .tbody [role="row"].ticked:hover': { backgroundColor: alpha(neon.cyan, 0.12) },
-
-    // A view's own markup gets a flex box with `minWidth: 0` around it so
-    // that whatever ellipsis it set up actually has somewhere to clip.
-    '& .custom': {
-      display: 'flex', alignItems: 'center', minWidth: 0,
-      maxWidth: '100%', overflow: 'hidden',
-    },
-    '& .plain': {
-      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-    },
-  } as const
+  const virtualRows = rowVirtualizer.getVirtualItems()
+  const totalSize = rowVirtualizer.getTotalSize()
 
   return (
-    <Box sx={sheet}>
-      <Box role="table" sx={{ minWidth: layout.min, display: 'flex',
+    <Box
+      ref={scrollRef}
+      sx={SHEET}
+      style={{
+        // The dynamic half of the sheet, as custom properties so SHEET
+        // itself stays static and Emotion serialises it once. `--cols`
+        // and `--tablemin` are also written imperatively mid-drag.
+        ['--cols' as string]: base.template,
+        ['--tablemin' as string]: `${base.min}px`,
+        ['--rowh' as string]: `${h}px`,
+        ['--cellpy' as string]: `${py * SPACING}px`,
+      }}>
+      <Box role="table" sx={{ minWidth: 'var(--tablemin)', display: 'flex',
                               flexDirection: 'column' }}>
         {table.getHeaderGroups().map((group) => (
           <div key={group.id} role="row" className="thead">
@@ -401,7 +427,7 @@ export function TableGrid({
                         position: 'absolute', top: 0, right: 0, bottom: 0,
                         width: 6, cursor: 'col-resize', zIndex: 2,
                         touchAction: 'none',
-                        background: live?.field === col.field
+                        background: dragField === col.field
                           ? alpha(neon.pink, 0.8) : 'transparent',
                       }} />
                   )}
@@ -426,59 +452,69 @@ export function TableGrid({
           </div>
         ))}
 
-        <div className="tbody">
-          {bodyRows.map((row) => {
+        {/* The body is as tall as all the rows would be; each rendered
+            row is absolutely positioned at its measured offset. This is
+            the virtualiser's own recipe for rows whose heights are not
+            known in advance -- density and an open detail both change a
+            row's height, so a fixed estimate would drift. */}
+        <div className="tbody" style={{ position: 'relative', height: totalSize }}>
+          {virtualRows.map((vr) => {
+            const row = bodyRows[vr.index]
+            if (!row) return null
             const ticked = row.getIsSelected()
             const open = expands && expanded === row.id
             return (
-              // A fragment, not a wrapper: the rows are direct
-              // children of `.tbody` and every row rule is keyed on
-              // that, so putting a div around each pair would detach
-              // all of them at once.
-              <Fragment key={row.id}>
-              <div role="row" className={ticked ? 'ticked' : undefined}
-                onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                style={onRowClick ? { cursor: 'pointer' } : undefined}>
-                {expands && (
-                  <div className="chev"
-                    onClick={(e) => {
-                      // The row itself may open a modal. Expanding is
-                      // a different intent and must not do both.
-                      e.stopPropagation()
-                      onExpand?.(open ? null : row.id)
-                    }}>
-                    {open
-                      ? <ExpandMoreIcon sx={{ fontSize: 16, color: neon.cyan }} />
-                      : <ChevronRightIcon sx={{ fontSize: 16, color: neon.muted }} />}
-                  </div>
-                )}
-                {selectable && (
-                  <div className="tick">
-                    <Checkbox size="small" checked={ticked}
-                      onChange={row.getToggleSelectedHandler()} sx={tickSx} />
-                  </div>
-                )}
-                {row.getVisibleCells().map((cell) => {
-                  const col = byField.get(cell.column.id)
-                  if (!col) return null
-                  const rendered = flexRender(cell.column.columnDef.cell, cell.getContext())
-                  return (
-                    <div key={cell.id} role="cell"
-                      style={{ justifyContent: JUSTIFY[col.align ?? 'left'] }}>
-                      {col.renderCell
-                        ? <div className="custom">{rendered}</div>
-                        : <span className="plain">{rendered}</span>}
+              <div
+                key={vr.key}
+                data-index={vr.index}
+                ref={rowVirtualizer.measureElement}
+                style={{
+                  position: 'absolute', top: 0, left: 0, width: '100%',
+                  transform: `translateY(${vr.start}px)`,
+                }}>
+                <div role="row" className={ticked ? 'ticked' : undefined}
+                  onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                  style={onRowClick ? { cursor: 'pointer' } : undefined}>
+                  {expands && (
+                    <div className="chev"
+                      onClick={(e) => {
+                        // The row itself may open a modal. Expanding is
+                        // a different intent and must not do both.
+                        e.stopPropagation()
+                        onExpand?.(open ? null : row.id)
+                      }}>
+                      {open
+                        ? <ExpandMoreIcon sx={{ fontSize: 16, color: neon.cyan }} />
+                        : <ChevronRightIcon sx={{ fontSize: 16, color: neon.muted }} />}
                     </div>
-                  )
-                })}
+                  )}
+                  {selectable && (
+                    <div className="tick">
+                      <Checkbox size="small" checked={ticked}
+                        onChange={row.getToggleSelectedHandler()} sx={tickSx} />
+                    </div>
+                  )}
+                  {row.getVisibleCells().map((cell) => {
+                    const col = byField.get(cell.column.id)
+                    if (!col) return null
+                    const rendered = flexRender(cell.column.columnDef.cell, cell.getContext())
+                    return (
+                      <div key={cell.id} role="cell"
+                        style={{ justifyContent: JUSTIFY[col.align ?? 'left'] }}>
+                        {col.renderCell
+                          ? <div className="custom">{rendered}</div>
+                          : <span className="plain">{rendered}</span>}
+                      </div>
+                    )
+                  })}
+                </div>
+                {open && (
+                  // Spans every column. A row is one CSS grid, so a
+                  // cell cannot be wider than its own track -- the
+                  // detail has to be its own element to cross them.
+                  <div className="detail">{renderDetail?.(row.original)}</div>
+                )}
               </div>
-              {open && (
-                // Spans every column. A row is one CSS grid, so a
-                // cell cannot be wider than its own track -- the
-                // detail has to be its own element to cross them.
-                <div className="detail">{renderDetail?.(row.original)}</div>
-              )}
-              </Fragment>
             )
           })}
         </div>
@@ -508,6 +544,89 @@ const tickSx = {
 } as const
 
 const arrowSx = { fontSize: 13, color: neon.pink } as const
+
+/** Every row and cell rule lives on the one container, and the rows and
+ *  cells themselves are plain divs. The body is virtualised, so only the
+ *  rows in view are mounted; even so, a render must not pay to re-describe
+ *  the table. The grid template, row height and cell padding are custom
+ *  properties set on the container (`--cols`, `--rowh`, `--cellpy`), which
+ *  leaves this object static -- Emotion serialises it once rather than on
+ *  every render, and a drag can rewrite `--cols` on the DOM without one. */
+const SHEET = {
+  height: '100%', overflow: 'auto', position: 'relative',
+  fontFamily: `'Share Tech Mono', monospace`, color: neon.text,
+
+  '& [role="row"]': {
+    display: 'grid', gridTemplateColumns: 'var(--cols)',
+  },
+  '& [role="cell"], & [role="columnheader"]': {
+    display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden',
+    // One line, always. `overflow: hidden` says the cell clips, and
+    // a wrapping cell does not clip -- it GROWS, taking the row and
+    // every row beside it with it. `minHeight` on the row is a
+    // floor, not a height, so one long hostname in a flex column
+    // silently made every row in the table two lines tall.
+    //
+    // A cell that genuinely wants several lines sets its own
+    // `whiteSpace`; the expanded detail is not a cell at all and is
+    // styled by `.detail` below, so it is unaffected.
+    whiteSpace: 'nowrap',
+    px: 1.25, py: 'var(--cellpy)', fontSize: 12.5,
+  },
+  '& .tick': { display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  // The chevron gutter. `cursor: pointer` only on the body ones --
+  // the header carries an empty cell purely to keep the columns
+  // aligned, and a pointer over it promises something it has not.
+  '& .chev': {
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    minWidth: 0, overflow: 'hidden',
+  },
+  '& .tbody .chev': { cursor: 'pointer' },
+  '& .tbody .chev:hover': { backgroundColor: alpha(neon.cyan, 0.12) },
+  // The detail, under its row and across the whole width. NOT a
+  // grid child: it sits beneath the row grid, so none of the column
+  // rules apply to it.
+  '& .detail': {
+    borderBottom: `1px solid ${alpha(neon.purple, 0.25)}`,
+    backgroundColor: alpha(neon.bgDeep, 0.45),
+    px: 1.25, py: 0.75,
+  },
+
+  '& .thead': {
+    position: 'sticky', top: 0, zIndex: 3,
+    backgroundColor: neon.bgDeep,
+    borderBottom: `1px solid ${alpha(neon.cyan, 0.45)}`,
+  },
+  '& [role="columnheader"]': { minHeight: 36, userSelect: 'none' },
+  '& [role="columnheader"].sortable': { cursor: 'pointer' },
+  '& [role="columnheader"].sortable:hover': {
+    backgroundColor: alpha(neon.cyan, 0.07),
+  },
+  '& .head-label': {
+    fontFamily: `'Orbitron', sans-serif`, fontSize: 11, fontWeight: 700,
+    letterSpacing: '0.14em', textTransform: 'uppercase',
+    color: neon.cyan, textShadow: glow(neon.cyan, 0.55),
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
+
+  '& .tbody [role="row"]': {
+    minHeight: 'var(--rowh)',
+    borderBottom: `1px solid ${alpha(neon.purple, 0.12)}`,
+  },
+  '& .tbody [role="row"]:hover': { backgroundColor: alpha(neon.pink, 0.09) },
+  '& .tbody [role="row"].ticked': { backgroundColor: alpha(neon.cyan, 0.12) },
+  '& .tbody [role="row"].ticked:hover': { backgroundColor: alpha(neon.cyan, 0.12) },
+
+  // A view's own markup gets a flex box with `minWidth: 0` around it so
+  // that whatever ellipsis it set up actually has somewhere to clip.
+  '& .custom': {
+    display: 'flex', alignItems: 'center', minWidth: 0,
+    maxWidth: '100%', overflow: 'hidden',
+  },
+  '& .plain': {
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
+} as const
 
 /** The plain "nothing here" message, for a table with no filter on it. */
 export function EmptyRows({ note }: { note?: string }) {
