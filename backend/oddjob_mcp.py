@@ -1372,45 +1372,74 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
 
 
 @tool(agent_equivalent="task_ghost", writes=True)
-async def task_ghost(project: str, kind: str, targets: str,
+async def task_ghost(project: str, kind: str, targets: str = "",
                      agent_id: int | None = None, ports: str | None = None,
-                     region: str | None = None) -> Any:
-    """Queue ONE scan, on a named Ghost or on the project's pool.
+                     region: str | None = None,
+                     args: dict[str, Any] | None = None) -> Any:
+    """Queue ANY task kind, on a named Ghost or on the project's pool.
 
-    `kind` is one of ghost_task_kinds — nmap, masscan, amass, gobuster,
-    gospider, nuclei, httpx, nslookup, reverse_ip. `targets` is hosts or
-    ranges, space or comma separated.
+    `kind` is one of ghost_task_kinds — nmap, masscan, portscan, amass,
+    gobuster, vhost, katana, screenshot, nuclei, nuclei_tech,
+    nuclei_confirm, httpx, nslookup, reverse_ip, replay, poc, install,
+    shell. `targets` is hosts or ranges, space or comma separated. `args`
+    is the task's own argument object for kinds that need more than a
+    host and a port — e.g. install's `tools` list, or a nuclei template —
+    and is merged under targets/ports.
 
     Leave `agent_id` out to queue to the pool and let the project's
-    routing choose; a geo-routed project then needs a `region`. Results
+    routing choose; a geo-routed project then needs a `region`. Queued at
+    interactive priority, so it overtakes the scan backlog. Results
     import automatically when the ghost reports back.
 
     The project's scope gate is applied ALL-OR-NOTHING here: one target
     outside scope refuses the whole task with a 403 or 422. That is
     deliberate, and it is why enumerate_ghosts exists — a sweep wants one
-    task per host so a single refusal stays a single refusal.
-
-    `install` and `shell` are refused by this tool. Installing software
-    on, or running arbitrary commands on, a privileged process inside a
-    client's network is not something to do because a sentence asked for
-    it; queue those from the Ghost page where the allowlist and the ghost
-    are both in front of you.
+    task per host so a single refusal stays a single refusal. `install`
+    is still held to the server's allowlist, and the rules of engagement
+    still apply; `install` must name an agent, not the pool.
     """
     k = (kind or "").strip().lower()
-    if k in ("install", "shell"):
-        return {"error": f"{k} is not available through MCP. Queue it from the "
-                         f"Ghost page, where the allowlist and the agent are "
-                         f"both in front of you."}
+    task_args: dict[str, Any] = dict(args or {})
     hosts = [t for t in (targets or "").replace(",", " ").split() if t]
-    if not hosts:
-        return {"error": "no targets given"}
-    args: dict[str, Any] = {"targets": hosts}
+    if hosts:
+        task_args["targets"] = hosts
     if (ports or "").strip():
-        args["ports"] = ports.strip()
-    body = {"kind": k, "args": args, "region": (region or "").strip().lower() or None}
+        task_args["ports"] = ports.strip()
+    if not task_args:
+        return {"error": "nothing to task: give `targets`, or an `args` object "
+                         "for a kind that is not about a host (install's "
+                         "tools, a replay's request)"}
+    # PRIORITY_INTERACTIVE — a request someone is waiting on jumps the
+    # queue, the same band a replay gets. The server bounds it.
+    body = {"kind": k, "args": task_args, "priority": 100,
+            "region": (region or "").strip().lower() or None}
     path = (f"/api/ghosts/{agent_id}/tasks" if agent_id is not None
             else "/api/ghosts/tasks")
     return await _req("POST", path, params={"project": project}, json=body)
+
+
+@tool(agent_equivalent="replay_request", writes=True)
+async def replay_request(project: str, web_id: int, raw: str,
+                         timeout: float = 20.0, verify_tls: bool = False) -> Any:
+    """Send an edited HTTP request from inside the client's estate.
+
+    The arbitrary-request primitive — SSRF, header tampering, auth
+    bypass. Give a captured exchange's id (from get_web_packet) and the
+    full raw request to send in its place; a ghost on the engagement
+    replays it at interactive priority and stores the answer as a new
+    exchange under the same URL. The payload may be anything: the host
+    dialled is read from the exchange's own in-scope target row, never
+    parsed out of the request text.
+
+    Read the result back with get_web_packet once the task finishes —
+    and check the response's BYTE LENGTH and content type, not just its
+    status code, since an engagement target may answer 200 with an error
+    page.
+    """
+    return await _req("POST", f"/api/web/{web_id}/replay",
+                      params={"project": project},
+                      json={"raw": raw, "timeout": timeout,
+                            "verify_tls": bool(verify_tls)})
 
 
 @tool(agent_equivalent="enumerate_ghosts", writes=True)

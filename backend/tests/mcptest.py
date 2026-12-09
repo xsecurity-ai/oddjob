@@ -496,14 +496,49 @@ t = run(M.task_ghost("MCPT", "nmap", "web.acme.example", agent_id=aid))
 check("task_ghost queues against a named ghost", t.get("id"), t)
 tid = t.get("id")
 check("...with the target in its args", t["args"]["targets"] == ["web.acme.example"])
+check("...at interactive priority, ahead of the backlog", t.get("priority") == 100, t)
 oos = run(M.task_ghost("MCPT", "nmap", "web.corp.com", agent_id=aid))
 check("a target outside scope refuses the whole task", "error" in oos, oos)
-check("install is refused before a request is sent",
-      run(M.task_ghost("MCPT", "install", "x"))["error"].startswith("install"))
-check("shell is refused before a request is sent",
-      run(M.task_ghost("MCPT", "shell", "x"))["error"].startswith("shell"))
-check("no targets is caught here, not by the server",
-      run(M.task_ghost("MCPT", "nmap", "   "))["error"] == "no targets given")
+# install and shell now reach the server rather than being refused by the
+# tool, but the server still holds install to its allowlist.
+check("install without a tools list is refused by the server",
+      "error" in run(M.task_ghost("MCPT", "install", agent_id=aid)))
+check("install of something off the allowlist is refused",
+      "error" in run(M.task_ghost("MCPT", "install", agent_id=aid,
+                                  args={"tools": ["evilc2"]})))
+ins = run(M.task_ghost("MCPT", "install", agent_id=aid, args={"tools": ["nmap"]}))
+check("install of an allowlisted tool queues", ins.get("id"), ins)
+run(M.cancel_ghost_task("MCPT", ins["id"]))
+shl = run(M.task_ghost("MCPT", "shell", "web.acme.example", agent_id=aid))
+check("shell queues — opened to the agent deliberately", shl.get("id"), shl)
+run(M.cancel_ghost_task("MCPT", shl["id"]))
+check("an empty task (no targets, no args) is caught before the server",
+      "error" in run(M.task_ghost("MCPT", "nmap", "   ")))
+ap = run(M.task_ghost("MCPT", "nmap", "web.acme.example", agent_id=aid,
+                      args={"ports": "1-100"}))
+check("args pass through for a kind that needs more than a host",
+      ap["args"].get("ports") == "1-100", ap)
+run(M.cancel_ghost_task("MCPT", ap["id"]))
+
+# The arbitrary-request primitive: an edited request replayed from a
+# ghost, against the host of a captured exchange (in scope by
+# construction). The payload names a link-local address a scope list
+# would never hold — which is the point, and why it is not refused.
+wid = call("/api/web", "POST",
+           {"target_id": tid_web, "url": "https://web.acme.example/render",
+            "method": "GET", "title": "render", "status_code": 200},
+           token=admin)[1]["id"]
+rp = run(M.replay_request(
+    "MCPT", wid,
+    "GET /render/http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\n"
+    "Host: web.acme.example\r\n\r\n"))
+check("replay_request queues an edited request from a ghost",
+      rp.get("task_id"), rp)
+run(M.cancel_ghost_task("MCPT", rp["task_id"]))
+check("replay needs a real exchange to base on",
+      "error" in run(M.replay_request(
+          "MCPT", 999999,
+          "GET / HTTP/1.1\r\nHost: web.acme.example\r\n\r\n")))
 
 sw = run(M.enumerate_ghosts("MCPT", "httpx",
                             "web.acme.example 198.51.100.11 bad.corp.com"))

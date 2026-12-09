@@ -4009,6 +4009,38 @@ _out, _n = _aio.run(_focused("enumerate_ghosts", kind="nmap",
 check("an engagement-wide sweep is refused from a target session",
       "refused" in str(_out.get("error", "")) and _n == 0, f"{_out} made={_n}")
 
+# install is no longer blocked by the tool -- it reaches the server, which
+# routes it (install is addressed to one agent, not the pool).
+_out, _n = _aio.run(_focused("task_ghost", kind="install",
+                             args={"tools": ["nmap"]}))
+check("install reaches the server rather than being refused by the tool",
+      "error" in _out and "agent" in str(_out["error"]).lower() and _n == 0,
+      f"{_out} made={_n}")
+# shell is opened to the agent now; against the bound machine it queues.
+_out, _n = _aio.run(_focused("task_ghost", kind="shell", targets="198.51.100.40"))
+check("shell queues from the agent, against the bound machine",
+      _out.get("ok") is True and _n == 1, f"{_out} made={_n}")
+# an empty task (no targets, no args) is caught before the server.
+_out, _n = _aio.run(_focused("task_ghost", kind="nmap"))
+check("an empty task is refused with nothing queued",
+      "error" in _out and _n == 0, f"{_out} made={_n}")
+# a passed-through args object rides along with the task.
+_out, _n = _aio.run(_focused("task_ghost", kind="nmap", targets="198.51.100.40",
+                             args={"ports": "1-100"}))
+check("the agent passes a kind's own args through",
+      _out.get("ok") is True and _n == 1, f"{_out} made={_n}")
+
+
+async def _agent_task_priority():
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "ALPHA"))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role="admin", focus=_f)}
+        out = await tools["task_ghost"].fn(kind="nmap", targets="198.51.100.40")
+        return (await s.get(_AT, out["task_id"])).priority
+check("the agent queues at interactive priority, ahead of the backlog",
+      _aio.run(_agent_task_priority()) == 100)
+
 
 print("\n== an old queue being worked through is a backlog, not a stall ==")
 # The Health card used to say "N task(s) queued over an hour -- no ghost
