@@ -511,8 +511,12 @@ class AgentOut(BaseModel):
     missing_tools: dict[str, str] = {}
     #: Task kinds this agent cannot run, derived from the above. The
     #: useful form: an operator cares that it cannot do `nuclei`, not
-    #: that it lacks a binary of that name.
+    #: that it lacks a binary of that name. Also lists kinds its build
+    #: has no runner for -- see `runner_kinds`.
     cannot_run: list[str] = []
+    #: The kinds this ghost's build says it has a runner for. None from
+    #: a build too old to say, which is "unknown", not "none".
+    runner_kinds: list[str] | None = None
     #: The effective limit: the operator's per-ghost override if there
     #: is one, otherwise the agent's own assessment, then the project's
     #: ceiling on top of either. What the dispatcher will honour.
@@ -605,6 +609,9 @@ class RegisterIn(BaseModel):
     #: Tools this host could not get, and why. Used to stop sending it
     #: work that needs them.
     missing_tools: dict[str, str] = {}
+    #: The task kinds this build has a runner for. None from a ghost
+    #: too old to send it -- stored as NULL, read as "unknown".
+    runner_kinds: list[str] | None = None
     outbound_ip: str | None = None
     #: How the agent arrived at `outbound_ip`. Not validated against a
     #: list here: a newer Ghost that learns a seventh way of finding
@@ -752,6 +759,9 @@ class TaskOut(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    #: Set at queue time when no ghost that could take this task can
+    #: run its kind -- queued anyway, but nothing will take it yet.
+    warning: str | None = None
 
 
 class ResultIn(BaseModel):
@@ -853,8 +863,14 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
                           if a.pressure_history else []),
         last_dispatch=_json_or_none(a.last_dispatch),
         missing_tools=_jdict(a.missing_tools),
-        cannot_run=sorted(k for k, tool in KIND_TOOL.items()
-                          if not _has_tool(a, k)),
+        # Both reasons: no tool on the host, or no runner in the
+        # build. The second used to be invisible here, so a fleet of
+        # old ghosts showed nothing wrong while failing every task of
+        # a newer kind.
+        cannot_run=sorted({k for k in KIND_TOOL if not _has_tool(a, k)}
+                          | {k for k in TASK_KINDS if not _has_runner(a, k)}),
+        runner_kinds=(_jlist(a.runner_kinds)
+                      if a.runner_kinds is not None else None),
         # The lower of the two, which is what the dispatcher honours.
         # Shown rather than left to be worked out from two numbers in
         # different places.
@@ -1326,6 +1342,66 @@ def _has_tool(a: Agent, kind: str) -> bool:
     if not have:
         return True
     return need in have
+
+
+#: The text a ghost reports when it is handed a kind its build has no
+#: runner for (ghost/internal/agent/agent.go, `execute`). Matched on
+#: results so a build too old to advertise its runners still teaches
+#: the server what it cannot do -- see `_has_runner`.
+NO_RUNNER_MARK = "has no runner for kind"
+
+
+def _has_runner(a: Agent, kind: str) -> bool:
+    """Does this agent's BUILD have a runner for this kind?
+
+    A different question from `_has_tool`, and one it never asked: a
+    ghost can hold the nuclei binary and be a build from before
+    `nuclei_dast` existed. Checked against two records:
+
+    * `runner_kinds`, what the ghost said at registration. NULL --
+      a build that predates saying -- is unknown and read as yes, for
+      the reason `_has_tool` gives: an old fleet would otherwise get
+      nothing at all.
+    * `no_runner_kinds`, what it has been seen to fail with "no
+      runner". The only knowledge there is about such an old build,
+      and enough: it fails a kind once, not once per task.
+    """
+    if kind in _jlist(a.no_runner_kinds):
+        return False
+    if a.runner_kinds is None:
+        return True
+    return kind in _jlist(a.runner_kinds)
+
+
+def _can_take(a: Agent, kind: str) -> bool:
+    """Both halves: a runner in the build and the tool on the host."""
+    return _has_runner(a, kind) and _has_tool(a, kind)
+
+
+async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
+                          agent: Agent | None = None) -> str | None:
+    """A warning when no online ghost that could be handed this kind can
+    run it, else None.
+
+    Said at queue time because the alternative is finding out from the
+    queue depth, later: the task is not failed (a newer ghost may come
+    along, which is the point of leaving it queued) but nothing will
+    take it until one does. A ghost that never said what it can run
+    counts as able -- this warns on what is known, not on silence.
+    """
+    if agent is not None:
+        if _can_take(agent, kind):
+            return None
+        return (f"{agent.name} cannot run {kind} (its build has no runner "
+                f"for it, or it lacks the tool); the task will wait until "
+                f"that ghost is updated")
+    online = await _eligible_agents(session, project_id)
+    able = sum(1 for x in online if _can_take(x, kind))
+    if online and able == 0:
+        return (f"0 of {len(online)} online ghosts can run {kind}; queued "
+                f"anyway -- it waits in the pool for a ghost whose build "
+                f"has a runner for it")
+    return None
 
 
 #: Distinguishes "not looked up yet" from "looked up, and the project
@@ -1968,7 +2044,12 @@ async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
         return True
 
     if mode == "primary":
-        eligible = await _eligible_agents(session, project.id)
+        # Only agents that can run this kind. A primary whose build has
+        # no runner for it skips the task, and without this filter it
+        # would still win the election for it -- so nobody would ever
+        # take it.
+        eligible = [e for e in await _eligible_agents(session, project.id)
+                    if _can_take(e, task.kind)]
         if not eligible:
             return False
         # The election, such as it is: the best-ranked agent that is
@@ -2751,7 +2832,9 @@ async def create_task(agent_id: int, body: TaskIn,
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
-    return _task_out(t, pr.code)
+    out = _task_out(t, pr.code)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind, a)
+    return out
 
 
 @router.get("/routing", response_model=RoutingOut)
@@ -3053,7 +3136,13 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
                               + (f"; {len(repeated)} already done"
                                  if repeated else ""),
                        commit=True)
+    # Said with the receipt rather than discovered from the queue
+    # depth: "71 queued" read as success while every ghost in the
+    # project was a build with no runner for the kind.
+    warning = (await _nobody_can_run(session, pr.id, kind, agent)
+               if created else None)
     return {"ids": created, "refused": refused, "queued": len(created),
+            "warning": warning,
             "skipped": skipped, "already_queued": already,
             "already_done": repeated,
             # Named back, not folded into `queued`. A permission used
@@ -3152,7 +3241,9 @@ async def create_pooled_task(body: TaskIn,
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
-    return _task_out(t, pr.code)
+    out = _task_out(t, pr.code)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind)
+    return out
 
 
 class QueuedOut(BaseModel):
@@ -3947,6 +4038,16 @@ async def register(body: RegisterIn, request: Request,
     a.privileged = bool(body.privileged)
     a.tools = json.dumps(body.tools or {})
     a.missing_tools = json.dumps(body.missing_tools or {})
+    # NULL when not sent, so an old build stays "unknown" rather than
+    # being recorded as able to run nothing.
+    a.runner_kinds = (json.dumps(sorted({str(k) for k in body.runner_kinds}))
+                      if body.runner_kinds is not None else None)
+    # Forgotten on every registration. A restart is how a ghost gets a
+    # new build, and the version string does not change across develop
+    # builds -- so "it failed nuclei_dast last time" says nothing
+    # about the binary that is registering now. Relearning costs one
+    # bounced task per kind, not an attempt.
+    a.no_runner_kinds = None
     a.outbound_ip = body.outbound_ip
     a.outbound_ip_source = body.outbound_ip_source or None
     a.outbound_ip_note = body.outbound_ip_note or None
@@ -4561,6 +4662,12 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        f"that has it, or to the project pool.")
             passed_over("refused")
             continue
+        if not _has_runner(a, cand.kind):
+            # Left queued, not dropped, unlike the missing tool: the
+            # fix is a newer build of THIS agent, which is a restart
+            # away, and the operator chose this one. Handing it over
+            # would only have it fail "no runner" -- see `_has_runner`.
+            continue
         if _too_old(a, cand):
             # Left queued: a newer Ghost runs it as asked, and this one
             # would run it as a full re-run. See `_too_old`.
@@ -4624,6 +4731,14 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # for. It only becomes a problem if none of them do,
                 # which the queue depth makes visible.
                 passed_over("no_tool")
+                continue
+            if not _has_runner(a, cand.kind):
+                # Its build cannot run this kind. Skipped BEFORE
+                # claiming, for the reason `unaffordable` is below:
+                # taken and handed back, it returns to the pool for
+                # this same ghost to take again. Before this check it
+                # was worse -- taken, failed, and passed to the next
+                # old ghost until three had killed it.
                 continue
             if _too_old(a, cand):
                 passed_over("too_old")
@@ -5138,9 +5253,33 @@ async def submit_result(task_id: int, body: ResultIn,
     a.last_seen = now
 
     requeued = False
+    no_runner = (body.status != "done"
+                 and NO_RUNNER_MARK in (body.error or "")
+                 and t.kind not in NO_REQUEUE_KINDS)
     if body.status == "done":
         t.status = "done"
         t.finished_at = now
+    elif no_runner:
+        # The build cannot run this kind: a fact about the GHOST, not
+        # the task, and nothing was sent anywhere. So it is learned
+        # against the agent -- dispatch skips the kind for it from now
+        # on, see `_has_runner` -- and the task goes back to the pool
+        # without spending an attempt. Counting it is what killed
+        # sweeps: three old ghosts each failed it once, and a task no
+        # ghost had ever run was marked failed for a person to restart.
+        #
+        # Cannot livelock: the same ghost is refused the kind on its
+        # next beat. A build that never sent `runner_kinds` costs one
+        # bounce per kind per registration.
+        lacks = set(_jlist(a.no_runner_kinds))
+        lacks.add(t.kind)
+        a.no_runner_kinds = json.dumps(sorted(lacks))
+        t.status = "queued"
+        t.agent_id = None
+        t.claimed_at = t.started_at = t.finished_at = None
+        t.error = (f"{a.name} has no runner for {t.kind} (an older build); "
+                   f"back in the pool for a ghost that has one")[:4000]
+        requeued = True
     else:
         t.attempts = (t.attempts or 0) + 1
         if (t.attempts <= MAX_RETRIES and _retryable(body.error or "")

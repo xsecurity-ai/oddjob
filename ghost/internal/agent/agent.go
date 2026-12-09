@@ -261,6 +261,7 @@ func (a *Agent) Register(ctx context.Context) error {
 			Privileged:   priv,
 			Tools:        tools.Installed(ctx),
 			MissingTools: missing,
+			RunnerKinds:  tasks.Kinds(),
 			CallInURL:    a.cfg.Advertise,
 			// Platform above stays runtime.GOOS — a server picking a
 			// binary or an install snippet needs the binary's OS, not
@@ -1064,16 +1065,24 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 			log.Printf("task %d: spool: %v", t.ID, err)
 		}
 	}
-	if err := a.cli.StartTask(ctx, t.ID); err != nil {
-		log.Printf("task %d: could not mark running: %v", t.ID, err)
-	}
-
+	// Checked before StartTask: nothing is going to run, and marking
+	// it running first only put a start time on work that never began.
+	//
+	// The wording is matched by the server (NO_RUNNER_MARK in
+	// backend/app/routers/agents.py): it requeues the task without
+	// spending an attempt and stops offering this agent the kind. A
+	// build that sends RunnerKinds is never offered one in the first
+	// place; this is the path for a server catalogue that is newer
+	// than what this agent registered with, and for older servers.
 	runner, ok := tasks.Runners[t.Kind]
 	if !ok {
 		a.report(ctx, t.ID, client.Result{Status: "failed", ExitCode: -1,
 			Error: "this agent has no runner for kind " + t.Kind +
 				" — it may be older than the server"})
 		return
+	}
+	if err := a.cli.StartTask(ctx, t.ID); err != nil {
+		log.Printf("task %d: could not mark running: %v", t.ID, err)
 	}
 
 	start := time.Now()
