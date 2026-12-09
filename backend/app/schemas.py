@@ -812,9 +812,16 @@ class VulnOut(_VulnFields):
 
 
 # ------------------------------------------------------------------ pocs
+#: Every status a PoC row can hold. `not_reproduced` is written by
+#: app/pocwork.py when a run exits 1 (ran, matched nothing); it was
+#: missing here, so any PoC in that state made every listing that
+#: serialised it -- the host detail, list_pocs -- answer 500.
+PocStatus = Literal["confirmed", "unconfirmed", "not_reproduced"]
+
+
 class _PocFields(BaseModel):
     title: str
-    status: Literal["confirmed", "unconfirmed"] = "unconfirmed"
+    status: PocStatus = "unconfirmed"
     path: str | None = None
     exit_code: int | None = None
     notes: str | None = None
