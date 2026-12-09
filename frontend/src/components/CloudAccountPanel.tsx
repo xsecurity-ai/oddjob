@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
-  Divider, Stack, TextField, Typography, alpha,
+  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
+  Divider, FormControlLabel, Stack, TextField, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -32,6 +32,7 @@ export interface CloudDraft {
   key_name: string
   ghost_image: string
   server_url: string
+  ghost_insecure: boolean
   max_instances: string
   rotate_minutes: string
 }
@@ -42,7 +43,7 @@ export const blankCloudDraft = (): CloudDraft => ({
   access_key_id: '', secret_key: '', region: 'us-east-1',
   instance_type: 't3.small', ami_id: '', subnet_id: '',
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
-  server_url: '', max_instances: '10', rotate_minutes: '10',
+  server_url: '', ghost_insecure: false, max_instances: '10', rotate_minutes: '10',
 })
 
 export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
@@ -52,6 +53,7 @@ export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   ami_id: a.ami_id ?? '', subnet_id: a.subnet_id ?? '',
   security_group_id: a.security_group_id ?? '', key_name: a.key_name ?? '',
   ghost_image: a.ghost_image, server_url: a.server_url ?? '',
+  ghost_insecure: a.ghost_insecure,
   max_instances: String(a.max_instances),
   rotate_minutes: String(a.rotate_minutes),
 })
@@ -86,6 +88,7 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     key_name: opt(d.key_name),
     ghost_image: d.ghost_image.trim() || 'cr0n1cx/ghost:develop',
     server_url: opt(d.server_url),
+    ghost_insecure: d.ghost_insecure,
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
   }
@@ -100,7 +103,7 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
   secretSet?: boolean
   disabled?: boolean
 }) {
-  const f = (k: keyof CloudDraft) => ({
+  const f = (k: Exclude<keyof CloudDraft, 'ghost_insecure'>) => ({
     value: value[k],
     disabled,
     size: 'small' as const,
@@ -148,10 +151,22 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
           {...f('key_name')} />
         <TextField label="Ghost image" {...f('ghost_image')} />
         <TextField label="Server URL (optional)"
-          placeholder="this Oddjob's URL"
-          helperText="What the ghost dials home to, if not this address."
+          placeholder="https://… (this Oddjob's URL)"
+          helperText="What the ghost dials home to, if not this address. Blank + http:// here is refused."
           {...f('server_url')} />
       </Stack>
+      <Box>
+        <FormControlLabel
+          control={<Checkbox size="small" checked={value.ghost_insecure}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, ghost_insecure: e.target.checked })} />}
+          label={<Typography sx={{ fontSize: 13 }}>
+            Ghosts skip TLS verification (self-signed Oddjob certificate)</Typography>} />
+        <Typography sx={{ fontSize: 11, color: neon.muted, ml: 4, mt: -0.5 }}>
+          Transport only: payloads stay sealed end to end and the server's
+          identity stays pinned at enrollment. Leave off if the certificate is real.
+        </Typography>
+      </Box>
     </Stack>
   )
 }
@@ -197,7 +212,41 @@ function AccessResult({ r }: { r: CloudAccessTest }) {
           {r.message && <Box sx={{ color: neon.muted }}>{r.message}</Box>}
         </>
       )}
+      {r.server_url !== undefined && <ServerCheck r={r} />}
     </Alert>
+  )
+}
+
+/** The server-URL half of Test access: can this server reach what the
+ *  ghosts will dial, and does its certificate verify. */
+function ServerCheck({ r }: { r: CloudAccessTest }) {
+  const mono = { fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }
+  return (
+    <Box sx={{ mt: 0.8 }}>
+      <Box sx={{ color: r.server_reachable ? neon.green : neon.yellow }}>
+        Server URL{' '}
+        <Box component="span" sx={mono}>{r.server_url}</Box>
+        {r.server_url_explicit ? '' : ' (not set; this address)'}
+        {r.server_reachable
+          ? ` answers${r.server_status ? ` (HTTP ${r.server_status})` : ''}`
+          : ' did not answer'}
+        {r.ghost_insecure ? ', TLS unverified' : ''}.
+      </Box>
+      {!r.server_reachable && r.server_error && (
+        <Box sx={{ color: neon.muted }}>{r.server_error}</Box>
+      )}
+      {r.cert_verifies === false && !r.ghost_insecure && (
+        <Box sx={{ color: neon.yellow }}>
+          Its certificate does not verify — tick "Ghosts skip TLS verification"
+          and save, or ghosts will fail the handshake.
+        </Box>
+      )}
+      {r.cert_verifies === true && r.ghost_insecure && (
+        <Box sx={{ color: neon.muted }}>
+          Its certificate verifies; skipping TLS verification is not needed.
+        </Box>
+      )}
+    </Box>
   )
 }
 
@@ -206,7 +255,10 @@ function ProvisionResult({ r }: { r: CloudProvisionResult }) {
     <Alert severity={r.failed ? (r.launched ? 'warning' : 'error') : 'success'}
       sx={{ fontSize: 12 }}>
       <Box sx={{ mb: r.agents.length ? 0.6 : 0 }}>
-        Launched {r.launched}{r.failed ? `, ${r.failed} failed` : ''}.
+        Launched {r.launched}{r.failed ? `, ${r.failed} failed` : ''}, dialing{' '}
+        <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace' }}>
+          {r.server_url}</Box>
+        {r.ghost_insecure ? ' with TLS verification off' : ''}.
       </Box>
       {r.agents.map((a) => (
         <Box key={a.id} sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>
@@ -280,6 +332,11 @@ export function CloudAccountDialog({ project, onClose }: {
   const n = Number(count)
   const countOk = Number.isInteger(n) && n >= 1 && n <= 50
   const canProvision = !!acct && acct.secret_set && !!acct.access_key_id
+    && !acct.server_url_problem
+  // Provisioning uses what is SAVED; say so when the form says otherwise.
+  const unsavedTarget = !!acct && !!draft && (
+    draft.server_url.trim() !== (acct.server_url ?? '')
+    || draft.ghost_insecure !== acct.ghost_insecure)
 
   return (
     <Dialog open onClose={onClose} maxWidth="md" fullWidth>
@@ -347,7 +404,23 @@ export function CloudAccountDialog({ project, onClose }: {
             {provision.isPending ? 'Launching…' : `Provision ${countOk ? n : ''} ghost${n === 1 ? '' : 's'}`}
           </Button>
         </Stack>
-        {!canProvision && !isLoading && (
+        {acct?.effective_server_url && (
+          <Typography sx={{ fontSize: 11.5, color: neon.text, mt: 0.5 }}>
+            Ghosts will dial{' '}
+            <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace',
+              color: acct.server_url_problem ? neon.yellow : neon.cyan }}>
+              {acct.effective_server_url}</Box>
+            {acct.server_url ? '' : ' (Server URL not set; this address)'}
+            {' · '}TLS verification{' '}
+            <Box component="span" sx={{ color: acct.ghost_insecure ? neon.yellow : neon.green }}>
+              {acct.ghost_insecure ? 'off' : 'on'}</Box>
+            {unsavedTarget ? ' — unsaved changes above are not used until saved' : ''}
+          </Typography>
+        )}
+        {acct?.server_url_problem && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{acct.server_url_problem}</Alert>
+        )}
+        {!canProvision && !isLoading && !acct?.server_url_problem && (
           <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
             {acct ? 'Set an access key and secret, then save, to provision.'
                   : 'Save an account first.'}

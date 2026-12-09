@@ -3408,6 +3408,13 @@ class CloudAccount(Base, TimestampMixin):
     #: Oddjob reached through a different name from inside a cloud VPC than
     #: from the operator's desk needs to say which.
     server_url: Mapped[str | None] = mapped_column(String(300))
+    #: Run provisioned Ghosts with `--insecure`: skip TLS verification of
+    #: `server_url`, for an Oddjob on a self-signed certificate. Transport
+    #: only -- payloads are still sealed under keys pinned at enrolment.
+    #: Off by default; a Ghost that verifies is the right answer whenever
+    #: the server has a real certificate.
+    ghost_insecure: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
 
     #: A ceiling on how many instances this account may have running at
     #: once, as a guard against a fat-fingered provision call billing the

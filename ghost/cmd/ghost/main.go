@@ -36,6 +36,7 @@ is how to keep them out of the process list on a shared host:
 
   GHOST_SERVER  GHOST_KEY  GHOST_CALL_IN_KEY  GHOST_ADVERTISE
   GHOST_ENROLL_TOKEN  GHOST_WORKDIR  GHOST_PUBLIC_IP_URL
+  GHOST_INSECURE=1 (same as --insecure)
 `
 
 func main() {
@@ -84,7 +85,7 @@ func cmdRun(argv []string) int {
 	fs.DurationVar(&cfg.Heartbeat, "heartbeat", cfg.Heartbeat, "poll interval")
 	fs.DurationVar(&cfg.MaxSilence, "max-silence", cfg.MaxSilence,
 		"uninstall and stop after this long unable to reach Oddjob (0 disables)")
-	fs.BoolVar(&cfg.Insecure, "insecure", false, "skip TLS verification")
+	fs.BoolVar(&cfg.Insecure, "insecure", false, "skip TLS verification (or GHOST_INSECURE=1)")
 	fs.BoolVar(&cfg.AllowPlaintext, "allow-plaintext", false,
 		"permit a non-loopback http:// server")
 	fs.StringVar(&cfg.WorkDir, "workdir", cfg.WorkDir, "where tool output is staged")
