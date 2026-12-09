@@ -134,6 +134,49 @@ st, j = call("/api/tags/on?project=TAG&type=target&host=web.acme.example",
              token=admin)
 check("the tags on one thing", j == ["Phase 2", "owned by J / see notes!"], j)
 
+print("\n--- a page of rows at once (/map) ---")
+st, tgts = call("/api/targets?project=TAG&limit=100", token=admin)
+byhost = {t["host"]: t["id"] for t in tgts["items"]}
+all_ids = ",".join(str(byhost[h]) for h in
+                   ("web.acme.example", "db.acme.example", "old.acme.example"))
+st, j = call(f"/api/tags/map?project=TAG&type=target&ids={all_ids}", token=admin)
+check("the Tags column's one call: tags for a page of rows, keyed by id",
+      st == 200
+      and j[str(byhost["web.acme.example"])] == ["Phase 2", "owned by J / see notes!"]
+      and j[str(byhost["db.acme.example"])] == ["Phase 2", "owned by J / see notes!"], j)
+check("a row with no tags is simply absent from the map",
+      str(byhost["old.acme.example"]) not in j, list(j))
+st, j = call("/api/tags/map?project=OTHER&type=target&ids=" + all_ids, token=admin)
+check("the map only shows rows this engagement can see", st == 200 and j == {}, j)
+
+print("\n--- filtering the targets grid by tag ---")
+
+
+def tfilter(code, items):
+    q = urllib.parse.urlencode({"project": code, "filters": json.dumps(items)})
+    return call("/api/targets?" + q, token=admin)
+
+
+def hosts_of(j):
+    return sorted(t["host"] for t in (j or {}).get("items", []))
+
+
+st, j = tfilter("TAG", [{"field": "tag", "op": "is", "value": "Phase 2"}])
+check("has a tag", st == 200
+      and hosts_of(j) == ["db.acme.example", "web.acme.example"], hosts_of(j))
+st, j = tfilter("TAG", [{"field": "tag", "op": "isAnyOf",
+                         "value": ["owned by J / see notes!", "nope"]}])
+check("has any of a set of tags",
+      hosts_of(j) == ["db.acme.example", "web.acme.example"], hosts_of(j))
+st, j = tfilter("TAG", [{"field": "tag", "op": "not", "value": "Phase 2"}])
+check("does not have a tag", "web.acme.example" not in hosts_of(j)
+      and "old.acme.example" in hosts_of(j), hosts_of(j))
+st, j = tfilter("TAG", [{"field": "tag", "op": "isNotEmpty"}])
+check("has any tag at all",
+      hosts_of(j) == ["db.acme.example", "web.acme.example"], hosts_of(j))
+st, j = tfilter("TAG", [{"field": "tag", "op": "isEmpty"}])
+check("has no tag", hosts_of(j) == ["old.acme.example"], hosts_of(j))
+
 print("\n--- one engagement's rows only ---")
 st, j = call("/api/tags?project=OTHER", token=admin)
 check("another engagement sees none of these tags", st == 200 and j == [], j)

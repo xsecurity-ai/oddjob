@@ -157,6 +157,30 @@ async def tagged(project: str = Query(...),
     return TaggedOut(tag=want, counts=counts, items=items)
 
 
+@router.get("/map", response_model=dict[int, list[str]])
+async def tags_map(project: str = Query(...),
+                   type: str = Query("target", pattern="^(target|vuln|service)$"),
+                   ids: str = Query("", description="comma-separated ids; "
+                                                    "omit for every visible row"),
+                   pr: Project = Depends(require_project("readonly")),
+                   session: AsyncSession = Depends(get_session)):
+    """The tags on each of these rows, keyed by id -- one call for a whole
+    page of them rather than a `/on` per row.
+
+    A row with no tags is simply absent from the map (not `[]`), so the
+    payload is only the rows that carry something. Ids outside this
+    engagement's view are dropped, the same `in_project` gate every other
+    read here goes through.
+    """
+    want = [int(x) for x in ids.split(",")
+            if x.strip().lstrip("-").isdigit()]
+    stmt = _visible(type, pr.id)
+    if want:
+        stmt = stmt.where(T.MODEL[type].id.in_(want))
+    visible = list((await session.execute(stmt)).scalars().all())
+    return dict(await _tags_of(session, type, visible))
+
+
 @router.get("/on", response_model=list[str])
 async def tags_on(project: str = Query(...),
                   type: str = Query(..., pattern="^(target|vuln|service)$"),

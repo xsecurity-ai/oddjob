@@ -31,7 +31,9 @@ import { ScanRangesDialog } from '../components/ScanRangesDialog'
 import { WebDiscoveryDialog } from '../components/WebDiscoveryDialog'
 import { ProbeDialog } from '../components/ProbeDialog'
 import { TargetColorCell, TargetColorLegend } from '../components/TargetColors'
+import { TagCell, TagDialog, type TagTarget } from '../components/TagEditor'
 import { OpenWebButton } from '../components/OpenWebButton'
+import LocalOfferIcon from '@mui/icons-material/LocalOfferOutlined'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import { neon, glow, TAB_SX } from '../theme'
 import { useRouteParam, useTab } from '../lib/route'
@@ -166,6 +168,9 @@ export function TargetsView({ project }: { project: string | null }) {
     { message: string; severity: 'success' | 'error' | 'info' } | null>(null)
   const [selected, setSelected] = useState<number[]>([])
   const [assignCredsOpen, setAssignCredsOpen] = useState(false)
+  // The targets the tag dialog is open on: one row from its cell, or the
+  // whole selection from the toolbar. Null when closed.
+  const [tagging, setTagging] = useState<TagTarget[] | null>(null)
 
   // Paged in the database. This fetched every target in the project
   // -- 10,338 rows and 8.2 MB on this engagement -- to render a
@@ -175,8 +180,8 @@ export function TargetsView({ project }: { project: string | null }) {
   // now, which is what made paging possible at all.
   const table = useServerTable('targets', {
     sort: 'host', order: 'asc', pageSize: 100,
-    filterable: ['host', 'kind', 'geo_country', 'ip_address', 'alive', 'hacked',
-                 'color'],
+    filterable: ['host', 'kind', 'geo_country', 'tag', 'ip_address', 'alive',
+                 'hacked', 'color'],
   })
   const { data, isLoading, error } = useQuery({
     queryKey: ['targets', project, tab, table.query],
@@ -278,6 +283,20 @@ export function TargetsView({ project }: { project: string | null }) {
   const choices = useMemo(() => openChoices(pending.data), [pending.data])
 
   const rows = useMemo(() => data?.items ?? [], [data])
+
+  // The tags on the rows on screen, in one call keyed by id, rather than
+  // a fetch per row. Keyed on the ids so a new page refetches and a live
+  // `tags`/`targets` event invalidates it (both route here via the
+  // `target` prefix — see lib/useLive.ts). A row with no tags is absent
+  // from the map, which the cell reads as "none".
+  const rowIds = useMemo(() => rows.map((t) => t.id), [rows])
+  const tagMapQ = useQuery({
+    queryKey: ['target-tags-map', project, rowIds.join(',')],
+    queryFn: () => api.tagsMap(project!, 'target', rowIds),
+    enabled: !!project && rowIds.length > 0,
+    placeholderData: (prev) => prev,
+  })
+  const tagMap = useMemo(() => tagMapQ.data ?? {}, [tagMapQ.data])
 
   // Two tabs over one fetch. A name a provider assigned per address
   // is the provider's naming, not the client's estate -- on this
@@ -436,6 +455,23 @@ export function TargetsView({ project }: { project: string | null }) {
       value: v.value, label: `${v.value}  (${v.count.toLocaleString()})`,
     })),
     [countries.data])
+
+  // What the Tags filter offers: the tags actually in use in this project,
+  // most-used first, with their target counts — the same list the add
+  // dialog suggests from, so the filter and the editor never disagree
+  // about which tags exist.
+  const tagList = useQuery({
+    queryKey: ['tags', project, 'target'],
+    queryFn: () => api.listTags(project!, 'target'),
+    enabled: !!project,
+    staleTime: 60_000,
+  })
+  const tagOptions = useMemo(
+    () => (tagList.data ?? [])
+      .filter((t) => t.target > 0)
+      .map((t) => ({ value: t.tag,
+                     label: `${t.tag}  (${t.target.toLocaleString()})` })),
+    [tagList.data])
 
   const columns: ColumnDef<Target>[] = useMemo(() => [
     {
@@ -716,6 +752,20 @@ export function TargetsView({ project }: { project: string | null }) {
       renderCell: (p) => <Count n={p.value} color={neon.green} /> },
     { field: 'total_ports', headerName: 'Open', width: 80, type: 'number',
       renderCell: (p) => <Count n={p.value} color={neon.cyan} /> },
+    // Tags live on the backend `tags` table, not on the row, so the cell
+    // reads them from `tagMap` (one call per page) rather than from
+    // `p.row`. The filter IS a column filter — `tag` is a server-side
+    // EXISTS over that table (see targets.py), offered the same way the
+    // Country multiselect is, so "has tag X" goes through the normal
+    // filter panel.
+    { field: 'tag', headerName: 'Tags', width: 190, minWidth: 110,
+      sortable: false, type: 'singleSelect', valueOptions: tagOptions,
+      renderCell: (p) => (project
+        ? <TagCell project={project} target={{ id: p.row.id, host: p.row.host }}
+            tags={tagMap[String(p.row.id)] ?? []}
+            canWrite={canWrite(p.row.project_code)}
+            onEdit={(t) => setTagging([t])} />
+        : null) },
     { field: 'project_code', headerName: 'Project', width: 130,
       renderCell: (p) => (
         <Box sx={{ color: neon.purple, fontSize: 11.5, letterSpacing: '0.06em' }}>{p.value}</Box>
@@ -741,7 +791,8 @@ export function TargetsView({ project }: { project: string | null }) {
   // every render, which is the trap when copying this pattern.
   ], [canWrite, enrolled, live.length, open, widths.actions, widths.alive,
       project, selected, writable,
-      widths.country, widths.ip, widths.kind, countryOptions])
+      widths.country, widths.ip, widths.kind, countryOptions,
+      tagMap, tagOptions])
 
   return (
     <>
@@ -811,6 +862,10 @@ export function TargetsView({ project }: { project: string | null }) {
       {assignCredsOpen && project && (
         <AssignCredsDialog project={project} rows={rows} selectedIds={selected}
           onClose={() => setAssignCredsOpen(false)} />
+      )}
+      {tagging && project && (
+        <TagDialog project={project} targets={tagging}
+          onClose={() => setTagging(null)} />
       )}
       <Tabs value={tab} onChange={(_, v) => setTab(v)}
         sx={{ minHeight: 34, px: 2, pt: 0.5,
@@ -901,6 +956,24 @@ export function TargetsView({ project }: { project: string | null }) {
               sx={{ color: neon.pink, borderColor: alpha(neon.pink, 0.5), fontSize: 11, py: 0.3 }}>
               Assign credentials
             </Button>
+            {/* Tag the ticked rows at once. Per-row tagging lives in the
+                Tags cell; this is the bulk path over the current
+                selection. */}
+            <Tooltip title={selected.length
+              ? `Tag the ${selected.length} selected target${selected.length === 1 ? '' : 's'}`
+              : 'Select rows to tag them in bulk — or use the + in a row\'s Tags cell'}>
+              <span>
+                <Button size="small" variant="outlined"
+                  startIcon={<LocalOfferIcon sx={{ fontSize: 16 }} />}
+                  disabled={selected.length === 0}
+                  onClick={() => setTagging(selectedRows.map(
+                    (t) => ({ id: t.id, host: t.host })))}
+                  sx={{ color: neon.cyan, borderColor: alpha(neon.cyan, 0.5),
+                        fontSize: 11, py: 0.3 }}>
+                  Tags{selected.length ? ` (${selected.length})` : ''}
+                </Button>
+              </span>
+            </Tooltip>
           </>
         ) : undefined}
       />

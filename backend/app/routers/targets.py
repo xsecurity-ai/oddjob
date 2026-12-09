@@ -5,7 +5,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses, audit, lifecycle, pocwork, webtargets
@@ -23,6 +23,7 @@ from ..models import (
     PortScanCoverage,
     Project,
     Service,
+    Tag,
     Target,
     TargetAddress,
     TargetCredential,
@@ -88,7 +89,8 @@ router = APIRouter(prefix="/api/targets", tags=["targets"])
 
 #: Columns the client may filter on. `geo_country` is special: it is not
 #: a plain column but an EXISTS subquery matching any of the target's
-#: addresses, so `_apply_target_filters` handles it separately.
+#: addresses, so `_apply_target_filters` handles it separately. `tag` is
+#: the same shape -- an EXISTS over the `tags` table, not a column.
 #: `ip_address` is also a subquery but is evaluated lazily by SQLAlchemy,
 #: so it can be called at module level.
 _TARGET_FILTERABLE: dict[str, object] = {
@@ -96,6 +98,7 @@ _TARGET_FILTERABLE: dict[str, object] = {
     "kind": Target.kind,
     "geo_country": None,  # any address's country: _country_filter
     "ip_address": None,   # any address: _address_filter
+    "tag": None,          # any matching tag: _tag_filter
     "alive": Target.alive,
     "hacked": Target.hacked,
     "color": Target.color,
@@ -155,6 +158,40 @@ def _address_filter(op: str, value):
     return ~_any_address(c) if pos else _any_address(c)
 
 
+def _tag_exists(tag: str):
+    """EXISTS: this target carries this exact tag (app/tags.py)."""
+    return (select(Tag.id)
+            .where(Tag.entity_type == "target",
+                   Tag.entity_id == Target.id,
+                   Tag.tag == tag)
+            .exists())
+
+
+def _tag_filter(op: str, value):
+    """A tag lives on the `tags` table, not a column, so it filters as an
+    EXISTS like `geo_country`. Matched exactly and case-sensitively, the
+    same way the tags router matches -- a filter that lower-cased would
+    disagree with the picker it was chosen from."""
+    any_tag = (select(Tag.id)
+               .where(Tag.entity_type == "target", Tag.entity_id == Target.id)
+               .exists())
+    if op == "isEmpty":
+        return ~any_tag
+    if op == "isNotEmpty":
+        return any_tag
+    vals = [str(v).strip() for v in (value if isinstance(value, list) else [value])
+            if str(v).strip()]
+    if not vals:
+        raise HTTPException(400, "a tag filter needs a tag")
+    if op in ("is", "equals", "="):
+        return _tag_exists(vals[0])
+    if op in ("isAnyOf", "in"):
+        return or_(*[_tag_exists(v) for v in vals])
+    if op in ("not", "doesNotEqual", "!="):
+        return ~_tag_exists(vals[0])
+    raise HTTPException(400, f"operator {op!r} does not apply to 'tag'")
+
+
 def _apply_target_filters(stmt, raw: str | None, logic: str = "and"):
     """Apply chained column filters to the targets query.
 
@@ -167,7 +204,8 @@ def _apply_target_filters(stmt, raw: str | None, logic: str = "and"):
     allowed = {k: v for k, v in _TARGET_FILTERABLE.items() if v is not None}
     return apply_filters(stmt, raw, allowed, logic,
                          custom={"geo_country": _country_filter,
-                                 "ip_address": _address_filter})
+                                 "ip_address": _address_filter,
+                                 "tag": _tag_filter})
 
 
 def _counts_query():
