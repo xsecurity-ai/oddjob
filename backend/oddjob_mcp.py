@@ -1499,11 +1499,19 @@ async def replay_request(project: str, web_id: int, raw: str,
 async def enumerate_ghosts(project: str, kind: str, hosts: str,
                            agent_id: int | None = None,
                            ports: str | None = None,
-                           region: str | None = None) -> Any:
+                           region: str | None = None,
+                           args: dict[str, Any] | None = None) -> Any:
     """Queue a SWEEP — one task per host — across many hosts at once.
 
     One task per host, so the fleet shares the work, one failure stays
     one failure, and the queue depth means "how many hosts are left".
+
+    `args` is the task's own argument object, applied to EVERY host in
+    the sweep — a nuclei/poc `template`, nuclei_dast options, or an
+    out-of-band `callback` ("tcp"/"udp") with `callback_wait_s`. Each
+    task's target is the host from `hosts`; a `targets` key in `args` is
+    ignored. For a single crafted request (replay's `raw_b64`, a one-off
+    poc) use task_ghost, which takes the same `args`.
 
     Scope is checked PER HOST here rather than all-or-nothing: a refused
     host comes back in `refused_by_scope` with its reason and the rest of
@@ -1527,12 +1535,16 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
     subjects = [h for h in (hosts or "").replace(",", " ").split() if h]
     if not subjects:
         return {"error": "no hosts given"}
-    args: dict[str, Any] = {}
+    # The server sets `targets` to the one subject per task, so a
+    # caller-supplied list would be overwritten anyway; dropped here so the
+    # request says what will actually happen.
+    task_args: dict[str, Any] = {k2: v for k2, v in (args or {}).items()
+                                 if k2 != "targets"}
     if (ports or "").strip():
-        args["ports"] = ports.strip()
+        task_args["ports"] = ports.strip()
     return await _req("POST", "/api/ghosts/tasks/bulk",
                       params={"project": project},
-                      json={"kind": k, "subjects": subjects, "args": args,
+                      json={"kind": k, "subjects": subjects, "args": task_args,
                             "agent_id": agent_id,
                             "region": (region or "").strip().lower() or None})
 

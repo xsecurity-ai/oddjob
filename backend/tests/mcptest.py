@@ -727,6 +727,16 @@ except Exception as _e:                                  # noqa: BLE001
 finally:
     os.environ["ODDJOB_URL"] = _url
 
+# ------------------------------------------------- task args passthrough
+# Both task-queuing tools take the task's own `args`. Without it an MCP
+# caller could queue canned scans but not a crafted replay, a poc
+# template, or an out-of-band callback test -- the targeted work a
+# privileged Ghost exists for.
+for _name in ("task_ghost", "enumerate_ghosts"):
+    _p = M.MANIFEST[_name].params
+    check(f"{_name} accepts an optional `args` object",
+          "args" in _p and not _p["args"]["required"])
+
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
