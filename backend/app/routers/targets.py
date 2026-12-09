@@ -11,7 +11,7 @@ from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
-from ..hosts import normalise_host
+from ..hosts import host_port, normalise_host
 from ..models import (
     ROLE_ORDER,
     Credential,
@@ -70,7 +70,13 @@ from ..targetshare import (
 )
 from ..tasking import tasked_subjects
 from ..timeline import describe_changes, record
-from ..webtargets import PROBE_KINDS, WEB_KINDS
+from ..webtargets import (
+    PROBE_KINDS,
+    WEB_KINDS,
+    derive_url,
+    origin_of,
+    web_service_clause,
+)
 from ..weburl import BadUrl
 from ..weburl import parse as parse_url
 from .projects import resolve_project
@@ -199,18 +205,25 @@ def _counts_query():
          .where(Service.state == "open").group_by(Service.target_id).subquery())
     w = (select(WebAddress.target_id.label("tid"), func.count().label("web_count"))
          .group_by(WebAddress.target_id).subquery())
+    # Open services that are web servers, crawled or not: a host with
+    # 443 open and nothing crawled yet still has a site to open.
+    ws = (select(Service.target_id.label("tid"), func.count().label("web_services"))
+          .where(Service.state == "open", web_service_clause())
+          .group_by(Service.target_id).subquery())
     stmt = (select(Target, Project.code,
                    func.coalesce(v.c.total_vulns, 0).label("total_vulns"),
                    func.coalesce(v.c.total_criticals, 0).label("total_criticals"),
                    func.coalesce(v.c.total_highs, 0).label("total_highs"),
                    func.coalesce(p.c.total_pocs, 0).label("total_pocs"),
                    func.coalesce(s.c.total_ports, 0).label("total_ports"),
-                   func.coalesce(w.c.web_count, 0).label("web_count"))
+                   func.coalesce(w.c.web_count, 0).label("web_count"),
+                   func.coalesce(ws.c.web_services, 0).label("web_services"))
             .join(Project, Project.id == Target.project_id)
             .outerjoin(v, v.c.tid == Target.id)
             .outerjoin(p, p.c.tid == Target.id)
             .outerjoin(s, s.c.tid == Target.id)
-            .outerjoin(w, w.c.tid == Target.id))
+            .outerjoin(w, w.c.tid == Target.id)
+            .outerjoin(ws, ws.c.tid == Target.id))
     return stmt, v, p, s, w
 
 
@@ -223,6 +236,7 @@ def _keys(model, *computed) -> tuple[str, ...]:
 
 _TARGET_KEYS = _keys(TargetOut, "project_code", "total_vulns", "total_criticals",
                      "total_highs", "total_pocs", "total_ports", "web_count",
+                     "web_services",
                      # Derived from target_shares per page, not a column.
                      "shared_projects")
 _SERVICE_KEYS = _keys(ServiceOut, "host", "project_code")
@@ -309,6 +323,7 @@ def _out(row) -> TargetOut:
         project_code=row[1],
         total_vulns=row[2], total_criticals=row[3], total_highs=row[4],
         total_pocs=row[5], total_ports=row[6], web_count=row[7],
+        web_services=row[8],
     )
 
 
@@ -1246,6 +1261,53 @@ async def _share_into_existing(session: AsyncSession, src: Target,
         await broker.publish("targets", action="update", host=dst.host,
                              project=code)
     return await _one(session, dst.id)
+class WebOriginOut(BaseModel):
+    """One web server on a target: an origin you can open."""
+    url: str
+    port: int | None = None
+    #: The page title last seen at the root, or on any page if none.
+    title: str | None = None
+    status_code: int | None = None
+    #: Pages recorded under this origin; 0 for a web service not crawled.
+    pages: int = 0
+
+
+@router.get("/{project}/{host}/web-origins", response_model=list[WebOriginOut])
+async def web_origins(project: str, host: str,
+                      _: Project = Depends(require_project("readonly")),
+                      session: AsyncSession = Depends(get_session)):
+    """Every web server on this target, one per `scheme://host:port/`.
+
+    From both sources: pages already recorded (WebAddress) and open
+    services recognised as web servers that may not have been crawled
+    yet. The grid's open-in-a-new-tab button uses this.
+    """
+    t = await _find(session, project, host)
+    out: dict[str, WebOriginOut] = {}
+    rows = (await session.execute(
+        select(WebAddress.scheme, WebAddress.port, func.count(),
+               func.max(WebAddress.status_code),
+               func.max(case((WebAddress.path == "/", WebAddress.title))),
+               func.max(WebAddress.title))
+        .where(WebAddress.target_id == t.id)
+        .group_by(WebAddress.scheme, WebAddress.port))).all()
+    for scheme, port, n, status, root_title, any_title in rows:
+        scheme = (scheme or "http").lower()
+        default = 443 if scheme == "https" else 80
+        url = (f"{scheme}://"
+               f"{host_port(t.host, None if port in (None, default) else port)}/")
+        out[url] = WebOriginOut(url=url, port=port or default,
+                                title=root_title or any_title,
+                                status_code=status, pages=int(n))
+    for port, name, tunnel in (await session.execute(
+            select(Service.port, Service.name, Service.tunnel)
+            .where(Service.target_id == t.id, Service.state == "open",
+                   web_service_clause()))).all():
+        url = derive_url(t.host, port, name, tunnel)
+        url = origin_of(url) if url else None
+        if url and url not in out:
+            out[url] = WebOriginOut(url=url, port=port)
+    return sorted(out.values(), key=lambda o: (o.port or 0, o.url))
 
 
 @router.post("/{project}/{host}/share", response_model=TargetOut)

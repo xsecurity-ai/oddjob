@@ -31,6 +31,7 @@ import { ScanRangesDialog } from '../components/ScanRangesDialog'
 import { WebDiscoveryDialog } from '../components/WebDiscoveryDialog'
 import { ProbeDialog } from '../components/ProbeDialog'
 import { TargetColorCell, TargetColorLegend } from '../components/TargetColors'
+import { OpenWebButton } from '../components/OpenWebButton'
 import { neon, glow, TAB_SX } from '../theme'
 import { useRouteParam, useTab } from '../lib/route'
 
@@ -470,6 +471,11 @@ export function TargetsView({ project }: { project: string | null }) {
               overflow: 'hidden', textOverflow: 'ellipsis',
             }}
           >{p.value}</Box>
+          {/* Web on this host: pages recorded or an open web service.
+              One server opens directly; several offer a choice. */}
+          {((p.row.web_count ?? 0) > 0 || (p.row.web_services ?? 0) > 0) && (
+            <OpenWebButton project={p.row.project_code} host={p.row.host} />
+          )}
           {/* Said on the row, because a shared host behaves differently
               in one way that matters: work on it shows up in another
               engagement too. */}

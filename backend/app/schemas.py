@@ -634,6 +634,8 @@ class TargetOut(_TargetFields):
     #: Number of web addresses (URLs) recorded for this target.
     #: Non-zero means the target has been web-enumerated.
     web_count: int = 0
+    #: Open services recognised as web servers, crawled or not.
+    web_services: int = 0
     created_at: datetime
     updated_at: datetime
 
