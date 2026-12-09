@@ -287,10 +287,48 @@ ghost run --server https://oddjob.internal --enroll-token ghost_...
 | `--regions` | | comma-separated, for `geo` routing |
 | `--heartbeat` | | default 15s |
 | `--parallel` | `GHOST_PARALLEL` | tasks at once; `0` (the default) sizes from the host |
+| `--proxy` | `GHOST_PROXY=1` | consent to carry Oddjob's SOCKS proxy; off by default — see below |
 
 Prefer the environment over flags for anything secret: process lists are
 readable by every user on the box, which on an engagement host is
 precisely the point.
+
+### Carrying the SOCKS proxy
+
+A Ghost can carry an operator's browser traffic into the network it sits
+on (the [proxy section](../README.md#browsing-through-a-ghost-the-socks-proxy)
+of the main README covers the Oddjob side). It takes **two switches**, and
+the Ghost dials its tunnel only while both are on:
+
+1. **Oddjob's**, per Ghost: *Ghosts → that Ghost → Proxy*. It arrives on
+   every heartbeat as `proxy_enabled`.
+2. **The Ghost's own**: `--proxy`, or `GHOST_PROXY=1`. Off by default.
+
+```bash
+docker run ... -e GHOST_PROXY=1 ... ghost-agent run --name edge-01 ...
+```
+
+The second switch is why a compromised or mistaken Oddjob cannot turn
+every agent in the fleet into a route into its network with one request.
+It is set by whoever put the Ghost on the host, like `--parallel`, and
+nothing on the server can set it. The flag can only turn proxying on;
+`GHOST_PROXY=0` does not undo an explicit `--proxy`.
+
+The Ghost reports its own switch on each heartbeat, so the Oddjob side
+can tell you which half is missing: switching proxying on for a Ghost
+started without the flag answers with a `warning`, and a Ghost that has
+never reported it at all is a build older than the tunnel client.
+
+Once both are on, the Ghost dials **out** to `/api/ghosts/proxy/tunnel`
+over the same URL and identity it enrolled with, and redials with a
+jittered backoff if it drops. There is no listener on the Ghost. It logs
+`proxy: tunnel up` / `proxy: tunnel down` once per change, not per beat.
+
+**Scope is decided on the server**, before a stream ever reaches the
+Ghost: the credential, then the agent, then the same scope gate a task
+gets, on the host the browser asked for. Refusals are recorded there.
+The Ghost connects only to what an OPEN on its own authenticated tunnel
+names, and closes every proxied connection when the tunnel ends.
 
 ### How many tasks at once
 

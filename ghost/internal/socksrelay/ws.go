@@ -92,7 +92,8 @@ const ShellPath = "/api/ghosts/shell/tunnel"
 // inbound channel and it cannot run anything, which is the property
 // that keeps a compromised server from turning every agent into a
 // proxy on its own say-so. Switching this on is a decision made in
-// Oddjob AND carried by the agent's own flag.
+// Oddjob AND carried by the agent's own flag (`--proxy` /
+// GHOST_PROXY); internal/agent/proxy.go is the caller that holds both.
 func Dial(ctx context.Context, base string, s Signer) (*WS, error) {
 	return DialPath(ctx, base, TunnelPath, s)
 }
@@ -153,9 +154,11 @@ func DialPath(ctx context.Context, base, path string, s Signer) (*WS, error) {
 // Backoff is how long to wait before dialling again, given how many
 // attempts have failed in a row.
 //
-// Capped and jittered on purpose. A fleet of agents that all lost a
-// tunnel at the same moment -- which is what a server restart looks
-// like -- would otherwise reconnect in lockstep and keep doing it.
+// Capped here, jittered by the caller (agent.jitter) on purpose. A
+// fleet of agents that all lost a tunnel at the same moment -- which
+// is what a server restart looks like -- would otherwise reconnect in
+// lockstep and keep doing it. This stays deterministic so the
+// schedule itself can be tested.
 func Backoff(attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0

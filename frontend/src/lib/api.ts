@@ -1119,6 +1119,10 @@ export interface GhostAgent {
    *  tunnel is only true while its socket is, so this is false
    *  after a server restart until the ghost redials. */
   proxy_connected: boolean
+  /** The ghost's OWN switch (`--proxy` / `GHOST_PROXY`), as it last
+   *  reported it. null: it has never said — a build older than the
+   *  tunnel client, which will not dial whatever Oddjob says. */
+  proxy_allowed: boolean | null
   tools: Record<string, string>
   call_in_url: string | null
   last_seen: string | null
@@ -2007,7 +2011,8 @@ export const api = {
   /** Turn SOCKS proxying on or off for one ghost. Admin only, and
    *  switching it off drops the live tunnel immediately. */
   setGhostProxy: (project: string, agentId: number, enabled: boolean) =>
-    req<GhostAgent>(`/api/ghosts/${agentId}/proxy` + qs({ project }),
+    req<GhostAgent & { warning?: string | null }>(
+      `/api/ghosts/${agentId}/proxy` + qs({ project }),
                { method: 'PATCH', body: JSON.stringify({ enabled }) }),
 
   /** Credentials issued for one ghost. Never the secrets. */

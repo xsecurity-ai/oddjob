@@ -3365,6 +3365,26 @@ _pg = call("/api/ghosts?project=AGENT", "POST",
            {"name": "proxy-subject"}, token=admin)[1]
 PID = ((_pg or {}).get("agent") or {}).get("id")
 check("a ghost to proxy through", isinstance(PID, int), str(_pg)[:120])
+PKEY = (_pg or {}).get("callback_key")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "0.4.7",
+      "hostname": "proxy-box", "privileged": False, "tools": {}}, key=PKEY)
+
+
+def _pbeat(**extra):
+    """A heartbeat from the proxy subject that takes no work: the
+    pool is full of tasks from earlier in this suite."""
+    return call("/api/ghosts/heartbeat", "POST",
+                {"ready": False, "slots_free": 0, **extra}, key=PKEY)
+
+
+# The switch has to REACH the ghost. The tunnel client shipped with no
+# way to learn it: nothing on the heartbeat said proxying was on, so
+# even a ghost that had wanted to dial could not have known when.
+st, hb = _pbeat()
+check("the heartbeat says proxying is off before it is switched on",
+      st == 200 and isinstance(hb, dict) and hb.get("proxy_enabled") is False,
+      f"status={st} {str(hb)[:160]}")
 
 st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
              {"enabled": True}, token=admin)
@@ -3372,6 +3392,49 @@ check("enabling proxying on a ghost succeeds", st == 200,
       f"status={st} {str(a)[:200]}")
 check("...and the ghost comes back with it on",
       isinstance(a, dict) and a.get("proxy_enabled") is True, str(a)[:120])
+# This ghost is a build that has never said whether it can proxy --
+# which is what every ghost before the tunnel client looks like, and
+# was the whole of the bug: switched on, never connected, no reason
+# given. Advice, not a refusal: the setting is stored regardless.
+_w = (a or {}).get("warning") or ""
+check("...with a warning that this build has never reported proxy support",
+      "never reported proxy support" in _w and "0.4.7" in _w, repr(_w))
+check("...and that the listener itself is off on this Oddjob",
+      "proxy.enabled" in _w, repr(_w))
+check("...and it is not connected",
+      isinstance(a, dict) and a.get("proxy_connected") is False, str(a)[:120])
+
+st, hb = _pbeat(proxy_allowed=False)
+check("the heartbeat now carries proxy_enabled: true",
+      st == 200 and isinstance(hb, dict) and hb.get("proxy_enabled") is True,
+      f"status={st} {str(hb)[:160]}")
+st, rows = call("/api/ghosts?project=AGENT", token=admin)
+_row = next((r for r in (rows or []) if r.get("id") == PID), {})
+check("the fleet row records the ghost's own switch as off",
+      _row.get("proxy_allowed") is False, str(_row.get("proxy_allowed")))
+
+st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
+             {"enabled": True}, token=admin)
+_w = (a or {}).get("warning") or ""
+check("a ghost running without --proxy is named as the reason",
+      "--proxy" in _w and "never reported" not in _w, repr(_w))
+
+# Absent is "no new answer", not "false": a beat from an older build
+# must not erase what a newer one said.
+_pbeat()
+st, rows = call("/api/ghosts?project=AGENT", token=admin)
+_row = next((r for r in (rows or []) if r.get("id") == PID), {})
+check("a beat without the field leaves the recorded answer alone",
+      _row.get("proxy_allowed") is False, str(_row.get("proxy_allowed")))
+
+_pbeat(proxy_allowed=True)
+st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
+             {"enabled": True}, token=admin)
+_w = (a or {}).get("warning") or ""
+check("a ghost that will dial gets no warning about itself",
+      "--proxy" not in _w and "never reported" not in _w, repr(_w))
+check("...and its row says so",
+      isinstance(a, dict) and a.get("proxy_allowed") is True, str(a)[:160])
 
 st, g = call(f"/api/ghosts/{PID}/proxy/grants?project=AGENT", "POST",
              {"note": "a browser"}, token=admin)
@@ -3404,6 +3467,12 @@ check("switching proxying back off succeeds", st == 200,
       f"status={st} {str(a)[:200]}")
 check("...and it is off", isinstance(a, dict)
       and a.get("proxy_enabled") is False, str(a)[:120])
+check("...with nothing to warn about", isinstance(a, dict)
+      and not a.get("warning"), str((a or {}).get("warning")))
+st, hb = _pbeat(proxy_allowed=True)
+check("...and the heartbeat tells the ghost to close its tunnel",
+      isinstance(hb, dict) and hb.get("proxy_enabled") is False,
+      str(hb)[:160])
 
 # Admin, not user: this is the difference between a ghost that runs
 # its tasks and one that carries arbitrary traffic into a client

@@ -432,6 +432,11 @@ class AgentOut(BaseModel):
     #: Whether its tunnel is up RIGHT NOW, in this process. Not
     #: stored anywhere -- a tunnel is only true while its socket is.
     proxy_connected: bool = False
+    #: The Ghost's own switch (`--proxy` / `GHOST_PROXY`), as it last
+    #: reported it. None: it has never said -- a build older than the
+    #: tunnel client, which will not dial whatever Oddjob says. This is
+    #: what explains a `proxy_connected` that stays false.
+    proxy_allowed: bool | None = None
     tools: dict = {}
     #: Reported by the agent about itself, not observed here.
     outbound_ip: str | None = None
@@ -810,6 +815,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         hostname=a.hostname, privileged=a.privileged, tools=_tools(a.tools),
         proxy_enabled=bool(a.proxy_enabled),
         proxy_connected=proxyhub.hub.get(a.id) is not None,
+        proxy_allowed=a.proxy_allowed,
         call_in_url=a.call_in_url, last_seen=a.last_seen, last_ip=a.last_ip,
         retired_at=a.retired_at, retired_reason=a.retired_reason,
         retired_cleanup=_json_or_none(a.retired_cleanup),
@@ -3978,6 +3984,11 @@ class HeartbeatIn(BaseModel):
     cpu_idle: float | None = None
     mem_free: float | None = None
     disk_free: float | None = None
+    #: Whether this Ghost was started willing to carry a proxy tunnel
+    #: (`--proxy` / `GHOST_PROXY`). Absent from a build that has no
+    #: tunnel client at all, and absent is kept as "never said" rather
+    #: than read as false -- see `Agent.proxy_allowed`.
+    proxy_allowed: bool | None = None
 
 
 class RetiredIn(BaseModel):
@@ -4266,6 +4277,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             a.mem_free = body.mem_free
         if body.disk_free is not None:
             a.disk_free = body.disk_free
+        # Assigned only when it differs, so a quiet beat stays a beat
+        # that writes nothing (see HEARTBEAT_WRITE_EVERY).
+        if (body.proxy_allowed is not None
+                and a.proxy_allowed != body.proxy_allowed):
+            a.proxy_allowed = body.proxy_allowed
         # Append to the history ring buffer (max 60 entries ≈ 15 min).
         if body.cpu_idle is not None or body.mem_free is not None:
             hist = []
@@ -4341,14 +4357,16 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             await session.commit()
             return {"ok": True, "task": None, "holding": live,
                     "slots_free": 0, "max_parallel": allowed,
-                    "listeners": want, "debug": bool(a.debug)}
+                    "listeners": want, "debug": bool(a.debug),
+                    "proxy_enabled": bool(a.proxy_enabled)}
         free = max(0, min(free, allowed - len(live)))
 
     if free <= 0:
         await session.commit()
         return {"ok": True, "task": None, "holding": sorted(doing),
                 "slots_free": 0, "max_parallel": allowed,
-                "listeners": want, "debug": bool(a.debug)}
+                "listeners": want, "debug": bool(a.debug),
+                "proxy_enabled": bool(a.proxy_enabled)}
 
     # Up to `free`, not one. Work addressed to this agent by name
     # comes first: the operator chose it, and a routing policy should
@@ -4520,7 +4538,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # nothing at all by a server that had moved on without it.
     return {"ok": True, "task": out[0] if out else None, "tasks": out,
             "slots_free": free, "max_parallel": allowed,
-            "listeners": want, "debug": bool(a.debug)}
+            "listeners": want, "debug": bool(a.debug),
+            "proxy_enabled": bool(a.proxy_enabled)}
 
 
 #: How many lines one agent keeps. Oldest are dropped past this.
@@ -5412,7 +5431,50 @@ def _grant_out(g: ProxyGrant) -> GrantOut:
                     revoked_at=iso(g.revoked_at))
 
 
-@router.patch("/{agent_id}/proxy", response_model=AgentOut)
+class ProxyToggled(AgentOut):
+    """The Ghost, plus why it may not actually carry anything yet.
+
+    A subclass rather than a field on AgentOut: the warning is about
+    the act of switching it on, and the fleet list has no act.
+    """
+    #: Set when proxying was switched ON but something other than this
+    #: switch will keep the tunnel down. Advice, not a refusal -- the
+    #: setting is stored either way, so the Ghost picks it up the
+    #: moment whatever is missing is fixed.
+    warning: str | None = None
+
+
+def proxy_warning(a: Agent, site_enabled: bool) -> str | None:
+    """Why a Ghost just switched to proxy will not, or None.
+
+    The two-switch design is right and it is also exactly what made
+    this feature look broken: the server switch went on, nothing
+    happened, and `proxy_connected: false` read like a transient. So
+    the operator is told at the moment they throw the switch, in the
+    terms that send them to the right fix.
+    """
+    if not a.proxy_enabled:
+        return None
+    why: list[str] = []
+    if a.proxy_allowed is None:
+        why.append(
+            f"{a.name} has never reported proxy support"
+            + (f" (it runs {a.version})" if a.version else "")
+            + ". Ghost builds without the tunnel client never dial it, so "
+              "it will stay disconnected until the Ghost is upgraded and "
+              "started with --proxy (or GHOST_PROXY=1).")
+    elif a.proxy_allowed is False:
+        why.append(
+            f"{a.name} is running without --proxy / GHOST_PROXY=1, so it "
+            "will not dial the tunnel. Proxying needs both switches; "
+            "restart the Ghost with the flag set.")
+    if not site_enabled:
+        why.append("The proxy listener is off in Site Config (proxy.enabled), "
+                   "so there is nothing for a browser to connect to.")
+    return " ".join(why) or None
+
+
+@router.patch("/{agent_id}/proxy", response_model=ProxyToggled)
 async def set_proxy(agent_id: int, body: ProxyToggle,
                     pr: Project = Depends(require_project("admin")),
                     user: User = Depends(get_current_user),
@@ -5427,6 +5489,10 @@ async def set_proxy(agent_id: int, body: ProxyToggle,
     Switching it OFF drops the live tunnel immediately rather than
     waiting for the Ghost to notice. A revocation that takes effect
     at some unspecified later point is not a revocation.
+
+    Switching it ON is never refused for want of a Ghost that can
+    carry it -- the setting has to be in place for when it can -- but
+    the answer carries a `warning` saying why it will not connect.
     """
     a = (await session.execute(
         select(Agent).where(Agent.id == agent_id,
@@ -5442,7 +5508,11 @@ async def set_proxy(agent_id: int, body: ProxyToggle,
                               f"{'enabled' if a.proxy_enabled else 'disabled'}")
     await session.commit()
     await session.refresh(a)
-    return _agent_out(a, pr.code)
+    from ..routers.settings import load_all
+    cfg = await load_all(session)
+    return ProxyToggled(
+        **_agent_out(a, pr.code).model_dump(),
+        warning=proxy_warning(a, bool(cfg.get("proxy.enabled"))))
 
 
 @router.get("/proxy.pac", response_class=PlainTextResponse)
