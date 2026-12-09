@@ -179,7 +179,7 @@ function TaskActions({ id, failed, queued, project }: {
 
 /** The modal that opens when a completed task row is clicked. Shows the
  *  tool's raw output and offers to re-run the importer over it. */
-function TaskDetailModal({ project, taskId, onClose }: {
+export function TaskDetailModal({ project, taskId, onClose }: {
   project: string; taskId: number | null; onClose: () => void
 }) {
   const qc = useQueryClient()
