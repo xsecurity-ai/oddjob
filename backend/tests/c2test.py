@@ -754,13 +754,14 @@ check("...and says where to add it instead",
       "Targets page" in str(r), str(r))
 
 # In scope first: the inventory refuses a host the engagement is
-# not authorised against, which is the gate doing its job.
+# not authorised against, which is the gate doing its job. A named
+# in-scope host becomes a target as it is scoped, so that is what
+# makes it exist here.
 call("/api/projects/C2T/scope", "POST",
      {"lines": ["dc01.acme.example"]}, token=admin)
-_st, _mk = call("/api/targets?project=C2T", "POST",
-                {"host": "dc01.acme.example"}, token=admin)
+_st, _mk = call("/api/targets/C2T/dc01.acme.example", token=admin)
 check("the host exists before the session is moved to it",
-      _st in (200, 201), f"{_st} {_mk}")
+      _st == 200, f"{_st} {_mk}")
 st, r = call(f"/api/c2/sessions/{moving['id']}/target?project=C2T", "POST",
              {"host": "dc01.acme.example"}, token=admin)
 check("a session can be moved to a host the engagement has",

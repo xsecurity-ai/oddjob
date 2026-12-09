@@ -155,8 +155,9 @@ from app.models import TargetAddress as _A  # noqa: E402
 
 call("/api/projects", "POST", {"code": "GEO", "name": "GEO"}, token=admin)
 call("/api/projects/GEO/scope", "POST", {"lines": ["geo.example"]}, token=admin)
-call("/api/targets?project=GEO", "POST",
-     {"host": "geo.example", "ip_address": "8.8.8.8"}, token=admin)
+# Scoping the name made it a target; its address is recorded onto it.
+call("/api/targets/GEO/geo.example", "PATCH",
+     {"ip_address": "8.8.8.8"}, token=admin)
 
 
 async def _tag():
@@ -277,11 +278,11 @@ print("\n--- Enumerate: locate addresses ---")
 # Three addresses on two targets, so the counts below are not 1.
 call("/api/projects/GEO/scope", "POST",
      {"lines": ["geo2.example", "geo3.example"]}, token=admin)
-call("/api/targets?project=GEO", "POST",
-     {"host": "geo2.example", "ip_addresses": ["198.51.100.7", "198.51.100.8"]},
-     token=admin)
-call("/api/targets?project=GEO", "POST",
-     {"host": "geo3.example", "ip_address": "203.0.113.9"}, token=admin)
+# Scoping the names made them targets; the addresses go onto those rows.
+call("/api/targets/GEO/geo2.example", "PATCH",
+     {"ip_addresses": ["198.51.100.7", "198.51.100.8"]}, token=admin)
+call("/api/targets/GEO/geo3.example", "PATCH",
+     {"ip_address": "203.0.113.9"}, token=admin)
 
 st, g = call("/api/enumerate/geolocation?project=GEO", token=admin)
 check("the state is readable", st == 200, st)

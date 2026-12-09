@@ -302,10 +302,11 @@ call("/api/projects", "POST", {"code": "COT", "name": "COT"}, token=admin)
 call("/api/projects/COT/scope", "POST",
      {"lines": ["a.cot.example", "b.cot.example"]}, token=admin)
 # The two in-scope names, at one shared address. Addresses live on
-# the target, not behind a route of their own.
+# the target, not behind a route of their own. Scoping a name makes it
+# a target, so the address is recorded onto that row.
 for h in ("a.cot.example", "b.cot.example"):
-    call("/api/targets?project=COT", "POST",
-         {"host": h, "ip_address": "198.51.100.7"}, token=admin)
+    call(f"/api/targets/COT/{h}", "PATCH",
+         {"ip_address": "198.51.100.7"}, token=admin)
 
 # The out-of-scope neighbour has to be inserted DIRECTLY. The API
 # refuses to create it -- 422, because the scope does not cover it --

@@ -3286,6 +3286,182 @@ class Agent(Base, TimestampMixin):
     debug: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False)
 
+    # ---------------------------------------------------------- cloud fleet
+    #: The cloud account this Ghost was provisioned from, NULL for a Ghost
+    #: an operator deployed by hand. A provisioned Ghost is one Oddjob can
+    #: terminate and whose public IP it can cycle; a hand-deployed one is
+    #: not, and the difference is exactly this link.
+    cloud_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("cloud_accounts.id", ondelete="SET NULL"), index=True)
+    #: The provider's own id for the instance (`i-0abc…`) and the region it
+    #: runs in. The region is kept beside the id because every API call that
+    #: acts on the instance needs it and the account's default region may
+    #: have moved on since this one was launched.
+    cloud_instance_id: Mapped[str | None] = mapped_column(String(32))
+    cloud_region: Mapped[str | None] = mapped_column(String(32))
+    #: The allocation id of the Elastic IP currently associated, so cycling
+    #: can release the old address after binding the new one. NULL once no
+    #: EIP is attached — a Ghost on its instance's ephemeral public IP.
+    cloud_eip_alloc_id: Mapped[str | None] = mapped_column(String(32))
+    #: provisioning | running | cycling | terminating | terminated | error.
+    #: What Oddjob last did or saw for this instance, so a cycle in flight
+    #: is not mistaken for a healthy Ghost and a failed launch is visible
+    #: rather than a row that never connects for no stated reason.
+    cloud_state: Mapped[str | None] = mapped_column(String(16))
+    #: The last thing the provider told us when something went wrong, for a
+    #: tooltip. Prose, not parsed.
+    cloud_note: Mapped[str | None] = mapped_column(String(500))
+    #: When this Ghost's public IP was last cycled, and how many times over
+    #: its life. The count is a cost and a nuisance signal both: a Ghost
+    #: cycling every few minutes is one the target is winning against, and
+    #: an operator should move the whole fleet rather than keep paying for
+    #: remaps that buy a minute each.
+    cloud_ip_cycled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    cloud_ip_cycles: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
+
+
+class CloudAccount(Base, TimestampMixin):
+    """Credentials and launch defaults for provisioning Ghosts in a cloud.
+
+    One per engagement, because a Ghost is tied to one project and the
+    account it is billed to is the operator's choice per engagement. Only
+    AWS today; `provider` exists so a second one does not need a new table.
+
+    The access key id is an identifier and is stored as given. The secret
+    access key is sealed with `cloudcrypto` under the server's master
+    secret, which is NOT in this database — so a dump of it cannot spin up
+    instances on the operator's account. See that module for the honest
+    limit of that claim in a bare dev checkout.
+    """
+    __tablename__ = "cloud_accounts"
+    __table_args__ = (
+        UniqueConstraint("project_id", name="uq_cloud_account_project"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(
+        String(16), default="aws", server_default="aws", nullable=False)
+
+    #: The AWS access key id (`AKIA…`). An identifier, not the secret.
+    access_key_id: Mapped[str | None] = mapped_column(String(128))
+    #: The secret access key, SEALED (base64 nonce||ciphertext). Never
+    #: returned to a client and never logged. NULL means the account has an
+    #: id on file but the secret has not been set or could not be re-opened
+    #: under the current server secret.
+    secret_key_sealed: Mapped[str | None] = mapped_column(Text)
+
+    #: Where to launch, and what. All overridable per provision call; these
+    #: are the defaults the operator set once so they do not retype them.
+    region: Mapped[str] = mapped_column(
+        String(32), default="us-east-1", server_default="us-east-1",
+        nullable=False)
+    instance_type: Mapped[str] = mapped_column(
+        String(32), default="t3.small", server_default="t3.small",
+        nullable=False)
+    #: A specific AMI, or NULL to resolve the current Amazon-Linux/Ubuntu
+    #: image from SSM at launch — pinning rots, and an engagement a year
+    #: apart wants the patched image, not the one that was current when the
+    #: account was configured.
+    ami_id: Mapped[str | None] = mapped_column(String(32))
+    #: Optional existing subnet and security group to launch into. NULL
+    #: lets the provisioner use the account's default VPC, which is what a
+    #: throwaway scanning account almost always has and wants.
+    subnet_id: Mapped[str | None] = mapped_column(String(32))
+    security_group_id: Mapped[str | None] = mapped_column(String(32))
+    #: An EC2 key pair name to attach, for break-glass SSH. Optional and
+    #: discouraged: a provisioned Ghost needs no inbound access to do its
+    #: job, and a key pair is one more way onto the box.
+    key_name: Mapped[str | None] = mapped_column(String(128))
+    #: The ghost container image to run on the instance. Defaults to the
+    #: published one; an operator on an air-gapped account points it at
+    #: their own registry.
+    ghost_image: Mapped[str] = mapped_column(
+        String(255), default="cr0n1cx/ghost:develop",
+        server_default="cr0n1cx/ghost:develop", nullable=False)
+    #: The base URL the provisioned Ghost dials home to. NULL means "the
+    #: URL this Oddjob is served at", resolved at provision time — but an
+    #: Oddjob reached through a different name from inside a cloud VPC than
+    #: from the operator's desk needs to say which.
+    server_url: Mapped[str | None] = mapped_column(String(300))
+
+    #: A ceiling on how many instances this account may have running at
+    #: once, as a guard against a fat-fingered provision call billing the
+    #: account into the ground. Enforced on every launch.
+    max_instances: Mapped[int] = mapped_column(
+        Integer, default=10, server_default="10", nullable=False)
+    #: Rotate each running Ghost's public IP this often, in MINUTES, so a
+    #: target that fingerprints an address never watches the same one for
+    #: long. 0 turns scheduled rotation off (a block still cycles on
+    #: demand). Default 10. Enforced by the background rotation loop in
+    #: main.py against each Ghost's `cloud_ip_cycled_at`.
+    rotate_minutes: Mapped[int] = mapped_column(
+        Integer, default=10, server_default="10", nullable=False)
+
+
+class GhostBlock(Base, TimestampMixin):
+    """A record that one Ghost is being blocked reaching one target host.
+
+    Written when a Ghost reports — from its OWN baseline, having first seen
+    the host answer normally — that the host is now refusing it: a WAF
+    fingerprint, a run of 403/429 where 200s used to be, resets after
+    success. A cold failure is not one of these: a host that never answered
+    this Ghost is unreachable or out of scope, which is a different fact and
+    does not land here.
+
+    Two jobs. It is the EXCLUSION the dispatcher reads, so the task that was
+    blocked is not handed straight back to the Ghost the target just shut
+    out — "try another ghost" is this row refusing this agent for this host
+    until it clears. And it is the record an operator reads to see which of
+    their egress addresses a target has learned, which is the signal to
+    cycle an IP or move the fleet.
+    """
+    __tablename__ = "ghost_blocks"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "host",
+                         name="uq_ghost_block_agent_host"),
+        Index("ix_ghost_blocks_project_host", "project_id", "host"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The target host the Ghost is blocked on, as the Ghost named it — the
+    #: hostname it was scanning, not a resolved address, because the block
+    #: is applied by name at the WAF and two names on one address can be
+    #: treated differently.
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The product that refused it, as `browserfetch.Blocked` named it
+    #: ("Cloudflare", "AWS WAF", …), or NULL when the signal was a status
+    #: pattern rather than a fingerprinted page.
+    waf: Mapped[str | None] = mapped_column(String(64))
+    #: The status the block came back as, and a short line of evidence for
+    #: the operator: "was 200, now 403×7" — the baseline the Ghost is
+    #: asserting, which is the whole point of trusting the report.
+    status: Mapped[int | None] = mapped_column(Integer)
+    evidence: Mapped[str | None] = mapped_column(String(500))
+    #: How many times the Ghost has reaffirmed this block since it cleared
+    #: or was created. A high count on a cycled Ghost means cycling is not
+    #: working against this target.
+    hits: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False)
+    #: When the block was first seen and last reaffirmed. The dispatcher
+    #: excludes the agent while `cleared_at` is NULL; a block goes stale on
+    #: its own after a cooldown so a Ghost is not shut out of a host for
+    #: ever on one bad afternoon.
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+    #: Set when the Ghost reports the host answering normally again, or when
+    #: the cooldown lapses. A cleared row is kept rather than deleted: the
+    #: history of which addresses a target has blocked is the value.
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 
 class ProxyGrant(Base, TimestampMixin):
     """A SOCKS5 credential that routes through one Ghost.
