@@ -55,6 +55,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from .. import (
     agentcrypto,
     audit,
+    cloudblock,
     clouds,
     countrygate,
     geoip,
@@ -3958,6 +3959,22 @@ async def register(body: RegisterIn, request: Request,
                      else "privileged")}
 
 
+class BlockReport(BaseModel):
+    """One host a Ghost is (or is no longer) blocked on."""
+    #: The host as the Ghost was scanning it — a name, because a WAF
+    #: blocks by name and two names on one address differ.
+    host: str
+    #: What refused it, as `browserfetch.Blocked` named it, or None when
+    #: the signal was a status pattern rather than a fingerprinted page.
+    waf: str | None = None
+    status: int | None = None
+    #: One line the Ghost offers as evidence: "was 200, now 403×7".
+    evidence: str | None = None
+    #: True when the host is answering normally again: clear the block
+    #: rather than open one.
+    cleared: bool = False
+
+
 class HeartbeatIn(BaseModel):
     """What the agent says about itself when it checks in.
 
@@ -4019,6 +4036,14 @@ class HeartbeatIn(BaseModel):
     cpu_idle: float | None = None
     mem_free: float | None = None
     disk_free: float | None = None
+    #: Hosts this Ghost now believes are BLOCKING it, from its own
+    #: baseline — it saw each answer normally first, and only then start
+    #: refusing. A cold failure is never here: that is a host that never
+    #: worked, which is unreachable or out of scope, not a block. One
+    #: entry carrying `cleared: true` is the opposite report — the host is
+    #: answering again, so lift the block. See `blockwatch` on the Ghost
+    #: and `cloudblock` here.
+    blocked: list[BlockReport] | None = None
 
 
 class RetiredIn(BaseModel):
@@ -4153,6 +4178,32 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     if body is not None and body.listeners is not None:
         await listeners.report(session, a.id, body.listeners)
     want = await listeners.desired(session, a.id)
+
+    # Block reports: the Ghost telling us a host it was working is now
+    # refusing it. Requeue that work for another ghost and cycle this
+    # Ghost's address if it is one we provisioned. Done BEFORE dispatch,
+    # so a host just reported blocked is not handed straight back to this
+    # Ghost on the very same beat.
+    if body is not None and body.blocked:
+        await cloudblock.ingest(session, a, body.blocked)
+
+    # Hosts this Ghost is currently excluded from, loaded once and only
+    # if a candidate makes us ask. Steers work away from a Ghost a target
+    # is refusing, which is the standing half of "try another ghost".
+    agent_blocks: set[str] | None = None
+
+    async def host_blocked(task: AgentTask) -> bool:
+        nonlocal agent_blocks
+        if agent_blocks is None:
+            agent_blocks = await cloudblock.active_blocks(session, a.id)
+        if not agent_blocks:
+            return False
+        try:
+            targs = json.loads(task.args) if task.args else {}
+        except ValueError:
+            return False
+        return any(h.lower() in agent_blocks
+                   for h in task_hosts(targs if isinstance(targs, dict) else {}))
 
     # Before working out what this agent can take: put back anything
     # the fleet's dead are still holding, so it can be among what this
@@ -4495,6 +4546,13 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # moving it elsewhere would be a different decision.
             passed_over("unaffordable")
             continue
+        if await host_blocked(cand):
+            # This Ghost is being blocked reaching the task's host. Left
+            # queued rather than run into the same refusal again -- the
+            # block clears on its own after the cooldown, and a requeue
+            # has usually already moved this to the pool for a ghost the
+            # target has not learned yet.
+            continue
         if await _claim(session, a.id, cand, claim_at):
             chosen.append(cand)
 
@@ -4548,6 +4606,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # claiming puts it back in the pool for the same host
                 # to take again -- a livelock, not a retry.
                 passed_over("unaffordable")
+                continue
+            if await host_blocked(cand):
+                # A target is refusing this Ghost on this host. Leave it
+                # in the pool for a ghost on a different address; that is
+                # exactly what "try another ghost" asks the pool to do.
                 continue
             # NOT `cand.agent_id = a.id`. That marks the ORM row dirty,
             # and the next autoflush writes it out as an unconditional
@@ -4627,6 +4690,12 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # nothing at all by a server that had moved on without it.
     return {"ok": True, "task": out[0] if out else None, "tasks": out,
             "slots_free": free, "max_parallel": allowed,
+            # The address Oddjob currently believes this Ghost calls from.
+            # After a background IP cycle this is the NEW one, which is how
+            # the Ghost learns its egress moved: it re-probes and re-
+            # baselines its block watch so a block on the old address does
+            # not follow it onto the new one.
+            "outbound_ip": a.outbound_ip,
             "listeners": want, "debug": bool(a.debug)}
 
 
