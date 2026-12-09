@@ -87,7 +87,8 @@ export const SPECS: Record<EntityKind, FieldSpec[]> = {
     { name: 'title', label: 'Title', type: 'text', required: true, bulk: false },
     { name: 'status', label: 'Status', type: 'select', options: [
       { value: 'confirmed', label: 'confirmed' },
-      { value: 'unconfirmed', label: 'unconfirmed' }] },
+      { value: 'unconfirmed', label: 'unconfirmed' },
+      { value: 'not_reproduced', label: 'not reproduced' }] },
     { name: 'exit_code', label: 'Exit code', type: 'number',
       help: '0 reproduced · 1 not reproduced · 2 could not test' },
     { name: 'path', label: 'Path', type: 'text' },
