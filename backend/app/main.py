@@ -40,6 +40,7 @@ from .routers import (
     settings,
     tags,
     targets,
+    timeline,
     vulnfeeds,
     web,
 )
@@ -474,6 +475,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           health.router,
           leads.router,
           tags.router,
+          timeline.router,
           meta.router):
     app.include_router(r)
 
@@ -529,7 +531,7 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "credentials", "leads", "reports", "import", "config", "users",
                   "profile", "ghosts", "ghost-debug", "settings", "health",
-                  "agent", "c2")
+                  "agent", "c2", "timeline")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

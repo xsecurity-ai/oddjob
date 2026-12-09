@@ -120,6 +120,18 @@ export interface TargetColors {
   legend: Record<string, string>
 }
 
+/** One row of the project timeline (`/api/timeline`). */
+export interface TimelineItem {
+  /** UTC. */
+  at: string
+  kind: 'scan' | 'finding' | 'host' | 'credential' | 'proof' | 'shell' | 'report' | 'event'
+  ref: string | null
+  title: string
+  detail: string | null
+  host: string | null
+  status: string | null
+}
+
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
   /** The operator's color tag: a palette key ("red", "green", …) or
@@ -1594,6 +1606,14 @@ export const api = {
   targetValues: (project: string, field: 'geo_country' | 'kind' | 'color' | 'os') =>
     req<{ field: string; values: { value: string; count: number }[] }>(
       '/api/targets/values' + qs({ project, field })),
+  /** Everything that happened on the engagement, newest first, in UTC.
+   *  Each row's `ref` is what a click opens: a task, vuln or PoC id, a
+   *  host name, a shell session or report id, by `kind`. */
+  timelinePage: (o: {
+    project: string; q?: string; order?: 'asc' | 'desc'
+    limit?: number; offset?: number
+    filters?: string; logic?: 'and' | 'or'
+  }) => req<Page<TimelineItem>>('/api/timeline' + qs({ limit: 100, ...o })),
   /** One page of targets, ordered and filtered in the database. */
   targetPage: (o: {
     project?: string; q?: string; sort?: string; order?: 'asc' | 'desc'

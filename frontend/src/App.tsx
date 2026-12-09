@@ -24,6 +24,7 @@ import LogoutIcon from '@mui/icons-material/Logout'
 import MenuIcon from '@mui/icons-material/Menu'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import TimelineIcon from '@mui/icons-material/Timeline'
 import TerminalIcon from '@mui/icons-material/Terminal'
 import { useQuery } from '@tanstack/react-query'
 import { api } from './lib/api'
@@ -34,6 +35,7 @@ import { useStoredFlag } from './lib/useStoredFlag'
 import { lastProject, onNavigate, parse, push, rememberProject, replace,
          type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
+const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
 const TargetsView = lazy(() => import('./views/TargetsView').then((m) => ({ default: m.TargetsView })))
@@ -347,6 +349,9 @@ export default function App() {
     // at a page you are already looking at says nothing.
     { key: 'c2', label: 'C2', icon: <TerminalIcon fontSize="small" />,
       alert: c2Unread && view !== 'c2' },
+    // The whole engagement in order, under C2: scans finishing,
+    // findings, hosts, proofs, shells. Each row opens what it is about.
+    { key: 'timeline', label: 'Timeline', icon: <TimelineIcon fontSize="small" /> },
     // No sidebar entry for Project Config: it is reached from the edit
     // button on its own row in Projects, which is where you already are
     // when you want it. The route still resolves, so existing links and
@@ -403,6 +408,7 @@ export default function App() {
     // would read as a second agent.
     agent: <AgentView project={project === ALL ? null : project} />,
     c2: <C2View project={project === ALL ? null : project} />,
+    timeline: <TimelineView project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
     health: <HealthView />,

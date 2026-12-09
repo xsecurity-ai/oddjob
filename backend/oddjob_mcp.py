@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import collections
 import inspect
+import json
 import os
 from collections.abc import Callable
 from typing import Any
@@ -1031,6 +1032,26 @@ async def target_timeline(project: str, host: str, kind: str | None = None,
     page = await _req("GET", f"/api/targets/{project}/{host}/timeline",
                       params={"kind": kind, "limit": limit})
     return _rows(page, ("at", "kind", "summary", "actor", "source", "detail"), limit)
+
+
+@tool(agent_equivalent="project_timeline")
+async def project_timeline(project: str, kinds: str | None = None, q: str | None = None,
+                           limit: int = 100) -> Any:
+    """Everything that happened on the engagement, newest first, in UTC.
+
+    `kinds` (comma-separated) narrows to: scan, finding, host, credential,
+    proof, shell, report, event. `q` searches titles, details and hosts.
+    Each row's `ref` is what it is about: a scan's task id (see
+    ghost_task_status), a finding's vuln id, a host name, a PoC id.
+    """
+    params: dict[str, Any] = {"project": project, "limit": limit}
+    ks = [k.strip() for k in (kinds or "").split(",") if k.strip()]
+    if ks:
+        params["filters"] = json.dumps([{"field": "kind", "op": "isAnyOf", "value": ks}])
+    if q:
+        params["q"] = q
+    page = await _req("GET", "/api/timeline", params=params)
+    return _rows(page, ("at", "kind", "title", "host", "status", "ref", "detail"), limit)
 
 
 @tool(agent_equivalent="add_note", writes=True)

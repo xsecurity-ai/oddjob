@@ -119,6 +119,8 @@ export const SCOPED_VIEWS = ['targets', 'services', 'web', 'vulns',
                              // Shell sessions a Ghost caught. Scoped,
                              // like everything else an engagement owns.
                              'c2',
+                             // Everything that happened, newest first.
+                             'timeline',
                              // The agent's conversations filling a page.
                              // Not in the nav: it is reached from the
                              // panel's pop-out, which opens it in a window

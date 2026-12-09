@@ -1145,6 +1145,19 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "summary": e.summary, "actor": e.actor,
              "detail": (e.detail or "")[:800]} for e in rows]}
 
+    async def project_timeline(kinds: str = "", q: str = "", limit: int = 50) -> dict:
+        import json as _json
+
+        from ..routers.timeline import timeline as _tl
+        if project is None:
+            return {"error": "the timeline is per engagement; pick a project first"}
+        ks = [k.strip() for k in kinds.replace(",", " ").split() if k.strip()]
+        filters = (_json.dumps([{"field": "kind", "op": "isAnyOf", "value": ks}])
+                   if ks else None)
+        return await _via(_tl, pr=project, q=q or None, filters=filters, logic="and",
+                          order="desc", limit=max(1, min(int(limit), MAX_ROWS)),
+                          offset=0, _=user, session=session)
+
     async def port_summary(top: int = 20, protocol: str | None = None) -> dict:
         """Counts per port, computed in SQL over the whole project.
 
@@ -1550,6 +1563,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
         Tool("host_timeline", "What was found and done to one host, newest first.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}, ["host"]),
              timeline),
+        Tool("project_timeline",
+             "Everything that happened on the engagement, newest first, in UTC: "
+             "Ghost scans finishing, findings, hosts discovered, credentials, "
+             "proofs, shells, reports, host notes. `kinds` narrows it "
+             "(scan, finding, host, credential, proof, shell, report, event); "
+             "`q` searches titles and hosts. A scan's `ref` is its task id.",
+             _obj({"kinds": {"type": "string"}, "q": {"type": "string"},
+                   "limit": {"type": "integer"}}),
+             project_timeline),
         Tool("rank_targets",
              "Which hosts are worth going after first, with the reason for "
              "each. Ranked rather than scored: the reasons come back so the "
