@@ -8,10 +8,12 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import MergeTypeIcon from '@mui/icons-material/MergeType'
 import ShareIcon from '@mui/icons-material/ShareOutlined'
+import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import KeyIcon from '@mui/icons-material/Key'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, SEVERITY_RANK } from '../lib/api'
+import { api, SEVERITY_RANK, type HttpxFingerprint, type TlsInfo } from '../lib/api'
+import { altHostnames, asnLabel, expiryNote, listText, resolvedAddresses } from '../lib/evidence'
 import { Timeline } from './Timeline'
 import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
@@ -68,6 +70,110 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       }}>{label}</Typography>
       <Box sx={{ fontSize: 13, color: neon.text, wordBreak: 'break-word' }}>{children}</Box>
     </Box>
+  )
+}
+
+/** A monospace value with a copy button: a JARM or favicon hash is
+ *  something you paste into a search, not read. */
+function CopyRow({ label, value }: { label: string; value: string }) {
+  return (
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+      <Typography sx={{ fontSize: 11, color: neon.muted, minWidth: 96 }}>{label}</Typography>
+      <Typography sx={{
+        fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5,
+        color: neon.text, wordBreak: 'break-all',
+      }}>{value}</Typography>
+      <Tooltip title="Copy">
+        <IconButton size="small" aria-label={`Copy ${label}`}
+          onClick={() => void navigator.clipboard?.writeText(value)}
+          sx={{ color: neon.muted, '&:hover': { color: neon.cyan } }}>
+          <ContentCopyIcon sx={{ fontSize: 14 }} />
+        </IconButton>
+      </Tooltip>
+    </Stack>
+  )
+}
+
+function FlagChip({ label, color }: { label: string; color: string }) {
+  return (
+    <Chip size="small" label={label} sx={{
+      height: 19, fontSize: 10, bgcolor: alpha(color, 0.18), color,
+      border: `1px solid ${alpha(color, 0.6)}`,
+    }} />
+  )
+}
+
+/** The certificate httpx saw. Absent entirely when there is no `tls`. */
+function TlsSection({ tls }: { tls: TlsInfo }) {
+  const issuer = [listText(tls.issuer_cn), listText(tls.issuer_org)].filter(Boolean).join(' / ')
+  const proto = [tls.tls_version, tls.cipher].filter(Boolean).join(' · ')
+  const note = expiryNote(tls)
+  const flags: [string, boolean | undefined, string][] = [
+    ['expired', tls.expired, neon.red], ['hostname mismatch', tls.mismatched, neon.red],
+    ['revoked', tls.revoked, neon.red], ['untrusted', tls.untrusted, neon.red],
+    ['self-signed', tls.self_signed, neon.yellow],
+    ['wildcard', tls.wildcard_certificate, neon.yellow],
+  ]
+  const on = flags.filter(([, v]) => v === true)
+  const rows = [listText(tls.subject_cn), issuer, proto, tls.not_before || tls.not_after]
+    .filter(Boolean).length
+  return (
+    <Section title="TLS / certificate" count={rows}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2.5 }}>
+        {listText(tls.subject_cn) && <Field label="Subject">{listText(tls.subject_cn)}</Field>}
+        {issuer && <Field label="Issuer">{issuer}</Field>}
+        {proto && <Field label="Protocol">{proto}</Field>}
+        {(tls.not_before || tls.not_after) && (
+          <Field label="Validity">
+            {tls.not_before ?? '?'} → {tls.not_after ?? '?'}
+            {note && (
+              <Typography component="span" sx={{
+                ml: 1, fontSize: 11, fontWeight: 700,
+                color: /EXPIRED/.test(note) ? neon.red : neon.muted,
+              }}>{note}</Typography>
+            )}
+          </Field>
+        )}
+      </Box>
+      {on.length > 0 && (
+        <Stack direction="row" spacing={0.8} useFlexGap sx={{ flexWrap: 'wrap', mt: 1 }}>
+          {on.map(([l, , c]) => <FlagChip key={l} label={l} color={c} />)}
+        </Stack>
+      )}
+    </Section>
+  )
+}
+
+/** Fingerprints that pivot (JARM, favicon hash) and who hosts it. */
+function FingerprintSection({ h }: { h: HttpxFingerprint }) {
+  const addrs = resolvedAddresses(h)
+  const asn = asnLabel(h.asn)
+  const cname = listText(h.cname)
+  const cdn = h.cdn_name || (h.cdn === true ? (h.cdn_type || 'yes') : '')
+  const n = [h.jarm, h.favicon_mmh3, cname, cdn, asn].filter(Boolean).length
+    + (addrs.length ? 1 : 0)
+  return (
+    <Section title="Fingerprints & infrastructure" count={n}>
+      <Stack spacing={0.6}>
+        {h.jarm && <CopyRow label="JARM" value={h.jarm} />}
+        {h.favicon_mmh3 && <CopyRow label="Favicon mmh3" value={String(h.favicon_mmh3)} />}
+        {cname && <Stack direction="row" spacing={1}>
+          <Typography sx={{ fontSize: 11, color: neon.muted, minWidth: 96 }}>CNAME</Typography>
+          <Typography sx={{ fontSize: 12.5, color: neon.text, wordBreak: 'break-all' }}>{cname}</Typography>
+        </Stack>}
+        {asn && <Stack direction="row" spacing={1}>
+          <Typography sx={{ fontSize: 11, color: neon.muted, minWidth: 96 }}>ASN</Typography>
+          <Typography sx={{ fontSize: 12.5, color: neon.text }}>{asn}</Typography>
+        </Stack>}
+        {addrs.length > 0 && <Stack direction="row" spacing={1}>
+          <Typography sx={{ fontSize: 11, color: neon.muted, minWidth: 96 }}>Resolves to</Typography>
+          <Box component="ul" sx={{ m: 0, pl: 2, fontSize: 12.5, color: neon.text }}>
+            {addrs.map((a) => <li key={a}>{a}</li>)}
+          </Box>
+        </Stack>}
+        {cdn && <Box><FlagChip label={`behind CDN: ${cdn}`} color={neon.cyan} /></Box>}
+      </Stack>
+    </Section>
   )
 }
 
@@ -513,11 +619,23 @@ function Body({ project, host, onVuln }: {
             </Stack>
           </Field>
         )}
-        {t.hostnames && t.hostnames.length > 1 && (
-          <Field label="Hostnames">{t.hostnames.join(', ')}</Field>
-        )}
+        {(() => {
+          const alts = altHostnames(t.host, t.hostnames)
+          return (
+            <Field label="Hostnames">
+              {alts.length === 0 ? dash : (
+                <Box component="ul" sx={{ m: 0, pl: 2 }}>
+                  {alts.map((n) => <li key={n}>{n}</li>)}
+                </Box>
+              )}
+            </Field>
+          )
+        })()}
         {t.tags && <Field label="Other Names">{t.tags.split(',').join(', ')}</Field>}
       </Box>
+
+      {t.extra?.tls && <TlsSection tls={t.extra.tls} />}
+      {t.extra?.httpx && <FingerprintSection h={t.extra.httpx} />}
 
       {/* ---- notes ---- */}
       <Section title="Notes" count={t.notes ? 1 : 0}>

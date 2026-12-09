@@ -165,6 +165,27 @@ export interface TagResult {
   changed: number
 }
 
+/** The certificate httpx saw, from `Target.extra.tls`. Every field is
+ *  optional: a key the scanner did not send is absent, never defaulted. */
+export interface TlsInfo {
+  tls_version?: string; cipher?: string
+  not_before?: string; not_after?: string
+  subject_cn?: string; subject_org?: string | string[]
+  issuer_cn?: string; issuer_org?: string | string[]
+  serial?: string
+  self_signed?: boolean; expired?: boolean; mismatched?: boolean
+  revoked?: boolean; untrusted?: boolean; wildcard_certificate?: boolean
+}
+
+/** Fingerprints and infrastructure facts, from `Target.extra.httpx`. */
+export interface HttpxFingerprint {
+  jarm?: string; favicon_mmh3?: string; favicon_md5?: string
+  cname?: string | string[]
+  cdn?: boolean | string; cdn_name?: string; cdn_type?: string
+  asn?: { as_number?: string | number; as_name?: string; as_country?: string }
+  a?: string[]; aaaa?: string[]
+}
+
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
   /** The operator's color tag: a palette key ("red", "green", …) or
@@ -197,8 +218,9 @@ export interface Target {
   mac_address: string | null; mac_vendor: string | null
   hostnames: string[]
   /** Anything the scanner reported that has no column: uptime, traceroute,
-   *  competing OS matches, host-level NSE output. */
-  extra: Record<string, unknown>
+   *  competing OS matches, host-level NSE output, and the httpx
+   *  `tls` / `httpx` blocks. */
+  extra: { httpx?: HttpxFingerprint; tls?: TlsInfo } & Record<string, unknown>
   /** Which provider naming template this host's NAME matches, e.g.
    *  `gcp-compute`, or null for a name somebody chose.
    *
