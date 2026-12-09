@@ -4180,5 +4180,146 @@ check("and the note names the stall, not 'no ghost has taken them' for both",
       str(g.get("note")))
 
 
+print("== a kind no ghost's build can run waits; it is not failed ==")
+# The ghost's build and the server's catalogue drift whenever one is
+# deployed before the other. `_has_tool` asked only about the binary,
+# so a build from before `testssl`/`nuclei_dast` existed took every
+# such task, failed it "no runner", and the next old ghost did the
+# same until three had killed it -- a whole sweep failed for a person
+# to restart, with nothing in `cannot_run` to say why.
+#
+# Its own project, so nothing queued here is offered to the agents
+# the rest of this suite is counting.
+call("/api/projects", "POST", {"code": "RUNK", "name": "Runners"}, token=admin)
+
+
+def _rk_agent(name, runner_kinds):
+    st, en = call("/api/ghosts?project=RUNK", "POST", {"name": name},
+                  token=admin)
+    k = (en or {}).get("callback_key")
+    body = {"platform": "linux", "arch": "amd64", "version": "0.4.7",
+            "hostname": name, "privileged": True,
+            "tools": {"nmap": "7.94", "nuclei": "3.11.1"}}
+    if runner_kinds is not None:
+        body["runner_kinds"] = runner_kinds
+    call("/api/ghosts/register", "POST", body, key=k)
+    return k, ((en or {}).get("agent") or {}).get("id")
+
+
+def _rk_beat(k):
+    st, hb = call("/api/ghosts/heartbeat", "POST",
+                  {"ready": True, "slots_free": 1}, key=k)
+    return ((hb or {}).get("task") or {})
+
+
+def _rk_row(tid):
+    st, rows = call("/api/ghosts/tasks?project=RUNK", token=admin)
+    return next((r for r in (rows or []) if r.get("id") == tid), {})
+
+
+def _rk_ghost(aid):
+    st, rows = call("/api/ghosts?project=RUNK", token=admin)
+    return next((r for r in (rows or []) if r.get("id") == aid), {})
+
+
+# A build that SAYS what it can run, and testssl is not among it.
+K_NEW, A_NEW = _rk_agent("rk-says", ["nmap", "nslookup", "nuclei"])
+_rk_beat(K_NEW)
+g = _rk_ghost(A_NEW)
+check("an agent's advertised runners are stored and shown",
+      g.get("runner_kinds") == ["nmap", "nslookup", "nuclei"],
+      str(g.get("runner_kinds")))
+check("...and a kind it has no runner for is in cannot_run",
+      "testssl" in (g.get("cannot_run") or [])
+      and "nmap" not in (g.get("cannot_run") or []),
+      str(g.get("cannot_run")))
+
+st, rt = call("/api/ghosts/tasks?project=RUNK", "POST",
+              {"kind": "testssl", "args": {"targets": ["a.acme.example:443"]}},
+              token=admin)
+RT = (rt or {}).get("id")
+check("queueing a kind no online ghost can run warns, and still queues",
+      st == 201 and "0 of 1" in ((rt or {}).get("warning") or ""),
+      f"status={st} {str(rt)[:200]}")
+st, bulk = call("/api/ghosts/tasks/bulk?project=RUNK", "POST",
+                {"kind": "nuclei_dast", "subjects": ["https://b.acme.example/"],
+                 "args": {}}, token=admin)
+check("a sweep of such a kind says so in its receipt",
+      st == 201 and (bulk or {}).get("queued") == 1
+      and "nuclei_dast" in ((bulk or {}).get("warning") or ""),
+      f"status={st} {str(bulk)[:200]}")
+for _tid in (bulk or {}).get("ids") or []:
+    st, _ = call(f"/api/ghosts/tasks/{_tid}?project=RUNK", "DELETE",
+                 token=admin)
+    check("the sweep's task is cancelled again", st in (200, 204),
+          f"status={st}")
+
+got = _rk_beat(K_NEW)
+check("an agent whose build lacks the runner is not handed the task",
+      not got.get("id"), str(got)[:160])
+row = _rk_row(RT)
+check("...which stays queued with no attempt spent",
+      row.get("raw_status") == "queued" and (row.get("attempts") or 0) == 0,
+      str(row)[:160])
+
+# A build too old to say. Unknown is read as able -- otherwise an old
+# fleet gets nothing at all -- so it IS handed the task, fails it the
+# way a real 0.4.7 ghost does, and the server learns from that.
+K_OLD, A_OLD = _rk_agent("rk-silent", None)
+check("an agent that never said has no runner list, not an empty one",
+      _rk_ghost(A_OLD).get("runner_kinds") is None,
+      str(_rk_ghost(A_OLD).get("runner_kinds")))
+got = _rk_beat(K_OLD)
+check("an agent that never advertised is still offered the kind",
+      got.get("id") == RT, str(got)[:160])
+if got.get("id"):
+    call(f"/api/ghosts/tasks/{got['id']}/result", "POST",
+         {"status": "failed", "exit_code": -1, "output": "", "stderr": "",
+          "error": "this agent has no runner for kind testssl \u2014 it may "
+                   "be older than the server"}, key=K_OLD)
+row = _rk_row(RT)
+check("a 'no runner' failure puts the task back in the POOL",
+      row.get("raw_status") == "queued" and row.get("agent_id") is None,
+      str(row)[:200])
+check("...without spending an attempt on it",
+      (row.get("attempts") or 0) == 0, str(row.get("attempts")))
+check("...and the agent's cannot_run now says testssl",
+      "testssl" in (_rk_ghost(A_OLD).get("cannot_run") or []),
+      str(_rk_ghost(A_OLD).get("cannot_run")))
+got = _rk_beat(K_OLD)
+check("the same old agent is not handed it again (no livelock)",
+      not got.get("id"), str(got)[:160])
+
+# A restart is how a ghost gets a new build, and the version string
+# does not change across develop builds: what was learned is dropped.
+_body = {"platform": "linux", "arch": "amd64", "version": "0.4.7",
+         "hostname": "rk-silent", "privileged": True,
+         "tools": {"nmap": "7.94", "nuclei": "3.11.1"}}
+call("/api/ghosts/register", "POST", _body, key=K_OLD)
+check("re-registering forgets what was learned about the old build",
+      "testssl" not in (_rk_ghost(A_OLD).get("cannot_run") or []),
+      str(_rk_ghost(A_OLD).get("cannot_run")))
+# Re-learn so it does not take the task below; one bounce, as promised.
+got = _rk_beat(K_OLD)
+if got.get("id"):
+    call(f"/api/ghosts/tasks/{got['id']}/result", "POST",
+         {"status": "failed", "exit_code": -1, "output": "", "stderr": "",
+          "error": "this agent has no runner for kind testssl"}, key=K_OLD)
+
+# And a build that has it takes it.
+K_HAS, A_HAS = _rk_agent("rk-has", ["nslookup", "testssl"])
+got = _rk_beat(K_HAS)
+check("a ghost whose build has the runner takes the waiting task",
+      got.get("id") == RT, str(got)[:160])
+if got.get("id"):
+    call(f"/api/ghosts/tasks/{got['id']}/result", "POST",
+         {"status": "done", "output": "{}", "stderr": "", "summary": "ok",
+          "exit_code": 0}, key=K_HAS)
+row = _rk_row(RT)
+check("...and it finishes with no attempt ever counted against it",
+      row.get("raw_status") == "done" and (row.get("attempts") or 0) == 0,
+      str(row)[:200])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

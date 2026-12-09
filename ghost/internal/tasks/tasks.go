@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +110,25 @@ var Runners = map[string]Runner{
 	"trufflehog": runTrufflehog,
 	"osv":        runOSV,
 	"install":    runInstall,
+}
+
+// Kinds is every task kind this build has a runner for, sorted. Sent
+// at registration so the server never hands this agent a kind it would
+// only fail with "no runner": the server's catalogue and this binary's
+// map are two lists that drift whenever one is deployed before the
+// other, and the server used to find out by losing three attempts per
+// task to old ghosts.
+//
+// Read at call time, not cached in a var: some runners are added by
+// init functions (poc.go), and a package-level copy could be taken
+// before they run.
+func Kinds() []string {
+	out := make([]string, 0, len(Runners))
+	for k := range Runners {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ---------------------------------------------------------------- args

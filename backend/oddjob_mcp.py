@@ -1458,8 +1458,9 @@ async def list_ghosts(project: str) -> Any:
     * `raw_sockets` (the agent's `privileged` flag) — without it masscan
       cannot run and nmap silently falls back to a connect scan, which
       changes what tasking is worth sending rather than failing it.
-    * `cannot_run` — task kinds this ghost has no tool for, and
-      `missing_tools` says why each install failed.
+    * `cannot_run` — task kinds this ghost cannot run: it has no tool
+      for them (`missing_tools` says why each install failed), or its
+      build has no runner for them (an older ghost than the server).
     * `host_platform` and `container` — the machine UNDERNEATH the agent,
       where that differs from the binary's own platform. Both are omitted
       when the ghost could not tell; a missing `host_platform` must not be
@@ -1715,6 +1716,10 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     task per host so a single refusal stays a single refusal. `install`
     is still held to the server's allowlist, and the rules of engagement
     still apply; `install` must name an agent, not the pool.
+
+    Read `warning` in the reply: set when no online ghost (or not the
+    named one) can run the kind -- its build has no runner for it, or
+    it lacks the tool. The task is queued anyway and waits for one.
     """
     k = (kind or "").strip().lower()
     task_args: dict[str, Any] = dict(args or {})
@@ -1791,6 +1796,11 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
     find_by_technology or list_ports — which also means the list is in
     front of you before you commit to it, rather than summarised by a
     preview. Compose the host list, look at it, then call this.
+
+    `warning` in the reply is set when no online ghost can run the kind
+    (no runner in its build, or no tool); the tasks are queued anyway
+    and wait in the pool for one that can. list_ghosts' `cannot_run`
+    says which ghost lacks what.
     """
     k = (kind or "").strip().lower()
     if k in ("install", "shell"):

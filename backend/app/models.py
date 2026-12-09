@@ -3140,6 +3140,23 @@ class Agent(Base, TimestampMixin):
     #: that task failed three times and told the operator nothing they
     #: could act on.
     missing_tools: Mapped[str | None] = mapped_column(Text)
+    #: JSON list: the task kinds this ghost's BUILD has a runner for,
+    #: as it said at registration. NULL means it never said -- a build
+    #: from before the field existed -- and is read as "unknown", not
+    #: as "nothing": see `_has_runner` in routers/agents.py.
+    #:
+    #: Separate from `tools` because the two fail independently. A
+    #: ghost can hold the nuclei binary and still be a build from
+    #: before `nuclei_dast` existed, and the server used to check only
+    #: the binary -- so every such ghost took the task, failed it with
+    #: "no runner", and passed it to the next old ghost until it died.
+    runner_kinds: Mapped[str | None] = mapped_column(Text)
+    #: JSON list: kinds this ghost has FAILED with "no runner for
+    #: kind", learned from its results. The only way to know this of a
+    #: build that never sends `runner_kinds`. Cleared on every
+    #: registration, because a restart is how a ghost gets a new build
+    #: and the version string does not always change across builds.
+    no_runner_kinds: Mapped[str | None] = mapped_column(Text)
     #: When this ghost confirmed it had stopped, and what it took with
     #: it. Set by the ghost's own last message, not by the kill: an
     #: operator pressing Kill knows what they asked for, and what they

@@ -96,7 +96,14 @@ type RegisterReq struct {
 	//: missing tool costs three dispatches and tells the operator
 	//: nothing they can act on.
 	MissingTools map[string]string `json:"missing_tools,omitempty"`
-	CallInURL    string            `json:"call_in_url,omitempty"`
+	//: The task kinds this build has a runner for (tasks.Kinds). The
+	//: server skips any other kind when choosing work for this agent,
+	//: so a kind newer than this binary waits in the pool for a newer
+	//: ghost instead of being taken here and failed. Never omitted
+	//: when empty: absent means "an older build that does not say",
+	//: which the server reads as unknown.
+	RunnerKinds []string `json:"runner_kinds"`
+	CallInURL   string   `json:"call_in_url,omitempty"`
 	//: What the agent sees of itself. The server only ever sees the
 	//: last hop the connection came from, which behind NAT or a
 	//: tunnel is not the agent at all.
