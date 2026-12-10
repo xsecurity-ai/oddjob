@@ -419,6 +419,12 @@ MCP_ONLY: dict[str, str] = {
         "generate one. The agent does not generate reports; it reads "
         "the ones that exist, with `list_reports`. Adding it there "
         "would be a tool whose answer the caller can never act on.",
+    "cloud_status":
+        "Whether this engagement can launch Ghosts on AWS, and on which "
+        "account. Only useful to a caller that deploys infrastructure; "
+        "the in-product assistant tasks the Ghosts that exist and "
+        "provisions nothing, so it would be a question whose answer it "
+        "can never act on.",
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
                     _PROXY_MCP_ONLY),
@@ -1604,6 +1610,20 @@ async def ghost_routing(project: str) -> Any:
     return await _req("GET", "/api/ghosts/routing", params={"project": project})
 
 
+@tool()
+async def cloud_status(project: str) -> Any:
+    """Whether Ghosts can be provisioned in the cloud for this engagement,
+    and on what. `configured` false means no AWS account is set for the
+    project or the site. Otherwise `scope` says which one is used
+    ("project" overrides "site"), with its region, instance type, the URL
+    the Ghosts would dial (`effective_server_url`), whether they skip TLS
+    verification, the instance ceiling and how many are live on it, and
+    `usable` (false: a secret must be re-entered). Never any credential.
+    """
+    return await _req("GET", "/api/ghosts/cloud/effective",
+                      params={"project": project})
+
+
 #: The most rows GET /api/ghosts/queue will return (its `le=1000`).
 QUEUE_PAGE_MAX = 1000
 
@@ -1954,6 +1974,11 @@ async def kill_ghost(project: str, agent_id: int) -> Any:
     marked cancelled and in-flight work is marked failed with that said
     plainly in the error — the ghost is not asked politely to stop, it is
     locked out.
+
+    A Ghost Oddjob provisioned in the cloud is also TERMINATED: its EC2
+    instance destroyed and its Elastic IP released. If AWS refuses, the
+    lockout still stands and the returned ghost says why in `cloud_state`
+    / `cloud_note`; killing it again retries the terminate.
 
     This does not delete the agent or its task history.
     """

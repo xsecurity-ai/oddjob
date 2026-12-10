@@ -5,6 +5,13 @@ credentials once (admin, because a key here spends money and opens the
 operator's account), then provision, cycle an address, or tear an instance
 down. The secret access key is written sealed and NEVER returned — a GET says
 only whether one is on file.
+
+Two scopes of account. The SITE account (site admins, `/api/site/cloud`) is
+used by every project that has no account of its own; a PROJECT account
+(project admins, `/api/ghosts/cloud?project=`) overrides it for that one
+engagement. `GET /api/ghosts/cloud/effective` says which a provision would
+use, without a secret in sight. A launched Ghost keeps the row it was
+launched from, so cycle and terminate never follow a later change.
 """
 from __future__ import annotations
 
@@ -20,9 +27,16 @@ from .. import audit, cloudaws, cloudcrypto
 from ..db import get_session
 from ..events import broker
 from ..models import Agent, CloudAccount, Project, User
-from ..security import effective_role, get_current_user, require_project
+from ..security import (
+    effective_role,
+    get_current_user,
+    require_project,
+    require_site_admin,
+)
 
 router = APIRouter(prefix="/api/ghosts/cloud", tags=["ghosts"])
+#: The site-wide account: site admins only, every route.
+site_router = APIRouter(prefix="/api/site/cloud", tags=["ghosts"])
 
 
 class CloudAccountIn(BaseModel):
@@ -49,6 +63,8 @@ class CloudAccountIn(BaseModel):
 
 
 class CloudAccountOut(BaseModel):
+    #: "site" for the site-wide account, "project" for a project's own.
+    scope: str
     provider: str
     access_key_id: str | None
     #: Whether a secret is on file AND openable under the current server key.
@@ -73,6 +89,26 @@ class CloudAccountOut(BaseModel):
     effective_server_url: str | None = None
     #: Why a provision made now would be refused over that URL, or null.
     server_url_problem: str | None = None
+
+
+class EffectiveOut(BaseModel):
+    """What a provision for this project would launch with, readable by
+    anyone who can see the Ghosts page. No key, no secret, no key id."""
+    configured: bool
+    #: "project" (its own account), "site" (the fallback) or null (none).
+    scope: str | None = None
+    region: str | None = None
+    instance_type: str | None = None
+    effective_server_url: str | None = None
+    server_url_problem: str | None = None
+    ghost_insecure: bool = False
+    max_instances: int | None = None
+    #: Live instances on that account -- for the site account, across every
+    #: project using it, because that is what the ceiling counts.
+    live_instances: int | None = None
+    #: Whether a secret is on file and openable; false means a provision
+    #: would fail until an admin re-enters it.
+    usable: bool = False
 
 
 class CloudTestIn(BaseModel):
@@ -137,6 +173,7 @@ def _out(acct: CloudAccount, live: int,
         eff, explicit = effective_server_url(acct, request)
         problem = server_url_problem(eff, explicit)
     return CloudAccountOut(
+        scope="site" if acct.project_id is None else "project",
         provider=acct.provider, access_key_id=acct.access_key_id,
         secret_set=cloudcrypto.open_secret(acct.secret_key_sealed) is not None,
         region=acct.region, instance_type=acct.instance_type,
@@ -150,9 +187,68 @@ def _out(acct: CloudAccount, live: int,
 
 
 async def _get_account(session: AsyncSession, project_id: int) -> CloudAccount | None:
-    return (await session.execute(
-        select(CloudAccount).where(
-            CloudAccount.project_id == project_id))).scalar_one_or_none()
+    return await cloudaws.project_account(session, project_id)
+
+
+def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
+    """Write a PUT body onto a row, either scope. The secret is sealed on
+    the way in and only replaced when a new one is sent."""
+    acct.access_key_id = body.access_key_id
+    if body.secret_key:
+        acct.secret_key_sealed = cloudcrypto.seal_secret(body.secret_key)
+    acct.region = body.region
+    acct.instance_type = body.instance_type
+    acct.ami_id = body.ami_id or None
+    acct.subnet_id = body.subnet_id or None
+    acct.security_group_id = body.security_group_id or None
+    acct.key_name = body.key_name or None
+    acct.ghost_image = body.ghost_image
+    acct.server_url = (body.server_url or "").strip() or None
+    acct.ghost_insecure = body.ghost_insecure
+    acct.max_instances = body.max_instances
+    acct.rotate_minutes = body.rotate_minutes
+
+
+def _set_detail(acct: CloudAccount, scope: str) -> str:
+    # The access key id is an identifier; it is safe (and useful) in the
+    # log. The secret never is, and is not touched here.
+    return (f"set {scope} AWS account {acct.access_key_id or '(no id)'} "
+            f"region={acct.region}"
+            + (" ghost_insecure" if acct.ghost_insecure else ""))
+
+
+async def _test(session: AsyncSession, request: Request,
+                acct: CloudAccount | None, body: CloudTestIn) -> dict:
+    """The access test, either scope: typed values win, blanks fall back
+    to the stored row (the sealed secret above all)."""
+    akid = (body.access_key_id or "").strip() or (acct.access_key_id if acct else None)
+    secret = (body.secret_key or "").strip() or (
+        cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None)
+    region = (body.region or "").strip() or (acct.region if acct else "us-east-1")
+    if not akid or not secret:
+        raise HTTPException(
+            409, "no access key and secret to test -- enter them, or save an "
+                 "account first (a stored secret cannot be opened if "
+                 "ODDJOB_SECRET changed)")
+    res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
+    if acct is not None:
+        url, explicit = effective_server_url(acct, request)
+        insecure = bool(acct.ghost_insecure)
+        res.update(server_url=url, server_url_explicit=explicit,
+                   ghost_insecure=insecure)
+        problem = server_url_problem(url, explicit)
+        if problem:
+            res.update(server_reachable=False, server_error=problem)
+        else:
+            res.update(await cloudaws.probe_server(url, insecure))
+    res["_akid"], res["_region"] = akid, region
+    return res
+
+
+def _test_detail(res: dict) -> str:
+    return (f"tested AWS key {res.pop('_akid')} in {res.pop('_region')}: "
+            + (f"ok, account {res.get('account')}" if res.get("ok")
+               else f"refused ({res.get('error_code')})"))
 
 
 async def _live_count(session: AsyncSession, account_id: int) -> int:
@@ -168,7 +264,9 @@ async def _live_count(session: AsyncSession, account_id: int) -> int:
 async def get_account(request: Request, project: str = Query(...),
                       pr: Project = Depends(require_project("admin")),
                       session: AsyncSession = Depends(get_session)):
-    """The cloud account for this engagement, or null if none is set."""
+    """This engagement's OWN account (the override), or null if it has
+    none -- in which case a provision uses the site account, if there is
+    one; see `/effective`."""
     acct = await _get_account(session, pr.id)
     if acct is None:
         return None
@@ -181,33 +279,16 @@ async def set_account(body: CloudAccountIn, request: Request,
                       pr: Project = Depends(require_project("admin")),
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
-    """Create or update the account. The secret is sealed on the way in and
-    only replaced when a new one is sent."""
+    """Create or update this project's own account, which overrides the
+    site account for it. The secret is sealed on the way in and only
+    replaced when a new one is sent."""
     acct = await _get_account(session, pr.id)
     if acct is None:
         acct = CloudAccount(project_id=pr.id, provider="aws")
         session.add(acct)
-    acct.access_key_id = body.access_key_id
-    if body.secret_key:
-        acct.secret_key_sealed = cloudcrypto.seal_secret(body.secret_key)
-    acct.region = body.region
-    acct.instance_type = body.instance_type
-    acct.ami_id = body.ami_id or None
-    acct.subnet_id = body.subnet_id or None
-    acct.security_group_id = body.security_group_id or None
-    acct.key_name = body.key_name or None
-    acct.ghost_image = body.ghost_image
-    acct.server_url = (body.server_url or "").strip() or None
-    acct.ghost_insecure = body.ghost_insecure
-    acct.max_instances = body.max_instances
-    acct.rotate_minutes = body.rotate_minutes
-    # The access key id is an identifier; it is safe (and useful) in the log.
-    # The secret never is, and is not touched here.
+    _apply(acct, body)
     await audit.record(session, "ui", "cloud.account", user=user,
-                       project_code=pr.code,
-                       detail=f"set AWS account {acct.access_key_id or '(no id)'} "
-                              f"region={acct.region}"
-                              + (" ghost_insecure" if acct.ghost_insecure else ""))
+                       project_code=pr.code, detail=_set_detail(acct, "project"))
     await session.commit()
     await session.refresh(acct)
     await broker.publish("agents", action="cloud", project=pr.code)
@@ -219,14 +300,16 @@ async def delete_account(project: str = Query(...),
                          pr: Project = Depends(require_project("admin")),
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
-    """Forget the account's credentials. Instances already launched keep
-    running — terminate them first, or they are left billing on an account
-    Oddjob can no longer reach."""
+    """Remove this project's override; the project falls back to the site
+    account (if any). Instances already launched on it keep running —
+    terminate them first, or they are left billing on an account Oddjob can
+    no longer reach."""
     acct = await _get_account(session, pr.id)
     if acct is None:
         return
     await audit.record(session, "ui", "cloud.account.delete", user=user,
-                       project_code=pr.code, detail="removed the AWS account")
+                       project_code=pr.code,
+                       detail="removed the project's AWS account (override)")
     await session.delete(acct)
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
@@ -252,33 +335,36 @@ async def test_access(request: Request, body: CloudTestIn | None = None,
     scheme, port or certificate, which is what has actually gone wrong."""
     body = body or CloudTestIn()
     acct = await _get_account(session, pr.id)
-    akid = (body.access_key_id or "").strip() or (acct.access_key_id if acct else None)
-    secret = (body.secret_key or "").strip() or (
-        cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None)
-    region = (body.region or "").strip() or (acct.region if acct else "us-east-1")
-    if not akid or not secret:
-        raise HTTPException(
-            409, "no access key and secret to test -- enter them, or save an "
-                 "account first (a stored secret cannot be opened if "
-                 "ODDJOB_SECRET changed)")
-    res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
-    if acct is not None:
-        url, explicit = effective_server_url(acct, request)
-        insecure = bool(acct.ghost_insecure)
-        res.update(server_url=url, server_url_explicit=explicit,
-                   ghost_insecure=insecure)
-        problem = server_url_problem(url, explicit)
-        if problem:
-            res.update(server_reachable=False, server_error=problem)
-        else:
-            res.update(await cloudaws.probe_server(url, insecure))
-    await audit.record(
-        session, "ui", "cloud.test", user=user, project_code=pr.code,
-        detail=(f"tested AWS key {akid} in {region}: "
-                + (f"ok, account {res.get('account')}" if res.get("ok")
-                   else f"refused ({res.get('error_code')})")))
+    res = await _test(session, request, acct, body)
+    await audit.record(session, "ui", "cloud.test", user=user,
+                       project_code=pr.code, detail=_test_detail(res))
     await session.commit()
     return res
+
+
+@router.get("/effective", response_model=EffectiveOut)
+async def effective(request: Request, project: str = Query(...),
+                    pr: Project = Depends(require_project("user")),
+                    session: AsyncSession = Depends(get_session)):
+    """Which account a provision for this project would use, and where its
+    Ghosts would dial -- for the Ghosts page to say before anyone clicks.
+    `user` on the project: it carries no credential, only the region,
+    instance type and server URL an operator needs to see."""
+    acct = await cloudaws.effective_account(session, pr.id)
+    if acct is None:
+        return EffectiveOut(configured=False)
+    url, explicit = effective_server_url(acct, request)
+    return EffectiveOut(
+        configured=True,
+        scope="site" if acct.project_id is None else "project",
+        region=acct.region, instance_type=acct.instance_type,
+        effective_server_url=url,
+        server_url_problem=server_url_problem(url, explicit),
+        ghost_insecure=bool(acct.ghost_insecure),
+        max_instances=acct.max_instances,
+        live_instances=await _live_count(session, acct.id),
+        usable=bool(acct.access_key_id)
+        and cloudcrypto.open_secret(acct.secret_key_sealed) is not None)
 
 
 @router.get("/eip-headroom", response_model=dict)
@@ -289,11 +375,13 @@ async def eip_headroom(project: str = Query(...),
     stored key: {region, in_use, quota, quota_source, free, note}. Its own
     call rather than part of the account GET because it goes to AWS, and the
     account is re-read on every fleet event. `quota_source` "assumed" means
-    the quota could not be read and the AWS default stands in for it."""
-    acct = await _get_account(session, pr.id)
+    the quota could not be read and the AWS default stands in for it.
+    Read on the EFFECTIVE account: the one a provision would launch on."""
+    acct = await cloudaws.effective_account(session, pr.id)
     secret = cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None
     if acct is None or not acct.access_key_id or not secret:
-        raise HTTPException(409, "no usable access key and secret on the account")
+        raise HTTPException(409, cloudaws.NO_ACCOUNT if acct is None else
+                            "no usable access key and secret on the account")
     return await asyncio.to_thread(
         cloudaws.eip_headroom, acct.access_key_id, secret, acct.region)
 
@@ -312,10 +400,14 @@ async def provision(body: ProvisionIn, request: Request,
     Refused (409) before anything is launched if the URL does not answer
     from here: a Ghost that cannot connect cannot be fixed in place. A
     certificate this server cannot verify is returned as `warning`, not
-    refused -- the Ghosts' trust store is not this server's."""
-    acct = await _get_account(session, pr.id)
+    refused -- the Ghosts' trust store is not this server's.
+
+    Launches on the EFFECTIVE account: the project's own, else the site's.
+    With neither, 409 saying where to configure one."""
+    acct = await cloudaws.effective_account(session, pr.id)
     if acct is None:
-        raise HTTPException(409, "set a cloud account for this project first")
+        raise HTTPException(409, cloudaws.NO_ACCOUNT)
+    scope = "site" if acct.project_id is None else "project"
     server_url, explicit = effective_server_url(acct, request)
     problem = server_url_problem(server_url, explicit)
     if problem:
@@ -341,7 +433,8 @@ async def provision(body: ProvisionIn, request: Request,
     await audit.record(
         session, "ui", "cloud.provision", user=user, project_code=pr.code,
         detail=f"provisioned {len(ok)}/{len(agents)} ghost(s) "
-               f"({acct.instance_type} in {acct.region}) -> {server_url}"
+               f"({acct.instance_type} in {acct.region}, {scope} account) "
+               f"-> {server_url}"
                + (" (TLS verification off)" if acct.ghost_insecure else "")
                + (f"; {len(no_eip)} without an Elastic IP (quota full)"
                   if no_eip else ""))
@@ -349,7 +442,7 @@ async def provision(body: ProvisionIn, request: Request,
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
     return {"ok": True, "launched": len(ok), "failed": len(bad),
-            "no_eip": len(no_eip),
+            "no_eip": len(no_eip), "scope": scope,
             "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
             "warning": warning,
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,
@@ -421,3 +514,65 @@ async def terminate(agent_id: int, user: User = Depends(get_current_user),
     await broker.publish("agents", action="update",
                          project=pr.code if pr else None)
     return {"ok": True}
+
+
+# ================================================================ the site account
+@site_router.get("", response_model=CloudAccountOut | None)
+async def get_site_account(request: Request,
+                           _: User = Depends(require_site_admin),
+                           session: AsyncSession = Depends(get_session)):
+    """The site-wide account, or null. `live_instances` counts every
+    project's Ghosts on it -- that is what its ceiling limits."""
+    acct = await cloudaws.site_account(session)
+    if acct is None:
+        return None
+    return _out(acct, await _live_count(session, acct.id), request)
+
+
+@site_router.put("", response_model=CloudAccountOut)
+async def set_site_account(body: CloudAccountIn, request: Request,
+                           user: User = Depends(require_site_admin),
+                           session: AsyncSession = Depends(get_session)):
+    """Create or update the site account: what every project without an
+    account of its own provisions on. Same rules as a project's."""
+    acct = await cloudaws.site_account(session)
+    if acct is None:
+        acct = CloudAccount(project_id=None, provider="aws")
+        session.add(acct)
+    _apply(acct, body)
+    await audit.record(session, "ui", "cloud.site_account", user=user,
+                       detail=_set_detail(acct, "site"))
+    await session.commit()
+    await session.refresh(acct)
+    await broker.publish("agents", action="cloud")
+    return _out(acct, await _live_count(session, acct.id), request)
+
+
+@site_router.delete("", status_code=204)
+async def delete_site_account(user: User = Depends(require_site_admin),
+                              session: AsyncSession = Depends(get_session)):
+    """Forget the site account. Projects without their own then have none;
+    instances already launched on it keep running and billing, unreachable
+    by Oddjob -- terminate them first."""
+    acct = await cloudaws.site_account(session)
+    if acct is None:
+        return
+    await audit.record(session, "ui", "cloud.site_account.delete", user=user,
+                       detail="removed the site AWS account")
+    await session.delete(acct)
+    await session.commit()
+    await broker.publish("agents", action="cloud")
+
+
+@site_router.post("/test", response_model=dict)
+async def test_site_access(request: Request, body: CloudTestIn | None = None,
+                           user: User = Depends(require_site_admin),
+                           session: AsyncSession = Depends(get_session)):
+    """The access test against the site account (or typed, unsaved values).
+    Same answer shape as the project test; never returns the secret."""
+    acct = await cloudaws.site_account(session)
+    res = await _test(session, request, acct, body or CloudTestIn())
+    await audit.record(session, "ui", "cloud.site_test", user=user,
+                       detail=_test_detail(res))
+    await session.commit()
+    return res

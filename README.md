@@ -204,8 +204,16 @@ routing policies and region configuration are all in the
 
 ### Cloud Ghosts on AWS
 
-Oddjob can launch Ghosts itself on an AWS account you set per engagement
-(Ghosts → AWS account; project admin). Each instance gets a tagged
+Oddjob can launch Ghosts itself on an AWS account. There are two places
+to set one: **Site Config → AWS account** (site admin), used by every
+project, and **Project settings → AWS account** (project admin), which
+overrides the site account for that one engagement. Ghosts → Deploy a
+Ghost → Deploy with AWS launches on whichever applies; with neither set it
+says where to configure one. A Ghost keeps the account it was launched
+on, so changing or removing an override later does not strand it. The
+instance ceiling is per account: the site account's is shared by every
+project using it. Killing a cloud Ghost terminates its instance and
+releases its address. Each instance gets a tagged
 Elastic IP, which can be cycled on demand, on a block, or on a schedule.
 Oddjob waits for an instance to be `running` before binding its address,
 and terminates any instance that does not reach that point or cannot be
@@ -584,7 +592,7 @@ project" may mean "not yours".
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` `cloud_status` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` |
 | **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
