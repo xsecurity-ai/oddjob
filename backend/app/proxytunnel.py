@@ -61,8 +61,26 @@ CLOSE = 0x05
 #: which the server could not have asked for and learns no other way.
 #: Payload is the peer address as the agent saw it.
 ARRIVED = 0x06
+#: Agent -> server only: a login-shell PTY the OPERATOR asked for has
+#: opened on this stream, on the Ghost's own box. The payload is the
+#: pending session's id as a uint32, then an optional UTF-8 reason:
+#: empty means the shell is up and this stream carries it; a non-empty
+#: reason means the Ghost could not give one -- host shells switched
+#: off (`GHOST_HOST_SHELL=0`), or the PTY would not spawn -- and the
+#: server closes the pending session with that reason rather than
+#: leaving it waiting for ever.
+#:
+#: Distinct from ARRIVED on purpose. ARRIVED is a callback the server
+#: could not have asked for, from an address, and it starts a
+#: `reverse` session that gets probed to see if it is even a shell. A
+#: host shell is one the operator opened deliberately to the Ghost's
+#: own login shell, so there is no peer and nothing to classify -- the
+#: stream allocation still belongs to the Ghost, which is why this,
+#: like ARRIVED, is agent->server and carries the id the server must
+#: bind rather than one the server chose.
+HOSTSHELL = 0x07
 
-TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED)
+TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL)
 
 #: Biggest payload in one frame. Not a protocol limit -- it is a cap
 #: on how much a single misbehaving stream can make the other side
@@ -139,6 +157,35 @@ def decode_open(f: Frame) -> tuple[str, int]:
     return host, port
 
 
+def encode_hostshell(stream: int, session_id: int, reason: str = "") -> bytes:
+    """A HOSTSHELL carries the session id to bind, then a reason.
+
+    The id is a uint32 and comes first so a reader always has it even
+    when the reason is empty -- which is the common case, an opened
+    shell, where there is nothing to say. A non-empty reason is a
+    refusal, and it is for the OPERATOR: "host shells are turned off on
+    this ghost" is a sentence, not a status code.
+    """
+    if not 0 <= session_id <= MAX_STREAM:
+        raise FrameError("session id out of range")
+    return encode(HOSTSHELL, stream, struct.pack("!I", session_id)
+                  + reason.encode("utf-8"))
+
+
+def decode_hostshell(f: Frame) -> tuple[int, str]:
+    """`(session_id, reason)` out of a HOSTSHELL. Empty reason = opened."""
+    if f.kind != HOSTSHELL:
+        raise FrameError("not a HOSTSHELL frame")
+    if len(f.payload) < 4:
+        raise FrameError("HOSTSHELL frame truncated")
+    session_id = struct.unpack("!I", f.payload[:4])[0]
+    try:
+        reason = f.payload[4:].decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise FrameError("HOSTSHELL reason is not utf-8") from e
+    return session_id, reason
+
+
 #: Shared with the Go suite, which encodes the same rows and compares
 #: against these bytes. A codec that two languages implement from one
 #: paragraph of prose is a codec that disagrees in production; this is
@@ -154,6 +201,12 @@ VECTORS: tuple[tuple[str, int, int, bytes, str], ...] = (
     ("close", CLOSE, 4, b"", "0500000004"),
     ("a callback arrived", ARRIVED, 5, b"203.0.113.9:51234",
      "0600000005" + "3230332e302e3131332e393a3531323334"),
+    # A host shell opened: stream 7, binding session 9, no reason.
+    ("host shell opened", HOSTSHELL, 7, struct.pack("!I", 9),
+     "0700000007" + "00000009"),
+    # A host shell refused: session 9, reason follows the id.
+    ("host shell refused", HOSTSHELL, 0, struct.pack("!I", 9) + b"off",
+     "0700000000" + "00000009" + "6f6666"),
     # The boundary that catches a signed/unsigned mistake in either
     # language: a stream id with the top bit set.
     ("high stream id", DATA, 0xFFFFFFFF, b"x", "04ffffffff78"),

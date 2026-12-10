@@ -55,6 +55,15 @@ const (
 	DATA    = 0x04
 	CLOSE   = 0x05
 	ARRIVED = 0x06
+	// HOSTSHELL also goes only agent->server, like ARRIVED, and for
+	// the same reason the stream id is the agent's to pick: it is a
+	// login-shell PTY on THIS box that the operator asked for, opened
+	// here and announced with the stream it landed on. The payload is
+	// the pending session's id (uint32) the server must bind, then an
+	// optional reason -- empty when the shell is up, a sentence when
+	// the ghost refused it (host shells off, or the PTY would not
+	// spawn) so the operator is told rather than left waiting.
+	HOSTSHELL = 0x07
 )
 
 // MaxPayload caps one frame's payload. Not a protocol limit -- it
@@ -77,7 +86,7 @@ type Frame struct {
 
 func known(kind byte) bool {
 	switch kind {
-	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED:
+	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL:
 		return true
 	}
 	return false
@@ -133,6 +142,43 @@ func EncodeOpen(stream uint32, host string, port int) ([]byte, error) {
 	binary.BigEndian.PutUint16(payload[:2], uint16(port))
 	copy(payload[2:], host)
 	return Encode(OPEN, stream, payload)
+}
+
+// HostShellPayload is a HOSTSHELL frame's body: the session id to bind
+// (uint32), then an optional reason. The whole frame is built from it
+// by EncodeHostShell, and the Mux sends it the same way it sends any
+// payload, so there is one place the layout is written.
+func HostShellPayload(sessionID int, reason string) []byte {
+	b := make([]byte, 4+len(reason))
+	//nolint:gosec // G115: sessionID is a ShellSession row id from the server — a small positive int; EncodeHostShell range-checks it before this is ever called with an untrusted value
+	binary.BigEndian.PutUint32(b[:4], uint32(sessionID))
+	copy(b[4:], reason)
+	return b
+}
+
+// EncodeHostShell announces a login-shell PTY that opened for a
+// pending session, or refuses one. An empty reason means it is up and
+// this stream carries it; a reason means it is not, and says why.
+func EncodeHostShell(stream uint32, sessionID int, reason string) ([]byte, error) {
+	if sessionID < 0 || sessionID > int(^uint32(0)) {
+		return nil, fmt.Errorf("%w: session id out of range", ErrFrame)
+	}
+	return Encode(HOSTSHELL, stream, HostShellPayload(sessionID, reason))
+}
+
+// DecodeHostShell reads the session id and reason out of a HOSTSHELL.
+func DecodeHostShell(f Frame) (int, string, error) {
+	if f.Kind != HOSTSHELL {
+		return 0, "", fmt.Errorf("%w: not a HOSTSHELL", ErrFrame)
+	}
+	if len(f.Payload) < 4 {
+		return 0, "", fmt.Errorf("%w: HOSTSHELL truncated", ErrFrame)
+	}
+	reason := string(f.Payload[4:])
+	if !utf8.ValidString(reason) {
+		return 0, "", fmt.Errorf("%w: HOSTSHELL reason is not utf-8", ErrFrame)
+	}
+	return int(binary.BigEndian.Uint32(f.Payload[:4])), reason, nil
 }
 
 // DecodeOpen reads the destination out of an OPEN.

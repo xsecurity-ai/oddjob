@@ -8,6 +8,7 @@ require (
 	github.com/chromedp/cdproto v0.0.0-20260714215040-dc233986426f
 	github.com/chromedp/chromedp v0.16.0
 	github.com/coder/websocket v1.8.16
+	github.com/creack/pty v1.1.24
 	github.com/happyhackingspace/dit v0.0.36
 	github.com/miekg/dns v1.1.74
 	github.com/owasp-amass/amass/v4 v4.2.0

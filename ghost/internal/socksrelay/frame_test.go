@@ -38,6 +38,14 @@ var vectors = []struct {
 	// that disagrees in production.
 	{"a callback arrived", ARRIVED, 5, []byte("203.0.113.9:51234"),
 		"0600000005" + "3230332e302e3131332e393a3531323334"},
+	// Agent -> server only: a login-shell PTY opened for session 9 on
+	// stream 7, no reason. Same source of truth as proxytunnel.py.
+	{"host shell opened", HOSTSHELL, 7, []byte{0x00, 0x00, 0x00, 0x09},
+		"0700000007" + "00000009"},
+	// And a refusal: session 9, reason "off" after the id.
+	{"host shell refused", HOSTSHELL, 0,
+		append([]byte{0x00, 0x00, 0x00, 0x09}, []byte("off")...),
+		"0700000000" + "00000009" + "6f6666"},
 }
 
 func TestVectorsMatchThePythonHalf(t *testing.T) {

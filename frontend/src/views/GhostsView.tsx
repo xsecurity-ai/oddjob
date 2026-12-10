@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent,
+  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent,
   DialogTitle, Divider, IconButton, ListItemText, Menu, MenuItem, Select, Stack,
   Step, StepLabel, Link,
   Tab, Tabs,
   Stepper, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
+import CloseIcon from '@mui/icons-material/Close'
 import AddIcon from '@mui/icons-material/Add'
 import DownloadIcon from '@mui/icons-material/Download'
 import LanIcon from '@mui/icons-material/Lan'
 import EditIcon from '@mui/icons-material/EditOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
+import TerminalIcon from '@mui/icons-material/Terminal'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import CloudIcon from '@mui/icons-material/CloudOutlined'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
@@ -19,7 +22,7 @@ import type { ColumnDef } from '../lib/columns'
 import { splitVersion } from '../lib/cellFacts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, type AgentEnrolled, type C2Listener, type GhostAgent,
+  api, type AgentEnrolled, type C2Listener, type C2Session, type GhostAgent,
   type GhostRouting,
 } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -29,6 +32,10 @@ import { GhostTasksTable } from '../components/GhostTasksTable'
 import { PortPicker } from '../components/PortPicker'
 import { neon, glow, TAB_SX } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
+// Lazy, like C2View: xterm is a heavy dependency and most visits to the
+// Ghosts page never open a terminal.
+const LiveTerminal = lazy(() => import('../components/LiveTerminal')
+  .then((m) => ({ default: m.LiveTerminal })))
 import { GhostDebugView } from './GhostDebugView'
 import { CountryPicker } from '../components/CountryPicker'
 import { CloudProvisionDialog, effectiveKey } from '../components/CloudAccountPanel'
@@ -1109,6 +1116,125 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
   )
 }
 
+/**
+ * A terminal on a Ghost's own box, in a modal.
+ *
+ * Opening POSTs for a `pending` host-shell session; the Ghost puts a
+ * login-shell PTY on it a beat later and it flips to `open`. The
+ * `LiveTerminal` inside is the same one the C2 page uses to work a
+ * caught shell -- a real xterm with scrollback, where Ctrl-C works and
+ * every keystroke is recorded to the session transcript -- so nothing
+ * about the terminal itself is new here; only what it is pointed at is.
+ *
+ * Closing the modal terminates the session, because the PTY is OUR
+ * process on infrastructure we own and must not outlive the window that
+ * was watching it. A session the server never heard back on is closed
+ * by its own timeout regardless.
+ */
+function GhostShellDialog({ project, agent, onClose }: {
+  project: string; agent: GhostAgent; onClose: () => void
+}) {
+  const qc = useQueryClient()
+  const [session, setSession] = useState<C2Session | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const opened = useRef(false)
+
+  // Open exactly once. StrictMode mounts effects twice in dev, and a
+  // second POST would open a second shell against the per-ghost cap.
+  useEffect(() => {
+    if (opened.current) return
+    opened.current = true
+    let dead = false
+    api.c2OpenHostShell(project, agent.id)
+      .then((s) => { if (!dead) setSession(s) })
+      .catch((e: unknown) => {
+        if (!dead) {
+          setError(e instanceof Error ? e.message
+            : 'could not open a shell on this ghost')
+        }
+      })
+    return () => { dead = true }
+  }, [project, agent.id])
+
+  // Poll until the Ghost opens it, so the terminal stops saying
+  // "pending". The LiveTerminal's own socket is already connected and
+  // will carry bytes the moment the shell is up; this is only so the
+  // banner and chip reflect the flip.
+  useEffect(() => {
+    if (!session || session.state !== 'pending') return
+    let dead = false
+    const sid = session.id
+    const t = setInterval(() => {
+      api.c2SessionMeta(project, sid)
+        .then((s) => { if (!dead) setSession(s) })
+        .catch(() => { /* a transient read; the next tick retries */ })
+    }, 1500)
+    return () => { dead = true; clearInterval(t) }
+  }, [project, session])
+
+  const handleClose = () => {
+    // Terminate the shell on the way out. Best effort: if the route is
+    // gone the server records what it can, and a pending one times out.
+    if (session) {
+      void api.c2Close(project, session.id)
+        .catch(() => { /* already gone, or no route; nothing to do */ })
+        .finally(() => { void qc.invalidateQueries({ queryKey: ['c2'] }) })
+    }
+    onClose()
+  }
+
+  return (
+    <Dialog open onClose={handleClose} maxWidth="lg" fullWidth
+      slotProps={{ paper: { sx: { height: '82vh', bgcolor: '#07070d',
+                          border: `1px solid ${alpha(neon.green, 0.3)}` } } }}>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1,
+                         fontSize: 14, color: neon.cyan, py: 1.2 }}>
+        <TerminalIcon sx={{ fontSize: 18, color: neon.green }} />
+        <Box component="span">Terminal — {agent.name}</Box>
+        {session && (
+          <Chip size="small" label={session.state === 'pending'
+            ? 'starting…' : `session ${session.id}`}
+            sx={{ height: 18, fontSize: 9.5, color: neon.muted,
+                  border: `1px solid ${alpha(neon.muted, 0.4)}` }} />
+        )}
+        <Box sx={{ flex: 1 }} />
+        <Typography sx={{ fontSize: 10, color: neon.muted, mr: 1 }}>
+          this ghost’s own box — commands are recorded
+        </Typography>
+        <IconButton size="small" onClick={handleClose}>
+          <CloseIcon sx={{ fontSize: 18 }} />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column',
+                           p: 0, minHeight: 0 }}>
+        {error && (
+          <Alert severity="error" variant="outlined"
+            sx={{ m: 2, fontSize: 12 }}>{error}</Alert>
+        )}
+        {!session && !error && (
+          <Stack sx={{ flex: 1, alignItems: 'center', justifyContent: 'center',
+                       gap: 1.5, color: neon.muted }}>
+            <CircularProgress size={22} sx={{ color: neon.green }} />
+            <Typography sx={{ fontSize: 12 }}>
+              opening a shell on {agent.name}…
+            </Typography>
+          </Stack>
+        )}
+        {session && (
+          <Suspense fallback={(
+            <Stack sx={{ flex: 1, alignItems: 'center',
+                         justifyContent: 'center', color: neon.muted }}>
+              <CircularProgress size={22} sx={{ color: neon.green }} />
+            </Stack>
+          )}>
+            <LiveTerminal project={project} session={session} />
+          </Suspense>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // ------------------------------------------------------------- the view
 export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   project: string | null
@@ -1133,6 +1259,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const [noAwsAlert, setNoAwsAlert] = useState(false)
   const [confirmKill, setConfirmKill] = useState<GhostAgent | null>(null)
   const [proxyFor, setProxyFor] = useState<GhostAgent | null>(null)
+  const [shellFor, setShellFor] = useState<GhostAgent | null>(null)
   const [editing, setEditing] = useState<GhostAgent | null>(null)
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
@@ -1224,13 +1351,13 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // 60vh of rows.
       //
       // 86 was too narrow for its own contents and the overflow was
-      // SILENT. An admin gets three buttons -- proxy, edit, kill --
-      // at roughly 27px each plus the gaps, so about 84px of content
-      // in a track that leaves 66 after `px: 1.25` either side; cells
-      // are `overflow: hidden`, so the kill button was simply cut in
-      // half. A non-admin gets two and fits, which is why it looked
-      // intermittent rather than broken.
-      field: 'actions', headerName: '', width: 132, sortable: false,
+      // SILENT. An admin gets up to four buttons -- proxy, edit,
+      // terminal, kill -- at roughly 27px each plus the gaps; cells are
+      // `overflow: hidden`, so a track too short just cut the last
+      // button in half. The terminal button (host_shell ghosts only)
+      // took it past the old 132, so this is widened to fit four. A
+      // non-admin gets none of these and fits regardless.
+      field: 'actions', headerName: '', width: 164, sortable: false,
       filterable: false,
       renderCell: (p) => {
         if (!canWrite(project)) return null
@@ -1286,6 +1413,27 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 <EditIcon sx={{ fontSize: 16, color: neon.cyan }} />
               </IconButton>
             </Tooltip>
+            {/* An interactive terminal on the Ghost's OWN box. Admin
+                only, and only where the Ghost reported it will serve
+                one (host_shell === true) -- a build too old to say is
+                `undefined`/`null` and gets no button, because opening a
+                session it will never answer is worse than not offering.
+                It sits next to the power button, as a login shell and a
+                power-off belong together. */}
+            {admin && p.row.host_shell === true && (
+              <Tooltip title={(p.row.status === 'online' || p.row.status === 'busy')
+                ? 'Open an interactive terminal on this Ghost’s own box'
+                : 'This Ghost is not online — a terminal would not connect'}>
+                <span>
+                  <IconButton size="small"
+                    disabled={!(p.row.status === 'online'
+                                || p.row.status === 'busy')}
+                    onClick={() => setShellFor(p.row)}>
+                    <TerminalIcon sx={{ fontSize: 17, color: neon.green }} />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
             <Tooltip title={p.row.cloud_account_id != null
               ? 'Kill this Ghost and terminate its AWS instance'
               : 'Kill this Ghost'}>
@@ -1992,6 +2140,11 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
         <ProxySetupDialog project={project} agent={proxyFor}
           host={window.location.hostname}
           onClose={() => setProxyFor(null)} />
+      )}
+
+      {shellFor && project && (
+        <GhostShellDialog project={project} agent={shellFor}
+          onClose={() => setShellFor(null)} />
       )}
 
       {editing && (

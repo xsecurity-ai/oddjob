@@ -2584,9 +2584,27 @@ class ShellSession(Base, TimestampMixin):
     agent_id: Mapped[int | None] = mapped_column(
         ForeignKey("agents.id", ondelete="SET NULL"), index=True)
 
+    #: `reverse` | `host`. A `reverse` session is a callback the Ghost
+    #: CAUGHT on a listener -- the original meaning of this table, and
+    #: the default so every existing row stays one. A `host` session is
+    #: one the operator OPENED, outward, to the Ghost's own login shell
+    #: on the box the engagement provisioned; it has no peer, no
+    #: listener and no probe, and it belongs to no target because the
+    #: Ghost's own box is not one.
+    #:
+    #: The distinction is load-bearing. A `reverse` shell lands from a
+    #: client's estate and IS the compromise -- it flips the target's
+    #: pwned flag. A `host` shell is a terminal on our own attack
+    #: infrastructure and must never do that, so the kind is what the
+    #: caught-shell paths check before touching a target.
+    kind: Mapped[str] = mapped_column(
+        String(16), default="reverse", server_default="reverse",
+        nullable=False)
+
     #: Where the callback came FROM, as the Ghost saw it, and the
     #: port it landed on. Both recorded because "a shell arrived on
     #: 443 from 203.0.113.9" is the whole provenance of the session.
+    #: Both NULL on a `host` session: it did not arrive, it was opened.
     peer: Mapped[str | None] = mapped_column(String(64))
     listen_port: Mapped[int | None] = mapped_column(Integer)
 
@@ -3361,6 +3379,15 @@ class Agent(Base, TimestampMixin):
     #: before it said why; this is so the port picker can.
     can_bind_privileged: Mapped[bool | None] = mapped_column(Boolean)
     bind_note: Mapped[str | None] = mapped_column(String(300))
+
+    #: Whether this Ghost will open an interactive login shell on its
+    #: own box when the operator asks (`GHOST_HOST_SHELL`, on by
+    #: default). The Ghost reports it on every beat. NULL means it has
+    #: never said -- a build older than the feature -- which the UI
+    #: must read as "unknown", not "no": offering the terminal on a
+    #: Ghost that cannot serve it would open a session that never
+    #: connects. False means the operator turned it off on that host.
+    host_shell: Mapped[bool | None] = mapped_column(Boolean)
 
     #: JSON list of every usable address on the host. A jump box
     #: usually has one facing us and another facing the target.
