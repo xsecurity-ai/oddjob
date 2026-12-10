@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent,
-  DialogTitle, Divider, IconButton, MenuItem, Select, Stack, Step, StepLabel,
+  DialogTitle, Divider, IconButton, ListItemText, Menu, MenuItem, Select, Stack,
+  Step, StepLabel, Link,
   Tab, Tabs,
   Stepper, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
@@ -13,7 +14,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import CloudIcon from '@mui/icons-material/CloudOutlined'
-import DeleteForeverIcon from '@mui/icons-material/DeleteForeverOutlined'
+import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
 import type { ColumnDef } from '../lib/columns'
 import { splitVersion } from '../lib/cellFacts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -30,8 +31,8 @@ import { neon, glow, TAB_SX } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
 import { GhostDebugView } from './GhostDebugView'
 import { CountryPicker } from '../components/CountryPicker'
-import { CloudAccountDialog } from '../components/CloudAccountPanel'
-import { useRouteParam, useTab } from '../lib/route'
+import { CloudProvisionDialog, effectiveKey } from '../components/CloudAccountPanel'
+import { push, useRouteParam, useTab } from '../lib/route'
 
 /** The tabs this view renders. Module-level for the same reason as
  *  every other tab list: the validated set and the rendered tabs are
@@ -145,14 +146,14 @@ function Sparkline({ values, color, label }: {
 }
 
 /** Detail panel shown when a ghost name is clicked. */
-function GhostDetailPanel({ agent, onClose, canCycle, canTerminate,
-                            cycling, cycleError, onCycle, onTerminate }: {
+function GhostDetailPanel({ agent, onClose, canCycle, canKill,
+                            cycling, cycleError, onCycle, onKill }: {
   agent: GhostAgent; onClose: () => void
   /** `user` on the project may move an address; only `admin` may
    *  destroy the instance. */
-  canCycle: boolean; canTerminate: boolean
+  canCycle: boolean; canKill: boolean
   cycling: boolean; cycleError: string | null
-  onCycle: () => void; onTerminate: () => void
+  onCycle: () => void; onKill: () => void
 }) {
   const hist = agent.pressure_history ?? []
   const cpuVals = hist.map(h => h.cpu)
@@ -223,9 +224,9 @@ function GhostDetailPanel({ agent, onClose, canCycle, canTerminate,
           <>
             <Divider sx={{ borderColor: alpha(neon.muted, 0.2), my: 1.5 }} />
             <CloudDetail agent={agent} canCycle={canCycle}
-              canTerminate={canTerminate} cycling={cycling}
+              canKill={canKill} cycling={cycling}
               cycleError={cycleError} onCycle={onCycle}
-              onTerminate={onTerminate} />
+              onKill={onKill} />
           </>
         )}
         {(agent.active_blocks ?? []).length > 0 && (
@@ -241,11 +242,11 @@ function GhostDetailPanel({ agent, onClose, canCycle, canTerminate,
 
 /** The cloud half of the detail panel: where the instance is, what
  *  state Oddjob last saw it in, and how often its address has moved. */
-function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
-                       onCycle, onTerminate }: {
-  agent: GhostAgent; canCycle: boolean; canTerminate: boolean
+function CloudDetail({ agent, canCycle, canKill, cycling, cycleError,
+                       onCycle, onKill }: {
+  agent: GhostAgent; canCycle: boolean; canKill: boolean
   cycling: boolean; cycleError: string | null
-  onCycle: () => void; onTerminate: () => void
+  onCycle: () => void; onKill: () => void
 }) {
   const state = agent.cloud_state ?? 'unknown'
   const live = cloudLive(agent)
@@ -286,7 +287,7 @@ function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
           {agent.cloud_note}
         </Alert>
       )}
-      {live && (canCycle || canTerminate) && (
+      {live && (canCycle || canKill) && (
         <Stack direction="row" spacing={1} sx={{ pt: 0.5 }}>
           {canCycle && (
             <Button size="small" variant="outlined" startIcon={<AutorenewIcon />}
@@ -295,11 +296,13 @@ function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
               {cycling || state === 'cycling' ? 'Cycling…' : 'Cycle IP'}
             </Button>
           )}
-          {canTerminate && (
-            <Button size="small" variant="outlined" startIcon={<DeleteForeverIcon />}
-              onClick={onTerminate}
+          {/* The one kill path: for a cloud ghost it also terminates
+              the instance and releases its address. */}
+          {canKill && (
+            <Button size="small" variant="outlined" startIcon={<PowerSettingsNewIcon />}
+              onClick={onKill}
               sx={{ color: neon.red, borderColor: alpha(neon.red, 0.5) }}>
-              Terminate
+              Kill (terminate instance)
             </Button>
           )}
         </Stack>
@@ -1073,14 +1076,18 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   // not tabs -- which is why this is a replace, not a push.
   const [tab, setTab] = useTab(GHOST_TABS, initialTab, useRouteParam('tab'))
   const qc = useQueryClient()
-  const { canWrite, roleOn } = useAuth()
+  const { canWrite, roleOn, me } = useAuth()
   const [wizard, setWizard] = useState(false)
+  // "Deploy a Ghost" is a choice: by hand (the enrollment token and a
+  // docker command) or on AWS (Oddjob launches it). The menu's anchor,
+  // the provision dialog, and the alert for "no AWS account anywhere".
+  const [deployAnchor, setDeployAnchor] = useState<HTMLElement | null>(null)
+  const [provisionOpen, setProvisionOpen] = useState(false)
+  const [noAwsAlert, setNoAwsAlert] = useState(false)
   const [confirmKill, setConfirmKill] = useState<GhostAgent | null>(null)
   const [proxyFor, setProxyFor] = useState<GhostAgent | null>(null)
   const [editing, setEditing] = useState<GhostAgent | null>(null)
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
-  const [cloudOpen, setCloudOpen] = useState(false)
-  const [confirmTerminate, setConfirmTerminate] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
   // is deployed" and it no longer is. The record stays — it holds the
   // output of scans that ran — so it is hidden rather than deleted,
@@ -1100,12 +1107,24 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     enabled: !!project,
     refetchInterval: 15000,
   })
+  // Which AWS account Deploy with AWS would use, if any. `user` on the
+  // project, no secrets: enough to say "site account, us-east-1" before
+  // anybody clicks, and to know whether to open the dialog or the alert.
+  const { data: effective } = useQuery({
+    queryKey: effectiveKey(project ?? ''),
+    queryFn: () => api.cloudEffective(project as string),
+    enabled: !!project && canWrite(project),
+  })
+  // One kill path for every ghost. On a cloud ghost the server also
+  // terminates the instance and releases its Elastic IP; if AWS refuses,
+  // the ghost is still locked out and the row says why (cloud_note).
   const kill = useMutation({
     mutationFn: (id: number) => api.killAgent(project as string, id),
     onSuccess: () => {
       setConfirmKill(null)
       qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
       qc.invalidateQueries({ queryKey: ['ghost-routing', project] })
+      qc.invalidateQueries({ queryKey: effectiveKey(project ?? '') })
     },
   })
   // Per-ghost parallelism. Not optimistic: the server applies the
@@ -1130,19 +1149,10 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     },
   })
   // Cloud ghosts. Cycling is `user` on the project (moving an address a
-  // target has learned is routine); terminating is `admin`.
+  // target has learned is routine). Terminating is the kill above.
   const cycleIp = useMutation({
     mutationFn: (id: number) => api.cycleCloudIp(id),
     onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
-  })
-  const terminate = useMutation({
-    mutationFn: (id: number) => api.terminateCloud(id),
-    onSuccess: () => {
-      setConfirmTerminate(null)
-      qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
-      qc.invalidateQueries({ queryKey: ['ghost-cloud', project] })
-      qc.invalidateQueries({ queryKey: ['ghost-routing', project] })
-    },
   })
   const setParallel = useMutation({
     mutationFn: ({ id, n }: { id: number; n: number }) =>
@@ -1177,6 +1187,19 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       filterable: false,
       renderCell: (p) => {
         if (!canWrite(project)) return null
+        if (p.row.status === 'disabled' && cloudLive(p.row) && admin) {
+          // Killed, but AWS refused the terminate: the instance is still
+          // there (and billing). Killing again retries it.
+          return (
+            <Tooltip title={'Killed, but its instance was not terminated'
+              + (p.row.cloud_note ? ` (${p.row.cloud_note})` : '')
+              + ' — kill again to retry the terminate'}>
+              <IconButton size="small" onClick={() => setConfirmKill(p.row)}>
+                <PowerSettingsNewIcon sx={{ fontSize: 17, color: neon.orange }} />
+              </IconButton>
+            </Tooltip>
+          )
+        }
         if (p.row.status === 'disabled') {
           return (
             <Tooltip title="Already killed">
@@ -1216,7 +1239,9 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 <EditIcon sx={{ fontSize: 16, color: neon.cyan }} />
               </IconButton>
             </Tooltip>
-            <Tooltip title="Kill this Ghost">
+            <Tooltip title={p.row.cloud_account_id != null
+              ? 'Kill this Ghost and terminate its AWS instance'
+              : 'Kill this Ghost'}>
               <IconButton size="small" onClick={() => setConfirmKill(p.row)}>
                 <PowerSettingsNewIcon sx={{ fontSize: 17, color: neon.red }} />
               </IconButton>
@@ -1447,10 +1472,17 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       },
     },
     {
-      // Only for ghosts Oddjob launched. Shown whenever any are in the
-      // fleet; a hand-deployed ghost reads "—" here, not a fault.
-      field: 'cloud_state', headerName: 'Cloud', width: 200,
-      valueGetter: (v) => v ?? '',
+      // How the ghost got there: Manual (someone ran the enrollment
+      // command) or AWS (Oddjob launched it). The instance details live
+      // in the tooltip and the detail panel, not as more text here.
+      // There is no "running" chip: the dot beside the name already says
+      // whether it is up, and the cycle button says it can move. Only a
+      // state worth acting on -- error, still provisioning, going away --
+      // and the no-EIP warning are shown; "never connected" is on the
+      // Deployed-to cell beside it.
+      field: 'cloud_type', headerName: 'Type', width: 170,
+      type: 'singleSelect', valueOptions: ['Manual', 'AWS'],
+      valueGetter: (_v, row) => (row.cloud_account_id != null ? 'AWS' : 'Manual'),
       renderCell: (p) => {
         const row = p.row as GhostAgent
         const blocks = row.active_blocks ?? []
@@ -1472,8 +1504,11 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           </Tooltip>
         )
         if (row.cloud_account_id == null) {
-          return blockChip || (
-            <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
+          return (
+            <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <Box component="span" sx={{ color: neon.muted, fontSize: 11.5 }}>Manual</Box>
+              {blockChip}
+            </Stack>
           )
         }
         const state = row.cloud_state ?? 'unknown'
@@ -1484,34 +1519,39 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
         return (
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
             <Tooltip title={
-              `${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}\n`
-              + `IP cycled ${row.cloud_ip_cycles ?? 0} time(s)`
-              + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
-              + ((row.cloud_cycle_failures ?? 0) > 0
-                ? `\n${row.cloud_cycle_failures} cycle(s) failed in a row; backing off` : '')
-              + (row.cloud_note ? `\n${row.cloud_note}` : '')
-              + (row.cloud_hint ? `\n${row.cloud_hint}` : '')}>
+              <Box component="span" sx={{ whiteSpace: 'pre-line' }}>
+                {`AWS instance ${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}`
+                + ` (${state})\n`
+                + `IP cycled ${row.cloud_ip_cycles ?? 0} time(s)`
+                + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
+                + ((row.cloud_cycle_failures ?? 0) > 0
+                  ? `\n${row.cloud_cycle_failures} cycle(s) failed in a row; backing off` : '')
+                + (row.cloud_note ? `\n${row.cloud_note}` : '')
+                + (row.cloud_hint ? `\n${row.cloud_hint}` : '')}
+              </Box>}>
+              <Box component="span" onClick={() => setDetailFor(row)} sx={{
+                color: neon.cyan, fontSize: 11.5, cursor: 'pointer',
+                display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
+                <CloudIcon sx={{ fontSize: 14 }} />AWS
+              </Box>
+            </Tooltip>
+            {!['running', 'cycling'].includes(state) && (
               <Chip size="small" label={state} sx={{
                 height: 17, fontSize: 9.5, color,
                 bgcolor: alpha(color, 0.14) }} />
-            </Tooltip>
+            )}
             {row.cloud_has_eip === false && live && (
               <Tooltip title={'No Elastic IP: the region\'s quota was full. On the '
                 + 'instance\'s auto-assigned public IP; rotation retries the allocation.'}>
                 <Box sx={{ color: neon.yellow, fontSize: 10.5 }}>no EIP</Box>
               </Tooltip>
             )}
-            {(row.cloud_ip_cycles ?? 0) > 0 && (
-              <Tooltip title={`Address rotated ${row.cloud_ip_cycles} time(s)`
-                + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')}>
-                <Box sx={{ color: neon.muted, fontSize: 10.5 }}>
-                  ↻{row.cloud_ip_cycles}
-                </Box>
-              </Tooltip>
-            )}
             {blockChip}
-            {live && canWrite(project) && (
-              <Tooltip title="Cycle IP — bind a fresh public address">
+            {live && row.status !== 'disabled' && canWrite(project) && (
+              <Tooltip title={`Cycle IP — bind a fresh public address (rotated `
+                + `${row.cloud_ip_cycles ?? 0} time(s)`
+                + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
+                + ')'}>
                 <span>
                   <IconButton size="small" disabled={busy}
                     onClick={() => cycleIp.mutate(row.id)}>
@@ -1519,13 +1559,6 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                       color: busy ? alpha(neon.muted, 0.5) : neon.yellow }} />
                   </IconButton>
                 </span>
-              </Tooltip>
-            )}
-            {live && admin && (
-              <Tooltip title="Terminate the instance">
-                <IconButton size="small" onClick={() => setConfirmTerminate(row)}>
-                  <DeleteForeverIcon sx={{ fontSize: 16, color: neon.red }} />
-                </IconButton>
               </Tooltip>
             )}
           </Stack>
@@ -1817,17 +1850,10 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             alignItems: "center"
           }}>
             {canWrite(project) && (
-              <Button size="small" startIcon={<AddIcon />}
-                onClick={() => setWizard(true)}
+              <Button size="small" startIcon={<AddIcon />} endIcon={<ArrowDropDownIcon />}
+                onClick={(e) => setDeployAnchor(e.currentTarget)}
                 sx={{ color: neon.green }}>
                 Deploy a Ghost
-              </Button>
-            )}
-            {admin && (
-              <Button size="small" startIcon={<CloudIcon />}
-                onClick={() => setCloudOpen(true)}
-                sx={{ color: neon.cyan }}>
-                AWS account
               </Button>
             )}
             {killed.length > 0 && (
@@ -1846,9 +1872,74 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       </>
       )}
 
+      <Menu anchorEl={deployAnchor} open={!!deployAnchor}
+        onClose={() => setDeployAnchor(null)}>
+        <MenuItem onClick={() => { setDeployAnchor(null); setWizard(true) }}>
+          <ListItemText primary="Deploy manually"
+            secondary="Enrollment token and a command to run anywhere"
+            slotProps={{ secondary: { sx: { fontSize: 11 } } }} />
+        </MenuItem>
+        {/* Visible even with no account anywhere: clicking it says where
+            to configure one, which a missing menu item never would. */}
+        <MenuItem disabled={!!effective?.configured && !admin}
+          onClick={() => {
+            setDeployAnchor(null)
+            if (effective?.configured) setProvisionOpen(true)
+            else setNoAwsAlert(true)
+          }}>
+          <CloudIcon sx={{ fontSize: 18, color: neon.cyan, mr: 1 }} />
+          <ListItemText primary="Deploy with AWS"
+            secondary={!effective?.configured
+              ? 'No AWS account configured'
+              : !admin ? 'Project admin only'
+              : `${effective.scope === 'project' ? 'Project' : 'Site'} account · `
+                + `${effective.region}`}
+            slotProps={{ secondary: { sx: { fontSize: 11 } } }} />
+        </MenuItem>
+      </Menu>
+
       {wizard && (
         <DeployWizard project={project} onClose={() => setWizard(false)} />
       )}
+
+      {provisionOpen && effective?.configured && (
+        <CloudProvisionDialog project={project} effective={effective}
+          onClose={() => setProvisionOpen(false)} />
+      )}
+
+      <Dialog open={noAwsAlert} onClose={() => setNoAwsAlert(false)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ color: neon.yellow, fontSize: 15 }}>No AWS account</DialogTitle>
+        <DialogContent>
+          <Alert severity="warning" variant="outlined" sx={{ fontSize: 12.5 }}>
+            No AWS account is configured. Configure one in Site settings → AWS
+            account, or in this project's settings → AWS account.
+          </Alert>
+          <Stack spacing={0.75} sx={{ mt: 1.5, fontSize: 12.5 }}>
+            {me?.user.is_site_admin && (
+              <Link component="button" underline="hover" sx={{ textAlign: 'left', color: neon.cyan }}
+                onClick={() => { setNoAwsAlert(false)
+                  push({ view: 'config', project: null, section: 'aws' }) }}>
+                Open Site Config → AWS account
+              </Link>
+            )}
+            {admin && (
+              <Link component="button" underline="hover" sx={{ textAlign: 'left', color: neon.cyan }}
+                onClick={() => { setNoAwsAlert(false)
+                  push({ view: 'settings', project, section: 'aws' }) }}>
+                Open {project} settings → AWS account
+              </Link>
+            )}
+            {!admin && !me?.user.is_site_admin && (
+              <Typography sx={{ fontSize: 12.5, color: neon.muted }}>
+                Ask a site admin or a project admin to configure one.
+              </Typography>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setNoAwsAlert(false)} sx={{ color: neon.muted }}>Close</Button>
+        </DialogActions>
+      </Dialog>
 
       {proxyFor && (
         <ProxySetupDialog project={project} agent={proxyFor}
@@ -1865,54 +1956,13 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
 
       {detail && (
         <GhostDetailPanel agent={detail} onClose={() => setDetailFor(null)}
-          canCycle={canWrite(project)} canTerminate={admin}
+          canCycle={canWrite(project)} canKill={admin}
           cycling={cycleIp.isPending && cycleIp.variables === detail.id}
           cycleError={cycleIp.error && cycleIp.variables === detail.id
             ? String(cycleIp.error) : null}
           onCycle={() => cycleIp.mutate(detail.id)}
-          onTerminate={() => setConfirmTerminate(detail)} />
+          onKill={() => setConfirmKill(detail)} />
       )}
-
-      {cloudOpen && (
-        <CloudAccountDialog project={project} onClose={() => setCloudOpen(false)} />
-      )}
-
-      <Dialog open={!!confirmTerminate}
-        onClose={() => { setConfirmTerminate(null); terminate.reset() }}>
-        <DialogTitle sx={{ color: neon.red }}>
-          Terminate {confirmTerminate?.name}?
-        </DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" sx={{ color: neon.text }}>
-            The EC2 instance {confirmTerminate?.cloud_instance_id ?? ''} is
-            destroyed and its public address released. The ghost is retired
-            and stops taking work.
-          </Typography>
-          <Divider sx={{ my: 1.5, borderColor: alpha(neon.cyan, 0.15) }} />
-          <Typography variant="body2" sx={{ color: neon.muted }}>
-            Everything it has already found stays, as does its record.
-          </Typography>
-          {(confirmTerminate?.running_tasks ?? 0) > 0 && (
-            <Alert severity="warning" sx={{ mt: 1.5 }}>
-              {confirmTerminate?.running_tasks} task(s) are running on it right
-              now and will not report.
-            </Alert>
-          )}
-          {terminate.error ? <Alert severity="error" sx={{ mt: 1.5 }}>
-            {String(terminate.error)}</Alert> : null}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => { setConfirmTerminate(null); terminate.reset() }}
-            sx={{ color: neon.muted }}>
-            Cancel
-          </Button>
-          <Button disabled={terminate.isPending}
-            onClick={() => confirmTerminate && terminate.mutate(confirmTerminate.id)}
-            sx={{ color: neon.red }}>
-            {terminate.isPending ? 'Terminating…' : 'Terminate it'}
-          </Button>
-        </DialogActions>
-      </Dialog>
 
       <Dialog open={!!confirmKill} onClose={() => setConfirmKill(null)}>
         <DialogTitle sx={{ color: neon.red }}>
@@ -1923,6 +1973,14 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             Its credential stops working, its queued tasking is cancelled, and
             the next time it checks in it is told to exit.
           </Typography>
+          {confirmKill && cloudLive(confirmKill) && (
+            <Alert severity="warning" sx={{ mt: 1.5, fontSize: 12.5 }}>
+              This is an AWS ghost: its EC2 instance
+              {confirmKill.cloud_instance_id ? ` ${confirmKill.cloud_instance_id}` : ''}
+              {confirmKill.cloud_region ? ` (${confirmKill.cloud_region})` : ''} is
+              terminated and its Elastic IP released. That cannot be undone.
+            </Alert>
+          )}
           <Divider sx={{ my: 1.5, borderColor: alpha(neon.cyan, 0.15) }} />
           <Typography variant="body2" sx={{ color: neon.muted }}>
             Everything it has already found stays. This does not delete the

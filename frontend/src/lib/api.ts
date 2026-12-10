@@ -1234,9 +1234,31 @@ export interface GhostBlock {
   first_seen: string | null
   last_seen: string | null
 }
-/** The engagement's cloud account. The secret never comes back — only
+export type CloudScope = 'site' | 'project'
+
+/** GET /api/ghosts/cloud/effective: what a provision for this project
+ *  would launch on -- its own account, else the site's, else nothing.
+ *  Readable at `user`; carries no credential at all. */
+export interface CloudEffective {
+  configured: boolean
+  scope: CloudScope | null
+  region: string | null
+  instance_type: string | null
+  effective_server_url: string | null
+  server_url_problem: string | null
+  ghost_insecure: boolean
+  max_instances: number | null
+  /** On that account: for the site account, across every project. */
+  live_instances: number | null
+  /** False: a secret must be re-entered before anything can launch. */
+  usable: boolean
+}
+
+/** A cloud account, site-wide or one engagement's. The secret never comes back — only
  *  whether one is on file and openable. */
 export interface CloudAccount {
+  /** "site": the site-wide account; "project": one engagement's own. */
+  scope: CloudScope
   provider: string
   access_key_id: string | null
   /** False with an access key present means re-enter the secret. */
@@ -1325,6 +1347,11 @@ export interface CloudProvisionResult {
   /** What the launched ghosts were told to dial, and whether they verify. */
   server_url: string
   ghost_insecure: boolean
+  /** Which account it launched on. */
+  scope?: CloudScope
+  /** Set when the launch went ahead but something is worth saying -- a
+   *  certificate this server could not verify, say. */
+  warning?: string | null
   agents: Array<{ id: number; name: string; state: string | null
                   ip: string | null; note: string | null; has_eip?: boolean }>
 }
@@ -2550,14 +2577,27 @@ export const api = {
    *  with it, so a plain link works and the browser streams it. */
   ghostDownloadUrl: (goos: string, arch: string) =>
     `/api/ghosts/download/${encodeURIComponent(goos)}/${encodeURIComponent(arch)}`,
-  /** The engagement's AWS account for provisioned ghosts, or null.
-   *  Admin on the project. */
+  /** Which AWS account a provision for this project would use, and
+   *  where its ghosts would dial. User on the project; no secrets. */
+  cloudEffective: (project: string) =>
+    req<CloudEffective>('/api/ghosts/cloud/effective' + qs({ project })),
+  /** The site-wide AWS account, or null. Site admin. */
+  siteCloudAccount: () => req<CloudAccount | null>('/api/site/cloud'),
+  setSiteCloudAccount: (body: CloudAccountIn) =>
+    req<CloudAccount>('/api/site/cloud', { method: 'PUT', body: JSON.stringify(body) }),
+  deleteSiteCloudAccount: () => req<void>('/api/site/cloud', { method: 'DELETE' }),
+  testSiteCloudAccess: (body: { access_key_id?: string; secret_key?: string; region?: string }) =>
+    req<CloudAccessTest>('/api/site/cloud/test',
+      { method: 'POST', body: JSON.stringify(body) }),
+  /** The engagement's OWN AWS account (an override of the site's), or
+   *  null. Admin on the project. */
   cloudAccount: (project: string) =>
     req<CloudAccount | null>('/api/ghosts/cloud' + qs({ project })),
   setCloudAccount: (project: string, body: CloudAccountIn) =>
     req<CloudAccount>('/api/ghosts/cloud' + qs({ project }),
       { method: 'PUT', body: JSON.stringify(body) }),
-  /** Forgets the credentials. Instances already launched keep running. */
+  /** Removes the override; the project falls back to the site account.
+   *  Instances already launched keep running. */
   deleteCloudAccount: (project: string) =>
     req<void>('/api/ghosts/cloud' + qs({ project }), { method: 'DELETE' }),
   /** sts:GetCallerIdentity with the stored key, or with unsaved values
@@ -2566,11 +2606,12 @@ export const api = {
                     body: { access_key_id?: string; secret_key?: string; region?: string }) =>
     req<CloudAccessTest>('/api/ghosts/cloud/test' + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),
-  /** Elastic IP quota headroom in the account's region, read from AWS
-   *  with the stored key. Admin. */
+  /** Elastic IP quota headroom in the EFFECTIVE account's region, read
+   *  from AWS with its stored key. Admin. */
   cloudEipHeadroom: (project: string) =>
     req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom' + qs({ project })),
-  /** Launch `count` ghosts on the account and enrol them. Admin. */
+  /** Launch `count` ghosts on the effective account and enrol them.
+   *  Admin. 409 when no account is configured anywhere. */
   provisionCloud: (project: string, count: number) =>
     req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
       { method: 'POST', body: JSON.stringify({ count }) }),

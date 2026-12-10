@@ -304,6 +304,11 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 async with _Sess() as s:
+                    # Every row, both scopes: the site account (no
+                    # project) carries Ghosts of many projects, and a
+                    # project account Ghosts of one. Each Ghost is found
+                    # by the row it was LAUNCHED on, never the project's
+                    # current effective account.
                     accts = (await s.execute(select(CloudAccount))).scalars().all()
                     now = datetime.now(UTC)
                     for acct in accts:
@@ -564,7 +569,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           scans.router, web.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
           c2.router,
-          cloud.router,
+          cloud.router, cloud.site_router,
           reports.router,
           audit.router,
           vulnfeeds.router,

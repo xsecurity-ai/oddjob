@@ -337,12 +337,12 @@ export function NewProjectDialog({ onClose, onCreated }: {
               sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 10,
                     letterSpacing: '0.16em', color: neon.cyan, px: 0,
                     textShadow: glow(neon.cyan, 0.45) }}>
-              AWS account (for ghosts)
+              AWS account (overrides site)
             </Button>
             <Typography sx={{ fontSize: 10.5, color: alpha(neon.muted, 0.85) }}>
-              Optional. Lets Oddjob launch ghosts on your account for this
-              engagement. Saved only if an access key is entered; the secret is
-              write-only.
+              Optional. Without one, ghosts deployed with AWS use the site
+              account (Site Config → AWS account). Saved only if an access key
+              is entered; the secret is write-only.
             </Typography>
           </Box>
           <Collapse in={cloudOpen} unmountOnExit>

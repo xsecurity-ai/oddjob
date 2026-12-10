@@ -87,6 +87,9 @@ WAIVED = {
     ("settings.py", "settings"): "settings are installation-wide, admin-only",
     ("actions.py", "actions"): "only on the branch where the service is gone, "
                                "so there is no project left to resolve",
+    ("cloud.py", "agents"): "the site AWS account (set/delete) belongs to no "
+                            "project and is edited by site admins only; the "
+                            "project routes in cloud.py all pass project=",
 }
 
 CALL = re.compile(r"broker\.publish\(\s*(?P<kind>[\"'][a-z_]+[\"']|[A-Za-z_][\w.]*)"

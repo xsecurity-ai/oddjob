@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type SettingSpec } from '../lib/api'
 import { neon, glow } from '../theme'
 import { ConfigSections } from '../components/ConfigSections'
+import { CloudAccountEditor } from '../components/CloudAccountPanel'
 import { maybeSorted } from '../lib/sortOptions'
 
 /**
@@ -305,7 +306,7 @@ export function SiteConfigView() {
             existed was to scroll past every other one. Hidden groups
             stay mounted — see ConfigSections — so switching away
             from a half-filled form does not discard it. */}
-        <ConfigSections sections={data.groups.map((g) => ({
+        <ConfigSections sections={[...data.groups.map((g) => ({
           key: g,
           label: g,
           hint: `${data.spec.filter((f) => f.group === g && visible(f)).length}`,
@@ -360,7 +361,13 @@ export function SiteConfigView() {
             </Stack>
           </Paper>
           ),
-        }))} />
+        })),
+        // Not a spec group: the AWS account has a write-only secret, a
+        // live access test and its own save, like a project's override,
+        // and shares that editor rather than growing a second one here.
+        // "Save configuration" below does not touch it.
+        { key: 'aws', label: 'AWS account', node: <CloudAccountEditor scope="site" /> },
+        ]} />
 
         <Box sx={{ position: 'sticky', bottom: 0, py: 1.5,
                    background: `linear-gradient(transparent, ${alpha(neon.bgDeep, 0.9)} 40%)` }}>

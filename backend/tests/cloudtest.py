@@ -2363,6 +2363,285 @@ check("...and none on one launched moments ago",
       _fresh and all(x.get("cloud_hint") is None for x in _fresh),
       str([(x.get("id"), x.get("cloud_hint")) for x in _fresh]))
 
+# =====================================================================
+print("\n== the site account, and a project's override of it ==")
+SITE = "/api/site/cloud"
+SITE_SECRET = "cloudtest-site-secret-not-real-5555555555"
+SITE_AKID = "AKID-CLOUDTEST-SITE"
+call("/api/projects", "POST", {
+    "code": "CLOUD-S3", "name": "Site account user",
+    "members": [{"username": "bob", "role": "user"},
+                {"username": "carol", "role": "viewer"}]}, token=admin)
+call("/api/projects", "POST", {"code": "CLOUD-S4", "name": "Another on the site"},
+     token=admin)
+EFF3 = "/api/ghosts/cloud/effective?project=CLOUD-S3"
+
+st, e = call(EFF3, token=bob)
+check("effective with no account anywhere: not configured",
+      st == 200 and (e or {}).get("configured") is False and e.get("scope") is None,
+      f"status={st} {e}")
+st, r = call("/api/ghosts/cloud/provision?project=CLOUD-S3", "POST", {"count": 1},
+             token=admin)
+check("provision with no account anywhere is 409 and says where to configure one",
+      st == 409 and "Site settings" in json.dumps(r) and "project's settings" in json.dumps(r),
+      f"status={st} {r}")
+st, r = call("/api/ghosts/cloud/eip-headroom?project=CLOUD-S3", token=admin)
+check("eip-headroom with no account anywhere is 409 with the same message",
+      st == 409 and "Site settings" in json.dumps(r), f"status={st} {r}")
+
+for who, tok in (("project user", bob), ("readonly", carol), ("non-member", dave)):
+    st, _ = call(SITE, token=tok)
+    check(f"{who} cannot read the site account", st == 403, f"status={st}")
+    st, _ = call(SITE, "PUT", {"access_key_id": "AKID-HIJACK", "secret_key": "x" * 20},
+                 token=tok)
+    check(f"{who} cannot set the site account", st == 403, f"status={st}")
+    st, _ = call(SITE, "DELETE", token=tok)
+    check(f"{who} cannot delete the site account", st == 403, f"status={st}")
+    st, _ = call(SITE + "/test", "POST", {}, token=tok)
+    check(f"{who} cannot test the site account", st == 403, f"status={st}")
+check("the refusals created nothing",
+      q("SELECT count(*) FROM cloud_accounts WHERE project_id IS NULL")[0][0] == 0)
+
+st, a = call(SITE, token=admin)
+check("no site account yet reads as null", st == 200 and a is None, f"status={st} {a}")
+st, a = call(SITE, "PUT", {"access_key_id": SITE_AKID, "secret_key": SITE_SECRET,
+                           "region": "us-west-2", "max_instances": 2,
+                           "ghost_image": "example/ghost:test",
+                           "server_url": "https://oddjob.acme.example"}, token=admin)
+check("site admin PUT of the site account", st == 200 and (a or {}).get("scope") == "site"
+      and a.get("secret_set") is True and a.get("region") == "us-west-2",
+      f"status={st} {str(a)[:200]}")
+check("the site secret is not in the response", SITE_SECRET not in json.dumps(a))
+st, g = call(SITE, token=admin)
+check("GET shows it, without the secret",
+      st == 200 and (g or {}).get("access_key_id") == SITE_AKID
+      and SITE_SECRET not in json.dumps(g), f"status={st}")
+blob = q("SELECT secret_key_sealed FROM cloud_accounts WHERE project_id IS NULL")[0][0]
+check("stored sealed, not in plaintext", blob and SITE_SECRET not in blob)
+check("the site account change is audited",
+      q("SELECT count(*) FROM audit_events WHERE action = 'cloud.site_account'")[0][0] == 1)
+check("...and the secret is not in the audit log",
+      q("SELECT count(*) FROM audit_events WHERE coalesce(detail,'') LIKE %s",
+        (f"%{SITE_SECRET}%",))[0][0] == 0)
+st, a = call(SITE, "PUT", {"access_key_id": SITE_AKID, "region": "us-west-2",
+                           "max_instances": 2, "ghost_image": "example/ghost:test",
+                           "server_url": "https://oddjob.acme.example"}, token=admin)
+check("a second PUT updates the one site row, keeping the secret",
+      st == 200 and a.get("secret_set") is True
+      and q("SELECT count(*) FROM cloud_accounts WHERE project_id IS NULL")[0][0] == 1
+      and q("SELECT secret_key_sealed FROM cloud_accounts WHERE project_id IS NULL")[0][0]
+      == blob, f"status={st}")
+try:
+    with connect() as _c:
+        _c.execute("INSERT INTO cloud_accounts (project_id,provider,region,instance_type,"
+                   "ghost_image,max_instances,rotate_minutes,created_at,updated_at) "
+                   "VALUES (NULL,'aws','us-east-1','t3.small','x',1,10,now(),now())")
+    _dup = None
+except Exception as e:  # noqa: BLE001
+    _dup = e
+check("the database refuses a second site account", _dup is not None, repr(_dup)[:120])
+
+st, e = call(EFF3, token=bob)
+check("with no override, effective is the site account (readable by a project user)",
+      st == 200 and e.get("configured") is True and e.get("scope") == "site"
+      and e.get("region") == "us-west-2" and e.get("max_instances") == 2
+      and e.get("effective_server_url") == "https://oddjob.acme.example"
+      and e.get("usable") is True, str(e))
+check("...and carries no credential, not even the key id",
+      SITE_SECRET not in json.dumps(e) and SITE_AKID not in json.dumps(e)
+      and not any("key" in k or "secret" in k for k in e), str(sorted(e)))
+st, _ = call(EFF3, token=carol)
+check("a readonly member cannot read effective (user+)", st == 403, f"status={st}")
+st, _ = call(EFF3, token=dave)
+check("a non-member cannot read effective", st in (403, 404), f"status={st}")
+st, a = call("/api/ghosts/cloud?project=CLOUD-S3", token=admin)
+check("the project's own account (override) is still null", st == 200 and a is None, str(a))
+
+ACCT3 = "/api/ghosts/cloud?project=CLOUD-S3"
+st, _ = call(ACCT3, "PUT", {"access_key_id": "AKID-HIJACK", "secret_key": "x" * 20},
+             token=bob)
+check("a project user cannot set the override", st == 403, f"status={st}")
+st, a = call(ACCT3, "PUT", {"access_key_id": "AKID-CLOUDTEST-P3", "secret_key": SECRET,
+                            "region": "eu-west-1", "max_instances": 3,
+                            "ghost_image": "example/ghost:test",
+                            "server_url": "https://p3.acme.example"}, token=admin)
+check("project admin sets an override", st == 200 and (a or {}).get("scope") == "project",
+      f"status={st} {str(a)[:200]}")
+st, e = call(EFF3, token=bob)
+check("the override wins", e.get("scope") == "project" and e.get("region") == "eu-west-1"
+      and e.get("effective_server_url") == "https://p3.acme.example", str(e))
+st, e4 = call("/api/ghosts/cloud/effective?project=CLOUD-S4", token=admin)
+check("...for that project only: another still uses the site account",
+      e4.get("scope") == "site", str(e4))
+st, _ = call(ACCT3, "DELETE", token=bob)
+check("a project user cannot remove the override", st == 403, f"status={st}")
+st, _ = call(ACCT3, "DELETE", token=admin)
+check("project admin removes the override", st == 204, f"status={st}")
+st, e = call(EFF3, token=bob)
+check("removing it falls back to the site account", e.get("scope") == "site"
+      and e.get("region") == "us-west-2", str(e))
+check("...and the site account is untouched",
+      q("SELECT count(*) FROM cloud_accounts WHERE project_id IS NULL")[0][0] == 1)
+
+
+async def site_section():
+    out = {}
+    from sqlalchemy import select as _sel
+
+    from app.routers.agents import kill_agent
+    async with SessionLocal() as s:
+        site = await cloudaws.site_account(s)
+        p3 = (await s.execute(_sel(Project).where(Project.code == "CLOUD-S3"))).scalar_one()
+        p4 = (await s.execute(_sel(Project).where(Project.code == "CLOUD-S4"))).scalar_one()
+        root = (await s.execute(_sel(User).where(User.username == "root"))).scalar_one()
+        out["eff3"] = (await cloudaws.effective_account(s, p3.id)).id == site.id
+        # One launched for CLOUD-S4 on the site account...
+        made = await cloudaws.provision(s, p4, site, 1,
+                                        server_url="https://oddjob.acme.example",
+                                        fleet=FakeFleet())
+        a4 = made[0]
+        out["launched_on_site"] = (a4.cloud_account_id == site.id
+                                   and a4.cloud_state == "running"
+                                   and a4.project_id == p4.id)
+        # ...counts against CLOUD-S3's provision too: one budget.
+        try:
+            await cloudaws.check_ceiling(s, site, 2)
+            out["ceiling"] = None
+        except cloudaws.CloudError as e:
+            out["ceiling"] = str(e)
+        await cloudaws.check_ceiling(s, site, 1)        # 1 + 1 <= 2: allowed
+
+        # A Ghost keeps the row it was launched on when the project's
+        # effective account changes under it.
+        mine = CloudAccount(project_id=p4.id, provider="aws", region="eu-west-1",
+                            access_key_id="AKID-P4",
+                            secret_key_sealed=cloudcrypto.seal_secret("p4-secret-not-real"))
+        s.add(mine)
+        await s.commit()
+        out["eff4_now_project"] = (await cloudaws.effective_account(s, p4.id)).id == mine.id
+        _, acct_for_agent = await cloud_router._agent_for_cloud(s, root, a4.id, "user")
+        out["keeps_row"] = acct_for_agent.id == site.id
+
+        # Cycle and the sweep reach Ghosts on the site account.
+        f = FakeFleet()
+        ip = await cloudaws.cycle_ip(s, a4, site, fleet=f)
+        out["cycled"] = bool(ip) and a4.cloud_ip_cycles >= 1
+        a4.cloud_eip_leaked = None
+        stuck = "eipalloc-sitetest"
+        AWS.addresses[stuck] = {"ip": "203.0.113.250", "assoc": None, "iid": None,
+                                "tags": {"oddjob": "ghost"}}
+        cloudaws._record_leak(a4, stuck, "test")
+        await s.commit()
+        res = await cloudaws.sweep_addresses(s, site, fleet_for_region=lambda r: FakeFleet())
+        await s.refresh(a4)
+        out["sweep"] = (stuck in res["released"], a4.cloud_eip_leaked, res)
+
+        # Killing a cloud Ghost terminates it -- on the account it was
+        # launched from, through the same route the UI, API and MCP use.
+        real_ff = cloudaws.fleet_for
+        used = []
+
+        def fake_ff(account, region=None, fleet=None):
+            used.append(account.id)
+            return fleet or FakeFleet()
+        cloudaws.fleet_for = fake_ff
+        try:
+            iid = a4.cloud_instance_id
+            ao = await kill_agent(a4.id, pr=p4, user=root, session=s)
+            await cloudaws.drain_followups()
+            await s.refresh(a4)
+            out["kill"] = (a4.status, a4.cloud_state, a4.retired_at is not None,
+                           a4.cloud_eip_alloc_id, AWS.instances[iid]["state"], used[:],
+                           ao.cloud_state)
+            out["kill_audit"] = (await s.execute(_sel(AuditEvent.detail).where(
+                AuditEvent.action == "ghost.kill").order_by(
+                AuditEvent.id.desc()).limit(1))).scalar_one()
+
+            # AWS refuses: the lockout stands, the failure is on the row.
+            more = await cloudaws.provision(s, p4, site, 1,
+                                            server_url="https://oddjob.acme.example",
+                                            fleet=FakeFleet())
+            b = more[0]
+            bad = FakeFleet()
+            bad.ec2.fail["terminate_instances"] = FakeClientError("UnauthorizedOperation")
+            cloudaws.fleet_for = lambda account, region=None: bad
+            await kill_agent(b.id, pr=p4, user=root, session=s)
+            await s.refresh(b)
+            out["kill_fail"] = (b.status, b.cloud_state, b.cloud_note, b.retired_at)
+            out["kill_fail_audit"] = (await s.execute(_sel(AuditEvent.detail).where(
+                AuditEvent.action == "ghost.kill").order_by(
+                AuditEvent.id.desc()).limit(1))).scalar_one()
+            # Killing again retries, and this time it goes.
+            cloudaws.fleet_for = lambda account, region=None: FakeFleet()
+            await kill_agent(b.id, pr=p4, user=root, session=s)
+            await cloudaws.drain_followups()
+            await s.refresh(b)
+            out["kill_retry"] = (b.cloud_state, b.retired_at is not None)
+
+            # A hand-deployed Ghost's kill never reaches the cloud.
+            hand = Agent(project_id=p4.id, name="hand-deployed-1",
+                         connection_mode="callback", target_os="linux",
+                         status="offline", **cloudaws._mint_token()[1])
+            s.add(hand)
+            await s.commit()
+            used.clear()
+            cloudaws.fleet_for = fake_ff
+            await kill_agent(hand.id, pr=p4, user=root, session=s)
+            await s.refresh(hand)
+            out["hand"] = (hand.status, hand.cloud_state, used[:])
+        finally:
+            cloudaws.fleet_for = real_ff
+        out["site_id"] = site.id
+        await s.delete(mine)
+        await s.commit()
+    return out
+
+
+r = asyncio.run(site_section())
+check("in-process, CLOUD-S3's effective account is the site row", r["eff3"])
+check("a provision with no override launches on the site account", r["launched_on_site"])
+check("the site ceiling counts Ghosts of every project using it",
+      r["ceiling"] and "ceiling of 2" in r["ceiling"]
+      and "across all projects" in r["ceiling"], str(r["ceiling"]))
+check("an override set later makes it the effective account...", r["eff4_now_project"])
+check("...but the running Ghost keeps the site row it was launched on", r["keeps_row"])
+check("cycle works on a site-account Ghost", r["cycled"])
+check("the sweep of the site account retries its Ghosts' recorded leaks",
+      r["sweep"][0] and r["sweep"][1] is None, str(r["sweep"]))
+st_, cs_, retired, alloc_, istate, used, out_state = r["kill"]
+check("kill of a cloud Ghost disables it AND terminates the instance",
+      st_ == "disabled" and cs_ == "terminated" and retired and alloc_ is None
+      and istate in ("shutting-down", "terminated") and out_state == "terminated",
+      str(r["kill"]))
+check("...using the account it was launched on (site), not the new override",
+      used and set(used) == {r["site_id"]}, str(used))
+check("...and the kill is audited with the terminate",
+      "terminated instance" in (r["kill_audit"] or "")
+      and "Elastic IP released" in (r["kill_audit"] or ""), str(r["kill_audit"]))
+st_, cs_, note, retired = r["kill_fail"]
+check("a terminate AWS refuses: the ghost is still locked out",
+      st_ == "disabled", str(r["kill_fail"]))
+check("...the failure is on the row and in the audit line, not retired",
+      cs_ == "error" and "terminate failed" in (note or "") and retired is None
+      and "NOT terminated" in (r["kill_fail_audit"] or ""),
+      f"{r['kill_fail']} {r['kill_fail_audit']}")
+check("killing it again retries the terminate", r["kill_retry"] == ("terminated", True),
+      str(r["kill_retry"]))
+check("a hand-deployed Ghost's kill touches no cloud",
+      r["hand"][0] == "disabled" and r["hand"][1] is None and r["hand"][2] == [],
+      str(r["hand"]))
+
+st, a = call(SITE, token=admin)
+check("the site account's live_instances counts across projects",
+      st == 200 and a.get("live_instances") == 0, str(a)[:200])
+st, _ = call(SITE, "DELETE", token=admin)
+check("site admin removes the site account", st == 204, f"status={st}")
+st, e = call(EFF3, token=bob)
+check("...and CLOUD-S3 has no account again", e.get("configured") is False, str(e))
+check("the removal is audited",
+      q("SELECT count(*) FROM audit_events WHERE action = 'cloud.site_account.delete'")[0][0]
+      == 1)
+
 print(f"\n{ok} passed, {fail} failed")
 if fail:
     raise SystemExit(1)
