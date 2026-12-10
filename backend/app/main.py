@@ -284,7 +284,8 @@ async def lifespan(app: FastAPI):
     #
     # The same loop sweeps each account's Elastic IPs every
     # cloudaws.SWEEP_EVERY: addresses a terminate or cycle could not
-    # release, and oddjob-tagged ones no Ghost holds (sweep_addresses).
+    # release, and oddjob-tagged ones no Ghost holds (sweep_addresses) --
+    # and oddjob-tagged network interfaces left `available`.
     async def _cloud_ip_rotation():
         from datetime import UTC, datetime, timedelta
 
@@ -352,6 +353,10 @@ async def lifespan(app: FastAPI):
                             print(f"cloud: EIP sweep account {acct_id}: "
                                   f"released {res['released']}, still "
                                   f"leaked {res['still_leaked']}")
+                        if res.get("enis_deleted") or res.get("eni_errors"):
+                            print(f"cloud: ENI sweep account {acct_id}: "
+                                  f"deleted {res.get('enis_deleted')}, "
+                                  f"errors {res.get('eni_errors')}")
                     except Exception as e:               # noqa: BLE001
                         print(f"cloud: EIP sweep account {acct_id} "
                               f"failed: {e}")

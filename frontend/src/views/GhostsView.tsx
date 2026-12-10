@@ -274,6 +274,11 @@ function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
         {(agent.cloud_cycle_failures ?? 0) > 0
           ? ` · ${agent.cloud_cycle_failures} failed in a row, backing off` : ''}
       </Typography>
+      {agent.cloud_hint && (
+        <Alert severity="warning" sx={{ fontSize: 11.5, py: 0 }}>
+          {agent.cloud_hint}
+        </Alert>
+      )}
       {agent.cloud_note && (
         <Alert severity={state === 'error' ? 'error'
           : (agent.cloud_cycle_failures ?? 0) > 0 || agent.cloud_has_eip === false
@@ -1244,6 +1249,17 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       renderCell: (p) => {
         // Nothing is known until it connects. Showing the OS the operator
         // *intended* in this column would be stating a guess as a fact.
+        if (!p.value && p.row.cloud_hint) {
+          // A cloud ghost this long without first contact will not make
+          // it: say so, rather than look pending forever.
+          return (
+            <Tooltip title={p.row.cloud_hint}>
+              <Box component="span" sx={{ color: neon.yellow }}>
+                never connected
+              </Box>
+            </Tooltip>
+          )
+        }
         if (!p.value) {
           return (
             <Tooltip title="Known once the agent connects for the first time">
@@ -1473,7 +1489,8 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
               + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
               + ((row.cloud_cycle_failures ?? 0) > 0
                 ? `\n${row.cloud_cycle_failures} cycle(s) failed in a row; backing off` : '')
-              + (row.cloud_note ? `\n${row.cloud_note}` : '')}>
+              + (row.cloud_note ? `\n${row.cloud_note}` : '')
+              + (row.cloud_hint ? `\n${row.cloud_hint}` : '')}>
               <Chip size="small" label={state} sx={{
                 height: 17, fontSize: 9.5, color,
                 bgcolor: alpha(color, 0.14) }} />
