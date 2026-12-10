@@ -938,6 +938,15 @@ check("a deliberately malformed request line is not repaired",
 check("a request with no blank line still gets a terminator",
       _wf("GET / HTTP/1.1\nHost: a.acme.example")
       == "GET / HTTP/1.1\r\nHost: a.acme.example\r\n\r\n")
+check("a terminator cut short by $(...) is completed, not padded after a stray CR",
+      _wf("GET / HTTP/1.1\r\nHost: a.acme.example\r\nConnection: close\r\n\r")
+      == "GET / HTTP/1.1\r\nHost: a.acme.example\r\nConnection: close\r\n\r\n")
+check("...and a head ending in one CRLF gets exactly one blank line",
+      _wf("GET / HTTP/1.1\r\nHost: a.acme.example\r\n")
+      == "GET / HTTP/1.1\r\nHost: a.acme.example\r\n\r\n")
+check("a CR doubled before a line ending is not left in a header value",
+      _wf("GET / HTTP/1.1\r\r\nHost: a.acme.example\r\n\r\n")
+      == "GET / HTTP/1.1\r\nHost: a.acme.example\r\n\r\n")
 
 # What the dispatch-time scope gate is offered out of a replay's
 # arguments. The gate reads EVERY argument looking for hosts, which is

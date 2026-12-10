@@ -544,10 +544,19 @@ def wire_form(raw: str) -> str:
         # No blank line: all head, no body. Sent with the terminator
         # added rather than refused — a GET with no body is the common
         # case and the editor's trailing newline is easy to lose.
-        head, body = text, ""
+        #
+        # Whatever partial terminator is left at the end is dropped
+        # first, not padded: shell `$(printf '...\r\n\r\n')` strips the
+        # final LF, leaving `...\r\n\r`, and appending a terminator to
+        # that put a lone CR line on the wire (`\r\n\r\r\n\r\n`) which
+        # nginx answers with 400 -- a refusal the target never made.
+        head, body = text.rstrip("\r\n"), ""
     else:
         head, body = text[:cut], text[cut + width:]
-    head = "\r\n".join(head.replace("\r\n", "\n").split("\n"))
+    # One line ending per line: a CR left at the end of a line (CRCRLF,
+    # or a stray CR before a bare LF) is not part of the header value.
+    head = "\r\n".join(line.rstrip("\r")
+                        for line in head.replace("\r\n", "\n").split("\n"))
     return head + "\r\n\r\n" + body
 
 
