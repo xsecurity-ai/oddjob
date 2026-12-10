@@ -161,27 +161,32 @@ async def probe_server(url: str, insecure: bool) -> dict:
 #: waiting on the Provision button.
 PREFLIGHT_TIMEOUT = 3.0
 
-#: The refusal when the certificate does not verify and Ghosts would check
-#: it. Worded as the ticket that asked for it put it: what is wrong, and
-#: the two ways to fix it.
-CERT_REFUSAL = ("ghosts would reject this server's certificate — tick "
-                "'Ghosts skip TLS verification' or install a trusted cert")
+#: The WARNING when the certificate does not verify from this server and
+#: Ghosts would check it. Deliberately not a refusal: on a live deployment
+#: whose certificate is issued by a private CA, this server's own
+#: verification failed while the Ghosts enrolled fine (the trust store
+#: they verify against is not this process's), so refusing would block
+#: provisions that work. The operator is told, and the never-connected
+#: hint on the Ghost (`cloud_hint`) says so again if it really does fail.
+CERT_WARNING = ("this server could not verify its own certificate at the "
+                "Server URL; if the Ghosts cannot either they will sit at "
+                "'awaiting first contact' -- tick 'Ghosts skip TLS "
+                "verification' if that happens")
 
 
-async def preflight_server(url: str, insecure: bool) -> str | None:
-    """Why Ghosts launched now could not reach `url`, or None if they could.
+async def preflight_server(url: str, insecure: bool) -> tuple[str | None, str | None]:
+    """(refusal, warning) for launching Ghosts that dial `url`.
 
     Probes it from this server the way `probe_server` does for Test access
-    (looked up per call, so tests swap in a fake). Refuses on a certificate
-    that does not verify while Ghosts would verify it -- five instances
-    sat at "awaiting first contact" until their tokens expired for exactly
-    that -- and on a URL that does not answer at all. A Ghost cannot be
-    fixed in place (no SSH, no SSM), so a launch that cannot work is
-    refused before anything is spent on it.
+    (looked up per call, so tests swap in a fake). REFUSES only when the URL
+    does not answer at all -- a wrong scheme, port or name -- because a
+    Ghost cannot be fixed in place (no SSH, no SSM). A certificate that does
+    not verify HERE is only a warning: the TLS handshake reached a server,
+    which is an answer, and the Ghosts' trust store is not this process's
+    (see CERT_WARNING).
 
     From this server is not from the instance: a security group or a
-    split-horizon name can still differ. What it does catch -- a wrong
-    scheme, port, name or certificate -- is what has actually gone wrong."""
+    split-horizon name can still differ."""
     try:
         res = await asyncio.wait_for(probe_server(url, insecure),
                                      timeout=PREFLIGHT_TIMEOUT)
@@ -189,18 +194,18 @@ async def preflight_server(url: str, insecure: bool) -> str | None:
         return (f"this server could not reach {url} within "
                 f"{PREFLIGHT_TIMEOUT:g}s, so Ghosts launched now would not "
                 f"either — set Server URL on the cloud account to an address "
-                f"that answers, then check it with Test access")
+                f"that answers, then check it with Test access"), None
     if (url.lower().startswith("https://") and not insecure
             and res.get("cert_verifies") is False):
         why = res.get("server_error")
-        return CERT_REFUSAL + (f" ({url}: {why})" if why else f" ({url})")
+        return None, CERT_WARNING + (f" ({url}: {why})" if why else f" ({url})")
     if not res.get("server_reachable"):
         return (f"this server could not reach {url} "
                 f"({res.get('server_error') or 'no answer'}), so Ghosts "
                 f"launched now would not either — set Server URL on the cloud "
                 f"account to an address that answers, then check it with "
-                f"Test access")
-    return None
+                f"Test access"), None
+    return None, None
 
 
 #: How long `wait_running` waits for a launched instance to leave `pending`:

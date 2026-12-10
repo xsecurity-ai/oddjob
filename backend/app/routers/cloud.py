@@ -309,11 +309,10 @@ async def provision(body: ProvisionIn, request: Request,
     Admin, because it starts billable infrastructure on the operator's
     account. The per-account ceiling is enforced underneath.
 
-    Refused (409) before anything is launched if the Ghosts could not reach
-    this server: the URL does not answer from here, or it is https with a
-    certificate that does not verify while `ghost_insecure` is off. A Ghost
-    that cannot connect cannot be fixed in place; it sits at "awaiting
-    first contact" until its token expires."""
+    Refused (409) before anything is launched if the URL does not answer
+    from here: a Ghost that cannot connect cannot be fixed in place. A
+    certificate this server cannot verify is returned as `warning`, not
+    refused -- the Ghosts' trust store is not this server's."""
     acct = await _get_account(session, pr.id)
     if acct is None:
         raise HTTPException(409, "set a cloud account for this project first")
@@ -327,8 +326,8 @@ async def provision(body: ProvisionIn, request: Request,
         await cloudaws.check_ceiling(session, acct, body.count)
     except cloudaws.CloudError as e:
         raise HTTPException(400, str(e)) from e
-    problem = await cloudaws.preflight_server(server_url,
-                                              bool(acct.ghost_insecure))
+    problem, warning = await cloudaws.preflight_server(
+        server_url, bool(acct.ghost_insecure))
     if problem:
         raise HTTPException(409, problem)
     try:
@@ -352,6 +351,7 @@ async def provision(body: ProvisionIn, request: Request,
     return {"ok": True, "launched": len(ok), "failed": len(bad),
             "no_eip": len(no_eip),
             "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
+            "warning": warning,
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,
                         "ip": a.outbound_ip, "note": a.cloud_note,
                         "has_eip": bool(a.cloud_eip_alloc_id)}

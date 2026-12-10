@@ -2181,6 +2181,12 @@ async def slow_probe(url, insecure):
     return {"server_reachable": True}
 
 
+async def _pf(url, insecure):
+    """preflight_server's refusal, or ("WARN", warning) when it only warns."""
+    refusal, warning = await cloudaws.preflight_server(url, insecure)
+    return refusal if refusal else (("WARN", warning) if warning else None)
+
+
 async def preflight_unit():
     out = {}
     real = cloudaws.probe_server
@@ -2189,20 +2195,20 @@ async def preflight_unit():
         cloudaws.probe_server = probe_says(
             server_reachable=False, cert_verifies=False,
             server_error="ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] self-signed")
-        out["cert"] = await cloudaws.preflight_server(U, False)
+        out["cert"] = await _pf(U, False)
         cloudaws.probe_server = probe_says(server_status=401, cert_verifies=True)
-        out["fine"] = await cloudaws.preflight_server(U, False)
+        out["fine"] = await _pf(U, False)
         cloudaws.probe_server = probe_says(server_status=401, cert_verifies=False)
-        out["insecure"] = await cloudaws.preflight_server(U, True)
+        out["insecure"] = await _pf(U, True)
         cloudaws.probe_server = probe_says(
             server_reachable=False, server_error="ConnectError: connection refused",
             cert_verifies=None)
-        out["down"] = await cloudaws.preflight_server(U, False)
-        out["down_insecure"] = await cloudaws.preflight_server(U, True)
-        out["down_http"] = await cloudaws.preflight_server("http://oddjob.acme.example", False)
+        out["down"] = await _pf(U, False)
+        out["down_insecure"] = await _pf(U, True)
+        out["down_http"] = await _pf("http://oddjob.acme.example", False)
         cloudaws.probe_server = slow_probe
         t0 = time.monotonic()
-        out["slow"] = await cloudaws.preflight_server(U, False)
+        out["slow"] = await _pf(U, False)
         out["slow_s"] = time.monotonic() - t0
     finally:
         cloudaws.probe_server = real
@@ -2210,10 +2216,9 @@ async def preflight_unit():
 
 
 r = asyncio.run(preflight_unit())
-check("an https cert that does not verify (ghosts verify): refused with the fix",
-      (r["cert"] or "").startswith(cloudaws.CERT_REFUSAL)
-      and "Ghosts skip TLS verification" in r["cert"] and "trusted cert" in r["cert"],
-      str(r["cert"]))
+check("an https cert that does not verify HERE is a warning, not a refusal",
+      isinstance(r["cert"], tuple) and r["cert"][1].startswith(cloudaws.CERT_WARNING)
+      and "Ghosts skip TLS verification" in r["cert"][1], str(r["cert"]))
 check("a verified, answering server passes", r["fine"] is None, str(r["fine"]))
 check("a bad cert with ghost_insecure on passes (the Ghosts will not check it)",
       r["insecure"] is None, str(r["insecure"]))
@@ -2289,21 +2294,22 @@ async def preflight_route():
 
 r = asyncio.run(preflight_route())
 st_, detail, probes, launched = r["cert"]
-check("provision with an unverifiable cert (ghost_insecure off) is 409",
-      st_ == 409 and str(detail).startswith(cloudaws.CERT_REFUSAL), f"{st_} {detail}")
+check("provision with a cert this server cannot verify still launches, with a warning",
+      st_ == 201 and launched == 1
+      and str(detail.get("warning") or "").startswith(cloudaws.CERT_WARNING),
+      f"{st_} {detail}")
 check("...the probe was made as the ghosts would (verified)",
       probes == [("https://oddjob.acme.example", False)], str(probes))
-check("...and nothing was launched", launched == 0)
 st_, detail, probes, launched = r["down"]
-check("provision to an unreachable server URL is 409, nothing launched",
-      st_ == 409 and "could not reach" in str(detail) and launched == 0, f"{st_} {detail}")
+check("provision to an unreachable server URL is 409, nothing more launched",
+      st_ == 409 and "could not reach" in str(detail) and launched == 1, f"{st_} {detail}")
 st_, detail, probes, launched = r["insecure_ok"]
 check("with ghost_insecure on, a self-signed but answering server is allowed",
-      st_ == 201 and launched == 1 and probes == [("https://oddjob.acme.example", True)],
+      st_ == 201 and launched == 2 and probes == [("https://oddjob.acme.example", True)],
       f"{st_} {detail} {probes}")
 st_, detail, probes, launched = r["ok"]
 check("a verified server is allowed through to the launch",
-      st_ == 201 and launched == 2, f"{st_} {detail}")
+      st_ == 201 and launched == 3, f"{st_} {detail}")
 check("the launch got the probed URL",
       r["launched"][-1] == (1, "https://oddjob.acme.example", False), str(r["launched"]))
 st_, detail, probes = r["ceiling"]
