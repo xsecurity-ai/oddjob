@@ -3,6 +3,7 @@ import { Box, Button, ToggleButton, ToggleButtonGroup, Typography, alpha } from 
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { SoftwareExposure } from '../components/SoftwareExposure'
+import { SoftwarePivot } from '../components/SoftwarePivot'
 import { SoftwareIntelligence } from '../components/SoftwareIntelligence'
 import type { ColumnDef } from '../lib/columns'
 import { useRouteParam, parse, replace } from '../lib/route'
@@ -22,19 +23,24 @@ const cellAction = {
   '&.Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: 2 },
 } as const
 
+type Mode = 'byversion' | 'bytarget' | 'exposure' | 'deployments'
+
 export function KnownSoftwareView({ project }: {project: string | null}) {
   const selectedId = useRouteParam('expand')
-  // Exposure first: it is the question the page is opened with. A link
-  // to one deployment (`expand=<software>:<deployment>`) lands on the
-  // deployment list, where that row's Intel opens.
-  const [mode, setMode] = useState<'exposure' | 'deployments'>(
-    selectedId?.includes(':') || !project ? 'deployments' : 'exposure')
+  // By Version first: the inventory read the way it is usually asked about --
+  // what software, at what version, and where. A link to one deployment
+  // (`expand=<software>:<deployment>`) still lands on the deployment list,
+  // where that row's Intel opens.
+  const [mode, setMode] = useState<Mode>(
+    selectedId?.includes(':') ? 'deployments' : 'byversion')
   const container = useRef<HTMLDivElement>(null)
   const [paneHeight, setPaneHeight] = useState(48)
   const query = useQuery({
     queryKey: ['software-deployments', project],
     queryFn: () => softwareApi.deployments(project),
-    enabled: mode === 'deployments',
+    // By Version, By Target and Deployments are three readings of the same
+    // deployment inventory; only Exposure runs its own query.
+    enabled: mode !== 'exposure',
   })
   const selected = query.data?.items.find(r => r.id === selectedId)
   const columns = useMemo<ColumnDef<SoftwareDeploymentRow>[]>(() => [
@@ -96,11 +102,17 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexShrink: 0 }}>
         <ToggleButtonGroup size="small" exclusive value={mode} onChange={(_e, v) => v && setMode(v)}
           aria-label="Known Software view">
+          <ToggleButton value="byversion" sx={{ textTransform: 'none', py: 0.25 }}>By Version</ToggleButton>
+          <ToggleButton value="bytarget" sx={{ textTransform: 'none', py: 0.25 }}>By Target</ToggleButton>
           <ToggleButton value="exposure" disabled={!project} sx={{ textTransform: 'none', py: 0.25 }}>Exposure</ToggleButton>
           <ToggleButton value="deployments" sx={{ textTransform: 'none', py: 0.25 }}>Deployments</ToggleButton>
         </ToggleButtonGroup>
         <Typography variant="caption" color="text.secondary">
-          {mode === 'exposure'
+          {mode === 'byversion'
+            ? 'One row per unique product and version; expand to the targets that have it.'
+            : mode === 'bytarget'
+            ? 'One row per target; expand to the software and versions it runs.'
+            : mode === 'exposure'
             ? 'Grouped by product and version across hosts, ranked by CVEs whose range contains the version.'
             : !project ? 'Select an engagement to rank its software exposure.' : 'One row per product deployment, with its research Intel.'}
         </Typography>
@@ -108,7 +120,15 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
       {mode === 'exposure' && project ? <SoftwareExposure project={project} onIntel={(sid, did) => {
         setMode('deployments')
         replace({ ...parse(window.location.pathname), expand: `${sid}:${did}`, tab: 'links', section: undefined })
-      }} /> : <>
+      }} /> : mode === 'byversion' || mode === 'bytarget' ? (
+        <SoftwarePivot axis={mode === 'byversion' ? 'version' : 'target'}
+          rows={query.data?.items ?? []} loading={query.isLoading} error={query.error}
+          note={query.data ? `${query.data.items.length} deployment(s)` : undefined}
+          onIntel={depId => {
+            setMode('deployments')
+            replace({ ...parse(window.location.pathname), expand: depId, tab: 'links', section: undefined })
+          }} />
+      ) : <>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <DataTable rows={query.data?.items ?? []} columns={columns as ColumnDef[]}
           loading={query.isLoading} error={query.error} tableId="software-deployments"
