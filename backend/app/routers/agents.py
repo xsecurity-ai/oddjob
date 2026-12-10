@@ -64,6 +64,7 @@ from .. import (
     listeners,
     lookuphistory,
     pocscript,
+    portargs,
     proxyauth,
     proxyhub,
     proxytunnel,
@@ -1769,12 +1770,20 @@ async def _import_names(session: AsyncSession, pr: Project, t: AgentTask,
 def _prepare_args(kind: str, args: dict | None, project=None) -> dict:
     """A task's arguments with its kind's defaults applied and checked.
 
-    Only katana has any today -- see app/katanaargs.py. A 422, because
+    katana's crawl profile (app/katanaargs.py) and the port list of a
+    port scan (app/portargs.py). A 422, because
     the refusals are all about the request, not about the project.
     """
     try:
-        return katanaargs.prepare(kind, args, project)
+        args = katanaargs.prepare(kind, args, project)
     except katanaargs.KatanaArgError as e:
+        raise HTTPException(422, str(e)) from e
+    # A port scanner's `ports`: merged so a repeat cannot make nmap
+    # refuse the whole scan, and refused when it is not a port list --
+    # see app/portargs.py for the batch that failed both ways.
+    try:
+        return portargs.prepare(kind, args)
+    except portargs.PortArgError as e:
         raise HTTPException(422, str(e)) from e
 
 
