@@ -24,6 +24,8 @@ import threading
 import urllib.error
 import urllib.request
 
+from _pg import connect
+
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
 
@@ -163,6 +165,44 @@ for k, tid in big:
           f"{st} {str(r)[:200]}")
 finish_all({k: [t for t in ids if (k, t) not in big]
             for k, ids in handed.items()})
+
+# A cordoned ghost -- one the autoscaler has marked draining for scale-down --
+# is handed no new work, whatever the routing. This is the whole of the
+# "stop processing" signal: `_may_claim` refuses a draining agent before any
+# other gate, so it finishes what it holds and its box can be terminated.
+print("== a draining ghost is handed no work ==")
+
+
+def drain_set(name_prefix, when="now()"):
+    # The enrolled name gets a unique suffix, so match on the prefix.
+    with connect() as c:
+        c.execute(f"UPDATE agents SET drain_requested_at = {when} "
+                  "WHERE name LIKE %s", (name_prefix + "-%",))
+
+
+def beat_one(k, running, slots=SLOTS):
+    _st, hb = call("/api/ghosts/heartbeat", "POST",
+                   {"ready": True, "slots_free": slots, "capacity": slots,
+                    "running_tasks": list(running)}, key=k)
+    return [t["id"] for t in ((hb or {}).get("tasks") or [])]
+
+
+# Only racer-0 beats. Cordon it, queue work, and it must get nothing.
+drain_set("racer-0")
+for i in range(SLOTS):
+    call("/api/ghosts/tasks?project=RACE", "POST",
+         {"kind": "nslookup", "args": {"targets": [f"drain{i}.acme.example"]}},
+         token=admin)
+got = beat_one(keys[0], [])
+check("a draining ghost claims nothing", got == [], f"got {got}")
+
+# Clear the cordon and it claims normally -- proving the queue had work all
+# along and only the drain mark held it back.
+drain_set("racer-0", when="NULL")
+got = beat_one(keys[0], [])
+check("the same ghost claims once the cordon is cleared", len(got) > 0,
+      f"got {len(got)}")
+finish_all({keys[0]: got})
 
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

@@ -3469,6 +3469,19 @@ class Agent(Base, TimestampMixin):
     cloud_cycle_failed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
 
+    #: This Ghost was launched by autoscaling, not by hand. Only these are
+    #: scaled back down: a Ghost an operator provisioned or hand-deployed is
+    #: theirs to remove, and the autoscaler never terminates one it did not
+    #: create. See cloudaws.autoscale_sweep.
+    autoscaled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
+    #: When autoscaling cordoned this Ghost for scale-down. While set, the
+    #: dispatcher hands it no new work (`_may_claim`); it finishes what it
+    #: is running and is terminated once idle and carrying no live shell.
+    #: NULL means not draining. Cleared if a scale-down is called off.
+    drain_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
 
 class CloudAccount(Base, TimestampMixin):
     """Credentials and launch defaults for provisioning Ghosts in a cloud.
@@ -3575,6 +3588,34 @@ class CloudAccount(Base, TimestampMixin):
     #: main.py against each Ghost's `cloud_ip_cycled_at`.
     rotate_minutes: Mapped[int] = mapped_column(
         Integer, default=10, server_default="10", nullable=False)
+
+    #: Autoscaling: when on, the background loop grows and shrinks this
+    #: account's fleet to fit the work, within `max_instances`. Off by
+    #: default, so nothing provisions or terminates on its own until an
+    #: operator turns it on. See cloudaws.autoscale_sweep.
+    autoscale_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
+    #: Scale UP when the estimated time to clear a project's remaining
+    #: work (queued + in-flight) is longer than this many hours. The one
+    #: threshold the operator sets; the scale-down ones (30 min of work
+    #: left, 15 min idle) are constants in cloudaws. Stored as a float so
+    #: "half an hour" is expressible.
+    autoscale_hours: Mapped[float] = mapped_column(
+        Float, default=6.0, server_default="6", nullable=False)
+    #: Which regions autoscaling may launch into, comma-separated. NULL or
+    #: empty means ALL regions enabled for the account (the default). A
+    #: region here must be one DescribeRegions returns for the account, the
+    #: same rule a manual provision's region is held to.
+    autoscale_regions: Mapped[str | None] = mapped_column(String(600))
+    #: The autoscaled fleet it keeps PER PROJECT: at least `autoscale_min`
+    #: (launched even with no work, never drained below), at most
+    #: `autoscale_max`. Min is never less than 1 — a floor of zero is just
+    #: autoscaling turned off — and defaults to 1. Max NULL means no limit of
+    #: its own; `max_instances` is still the hard account-wide ceiling either
+    #: way.
+    autoscale_min: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False)
+    autoscale_max: Mapped[int | None] = mapped_column(Integer)
 
 
 class GhostBlock(Base, TimestampMixin):

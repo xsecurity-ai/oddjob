@@ -42,6 +42,8 @@ from datetime import UTC, datetime, timedelta
 
 from _pg import connect
 
+import app.autoscale as _autoscale
+
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8019")
 ok = fail = 0
 
@@ -306,6 +308,58 @@ st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.examp
              token=admin)
 check("a PUT that leaves it out turns it back on (the form always sends it)",
       st == 200 and (a or {}).get("ghost_auto_update") is True, str(a)[:200])
+
+# Autoscaling config rides the same PUT. Off by default, min 1, max unset.
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"},
+             token=admin)
+check("autoscale_enabled defaults off", st == 200
+      and (a or {}).get("autoscale_enabled") is False, f"status={st} {str(a)[:200]}")
+check("autoscale_hours defaults to 6", (a or {}).get("autoscale_hours") == 6)
+check("autoscale_min defaults to 1", (a or {}).get("autoscale_min") == 1)
+check("autoscale_max defaults to unset", (a or {}).get("autoscale_max") is None)
+check("autoscale_regions defaults to all (empty list)",
+      (a or {}).get("autoscale_regions") == [])
+# Turn it on with a threshold, a region whitelist and explicit bounds.
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "autoscale_enabled": True, "autoscale_hours": 2.5,
+                           "autoscale_regions": ["us-east-1", "us-west-2"],
+                           "autoscale_min": 2, "autoscale_max": 8}, token=admin)
+check("autoscale config accepted", st == 200
+      and (a or {}).get("autoscale_enabled") is True
+      and (a or {}).get("autoscale_hours") == 2.5
+      and (a or {}).get("autoscale_min") == 2
+      and (a or {}).get("autoscale_max") == 8
+      and (a or {}).get("autoscale_regions") == ["us-east-1", "us-west-2"],
+      f"status={st} {str(a)[:300]}")
+check("...stored as a comma list",
+      q("SELECT autoscale_regions FROM cloud_accounts c JOIN projects p "
+        "ON p.id = c.project_id WHERE p.code = 'CLOUD-1'")[0][0] == "us-east-1,us-west-2")
+check("...and read back", call(ACCT, token=admin)[1].get("autoscale_min") == 2)
+# min below 1 is refused; max below min is refused.
+st, _ = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "autoscale_min": 0}, token=admin)
+check("autoscale_min 0 refused", st == 422, f"status={st}")
+st, _ = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "autoscale_min": 5, "autoscale_max": 3}, token=admin)
+check("autoscale_max below min refused", st == 422, f"status={st}")
+# Reset to defaults for the rest of the suite.
+call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"}, token=admin)
+
+# The ETA math is a pure function: no DB, no fleet. Clearing 20 tasks that take
+# 180 s each across a fleet of 5 parallel slots is 12 min; a known kind uses its
+# measured average, an unknown kind the default.
+check("eta_seconds: 20 tasks x 180s / cap 5 == 720s",
+      _autoscale.eta_seconds({"nmap": 20}, {}, 5) == 720.0)
+check("eta_seconds: measured average beats the default",
+      _autoscale.eta_seconds({"nmap": 10}, {"nmap": 60.0}, 1) == 600.0)
+check("eta_seconds: capacity floors at 1 (scale from zero)",
+      _autoscale.eta_seconds({"nmap": 4}, {"nmap": 300.0}, 0) == 1200.0)
+check("wants_scale_up: 7h of work over a 6h threshold",
+      _autoscale.wants_scale_up(7 * 3600, 6) is True
+      and _autoscale.wants_scale_up(5 * 3600, 6) is False)
+check("wants_scale_down: under 30 min of work left",
+      _autoscale.wants_scale_down(20 * 60) is True
+      and _autoscale.wants_scale_down(40 * 60) is False)
 
 # Explicit http:// is the operator's call: it gets past the URL check and
 # stops at the ceiling (max 1, asked for 2) -- before any fleet is built.
