@@ -239,7 +239,8 @@ print("\n--- the Ghost subsystem is reachable over MCP ---")
 for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
-          "cancel_ghost_task", "import_ghost_task", "kill_ghost",
+          "cancel_ghost_task", "cancel_ghost_tasks", "import_ghost_task",
+          "kill_ghost",
           "cloud_status", "set_ghost_task_priority", "move_ghost_task",
           "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
           "set_ghost_kind_limit"):
@@ -873,9 +874,20 @@ check("a pooled task says its detail is unavailable rather than empty",
       pts["detail_available"] is False and "pool" in pts["note"], pts)
 
 print("\n--- stopping work ---")
+_cq = run(M.cancel_ghost_task("MCPT", pooled["id"]))
 check("cancel_ghost_task deletes a queued task",
-      run(M.cancel_ghost_task("MCPT", pooled["id"])).get("ok") is True)
+      _cq.get("ok") is True and _cq.get("was") == "queued", _cq)
 check("...and it is gone", "error" in run(M.ghost_task_status("MCPT", pooled["id"])))
+check("cancel_ghost_task says it stops RUNNING work, gracefully",
+      all(w in MANIFEST["cancel_ghost_task"].description
+          for w in ("RUNNING", "SIGTERM", "partial output")))
+check("a bulk cancel with no selection is refused, not 'everything'",
+      "error" in run(M.cancel_ghost_tasks("MCPT")))
+_bq = run(M.task_ghost("MCPT", "nmap", "web.acme.example"))
+_bc = run(M.cancel_ghost_tasks("MCPT", ids=[_bq["id"], 99999999]))
+check("cancel_ghost_tasks removes queued work and names what it skipped",
+      _bc.get("cancelled") == [_bq["id"]] and _bc.get("cancelling") == []
+      and _bc.get("skipped", {}).get("99999999") == "no such task", _bc)
 check("retry refuses a task that has not failed",
       run(M.retry_ghost_task("MCPT", tid)).get("error") == "HTTP 409")
 check("a bulk retry with no selection is refused, not 'everything'",
@@ -1191,6 +1203,12 @@ check("Known Software intake takes it in", "error" not in inv, inv)
 ks = run(M.list_known_software("MCPT", search="Expressway"))
 check("...and lists it against the endpoint",
       "voip.acme.example:5061/tcp" in json.dumps(ks), str(ks)[:300])
+sx = run(M.software_exposure("MCPT", include_noise=True))
+check("software_exposure ranks the hand-recorded product over MCP",
+      any(i.get("product_key") == "?:cisco_expressway" or "expressway" in i.get("key", "")
+          for i in sx.get("items", [])) and "feeds" in sx, str(sx)[:300])
+check("...with the same claimed agent tool",
+      MANIFEST["software_exposure"].agent_equivalent == "software_exposure")
 tl = run(M.target_timeline("MCPT", "voip.acme.example", kind="service"))
 check("the host's timeline records who changed what",
       any("by hand" in (i.get("summary") or "") for i in tl.get("items", [])), tl)
@@ -1534,6 +1552,18 @@ check("...and the run's matches",
       _lr.get("state") == "done" and _lr.get("matches") == 1
       and _lr["hits"][0].get("matched-at") == "https://app.acme.example/", _lr)
 check("...without the template body in the answer", "template" not in ps1)
+# A proof run from run_poc_template reports back through the same
+# pocwork.apply_result as any other, so the log book gets its entry
+# from there -- one per run, keyed on the task, written by the ghost.
+_lb = run(M.list_logbook("MCPR", host="app.acme.example", technique="poc"))
+_lbr = [i for i in (_lb.get("items") or []) if i.get("task_id") == pr_["task_id"]]
+check("run_poc_template's run writes a log book entry when it reports back",
+      len(_lbr) == 1 and _lbr[0].get("outcome") == "success"
+      and _lbr[0].get("source") == "ghost"
+      and _lbr[0].get("poc_id") == pr_["poc_id"], _lb)
+_d = " ".join(M.MANIFEST["run_poc_template"].description.split())
+check("run_poc_template tells the model to check and record the log book",
+      "logbook_check" in _d and "add_logbook_entry" in _d, _d[-240:])
 bad_ = run(M.run_poc_template("MCPR", "app.acme.example",
                               "https://app.acme.example/", "id: x\n", "Bad"))
 check("a template that cannot run is refused at create, nothing recorded",

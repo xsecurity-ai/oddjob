@@ -77,7 +77,6 @@ from .. import (
     slack,
     taskqueue,
 )
-from .. import leads as leads_mod
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -190,6 +189,74 @@ LOST_AFTER = timedelta(minutes=20)
 #: stranded in `claimed` is otherwise stranded for good: nothing else
 #: reaps them.
 ABANDON_AFTER = timedelta(minutes=10)
+
+#: How long a ghost has to hear about a cancellation before the server
+#: stops waiting for it.
+#:
+#: A cancel reaches a running task on its holder's next heartbeat, which
+#: answers `cancel: [ids]`, and the ghost acks it on the beat after (or
+#: by posting the task's `cancelled` result first). Two beats is thirty
+#: seconds at the default fifteen; the rest is the ten seconds a child
+#: scanner is given between SIGTERM and SIGKILL, and slack for a slow
+#: result POST. Past this, the task is closed out as `cancelled` by the
+#: server alone -- the ghost is too old to know the word, or offline,
+#: or it heard and then never said the task had stopped -- and anything
+#: it reports for the task afterwards is discarded rather than imported.
+#: An operator who pressed Cancel did not want those findings filed
+#: silently a day later.
+CANCEL_ACK_GRACE = timedelta(seconds=float(
+    os.environ.get("ODDJOB_CANCEL_ACK_GRACE", "90")))
+
+#: What a task closed out by the server alone says. "older build?" is
+#: the likely reason and is said as a guess, because it is one: an
+#: offline ghost produces the same silence.
+CANCEL_UNACKED = ("cancel requested; ghost did not acknowledge (older "
+                  "build?) — its result will be discarded")
+CANCEL_UNREPORTED = ("cancel requested and acknowledged by the ghost, but "
+                     "it never reported the task stopped; closed out by the "
+                     "server — a late result will be kept as partial output "
+                     "only, never imported")
+
+#: Where a task is in its life. `claimed`/`running` with a cancel
+#: request against it is still on the ghost.
+_IN_FLIGHT = ("claimed", "running")
+
+
+def cancelling(t: AgentTask) -> bool:
+    """A running task an operator has asked to stop, not stopped yet."""
+    return t.status in _IN_FLIGHT and t.cancel_requested_at is not None
+
+
+def expire_cancels(tasks, now: datetime | None = None) -> list[AgentTask]:
+    """Close out every cancel in `tasks` that has waited past the grace.
+
+    Takes loaded rows rather than querying, because both callers --
+    the holder's heartbeat and the project reaper -- have just loaded
+    exactly the in-flight set, and a second query per beat to re-read
+    it would be paid on every beat of every ghost to find, almost
+    always, nothing.
+
+    The task keeps its `agent_id`, `claimed_at` and `started_at`: it ran
+    on that ghost, and `tasking.was_sent` reads `claimed_at` to know
+    the client saw traffic from it.
+    """
+    now = now or datetime.now(UTC)
+    out = []
+    for t in tasks:
+        if not cancelling(t):
+            continue
+        asked = _aware(t.cancel_requested_at)
+        if asked is None or now - asked < CANCEL_ACK_GRACE:
+            continue
+        t.status = "cancelled"
+        t.finished_at = now
+        t.error = CANCEL_UNREPORTED if t.cancel_acked_at else CANCEL_UNACKED
+        out.append(t)
+    if out:
+        log.warning("closed out %d cancelled task(s) whose ghost did not "
+                    "report them stopped: %s", len(out),
+                    ", ".join(str(t.id) for t in out))
+    return out
 
 #: What an agent may be asked to install. An open-ended "install this
 #: package" instruction from the server is remote code execution with
@@ -835,10 +902,18 @@ class TaskOut(BaseModel):
     #: Set at queue time when no ghost that could take this task can
     #: run its kind -- queued anyway, but nothing will take it yet.
     warning: str | None = None
+    #: When an operator asked for this running task to be stopped, and
+    #: when its ghost said it had heard. See CANCEL_ACK_GRACE.
+    cancel_requested_at: datetime | None = None
+    cancel_acked_at: datetime | None = None
 
 
 class ResultIn(BaseModel):
-    status: str = Field(description="done | failed")
+    #: `cancelled` is a ghost reporting that it stopped this task because
+    #: an operator asked it to (the heartbeat's `cancel` list). Its
+    #: partial output is kept and NOT imported, and nothing about it is
+    #: retried or counted against the task or the ghost.
+    status: str = Field(description="done | failed | cancelled")
     output: str | None = None
     stderr: str | None = None
     summary: str | None = None
@@ -1004,7 +1079,9 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
         import_result=j(t.import_result), created_at=t.created_at,
-        started_at=t.started_at, finished_at=t.finished_at)
+        started_at=t.started_at, finished_at=t.finished_at,
+        cancel_requested_at=t.cancel_requested_at,
+        cancel_acked_at=t.cancel_acked_at)
 
 
 def _stale(a: Agent, in_flight: int = 0) -> str:
@@ -1156,6 +1233,14 @@ async def reap_lost(session: AsyncSession, project_id: int,
                 AgentTask.status.in_(("claimed", "running"))))).scalars():
         held.setdefault(t.agent_id, []).append(t)
 
+    # Cancels nobody acted on, closed out first and dropped from what
+    # the loops below may requeue. This is the path for a ghost that is
+    # OFFLINE with a cancel against its work: the holder's own beat is
+    # the other path, and an offline holder does not beat. A task an
+    # operator asked to stop must never be "rescued" back into the queue
+    # by the dead-holder logic below -- it would run again.
+    expire_cancels([t for ts in held.values() for t in ts], now)
+
     # A claim with no holder at all. The two release paths are both
     # driven by a heartbeat -- this one by another agent's, the
     # abandonment one in the handler by the HOLDER's -- so a claim
@@ -1171,6 +1256,8 @@ async def reap_lost(session: AsyncSession, project_id: int,
     # enough, with the same ABANDON_AFTER grace that keeps an in-flight
     # result POST from being raced into a duplicate run.
     for t in held.get(None, []):
+        if t.cancel_requested_at is not None:
+            continue        # see expire_cancels above: never requeued
         since = _aware(t.claimed_at or t.started_at)
         if since is None or (now - since) < ABANDON_AFTER:
             continue
@@ -1190,7 +1277,9 @@ async def reap_lost(session: AsyncSession, project_id: int,
     for a in agents:
         if a.id == except_agent:
             continue
-        mine = held.get(a.id, [])
+        # Without anything expire_cancels just closed out: it is not in
+        # flight any more, and counting it would call the agent busy.
+        mine = [t for t in held.get(a.id, []) if t.status in _IN_FLIGHT]
         state = _stale(a, len(mine))
         # Written down, not merely computed. `status` is a column that
         # something has to set, and the only thing that ever set it to
@@ -1213,6 +1302,8 @@ async def reap_lost(session: AsyncSession, project_id: int,
         if state != "lost":
             continue
         for t in mine:
+            if t.cancel_requested_at is not None:
+                continue    # see expire_cancels above: never requeued
             since = _aware(t.started_at or t.claimed_at)
             if since is None or (now - since) < ABANDON_AFTER:
                 continue
@@ -1673,27 +1764,20 @@ def _geo(address: str | None) -> dict | None:
 
 
 def _too_old(a: Agent, task: AgentTask) -> bool:
-    """Is this a lead re-run this Ghost's build does not understand?
+    """Is this a task this Ghost's build does not understand?
 
-    A lead re-run (app/leads.py) asks for ONLY the new words. A Ghost
-    from before that existed ignores the arguments it does not know and
-    runs the task as a full one -- the whole wordlist again, or a whole
-    passive enumeration -- at the client, labelled as the small thing
-    that was asked for. Left queued for a newer Ghost instead.
+    A script proof on a Ghost from before scripts existed would be
+    handed to nuclei as a template. Left queued for a newer Ghost
+    instead. app/pocscript.py.
     """
-    if task.kind not in ("gobuster", "amass", "poc"):
+    if task.kind != "poc":
         return False
     try:
         args = json.loads(task.args or "{}")
     except ValueError:
         return False
-    if task.kind == "poc":
-        # A script proof on a Ghost from before scripts existed would
-        # be handed to nuclei as a template. app/pocscript.py.
-        return pocscript.is_script(args.get("language")) and not \
-            leads_mod.version_ok(a.version, pocscript.MIN_GHOST_VERSION)
-    return leads_mod.is_lead_task(task.kind, args) and not \
-        leads_mod.version_ok(a.version)
+    return pocscript.is_script(args.get("language")) and not \
+        pocscript.version_ok(a.version)
 
 
 async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
@@ -3833,6 +3917,11 @@ class TaskRow(BaseModel):
     #: dispatch order: by band, then the pool and each agent's queue in
     #: turn. What a table sorts on; `queue_rank` is what it shows.
     queue_order: int | None = None
+    #: When an operator asked for this running task to be stopped, and
+    #: when its ghost acknowledged. `state` already says "cancelling";
+    #: these say since when, and whether the ghost has heard.
+    cancel_requested_at: datetime | None = None
+    cancel_acked_at: datetime | None = None
 
 
 class TaskDetail(TaskRow):
@@ -3856,7 +3945,18 @@ class TaskDetail(TaskRow):
 #: they mean, and a separate word for "taken but not yet started"
 #: would be a distinction nobody is acting on.
 _STATE = {"queued": "awaiting", "claimed": "in progress",
-          "running": "in progress", "done": "complete", "failed": "failed"}
+          "running": "in progress", "done": "complete", "failed": "failed",
+          "cancelled": "cancelled"}
+
+
+def _state(t: AgentTask) -> str:
+    """What the table says for this task. A running task an operator has
+    asked to stop is "cancelling" until its ghost reports it stopped:
+    still on the ghost, still holding the slot, but not something to
+    wait on."""
+    if cancelling(t):
+        return "cancelling"
+    return _STATE.get(t.status, t.status)
 
 
 @router.get("/tasks", response_model=list[TaskRow])
@@ -3871,6 +3971,17 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     question with a queue in it. Includes tasks no agent ever took,
     which the per-agent view by definition cannot.
     """
+    # Cancels past their grace are settled here as well as on a beat:
+    # a project whose every ghost is offline has nothing beating to do
+    # it, and "cancelling..." for ever is the one answer that is wrong.
+    # Narrow (in flight AND asked to stop), so it reads nothing on a
+    # project nobody is cancelling anything on.
+    if expire_cancels((await session.execute(
+            select(AgentTask).where(
+                AgentTask.project_id == pr.id,
+                AgentTask.status.in_(_IN_FLIGHT),
+                AgentTask.cancel_requested_at.is_not(None)))).scalars().all()):
+        await session.commit()
     rows = (await session.execute(
         select(AgentTask).where(AgentTask.project_id == pr.id)
         .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
@@ -3893,7 +4004,9 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             priority=level_name(t.priority), queue_rank=qrank,
             band_rank=brank, band_size=bsize, queue_order=qorder,
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
-            state=_STATE.get(t.status, t.status), raw_status=t.status,
+            state=_state(t), raw_status=t.status,
+            cancel_requested_at=t.cancel_requested_at,
+            cancel_acked_at=t.cancel_acked_at,
             agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
@@ -3990,7 +4103,9 @@ async def task_detail(task_id: int,
         requested_by = u.username if u else None
     return TaskDetail(
         id=t.id, kind=t.kind, subject=_subject(t.kind, args),
-        state=_STATE.get(t.status, t.status), raw_status=t.status,
+        state=_state(t), raw_status=t.status,
+        cancel_requested_at=t.cancel_requested_at,
+        cancel_acked_at=t.cancel_acked_at,
         agent_id=t.agent_id, agent_name=agent_name,
         attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
@@ -4369,36 +4484,213 @@ async def launch_task_now(task_id: int,
                     f"of everything and whether or not a slot is free"}
 
 
+# ------------------------------------------------ cancelling running work
+#
+# A queued task is deleted: nothing has been sent, and the row is only a
+# plan. A RUNNING one cannot be deleted -- the scan is on a ghost, on
+# somebody's network, and dropping the row would lose its result
+# without stopping a packet. So it is asked to stop:
+#
+#   1. `cancel_requested_at` is set here. The task stays claimed/running
+#      and keeps its slot: it IS still running until the ghost says not.
+#   2. The holder's next heartbeat answers `cancel: [ids]`. The ghost
+#      cancels that task's context -- SIGTERM to the scanner's process
+#      group, SIGKILL ten seconds later, an in-process runner stops on
+#      its context -- and acks on its next beat.
+#   3. Its result arrives as `cancelled`, carrying whatever partial
+#      output there was. Stored, never imported, never retried, no OOM
+#      or interruption counters touched.
+#
+# A ghost that never acks -- a build that predates this, or one that is
+# offline -- is closed out after CANCEL_ACK_GRACE by `expire_cancels`,
+# and anything it sends for the task later is discarded. A task that
+# FINISHES as the cancel is in flight is accepted as finished.
+
+
+async def _cancel_one(session: AsyncSession, t: AgentTask,
+                      now: datetime) -> dict:
+    """Cancel one task, or say why not. Does not commit or audit.
+
+    Returns what happened: `was` is "queued" or "running", `state` is
+    what the task now is ("cancelled" -- gone from the queue -- or
+    "cancelling"), and `repeat` is true for a running task that already
+    had a cancel against it, which is answered and not re-audited.
+    Raises 409 for a task that has already finished.
+    """
+    args = json.loads(t.args) if t.args else {}
+    out = {"task_id": t.id, "kind": t.kind,
+           "subject": _subject(t.kind, args), "repeat": False}
+    if t.status == "queued":
+        await session.delete(t)
+        return {**out, "was": "queued", "state": "cancelled"}
+    if t.status in _IN_FLIGHT:
+        if t.agent_id is None:
+            # Claimed with no holder on record -- nothing exists to tell
+            # it to stop, and nothing will ever report it. Closed now.
+            t.status = "cancelled"
+            t.finished_at = now
+            t.cancel_requested_at = t.cancel_acked_at = now
+            t.error = "cancelled by operator; no agent was holding it"
+            return {**out, "was": "running", "state": "cancelled"}
+        a = await session.get(Agent, t.agent_id)
+        out["agent"] = a.name if a is not None else None
+        if t.cancel_requested_at is not None:
+            return {**out, "was": "running", "state": "cancelling",
+                    "repeat": True}
+        t.cancel_requested_at = now
+        t.cancel_acked_at = None
+        return {**out, "was": "running", "state": "cancelling"}
+    raise HTTPException(
+        409, f"task {t.id} is {_state(t)}, so there is nothing to cancel: it "
+             f"is not waiting and not running.")
+
+
+def _cancel_detail(r: dict) -> str:
+    if r["was"] == "queued":
+        return f"cancelled queued {r['kind']} on {r['subject']} (task {r['task_id']})"
+    if r["state"] == "cancelled":
+        return (f"cancelled claimed {r['kind']} on {r['subject']} "
+                f"(task {r['task_id']}, no holder)")
+    return (f"asked {r.get('agent') or 'its ghost'} to stop running "
+            f"{r['kind']} on {r['subject']} (task {r['task_id']})")
+
+
+_CANCEL_NOTE = {
+    "queued": "removed from the queue; nothing had been sent",
+    "running": "the ghost is told on its next heartbeat and stops the "
+               "scanner gracefully (SIGTERM, then SIGKILL after 10s); "
+               "partial output is kept on the task and not imported",
+}
+
+
+async def _cancel_and_record(session: AsyncSession, pr: Project, user: User,
+                             task_id: int) -> dict:
+    t = await session.get(AgentTask, task_id)
+    if t is None or t.project_id != pr.id:
+        raise HTTPException(404, "no such task")
+    r = await _cancel_one(session, t, datetime.now(UTC))
+    await session.commit()
+    if not r["repeat"]:
+        # `ghost.task.cancel` for both, the detail saying which: an
+        # operator reading the trail needs to tell "took a plan out of
+        # the queue" from "stopped a scan that was running".
+        await audit.record(session, "ui", "ghost.task.cancel", user=user,
+                           project_code=pr.code, detail=_cancel_detail(r),
+                           commit=True)
+        await broker.publish("agents", action="task", project=pr.code)
+    return {"ok": True, "task_id": r["task_id"], "was": r["was"],
+            "state": r["state"], "note": _CANCEL_NOTE[r["was"]]}
+
+
 @router.delete("/tasks/{task_id}", status_code=204)
 async def cancel_task(task_id: int,
                       pr: Project = Depends(require_project("user")),
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
-    """Take a task back out of the queue.
+    """Cancel a task: take it out of the queue, or stop it running.
 
-    Only while it is still waiting. A task an agent has already claimed
-    is running on somebody's network, and deleting the row here would
-    not stop it — it would only throw away the record of the scan that
-    is happening, and lose its result when it reports. Killing the
-    agent is the way to stop work that has started, and it says so.
+    Queued, it is deleted -- nothing has been sent. Running, it is asked
+    to stop: its ghost hears on its next heartbeat, terminates the
+    scanner gracefully and reports `cancelled` with whatever partial
+    output it has, which is kept and not imported. Kept as DELETE for
+    the callers that already use it; `POST /tasks/{id}/cancel` is the
+    same operation and says which of the two happened.
     """
-    t = await session.get(AgentTask, task_id)
-    if t is None or t.project_id != pr.id:
-        raise HTTPException(404, "no such task")
-    if t.status != "queued":
+    await _cancel_and_record(session, pr, user, task_id)
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=dict)
+async def cancel_task_post(task_id: int,
+                           pr: Project = Depends(require_project("user")),
+                           user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    """Cancel a task, and say what that meant.
+
+    `was` is `queued` (deleted, nothing was sent) or `running`; `state`
+    is `cancelled` or `cancelling` -- the latter until the ghost reports
+    the scan stopped, or CANCEL_ACK_GRACE passes without it. 409 for a
+    task that has already finished.
+    """
+    return await _cancel_and_record(session, pr, user, task_id)
+
+
+class BulkCancelIn(BaseModel):
+    """Which tasks to cancel: named, or chosen by filter.
+
+    At least one of `ids`, `kind` or `agent_id`, or `all_active` -- an empty
+    body cancelling every task on the engagement would be too easy to
+    send by accident. `which` narrows a filter to queued or running
+    work; named ids are cancelled whichever they are.
+    """
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    kind: str | None = None
+    agent_id: int | None = None
+    which: str = Field("any", pattern="^(any|queued|running)$")
+    all_active: bool = False
+    limit: int = Field(1000, ge=1, le=5000)
+
+
+@router.post("/tasks/cancel", response_model=dict)
+async def cancel_tasks(body: BulkCancelIn,
+                       pr: Project = Depends(require_project("user")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Cancel many tasks at once, queued and running alike.
+
+    Same rules as one at a time: a queued task is deleted, a running one
+    is asked to stop on its ghost's next heartbeat, a finished one is
+    reported in `skipped` and left alone.
+    """
+    if not (body.ids or body.kind or body.agent_id is not None
+            or body.all_active):
         raise HTTPException(
-            409, f"task {task_id} is {t.status}, not queued. Deleting it here "
-                 f"would not stop the scan — it is already running on the "
-                 f"agent — and the result would be lost when it reports. "
-                 f"Kill the agent to stop work that has started.")
-    subject = _subject(t.kind, json.loads(t.args) if t.args else {})
-    await session.delete(t)
+            422, "name tasks in `ids`, or filter by `kind` or `agent_id`, or "
+                 "set `all_active` to cancel every waiting and running task on the "
+                 "engagement")
+    states = {"any": ("queued", *_IN_FLIGHT), "queued": ("queued",),
+              "running": _IN_FLIGHT}[body.which]
+    q = select(AgentTask).where(AgentTask.project_id == pr.id,
+                                AgentTask.status.in_(states))
+    if body.ids:
+        q = q.where(AgentTask.id.in_(body.ids))
+    if body.kind:
+        q = q.where(AgentTask.kind == body.kind)
+    if body.agent_id is not None:
+        q = q.where(AgentTask.agent_id == body.agent_id)
+    rows = (await session.execute(
+        q.order_by(AgentTask.id).limit(body.limit))).scalars().all()
+    now = datetime.now(UTC)
+    results = [await _cancel_one(session, t, now) for t in rows]
+    touched = {r["task_id"] for r in results}
+    skipped: dict[str, str] = {}
+    if body.ids:
+        rest = sorted(set(body.ids) - touched)
+        if rest:
+            found = {t.id: t for t in (await session.execute(
+                select(AgentTask).where(AgentTask.project_id == pr.id,
+                                        AgentTask.id.in_(rest))))
+                .scalars().all()}
+            for i in rest:
+                t = found.get(i)
+                skipped[str(i)] = ("no such task" if t is None
+                                   else f"{_state(t)}, nothing to cancel"
+                                   if t.status not in ("queued", *_IN_FLIGHT)
+                                   else "did not match the filter")
     await session.commit()
-    await audit.record(session, "ui", "ghost.task.cancel", user=user,
-                       project_code=pr.code,
-                       detail=f"cancelled queued {t.kind} on {subject}",
-                       commit=True)
-    await broker.publish("agents", action="task", project=pr.code)
+    removed = [r["task_id"] for r in results if r["state"] == "cancelled"]
+    stopping = [r["task_id"] for r in results if r["state"] == "cancelling"]
+    fresh = [r for r in results if not r["repeat"]]
+    if fresh:
+        n_q = sum(1 for r in fresh if r["was"] == "queued")
+        n_r = len(fresh) - n_q
+        await audit.record(session, "ui", "ghost.task.cancel", user=user,
+                           project_code=pr.code,
+                           detail=f"bulk cancel: {n_q} queued task(s) "
+                                  f"removed, {n_r} running task(s) asked to "
+                                  f"stop", commit=True)
+        await broker.publish("agents", action="task", project=pr.code)
+    return {"cancelled": removed, "cancelling": stopping, "skipped": skipped,
+            "limited": len(rows) >= body.limit}
 
 
 @router.get("/{agent_id}/tasks", response_model=list[TaskOut])
@@ -4753,6 +5045,12 @@ class HeartbeatIn(BaseModel):
     #: tunnel client at all, and absent is kept as "never said" rather
     #: than read as false -- see `Agent.proxy_allowed`.
     proxy_allowed: bool | None = None
+    #: Task ids from an earlier beat's `cancel` list that this Ghost has
+    #: acted on: stopped, or did not know (already finished, or never
+    #: received). Either way the server stops resending them. Absent
+    #: from a build that predates cancelling, which is what the
+    #: CANCEL_ACK_GRACE timeout is for.
+    cancel_acked: list[int] | None = None
 
 
 class RetiredIn(BaseModel):
@@ -5035,6 +5333,27 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         select(AgentTask).where(AgentTask.agent_id == a.id,
                                 AgentTask.status.in_(("claimed", "running")))
         .order_by(AgentTask.id))).scalars().all()
+
+    # Cancelling running work. The ghost's acks first: an id it says it
+    # has acted on is not sent again, whether it stopped the task or did
+    # not know it (already finished, never received) -- both are answers,
+    # and resending either would be a loop. An ack for a task that is not
+    # held here any more is simply ignored.
+    acked = set(body.cancel_acked or []) if body is not None else set()
+    beat_at = datetime.now(UTC)
+    for h in held:
+        if h.id in acked and cancelling(h) and h.cancel_acked_at is None:
+            h.cancel_acked_at = beat_at
+    # Then anything it has had long enough to act on and has not, closed
+    # out here -- see CANCEL_ACK_GRACE. Its status leaves the in-flight
+    # set, so every count below stops charging this ghost for it.
+    expire_cancels(held, beat_at)
+    # What is still to be said. Every return below carries it, the
+    # no-free-slot ones included: a ghost at capacity is exactly the
+    # ghost an operator is most likely to be freeing a slot on.
+    cancel_ids = [h.id for h in held
+                  if cancelling(h) and h.cancel_acked_at is None]
+
     # The agent's own word on what it is doing and what it can take.
     # It beats while it is working, so the beat alone says nothing
     # about readiness.
@@ -5155,6 +5474,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             if h.id in doing:
                 # It says it is running exactly this. Nothing to decide.
                 continue
+            if h.status not in _IN_FLIGHT or h.cancel_requested_at is not None:
+                # Closed out above, or being cancelled: an operator asked
+                # for this to STOP, and releasing it back to the queue
+                # would run it again. expire_cancels settles it.
+                continue
             since = _aware(h.started_at or h.claimed_at)
             if since is None or (now - since) < ABANDON_AFTER:
                 # Inside the grace window. Usually a result POST still
@@ -5187,7 +5511,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             return {"ok": True, "task": None, "holding": live,
                     "slots_free": 0, "max_parallel": allowed,
                     "listeners": want, "debug": bool(a.debug),
-                    "proxy_enabled": bool(a.proxy_enabled)}
+                    "proxy_enabled": bool(a.proxy_enabled),
+                    "cancel": cancel_ids}
         free = max(0, min(free, allowed - len(live)))
 
     # Express work waiting for this ghost? Asked only when the slots
@@ -5218,7 +5543,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         return {"ok": True, "task": None, "holding": sorted(doing),
                 "slots_free": 0, "max_parallel": allowed,
                 "listeners": want, "debug": bool(a.debug),
-                "proxy_enabled": bool(a.proxy_enabled)}
+                "proxy_enabled": bool(a.proxy_enabled),
+                "cancel": cancel_ids}
 
     # Up to `free`, not one. Work addressed to this agent by name
     # comes first: the operator chose it, and a routing policy should
@@ -5305,7 +5631,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             continue
         if _too_old(a, cand):
             # Left queued: a newer Ghost runs it as asked, and this one
-            # would run it as a full re-run. See `_too_old`.
+            # would not understand it. See `_too_old`.
             passed_over("too_old")
             continue
         if _needs_privilege(cand) and not a.privileged:
@@ -5503,7 +5829,12 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # not follow it onto the new one.
             "outbound_ip": a.outbound_ip,
             "listeners": want, "debug": bool(a.debug),
-            "proxy_enabled": bool(a.proxy_enabled)}
+            "proxy_enabled": bool(a.proxy_enabled),
+            # Running tasks an operator has asked this ghost to stop.
+            # Resent every beat until acked (`cancel_acked`) or the
+            # task's result arrives. A build that predates this ignores
+            # the key; CANCEL_ACK_GRACE closes those out.
+            "cancel": cancel_ids}
 
 
 #: How many lines one agent keeps. Oldest are dropped past this.
@@ -5879,6 +6210,78 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
     return {"secret": sec.secret}
 
 
+async def _late_cancelled_result(session: AsyncSession, a: Agent,
+                                 t: AgentTask, body: ResultIn) -> dict:
+    """A result for a task the server already closed out as cancelled.
+
+    Never imported, never retried, never allowed to reopen the task.
+    What differs is whether anything of it is kept:
+
+    * the ghost's own `cancelled`, arriving late (it heard, stopped,
+      and its POST was slower than the grace): the partial output is
+      attached if the task has none, because it is the account of
+      what the stopped scan did see. Still not imported.
+    * anything else -- a ghost too old to know what a cancel is,
+      reporting the scan it ran to the end regardless -- is DISCARDED,
+      as the task's own error said it would be. Logged and audited, so
+      "the ghost sent something and we threw it away" is on record.
+    """
+    pr = await session.get(Project, t.project_id)
+    code = pr.code if pr is not None else None
+    if body.status == "cancelled":
+        kept = False
+        if not (t.output or "").strip() and (body.output or "").strip():
+            t.output, t.stderr = body.output, body.stderr
+            kept = True
+        t.cancel_acked_at = t.cancel_acked_at or datetime.now(UTC)
+        await audit.record(
+            session, "ghost", "ghost.result", username=f"ghost:{a.name}",
+            project_code=code,
+            detail=f"task {t.id} cancelled (reported after the server had "
+                   f"closed it out" + ("; partial output kept, not imported"
+                                       if kept else "") + ")")
+        await session.commit()
+        await broker.publish("agents", action="result", project=code)
+        return {"ok": True, "imported": None, "discarded": False}
+    log.warning("task %s: discarding a late %s result from %s -- the task "
+                "was cancelled and closed out before it arrived",
+                t.id, body.status, a.name)
+    await audit.record(
+        session, "ghost", "ghost.result", username=f"ghost:{a.name}",
+        project_code=code,
+        detail=f"task {t.id} {body.status} result DISCARDED: the task was "
+               f"cancelled and closed out before it arrived")
+    await session.commit()
+    return {"ok": True, "imported": None, "discarded": True}
+
+
+async def _log_cancelled_poc(session: AsyncSession, t: AgentTask,
+                             a: Agent) -> None:
+    """A PoC run an operator stopped -> one `info` log book entry.
+
+    Never fatal, like every automatic entry (`logbook.record_auto`
+    swallows its own failures); a task whose proof is gone writes none.
+    Caller commits.
+    """
+    try:
+        pid = json.loads(t.args or "{}").get("poc_id")
+    except ValueError:
+        return
+    poc = await session.get(Poc, int(pid)) if pid else None
+    if poc is None:
+        return
+    from .. import logbook
+    await logbook.record_auto(
+        session, target_id=poc.target_id, project_id=t.project_id,
+        key=f"poc-task:{t.id}", source="ghost", actor=f"ghost:{a.name}",
+        action=f"PoC run cancelled by operator: {poc.title}"[:logbook.ACTION_MAX],
+        outcome="info", technique="poc",
+        detail="Stopped before it reported a verdict; it proves nothing "
+               "either way.",
+        poc_id=poc.id, task_id=t.id, vuln_id=poc.vuln_id,
+        url=poc.target_url or None)
+
+
 @router.post("/tasks/{task_id}/result", response_model=dict)
 async def submit_result(task_id: int, body: ResultIn,
                         a: Agent = Depends(agent_from_key),
@@ -5898,10 +6301,34 @@ async def submit_result(task_id: int, body: ResultIn,
     if t is None or t.agent_id != a.id:
         raise HTTPException(404, "no such task for this agent")
 
+    now = datetime.now(UTC)
+    if t.status == "cancelled" and t.cancel_requested_at is not None:
+        # Already closed out by the server: the ghost did not say it had
+        # stopped within CANCEL_ACK_GRACE. Answered 200 rather than 404
+        # so the ghost's spool counts it delivered and stops resending;
+        # a 404 here would read as "the server lost this task" and be
+        # kept as an undeliverable result on the host.
+        a.last_seen = now
+        return await _late_cancelled_result(session, a, t, body)
+
     t.output, t.stderr = body.output, body.stderr
     t.summary, t.exit_code, t.error = body.summary, body.exit_code, body.error
-    now = datetime.now(UTC)
     a.last_seen = now
+
+    # An operator asked for this to stop. Two different arrivals:
+    #
+    # * `done` -- it FINISHED, in the moment between the cancel and the
+    #   ghost hearing it. That is a real, complete result and is taken
+    #   as one: imported as usual, and the cancel request is cleared so
+    #   nothing shows "cancelling" against a finished scan.
+    # * anything else -- the ghost's own `cancelled`, or a failure that
+    #   the kill caused or that merely got there first. Not retried and
+    #   not counted against the task or the ghost: the operator wanted it
+    #   stopped, and requeueing would start it again on another ghost.
+    cancel_wanted = t.cancel_requested_at is not None
+    stopped = body.status == "cancelled" or (
+        cancel_wanted and body.status != "done")
+    finished_anyway = cancel_wanted and body.status == "done"
 
     requeued = False
     no_runner = (body.status != "done"
@@ -5911,9 +6338,31 @@ async def submit_result(task_id: int, body: ResultIn,
                    and t.kind not in NO_REQUEUE_KINDS)
     oom = (body.status != "done" and bool(body.oom)
            and t.kind not in NO_REQUEUE_KINDS)
-    if body.status == "done":
+    if stopped:
+        t.status = "cancelled"
+        t.finished_at = now
+        t.cancel_acked_at = t.cancel_acked_at or now
+        if body.status == "cancelled":
+            t.error = (body.error or "cancelled by operator")[:4000]
+        else:
+            t.error = (f"cancel requested; the ghost then reported it "
+                       f"{body.status}: "
+                       f"{body.error or body.summary or 'no reason given'}"
+                       )[:4000]
+        # Partial output stays on the task (assigned above) for an
+        # operator to read or import by hand, and every importer below
+        # runs on `done` only -- so nothing from it is filed on its own.
+        # That includes the log book's PoC entry: a stopped proof proved
+        # nothing, so it is recorded as `info`, never success/failure --
+        # the next person should see it was started and why it has no
+        # verdict. Same key as a finished run, so it is still one entry.
+        if t.kind == "poc":
+            await _log_cancelled_poc(session, t, a)
+    elif body.status == "done":
         t.status = "done"
         t.finished_at = now
+        if finished_anyway:
+            t.cancel_requested_at = t.cancel_acked_at = None
     elif no_runner:
         # The build cannot run this kind: a fact about the GHOST, not
         # the task, and nothing was sent anywhere. So it is learned
@@ -5995,6 +6444,10 @@ async def submit_result(task_id: int, body: ResultIn,
                        project_code=(await session.get(Project, t.project_id)).code
                        if t.project_id else None,
                        detail=f"task {t.id} {t.status}"
+                              + (" (stopped on request; partial output "
+                                 "kept, not imported)" if stopped else "")
+                              + (" (finished before the cancel reached it)"
+                                 if finished_anyway else "")
                               + ((f" (requeued after interruption "
                                   f"{t.interruptions})" if interrupted
                                   else f" (requeued after OOM kill {t.oom_kills})"
@@ -6101,12 +6554,15 @@ async def submit_result(task_id: int, body: ResultIn,
         try:
             args = json.loads(t.args or "{}")
             if pid := args.get("poc_id"):
-                poc = await apply_poc(session, int(pid), t.output)
+                poc = await apply_poc(session, int(pid), t.output,
+                                      task_id=t.id, project_id=t.project_id,
+                                      actor=f"ghost:{a.name}")
                 if poc is not None:
                     await session.commit()
-                    await broker.publish("pocs", action="result",
-                                         project=await _project_code(
-                                             session, t.project_id))
+                    code = await _project_code(session, t.project_id)
+                    await broker.publish("pocs", action="result", project=code)
+                    # The run also wrote a log book entry (pocwork).
+                    await broker.publish("logbook", action="create", project=code)
         except Exception as e:                   # noqa: BLE001
             # Never fatal to the result import. The task ran, the
             # output is stored, and a proof whose row could not be

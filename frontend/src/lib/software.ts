@@ -47,11 +47,48 @@ export interface SoftwareRecord {
 }
 export interface SoftwareDeploymentRow {
   id: string; software_id: number; deployment_id: string; software: string
-  version: string; confidence: number | null; target: string; project_code: string
+  version: string; reported_version?: string; confidence: number | null; target: string; project_code: string
   confidence_by: string; template_id: string | null; template_revision: string | null
   template_has_result: boolean; source_count: number; binary_count: number
 }
+export interface ExposureCve {
+  cve: string; verdict: string; cvss: number | null; severity: string | null
+  kev: boolean | null; kev_added: string | null; epss: number | null
+  summary: string; ranges_recorded: boolean; exploit?: boolean
+}
+export interface ExposureEndpoint {
+  host: string; port: number | null; endpoint: string; label: string
+  version_raw: string; distro: string; confidence: string; best_source: string
+  sources: string[]; conflicting_versions: string[]; observed_at: string | null
+  software_id: number | null; deployment_id: string | null
+}
+export interface ConfirmTask { kind: string; args: Record<string, unknown>; note: string }
+export interface ExposureRow {
+  id: string; key: string; product: string; product_key: string; vendor: string
+  category: string; identity: string; cpe: string[]
+  version: string; version_kind: string; version_confidence: string
+  hosts: string[]; endpoints: ExposureEndpoint[]; noise: boolean
+  affected: ExposureCve[]; affected_total: number; indeterminate: ExposureCve[]
+  product_level_cves: number; ranges_missing: number
+  exploits: { edb_id: number; title: string; type: string | null; verified: boolean; cves: string[] }[]
+  kev: boolean; max_cvss: number | null; priority: number; tier: string; reasons: string[]
+  confirm: ConfirmTask | null
+}
+export interface ExposureResult {
+  items: ExposureRow[]; total: number; hidden_noise: number; caveat: string
+  summary: { groups: number; with_affected_cves: number; kev: number; version_unknown: number; ranges_missing: boolean }
+}
 export const softwareApi = {
+  exposure: async (project: string, includeNoise: boolean) => {
+    const params = new URLSearchParams({ project, include_noise: String(includeNoise), limit: '5000' })
+    const out = await req<ExposureResult>(`/api/software/exposure?${params}`)
+    return { ...out, items: out.items.map(i => ({ ...i, id: i.key })) }
+  },
+  /** Queue a confirmation through the ordinary task route: the scope
+   *  gate and rules of engagement are applied there, not here. */
+  queueConfirm: (project: string, task: ConfirmTask) => req<{ id: number; warning?: string | null }>(
+    `/api/ghosts/tasks?${new URLSearchParams({ project })}`,
+    { method: 'POST', body: JSON.stringify({ kind: task.kind, args: task.args, priority: 'high' }) }),
   deployments: async (project: string | null) => {
     const items: SoftwareDeploymentRow[] = []
     const params = new URLSearchParams({ limit: '1000' })

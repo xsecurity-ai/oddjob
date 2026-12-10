@@ -21,10 +21,11 @@ import { neon, glow } from '../theme'
  * the usual reason to open it is that one submission should not have
  * been made.
  *
- * Only queued work can be removed. A task an agent has already taken
- * is running on somebody's network; deleting the row would not stop it
- * and would lose the result when it reports. The server refuses that
- * and says so, and this does not offer it.
+ * Only queued work is listed here. A task an agent has already taken is
+ * running on somebody's network, and is terminated from its row in the
+ * tasks table (or the task's own view), with a confirmation that says
+ * so. If one is taken between the poll and the click, the server stops
+ * it rather than refusing, and this says that is what happened.
  *
  * Right-click a row to move it within its queue or change its
  * priority — the same menu as the tasks table.
@@ -36,6 +37,7 @@ export function GhostQueueDialog({ project, onClose }: {
   const qc = useQueryClient()
   const { canWrite } = useAuth()
   const [err, setErr] = useState<string | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ id: number; anchor: MenuAnchor } | null>(null)
 
   const q = useQuery({
@@ -48,8 +50,14 @@ export function GhostQueueDialog({ project, onClose }: {
 
   const cancel = useMutation({
     mutationFn: (id: number) => api.cancelGhostTask(project, id),
-    onSuccess: async () => {
+    onSuccess: async (r) => {
       setErr(null)
+      // It had started between the poll and the click: the server asked
+      // its ghost to stop it rather than deleting a row it could not.
+      setInfo(r.was === 'running'
+        ? `Task #${r.task_id} had already started on a ghost; it is being stopped (partial output is kept).`
+        : null)
+      await qc.invalidateQueries({ queryKey: ['ghost-tasks', project] })
       await qc.invalidateQueries({ queryKey: ['ghost-queue', project] })
       await qc.invalidateQueries({ queryKey: ['ghost-routing', project] })
       await qc.invalidateQueries({ queryKey: ['agents', project] })
@@ -84,6 +92,12 @@ export function GhostQueueDialog({ project, onClose }: {
           <Alert severity="error" variant="outlined" sx={{ mb: 1.5, fontSize: 12.5 }}
                  onClose={() => setErr(null)}>
             {err}
+          </Alert>
+        )}
+        {info && (
+          <Alert severity="info" variant="outlined" sx={{ mb: 1.5, fontSize: 12.5 }}
+                 onClose={() => setInfo(null)}>
+            {info}
           </Alert>
         )}
 
@@ -187,7 +201,7 @@ export function GhostQueueDialog({ project, onClose }: {
         </Stack>
         <Button onClick={onClose} sx={{ color: neon.cyan }}>Close</Button>
       </DialogActions>
-      <TaskQueueMenu project={project} allowLaunch={false}
+      <TaskQueueMenu project={project} allowLaunch={false} allowCancel={false}
         task={menuTask ? { id: menuTask.id, queued: true,
                            priority: menuTask.priority,
                            band_rank: menuTask.band_rank,

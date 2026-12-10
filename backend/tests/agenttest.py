@@ -1002,13 +1002,10 @@ st, queue = call("/api/ghosts/queue?project=AGENT", token=admin)
 check("and leaves the queue", T3 not in [q["id"] for q in (queue or [])],
       str(queue)[:140])
 
-# Deleting a row would not stop a scan that is already running on
-# somebody's network — it would only lose the result when it reports.
-st, err = call(f"/api/ghosts/tasks/{TID}?project=AGENT", "DELETE", token=admin)
-check("a task an agent already holds is not cancellable", st == 409,
-      f"status={st}")
-check("and says to kill the agent instead",
-      "kill the agent" in str(err).lower(), str(err)[:160])
+# A task an agent already holds is no longer refused: it is asked to
+# stop rather than deleted. Covered end to end in "cancelling running
+# work" below, on tasks of its own -- TID is the one the result-delivery
+# section needs to finish normally.
 st, _ = call("/api/ghosts/tasks/999999?project=AGENT", "DELETE", token=admin)
 check("an unknown task is 404", st == 404, f"status={st}")
 
@@ -5090,6 +5087,306 @@ check("once it finishes, the ghost may take the next",
 st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
              {"kind_limits": {"nuclei_dast": 0}}, token=admin)
 check("0 removes the limit", (r or {}).get("kind_limits") == {}, str(r)[:160])
+
+
+print("== cancelling running work ==")
+# A queued task is deleted; a running one is asked to stop. The ghost
+# hears on its next heartbeat (`cancel`), acks on the one after, and
+# reports `cancelled` with partial output that is kept and NOT imported.
+# A ghost that never acks is closed out after CANCEL_ACK_GRACE and its
+# late result is discarded. See routers/agents.py.
+call("/api/projects", "POST", {"code": "CANC", "name": "Cancel test"}, token=admin)
+st, _ce = call("/api/ghosts?project=CANC", "POST", {"name": "cx"}, token=admin)
+CXA, CXK = _ce["agent"]["id"], _ce["callback_key"]
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "test",
+      "hostname": "cx", "privileged": True,
+      "tools": {"nmap": "7.94", "nuclei": "3.4.0"}}, key=CXK)
+
+
+def _cx_beat(running=(), acked=None):
+    b = {"ready": True, "running_tasks": list(running), "slots_free": 4,
+         "capacity": 4}
+    if acked is not None:
+        b["cancel_acked"] = list(acked)
+    return call("/api/ghosts/heartbeat", "POST", b, key=CXK)[1] or {}
+
+
+def _cx_running(host):
+    """Queue an nmap at the ghost, have it claim and start it."""
+    st, t = call(f"/api/ghosts/{CXA}/tasks?project=CANC", "POST",
+                 {"kind": "nmap", "args": {"targets": [host]}}, token=admin)
+    tid = t["id"]
+    hb = _cx_beat()
+    assert tid in [x["id"] for x in hb.get("tasks", [])], hb
+    call(f"/api/ghosts/tasks/{tid}/start", "POST", {}, key=CXK)
+    return tid
+
+
+def _cx_row(tid):
+    rows = call("/api/ghosts/tasks?project=CANC", token=admin)[1] or []
+    return next((r for r in rows if r["id"] == tid), {})
+
+
+def _cx_db(tid):
+    with _pgconnect() as _db:
+        r = _db.execute(
+            "SELECT status, attempts, interruptions, oom_kills, "
+            "cancel_requested_at, cancel_acked_at, output, import_result, "
+            "agent_id FROM agent_tasks WHERE id=%s", (tid,)).fetchone()
+    keys = ("status", "attempts", "interruptions", "oom_kills", "requested",
+            "acked", "output", "import_result", "agent_id")
+    return dict(zip(keys, r, strict=True)) if r else {}
+
+
+def _cx_backdate(tid, seconds=600):
+    with _pgconnect() as _db:
+        _db.execute("UPDATE agent_tasks SET cancel_requested_at = "
+                    "cancel_requested_at - make_interval(secs => %s) "
+                    "WHERE id=%s", (seconds, tid))
+
+
+def _cx_audit():
+    with _pgconnect() as _db:
+        return [d for (d,) in _db.execute(
+            "SELECT detail FROM audit_events WHERE project_code='CANC' "
+            "AND action='ghost.task.cancel' ORDER BY id").fetchall()]
+
+
+call("/api/users", "POST",
+     {"username": "cx-reader", "password": "cx-reader-pw-1"}, token=admin)
+call("/api/projects/CANC/acl", "POST",
+     {"username": "cx-reader", "role": "readonly"}, token=admin)
+_cxr = (call("/api/auth/login", "POST", {"username": "cx-reader",
+        "password": "cx-reader-pw-1"})[1] or {}).get("access_token")
+
+R1 = _cx_running("r1.acme.example")
+st, _ = call(f"/api/ghosts/tasks/{R1}/cancel?project=CANC", "POST", {}, token=_cxr)
+check("a readonly member cannot cancel a running task", st == 403, st)
+st, _ = call(f"/api/ghosts/tasks/{R1}?project=CANC", "DELETE", token=_cxr)
+check("...by DELETE either", st == 403, st)
+check("...and it is untouched", _cx_db(R1).get("requested") is None)
+
+st, cr = call(f"/api/ghosts/tasks/{R1}/cancel?project=CANC", "POST", {}, token=admin)
+check("a running task can be cancelled",
+      st == 200 and cr.get("was") == "running" and cr.get("state") == "cancelling",
+      f"{st} {cr}")
+row = _cx_row(R1)
+check("...and reads cancelling, still running underneath",
+      row.get("state") == "cancelling" and row.get("raw_status") == "running"
+      and row.get("cancel_requested_at"), str(row)[:200])
+check("...audited as ghost.task.cancel, saying it was running",
+      any("stop running nmap" in d and f"task {R1}" in d for d in _cx_audit()),
+      _cx_audit())
+st, cr2 = call(f"/api/ghosts/tasks/{R1}/cancel?project=CANC", "POST", {}, token=admin)
+check("cancelling it again is answered, not an error",
+      st == 200 and cr2.get("state") == "cancelling", f"{st} {cr2}")
+check("...and is not audited twice",
+      sum(f"task {R1}" in d for d in _cx_audit()) == 1, _cx_audit())
+
+hb = _cx_beat(running=[R1])
+check("the holder's heartbeat carries the cancel", hb.get("cancel") == [R1],
+      str(hb)[:200])
+check("...and does not hand the task out again",
+      R1 not in [x["id"] for x in hb.get("tasks", [])])
+hb = _cx_beat(running=[R1])
+check("...and keeps carrying it until the ghost acks", hb.get("cancel") == [R1],
+      str(hb.get("cancel")))
+hb = _cx_beat(running=[R1], acked=[R1, 987654])
+check("an ack stops the resend (an unknown id in it is ignored)",
+      hb.get("cancel") == [], str(hb.get("cancel")))
+check("...and is recorded", _cx_db(R1).get("acked") is not None)
+hb = _cx_beat(running=[R1])
+check("...for good", hb.get("cancel") == [], str(hb.get("cancel")))
+
+# Well-formed, as a scanner that writes as it goes and is stopped between
+# hosts leaves it. (An nmap stopped mid-document leaves XML the importer
+# cannot parse; that is still kept, and still not imported.)
+_partial = NMAP
+st, res = call(f"/api/ghosts/tasks/{R1}/result", "POST",
+               {"status": "cancelled", "output": _partial, "stderr": "",
+                "exit_code": -1, "error": "cancelled by operator after 4s"},
+               key=CXK)
+check("the ghost's cancelled result is accepted", st == 200, f"{st} {res}")
+d = _cx_db(R1)
+check("...the task is cancelled", d.get("status") == "cancelled", str(d)[:200])
+check("...its partial output is kept", (d.get("output") or "").startswith("<?xml"))
+check("...and NOT imported", d.get("import_result") is None
+      and (res or {}).get("imported") is None, str(res)[:160])
+check("...with no attempt, interruption or OOM kill counted",
+      (d.get("attempts"), d.get("interruptions"), d.get("oom_kills")) == (0, 0, 0),
+      str(d)[:200])
+row = _cx_row(R1)
+check("...reads cancelled, with the ghost's reason",
+      row.get("state") == "cancelled"
+      and "cancelled by operator" in (row.get("notes") or ""), str(row)[:200])
+hb = _cx_beat()
+check("...and is not requeued or handed out again",
+      R1 not in [x["id"] for x in hb.get("tasks", [])]
+      and _cx_db(R1).get("status") == "cancelled")
+st, _ = call(f"/api/ghosts/tasks/{R1}/cancel?project=CANC", "POST", {}, token=admin)
+check("a finished task has nothing to cancel", st == 409, st)
+st, det = call(f"/api/ghosts/tasks/{R1}?project=CANC", token=admin)
+st2, imp = call(f"/api/ghosts/{CXA}/tasks/{R1}/import?project=CANC", "POST",
+                {"decisions": {}}, token=admin)
+check("an operator can still import the partial output by hand",
+      st2 == 200, f"{st2} {str(imp)[:160]}")
+
+print("-- a cancelled PoC run in the log book --")
+# A finished PoC run writes success/failure/inconclusive (pocwork); a
+# stopped one proved nothing, so it writes one `info` entry and no verdict.
+_PH = "poc-cancel.acme.example"
+call("/api/targets?project=CANC", "POST", {"host": _PH}, token=admin)
+st, _poc = call("/api/pocs?project=CANC", "POST",
+                {"host": _PH, "title": "Banner", "status": "unconfirmed",
+                 "language": "nuclei",
+                 "template": "id: cx-banner\ninfo:\n  name: banner\n  severity: info\n"
+                             "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
+                             "    matchers:\n      - type: status\n        status:\n"
+                             "          - 200\n"}, token=admin)
+st, _pr = call(f"/api/pocs/{(_poc or {}).get('id')}/run?project=CANC", "POST",
+               {"url": f"https://{_PH}/"}, token=admin)
+PT = (_pr or {}).get("task_id")
+check("set up: a PoC run is queued", st == 202 and PT, f"{st} {_pr}")
+hb = _cx_beat()
+call(f"/api/ghosts/tasks/{PT}/start", "POST", {}, key=CXK)
+call(f"/api/ghosts/tasks/{PT}/cancel?project=CANC", "POST", {}, token=admin)
+_cx_beat(running=[PT], acked=[PT])
+st, _ = call(f"/api/ghosts/tasks/{PT}/result", "POST",
+             {"status": "cancelled", "output": "", "stderr": "", "exit_code": -1,
+              "error": "cancelled by operator after 2s"}, key=CXK)
+st, lb = call(f"/api/targets/CANC/{_PH}/logbook", token=admin)
+_lbi = [i for i in (lb or {}).get("items", []) if i.get("task_id") == PT]
+check("a cancelled PoC run writes one info entry, not a verdict",
+      len(_lbi) == 1 and _lbi[0].get("outcome") == "info"
+      and "cancelled by operator" in _lbi[0].get("action", ""), str(lb)[:300])
+_d = _cx_db(PT)
+check("...and the proof itself is left without a verdict",
+      _d.get("status") == "cancelled" and _d.get("import_result") is None, str(_d)[:200])
+
+print("-- queued: unchanged, deleted --")
+st, q1 = call("/api/ghosts/tasks?project=CANC", "POST",
+              {"kind": "nslookup", "args": {"targets": ["q1.acme.example"]}},
+              token=admin)
+Q1 = q1["id"]
+st, cq = call(f"/api/ghosts/tasks/{Q1}/cancel?project=CANC", "POST", {}, token=admin)
+check("a queued task is removed",
+      st == 200 and cq.get("was") == "queued" and cq.get("state") == "cancelled"
+      and _cx_db(Q1) == {}, f"{st} {cq}")
+check("...audited as queued",
+      any("cancelled queued nslookup" in d for d in _cx_audit()), _cx_audit())
+
+print("-- a ghost that never acks (older build, or offline) --")
+R2 = _cx_running("r2.acme.example")
+call(f"/api/ghosts/tasks/{R2}/cancel?project=CANC", "POST", {}, token=admin)
+hb = _cx_beat(running=[R2])           # an old ghost: hears nothing, acks nothing
+check("an old ghost is still sent the cancel", hb.get("cancel") == [R2])
+_cx_backdate(R2)
+hb = _cx_beat(running=[R2])
+d = _cx_db(R2)
+check("past the grace, its own beat closes the task out as cancelled",
+      d.get("status") == "cancelled" and hb.get("cancel") == [], str(d)[:160])
+check("...saying why, and what will happen to its result",
+      "did not acknowledge" in (_cx_row(R2).get("notes") or "")
+      and "discarded" in (_cx_row(R2).get("notes") or ""),
+      _cx_row(R2).get("notes"))
+check("...keeping who ran it", d.get("agent_id") == CXA)
+st, res = call(f"/api/ghosts/tasks/{R2}/result", "POST",
+               {"status": "done", "output": NMAP, "stderr": "", "exit_code": 0},
+               key=CXK)
+check("a late result is answered 200 so the ghost stops resending",
+      st == 200 and (res or {}).get("discarded") is True, f"{st} {res}")
+d = _cx_db(R2)
+check("...and discarded: not stored, not imported, task still cancelled",
+      d.get("status") == "cancelled" and not d.get("output")
+      and d.get("import_result") is None, str(d)[:200])
+
+R3 = _cx_running("r3.acme.example")
+call(f"/api/ghosts/tasks/{R3}/cancel?project=CANC", "POST", {}, token=admin)
+_cx_backdate(R3)
+row = _cx_row(R3)                     # nobody beats: the ghost is offline
+check("an offline ghost's task is closed out without any beat",
+      row.get("state") == "cancelled" and "did not acknowledge"
+      in (row.get("notes") or ""), str(row)[:200])
+
+print("-- the race: it finished as the cancel went out --")
+R4 = _cx_running("r4.acme.example")
+call(f"/api/ghosts/tasks/{R4}/cancel?project=CANC", "POST", {}, token=admin)
+st, res = call(f"/api/ghosts/tasks/{R4}/result", "POST",
+               {"status": "done", "output": NMAP, "stderr": "", "exit_code": 0},
+               key=CXK)
+d = _cx_db(R4)
+check("a done result is the real one: accepted as done",
+      st == 200 and d.get("status") == "done", f"{st} {d.get('status')}")
+check("...the cancel request is cleared", d.get("requested") is None
+      and _cx_row(R4).get("state") == "complete", str(_cx_row(R4))[:160])
+check("...and it is imported as usual", d.get("import_result") is not None)
+hb = _cx_beat()
+check("...and nothing is sent to cancel", hb.get("cancel") == [])
+
+print("-- a failure under a cancel is not retried or counted --")
+R5 = _cx_running("r5.acme.example")
+call(f"/api/ghosts/tasks/{R5}/cancel?project=CANC", "POST", {}, token=admin)
+st, res = call(f"/api/ghosts/tasks/{R5}/result", "POST",
+               {"status": "failed", "output": "", "exit_code": -1,
+                "killed_signal": 9, "oom": True,
+                "error": "nmap did not complete: killed by signal 9"}, key=CXK)
+d = _cx_db(R5)
+check("an OOM-flagged failure after a cancel is cancelled, not requeued",
+      d.get("status") == "cancelled" and d.get("agent_id") == CXA, str(d)[:160])
+check("...and no counter moves",
+      (d.get("attempts"), d.get("interruptions"), d.get("oom_kills")) == (0, 0, 0),
+      str(d)[:160])
+
+print("-- bulk --")
+# Running first: the beat that claims R6 would take a pooled Q2 too.
+R6 = _cx_running("r6.acme.example")
+st, q2 = call("/api/ghosts/tasks?project=CANC", "POST",
+              {"kind": "nslookup", "args": {"targets": ["q2.acme.example"]}},
+              token=admin)
+Q2 = q2["id"]
+st, _ = call("/api/ghosts/tasks/cancel?project=CANC", "POST", {}, token=admin)
+check("a bulk cancel with no selection is refused, not 'everything'", st == 422, st)
+st, _ = call("/api/ghosts/tasks/cancel?project=CANC", "POST",
+             {"ids": [Q2, R6]}, token=_cxr)
+check("a readonly member cannot bulk cancel", st == 403, st)
+st, bc = call("/api/ghosts/tasks/cancel?project=CANC", "POST",
+              {"ids": [Q2, R6, R4, 99999999]}, token=admin)
+check("bulk removes the queued and stops the running",
+      st == 200 and bc.get("cancelled") == [Q2] and bc.get("cancelling") == [R6],
+      f"{st} {bc}")
+check("...and names what it did not touch, and why",
+      "complete" in bc.get("skipped", {}).get(str(R4), "")
+      and bc.get("skipped", {}).get("99999999") == "no such task",
+      str(bc.get("skipped")))
+check("...audited once, with both counts",
+      any("1 queued task(s) removed, 1 running" in d for d in _cx_audit()),
+      _cx_audit())
+check("...and the running one is delivered on the beat",
+      _cx_beat(running=[R6]).get("cancel") == [R6])
+st, bc = call("/api/ghosts/tasks/cancel?project=CANC", "POST",
+              {"agent_id": CXA, "which": "running"}, token=admin)
+check("a filter by ghost and state finds it again, idempotently",
+      st == 200 and bc.get("cancelling") == [R6], f"{st} {bc}")
+call(f"/api/ghosts/tasks/{R6}/result", "POST",
+     {"status": "cancelled", "output": "", "exit_code": -1,
+      "error": "cancelled by operator after 1s"}, key=CXK)
+
+print("-- a stopped scan still counts as sent --")
+from app.tasking import tasked_subjects as _ts  # noqa: E402
+
+
+async def _cx_tasked():
+    async with _SL() as _s:
+        pid = (await _s.execute(_sel(_P.id).where(_P.code == "CANC"))).scalar()
+        return await _ts(_s, pid, ("nmap", "nslookup"))
+
+_done_subj = _aio.run(_cx_tasked())
+check("a task cancelled while running is 'already tasked' for the "
+      "standing orders", ("nmap", "r1.acme.example") in _done_subj,
+      sorted(_done_subj)[:6])
+check("...one removed from the queue is not",
+      ("nslookup", "q1.acme.example") not in _done_subj)
 
 
 print(f"\n{ok} passed, {fail} failed")

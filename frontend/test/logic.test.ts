@@ -12,6 +12,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
+import { cancelQuestion } from '../src/components/CancelTaskDialog'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { prune, describe as describeState, visibilityDiff } from '../src/lib/useTableState'
 import {
@@ -1714,6 +1715,20 @@ console.log('\n== known software paging ==')
       requests.length === 2 && requests[1].searchParams.get('offset') === '1'
       && requests.every(url => url.searchParams.get('project') === 'ACME & CO'))
   } finally { globalThis.fetch = originalFetch }
+}
+
+{
+  // Stopping a scan cannot be undone, so the confirmation has to name
+  // what it stops -- and say the output survives, or "terminate" reads
+  // as "and lose what it found".
+  const run = cancelQuestion({ id: 7, kind: 'nmap', subject: 'web.acme.example',
+                               running: true, agent: 'edge-01' })
+  check('a running task is TERMINATED, named, on its ghost',
+    run.startsWith('Terminate running nmap on web.acme.example (on edge-01)?'))
+  check('...and the confirmation says partial output is kept', run.includes('Partial output is kept'))
+  const q = cancelQuestion({ id: 8, kind: 'nslookup', subject: 'a.acme.example', running: false })
+  check('a queued one is only removed from the queue, and says nothing was sent',
+    q.startsWith('Remove queued nslookup') && q.includes('Nothing has been sent'))
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

@@ -59,19 +59,11 @@ var builtinWordlist string
 // the embedded list to the task's own work directory is less clever
 // and cannot race.
 func wordlistPath(args map[string]any, workDir string) (string, bool, error) {
-	// A lead re-run (the server's app/leads.py): ONLY the words the
-	// project learned since this origin was last swept. Here, and not
-	// a merge with the base list, because sending the 4,751 words this
-	// origin already answered is the full re-run the server went out
-	// of its way not to ask for.
-	if boolArg(args, "lead_words_only", false) {
-		return leadOnlyWordlist(stringsArg(args, "lead_words"), workDir)
-	}
 	base, builtin, err := baseWordlist(args, workDir)
 	if err != nil {
 		return "", false, err
 	}
-	extra := append(stringsArg(args, "extra_words"), stringsArg(args, "lead_words")...)
+	extra := stringsArg(args, "extra_words")
 	if len(extra) == 0 {
 		return base, builtin, nil
 	}
@@ -84,38 +76,6 @@ func wordlistPath(args map[string]any, workDir string) (string, bool, error) {
 		return "", false, err
 	}
 	return merged, builtin, nil
-}
-
-// leadOnlyWordlist writes just the given words, cleaned and
-// deduplicated, to the task's own work directory.
-//
-// The same cleaning as appendWords, plus refusing anything that could
-// step outside the origin the task names: gobuster joins the word onto
-// the URL, so a word is a path under it and nothing else.
-func leadOnlyWordlist(words []string, workDir string) (string, bool, error) {
-	seen := map[string]struct{}{}
-	var keep []string
-	for _, w := range words {
-		w = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(w), "/"))
-		if w == "" || strings.Contains(w, "..") || strings.Contains(w, "://") ||
-			strings.ContainsAny(w, " \t\r\n?#") {
-			continue
-		}
-		if _, dup := seen[w]; dup {
-			continue
-		}
-		seen[w] = struct{}{}
-		keep = append(keep, w)
-	}
-	if len(keep) == 0 {
-		return "", false, fmt.Errorf("lead_words_only with no usable lead_words")
-	}
-	// #nosec G703 -- constant name in the agent's own work directory
-	out := filepath.Join(workDir, "gobuster-leads.txt")
-	if err := os.WriteFile(out, []byte(strings.Join(keep, "\n")+"\n"), 0o600); err != nil {
-		return "", false, fmt.Errorf("staging the lead words: %w", err)
-	}
-	return out, false, nil
 }
 
 // appendWords writes base + extra to a new file, without duplicates.
@@ -391,12 +351,6 @@ func runGobuster(ctx context.Context, args map[string]any, workDir string) Resul
 	kind := map[bool]string{true: "built-in", false: "host"}[builtin]
 	if builtin {
 		which = "built-in (SecLists common.txt)"
-	}
-	if boolArg(args, "lead_words_only", false) {
-		// Said, so a result with three paths reads as three words
-		// tried rather than a full sweep that found almost nothing.
-		which = fmt.Sprintf("lead words only (%d)", len(stringsArg(args, "lead_words")))
-		kind = which
 	}
 	return Result{
 		Status: "done",

@@ -117,6 +117,31 @@ async def list_deployments(project: str | None = None,
             "next_offset": offset + len(page) if offset + len(page) < len(items) else None}
 
 
+@router.get("/exposure")
+async def software_exposure(project: str = Query(...),
+                            min_priority: int = Query(0, ge=0, le=100),
+                            include_noise: bool = Query(False),
+                            search: str = Query("", max_length=200),
+                            limit: int = Query(500, ge=1, le=5000),
+                            pr: Project = Depends(require_project("readonly")),
+                            session: AsyncSession = Depends(get_session)):
+    """Software grouped by product+version across the project, ranked.
+
+    Each row: hosts/endpoints running it, version confidence, CVEs whose
+    NVD range contains the version (KEV, CVSS, EPSS, Exploit-DB), a 0-100
+    priority with its reasons, and a ready nuclei_confirm task to queue via
+    POST /api/ghosts/tasks. Version-less generic labels are hidden unless
+    include_noise. Read-only; sends nothing to any target.
+    """
+    from ..softwareexposure import exposure
+    out = await exposure(session, pr.id, include_noise=include_noise,
+                         min_priority=min_priority, search=search)
+    out["items"] = out["items"][:limit]
+    out["returned"] = len(out["items"])
+    out["project_code"] = pr.code
+    return out
+
+
 @router.post("", status_code=201)
 async def create_software(body: Dossier, project: str = Query(...),
                           pr: Project = Depends(require_project("user")),

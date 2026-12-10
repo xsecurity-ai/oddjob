@@ -588,6 +588,35 @@ individual records, including the original observations and run output.
 observations. `update_software_intel` applies one typed change with a
 revision guard; a 409 means reread and merge the intended change.
 
+### Exposure: what to look at first
+
+The **Exposure** tab (default) groups the same inventory by product and
+version across the whole project, so nmap's "Apache httpd", httpx's
+"Apache HTTP Server" and a `Server: Apache/2.4.49` header are one row
+listing every host that runs it. Each row carries:
+
+- **version confidence** — established (a researcher's assessment),
+  reported (a scanner's banner), family (`2.4.x`), distro build (a
+  packager's suffix such as `-6ubuntu14`, where fixes are routinely
+  backported) or unknown;
+- **CVEs in range** from the local NVD/KEV/EPSS/Exploit-DB corpus. A CVE
+  counts only when the reported version is inside the range NVD recorded
+  (`versionStart…`/`versionEnd…` bounds, kept since this release). A
+  product-wide CPE, a bound that cannot be compared (`1.0.2k` against
+  `1.0.2.5`) or a row with no version is shown for what it is and never
+  scored as vulnerable;
+- a **0–100 priority** with its reasons in words (KEV, CVSS, public
+  exploit, EPSS, host spread; weighted by version confidence, halved for
+  client-side libraries);
+- a one-click **nuclei confirmation**: `nuclei_confirm` with `-id` naming
+  only the CVEs in range, queued through the normal task route so the
+  scope gate and rules of engagement apply.
+
+Version-less generic labels are hidden by default. Agents get the same
+list from `software_exposure` (MCP and in-product). After upgrading, the
+next NVD sync re-fetches the corpus once to fill in the version ranges;
+until it finishes, wildcard CPEs count as product-level only.
+
 ### Where inventory comes from, and keeping it current
 
 Known Software is filled from observations already in the database:
@@ -666,18 +695,18 @@ project" may mean "not yours".
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` |
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
-| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` |
+| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
-| **Leads** | `list_leads` `propose_leads` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` |
 | **Deployment** | `site_health` |
@@ -702,6 +731,16 @@ replay_status("ACME", 4211)
 Ghost in one call; `poc_status` reads the verdict and the newest run's
 matches. Nuclei only: a python or bash proof still waits for a person to
 approve its text in the UI.
+
+**The log book** is what was tried against a target and how it went —
+success, failure, partial, inconclusive or info — written by people, the
+in-product assistant, MCP clients (labelled with the key's name), and
+automatically when a PoC run or a replay reports back. `get_target`
+carries a compact digest of it (`logbook`: counts and the most recent
+attempts, failures first) and `logbook_check` answers "have we tried
+this?" with a one-line verdict. Log failures too: a failed attempt is as
+valuable as a success, because it tells the next person not to repeat
+it.
 
 The exploit tools match against Oddjob's own copy of Exploit-DB and NVD,
 so a lookup tells nobody what the client runs — see

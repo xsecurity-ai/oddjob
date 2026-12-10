@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
-import { Box, Button, alpha } from '@mui/material'
+import { Box, Button, ToggleButton, ToggleButtonGroup, Typography, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { SoftwareExposure } from '../components/SoftwareExposure'
 import { SoftwareIntelligence } from '../components/SoftwareIntelligence'
 import type { ColumnDef } from '../lib/columns'
 import { useRouteParam, parse, replace } from '../lib/route'
@@ -23,11 +24,17 @@ const cellAction = {
 
 export function KnownSoftwareView({ project }: {project: string | null}) {
   const selectedId = useRouteParam('expand')
+  // Exposure first: it is the question the page is opened with. A link
+  // to one deployment (`expand=<software>:<deployment>`) lands on the
+  // deployment list, where that row's Intel opens.
+  const [mode, setMode] = useState<'exposure' | 'deployments'>(
+    selectedId?.includes(':') || !project ? 'deployments' : 'exposure')
   const container = useRef<HTMLDivElement>(null)
   const [paneHeight, setPaneHeight] = useState(48)
   const query = useQuery({
     queryKey: ['software-deployments', project],
     queryFn: () => softwareApi.deployments(project),
+    enabled: mode === 'deployments',
   })
   const selected = query.data?.items.find(r => r.id === selectedId)
   const columns = useMemo<ColumnDef<SoftwareDeploymentRow>[]>(() => [
@@ -37,6 +44,9 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
       }}>{p.row.software}</Button> },
     { field: 'version', headerName: 'Version (Nuclei)', width: 190,
       renderCell: p => <Box component="span" sx={cellText} title={`Nuclei-derived version: ${p.row.version}`}>{p.row.version}</Box> },
+    { field: 'reported_version', headerName: 'Reported', width: 120,
+      renderCell: p => <Box component="span" sx={{ ...cellText, color: 'text.secondary' }}
+        title="What the inventory reported when this deployment was recorded; not verified">{p.row.reported_version ?? '—'}</Box> },
     { field: 'template_id', headerName: 'Nuclei template', width: 130, sortable: false, filterable: false,
       renderCell: p => <Button size="small" disabled={!p.row.template_id} sx={cellAction}
         title={p.row.template_id ? `View template revision ${p.row.template_revision}${p.row.template_has_result ? ' used for this version' : ' (not run)'}` : 'No template attached'} onClick={e => {
@@ -83,6 +93,22 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
       '&& .tbody [role="row"]:hover': { bgcolor: 'action.hover' },
       '&& .tbody [role="row"].ticked, && .tbody [role="row"].ticked:hover': { bgcolor: 'action.selected' },
     }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexShrink: 0 }}>
+        <ToggleButtonGroup size="small" exclusive value={mode} onChange={(_e, v) => v && setMode(v)}
+          aria-label="Known Software view">
+          <ToggleButton value="exposure" disabled={!project} sx={{ textTransform: 'none', py: 0.25 }}>Exposure</ToggleButton>
+          <ToggleButton value="deployments" sx={{ textTransform: 'none', py: 0.25 }}>Deployments</ToggleButton>
+        </ToggleButtonGroup>
+        <Typography variant="caption" color="text.secondary">
+          {mode === 'exposure'
+            ? 'Grouped by product and version across hosts, ranked by CVEs whose range contains the version.'
+            : !project ? 'Select an engagement to rank its software exposure.' : 'One row per product deployment, with its research Intel.'}
+        </Typography>
+      </Box>
+      {mode === 'exposure' && project ? <SoftwareExposure project={project} onIntel={(sid, did) => {
+        setMode('deployments')
+        replace({ ...parse(window.location.pathname), expand: `${sid}:${did}`, tab: 'links', section: undefined })
+      }} /> : <>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <DataTable rows={query.data?.items ?? []} columns={columns as ColumnDef[]}
           loading={query.isLoading} error={query.error} tableId="software-deployments"
@@ -108,6 +134,7 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
             ...parse(window.location.pathname), expand: undefined, tab: undefined, section: undefined,
           })} />
         </Box>
+      </>}
       </>}
     </Box>
   )

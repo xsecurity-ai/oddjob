@@ -31,6 +31,7 @@ reachability check templates get first, so a host that is down reads
 from __future__ import annotations
 
 import hashlib
+import re
 
 LANGUAGES = ("nuclei", "python", "bash")
 SCRIPT_LANGUAGES = ("python", "bash")
@@ -49,6 +50,20 @@ class ScriptRejected(ValueError):
 
 def sha256(text: str | None) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def version_ok(reported: str | None,
+               minimum: tuple[int, int, int] = MIN_GHOST_VERSION) -> bool:
+    """Is this Ghost new enough to run a script proof?
+
+    "dev" and anything unparseable are allowed: a hand-built binary is
+    someone working on the Ghost itself, and refusing it work would be
+    the wrong surprise. A version that parses and is older is not.
+    """
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", (reported or "").strip())
+    if not m:
+        return True
+    return tuple(int(x) for x in m.groups()) >= minimum
 
 
 def is_script(language: str | None) -> bool:

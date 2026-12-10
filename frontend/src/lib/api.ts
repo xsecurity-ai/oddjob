@@ -70,8 +70,6 @@ export interface Project {
   auto_vhost: boolean
   /** Probe every URL the project knows. */
   auto_httpx: boolean
-  /** Accept leads an agent proposes without a person. */
-  leads_auto_accept?: boolean
   /** Everything on, at its most thorough. Resolved by the server when
    *  the policies are read rather than copied into the fields above,
    *  so turning it off returns the project to whatever was set
@@ -256,22 +254,6 @@ export interface Target {
   /** Open services recognised as web servers, crawled or not. */
   web_services?: number
   created_at: string; updated_at: string
-}
-
-export const LEAD_KINDS = ['path_word', 'name_label', 'root', 'term', 'tech'] as const
-export type LeadKind = (typeof LEAD_KINDS)[number]
-export type LeadStatus = 'proposed' | 'accepted' | 'rejected'
-
-/** Something learned that earlier enumeration can be re-run with. */
-export interface Lead {
-  id: number; kind: LeadKind; value: string; host: string | null
-  source: 'operator' | 'agent' | 'extractor'; note: string | null
-  status: LeadStatus; created_by: string | null; decided_by: string | null
-  created_at: string; decided_at: string | null
-}
-
-export interface LeadsCreated {
-  created: Lead[]; existing: Lead[]; refused: Record<string, string>
 }
 
 /** One web server on a target: an origin to open. */
@@ -1083,9 +1065,11 @@ export interface GhostTaskRow {
   id: number
   kind: string
   subject: string
-  /** awaiting | in progress | complete | failed. What an operator
-   *  reading a table means by the stored queued/claimed/running
-   *  /done/failed. */
+  /** awaiting | in progress | cancelling | complete | failed |
+   *  cancelled. What an operator reading a table means by the stored
+   *  queued/claimed/running/done/failed/cancelled. `cancelling` is a
+   *  running task an operator has asked to stop, until its ghost
+   *  reports it stopped. */
   state: string
   raw_status: string
   agent_id: number | null
@@ -1119,6 +1103,21 @@ export interface GhostTaskRow {
   band_size: number | null
   /** Sorts every waiting task on the project into dispatch order. */
   queue_order: number | null
+  /** When an operator asked this running task to stop, and when its
+   *  ghost said it had heard. Null on anything nobody cancelled. */
+  cancel_requested_at?: string | null
+  cancel_acked_at?: string | null
+}
+
+/** What cancelling a task did: removed it from the queue (`queued` ->
+ *  `cancelled`), or asked its ghost to stop it (`running` ->
+ *  `cancelling`). */
+export interface TaskCancelled {
+  ok: boolean
+  task_id: number
+  was: 'queued' | 'running'
+  state: 'cancelled' | 'cancelling'
+  note: string
 }
 
 /** One task with its raw tool output and import result. The tasks table
@@ -1673,6 +1672,33 @@ export interface TimelineEvent {
   summary: string; detail: string | null
   actor: string | null; source: string | null
 }
+/** One attempt against a target, and how it went. See backend app/logbook.py. */
+export type LogbookOutcome = 'success' | 'failure' | 'partial' | 'inconclusive' | 'info'
+export const LOGBOOK_OUTCOMES: LogbookOutcome[] =
+  ['success', 'failure', 'partial', 'inconclusive', 'info']
+export const LOGBOOK_SOURCES = ['manual', 'assistant', 'mcp', 'ghost', 'system'] as const
+export interface LogbookEntry {
+  id: number; target_id: number; host: string | null; project: string | null
+  created_at: string; updated_at: string
+  author_user_id: number | null; source: string; actor: string | null
+  action: string; outcome: LogbookOutcome; technique: string | null
+  detail: string | null
+  port: number | null; url: string | null; web_id: number | null
+  task_id: number | null; vuln_id: number | null; poc_id: number | null
+  tags: string[]
+  /** Written by the code that ran the attempt (a PoC run, a replay). */
+  automatic: boolean
+  /** Author with user, or an admin of the engagement. Decided server-side. */
+  can_edit: boolean
+}
+export interface LogbookPage extends Page<LogbookEntry> { counts?: Record<string, number> }
+export interface LogbookFilters {
+  outcome?: string; source?: string; technique?: string; q?: string; host?: string
+}
+export interface LogbookWrite {
+  action?: string; outcome?: LogbookOutcome; technique?: string | null
+  detail?: string | null; tags?: string[]; port?: number | null; url?: string | null
+}
 export interface PublicDefaults {
   slack_channel_prefix: string
   slack_default_private: boolean
@@ -2215,6 +2241,19 @@ export const api = {
     req<TimelineEvent>(
       `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/timeline`,
       { method: 'POST', body: JSON.stringify(body) }),
+  logbook: (project: string, host: string, f: LogbookFilters = {}) =>
+    req<LogbookPage>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/logbook`
+      + qs({ ...f, limit: 500 })),
+  projectLogbook: (project: string, f: LogbookFilters = {}, limit = 200, offset = 0) =>
+    req<LogbookPage>('/api/logbook' + qs({ project, ...f, limit, offset })),
+  addLogbook: (project: string, host: string, body: LogbookWrite) =>
+    req<LogbookEntry>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/logbook`,
+      { method: 'POST', body: JSON.stringify(body) }),
+  editLogbook: (id: number, body: LogbookWrite) =>
+    req<LogbookEntry>(`/api/logbook/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLogbook: (id: number) => req<void>(`/api/logbook/${id}`, { method: 'DELETE' }),
   importFormats: () => req<ImportFormat[]>('/api/scans/formats'),
 
   remediationStatus: () => req<RemediationStatus>('/api/agent/remediation'),
@@ -2418,12 +2457,14 @@ export const api = {
     queue_order: number | null
   }>>('/api/ghosts/queue' + qs({ project })),
 
-  /** Take a queued task back out. Refused once an agent has it: the
-   *  scan is already running and deleting the row would only lose the
-   *  result. */
+  /** Cancel a task. Queued, it is taken out of the queue. Running, its
+   *  ghost is told on its next heartbeat and stops it gracefully
+   *  (SIGTERM, then SIGKILL after 10s); the task reads `cancelling`
+   *  until then and keeps whatever partial output it had, unimported.
+   *  409 once it has finished. */
   cancelGhostTask: (project: string, id: number) =>
-    req<void>(`/api/ghosts/tasks/${id}` + qs({ project }),
-              { method: 'DELETE' }),
+    req<TaskCancelled>(`/api/ghosts/tasks/${id}/cancel` + qs({ project }),
+                       { method: 'POST' }),
 
   /** Move a queued task within its band of its own queue (one agent's,
    *  or the pool). Past the end is `moved: false`, not an error. */
@@ -3140,16 +3181,6 @@ export const api = {
   /** Make this target a member of another engagement too — one live
    *  row, not a copy. Admin on both. Across clients the server wants
    *  `confirm` = "THIS,OTHER" and answers 428 until it gets it. */
-  leads: (project: string) => req<Lead[]>('/api/leads' + qs({ project })),
-  addLeads: (project: string, body: { kind: LeadKind; values: string[];
-                                      host?: string; note?: string }) =>
-    req<LeadsCreated>('/api/leads' + qs({ project }),
-                      { method: 'POST', body: JSON.stringify(body) }),
-  decideLead: (project: string, id: number, status: LeadStatus) =>
-    req<Lead>(`/api/leads/${id}` + qs({ project }),
-              { method: 'PATCH', body: JSON.stringify({ status }) }),
-  deleteLead: (project: string, id: number) =>
-    req<{ ok: boolean }>(`/api/leads/${id}` + qs({ project }), { method: 'DELETE' }),
   /** Every web server on a target, one per scheme://host:port/. */
   dnsRecords: (project: string, host: string) =>
     req<DnsRecord[]>(`/api/targets/${encodeURIComponent(project)}/`
@@ -3249,7 +3280,6 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
-    leads_auto_accept?: boolean
     url_wordlist?: string | null; user_agent?: string | null
     /** The rules of engagement. ISO-8601 UTC for the dates.
      *

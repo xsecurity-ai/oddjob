@@ -1,4 +1,4 @@
-"""Editing text fields through the API: findings, services, leads, reports."""
+"""Editing text fields through the API: findings, services, reports."""
 import pathlib as _pathlib
 import sys as _sys
 
@@ -116,19 +116,6 @@ st, s2 = call(f"/api/services/{SID}", "PATCH", {"notes": "behind a WAF", "produc
               token=admin)
 check("a service's notes and product can be edited",
       st == 200 and s2.get("product") == "nginx", f"{st} {s2}")
-
-print("\n== leads ==")
-st, r = call("/api/leads?project=EDIT", "POST",
-             {"kind": "term", "values": ["acmecorp"], "note": "from the blog"}, token=admin)
-st, ls = call("/api/leads?project=EDIT", token=admin)
-items = ls if isinstance(ls, list) else (ls or {}).get("items", [])
-LID = items[0]["id"] if items else None
-st, l2 = call(f"/api/leads/{LID}?project=EDIT", "PATCH", {"note": "from the careers page"},
-              token=admin)
-check("a lead's note can be edited alone", st == 200 and l2.get("note") == "from the careers page"
-      and l2.get("status") == items[0]["status"], f"{st} {l2}")
-st, r = call(f"/api/leads/{LID}?project=EDIT", "PATCH", {}, token=admin)
-check("an empty lead edit is refused", st == 422, st)
 
 print("\n== reports ==")
 st, rep = call("/api/reports", "POST", {"kind": "findings", "project": "EDIT"}, token=admin)
