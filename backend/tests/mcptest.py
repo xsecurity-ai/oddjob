@@ -240,7 +240,8 @@ for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
           "cancel_ghost_task", "import_ghost_task", "kill_ghost",
-          "cloud_status", "set_ghost_task_priority", "move_ghost_task"):
+          "cloud_status", "set_ghost_task_priority", "move_ghost_task",
+          "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
 print("\n--- the ghost SOCKS proxy is reachable over MCP ---")
@@ -665,6 +666,30 @@ check("...and never a null host_platform, which would read as a value",
       "host_platform" not in a, a)
 check("...and no enrolment secret anywhere in the listing",
       enr["enroll_token"] not in json.dumps(d1))
+check("...and whether it is staying up: restarts, unclean exits, "
+      "interruptions", all(k in a for k in ("boot_count", "unclean_exits",
+                                            "interrupted_tasks")), a)
+check("...with no last_exit until there is one to report",
+      "last_exit" not in a, a)
+
+# The two throttles an operator reaches for when a fleet is falling
+# over: the engagement's ceiling, and one ghost's own number.
+sr = run(M.set_ghost_routing("MCPT", max_parallel=4))
+check("set_ghost_routing sets the project ceiling",
+      sr.get("max_parallel") == 4, sr)
+check("...and refuses a call that changes nothing",
+      "error" in run(M.set_ghost_routing("MCPT")))
+check("...and the server's bounds still hold",
+      "error" in run(M.set_ghost_routing("MCPT", max_parallel=999)))
+sp = run(M.set_ghost_parallel("MCPT", aid, 2))
+check("set_ghost_parallel sets one ghost's override",
+      sp.get("parallel_override") == 2, sp)
+g = run(M.list_ghosts("MCPT"))["agents"][0]
+check("...which list_ghosts reports", g.get("parallel_override") == 2, g)
+sp0 = run(M.set_ghost_parallel("MCPT", aid, 0))
+check("...and 0 hands the decision back to the ghost",
+      sp0.get("parallel_override") is None, sp0)
+run(M.set_ghost_routing("MCPT", max_parallel=0))
 
 print("\n--- tasking ---")
 t = run(M.task_ghost("MCPT", "nmap", "web.acme.example", agent_id=aid))
@@ -829,11 +854,23 @@ check("cancel_ghost_task deletes a queued task",
 check("...and it is gone", "error" in run(M.ghost_task_status("MCPT", pooled["id"])))
 check("retry refuses a task that has not failed",
       run(M.retry_ghost_task("MCPT", tid)).get("error") == "HTTP 409")
+check("a bulk retry with no selection is refused, not 'everything'",
+      "error" in run(M.retry_ghost_tasks("MCPT")))
+nb = run(M.retry_ghost_tasks("MCPT", ids=[tid]))
+check("a bulk retry names what it did not touch, and why",
+      nb.get("restarted") == 0 and "not failed" in nb.get("skipped", {})
+      .get(str(tid), ""), nb)
 k = run(M.kill_ghost("MCPT", aid))
 check("kill_ghost disables the ghost", k.get("status") == "disabled", k)
 after = run(M.ghost_task_status("MCPT", tid))
 check("...and fails the work it was carrying, saying so plainly",
       after["state"] == "failed" and "killed" in (after["notes"] or ""), after)
+bk = run(M.retry_ghost_tasks("MCPT", error_contains="killed"))
+check("retry_ghost_tasks restarts failed tasks by filter",
+      tid in bk.get("ids", []), bk)
+check("...and they are awaiting again",
+      run(M.ghost_task_status("MCPT", tid))["state"] == "awaiting")
+run(M.cancel_ghost_task("MCPT", tid))
 
 print("\n--- site health ---")
 sh = run(M.site_health())

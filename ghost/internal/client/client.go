@@ -145,6 +145,13 @@ type RegisterReq struct {
 	//: detected. Absence of a marker is not proof of absence of a
 	//: container.
 	Container string `json:"container,omitempty"`
+	//: A random id per process. The server counts restarts by it: a
+	//: ghost OOM-killed every two minutes re-registers within seconds
+	//: and otherwise just looks online.
+	BootID string `json:"boot_id,omitempty"`
+	//: How the previous process ended, "" if it ended cleanly. Prose,
+	//: built from what that process left on disk -- see runstate.go.
+	LastExit string `json:"last_exit,omitempty"`
 }
 
 type RegisterResp struct {
