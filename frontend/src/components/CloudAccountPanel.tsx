@@ -42,6 +42,7 @@ export interface CloudDraft {
   ghost_image: string
   server_url: string
   ghost_insecure: boolean
+  ghost_auto_update: boolean
   max_instances: string
   rotate_minutes: string
 }
@@ -52,7 +53,8 @@ export const blankCloudDraft = (): CloudDraft => ({
   access_key_id: '', secret_key: '', region: 'us-east-1',
   instance_type: 't3.small', ami_id: '', subnet_id: '',
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
-  server_url: '', ghost_insecure: false, max_instances: '10', rotate_minutes: '10',
+  server_url: '', ghost_insecure: false, ghost_auto_update: true,
+  max_instances: '10', rotate_minutes: '10',
 })
 
 export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
@@ -63,6 +65,7 @@ export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   security_group_id: a.security_group_id ?? '', key_name: a.key_name ?? '',
   ghost_image: a.ghost_image, server_url: a.server_url ?? '',
   ghost_insecure: a.ghost_insecure,
+  ghost_auto_update: a.ghost_auto_update,
   max_instances: String(a.max_instances),
   rotate_minutes: String(a.rotate_minutes),
 })
@@ -98,6 +101,7 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     ghost_image: d.ghost_image.trim() || 'cr0n1cx/ghost:develop',
     server_url: opt(d.server_url),
     ghost_insecure: d.ghost_insecure,
+    ghost_auto_update: d.ghost_auto_update,
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
   }
@@ -112,7 +116,7 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
   secretSet?: boolean
   disabled?: boolean
 }) {
-  const f = (k: Exclude<keyof CloudDraft, 'ghost_insecure'>) => ({
+  const f = (k: Exclude<keyof CloudDraft, 'ghost_insecure' | 'ghost_auto_update'>) => ({
     value: value[k],
     disabled,
     size: 'small' as const,
@@ -174,6 +178,20 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
         <Typography sx={{ fontSize: 11, color: neon.muted, ml: 4, mt: -0.5 }}>
           Transport only: payloads stay sealed end to end and the server's
           identity stays pinned at enrollment. Leave off if the certificate is real.
+        </Typography>
+      </Box>
+      <Box>
+        <FormControlLabel
+          control={<Checkbox size="small" checked={value.ghost_auto_update}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, ghost_auto_update: e.target.checked })} />}
+          label={<Typography sx={{ fontSize: 13 }}>
+            Keep provisioned ghosts on the newest image automatically</Typography>} />
+        <Typography sx={{ fontSize: 11, color: neon.muted, ml: 4, mt: -0.5 }}>
+          A scoped watchtower runs beside each ghost and recreates it when a
+          newer image is published. The ghost keeps its identity and spool;
+          a scan in flight at the swap is re-run. Off pins each ghost to the
+          image it launched with.
         </Typography>
       </Box>
     </Stack>

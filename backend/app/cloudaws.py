@@ -53,8 +53,44 @@ class CloudError(Exception):
     safe to show an operator -- it names the operation, never the secret."""
 
 
+#: The scope label that claims the Ghost container for the watchtower beside
+#: it (and tells any OTHER watchtower to leave it alone). Named once so the
+#: `run` line and the watchtower's `WATCHTOWER_SCOPE` cannot drift apart.
+_WATCHTOWER_SCOPE = "ghost"
+
+#: The auto-updater, started before the Ghost so it is already watching when
+#: the Ghost comes up (it adopts the labelled container on its first poll).
+#:
+#: Scoped to `_WATCHTOWER_SCOPE`, so it touches only the Ghost and nothing
+#: else on the box. On the bridge, not host networking: it needs a registry
+#: and nothing else, and the Ghost's reason for host networking (the client
+#: must see the host's real address) does not apply. Five-minute poll, no
+#: inbound hook -- opening watchtower's HTTP API would mean a new listening
+#: port on the instance. Cleanup removes the superseded image so a long-lived
+#: Ghost does not fill its disk; INCLUDE_STOPPED false so a Ghost stopped on
+#: purpose is never restarted from a registry poll.
+#:
+#: The socket mount is root-on-this-box in practice. That is acceptable HERE,
+#: and only here, because the instance is one we launched in our own account:
+#: the grant is on infrastructure we own, not a new grant on a client's host
+#: (which is exactly what `ghost/docker-compose.autoupdate.yaml` refuses to
+#: make unasked). Recreating the Ghost on a new image keeps the named
+#: `ghost-state` volume, so its identity and spool survive untouched; the one
+#: cost is that a scan in flight when the swap happens is re-run.
+_WATCHTOWER_RUN = f"""docker run -d --name watchtower --restart unless-stopped \\
+  --network bridge \\
+  -v /var/run/docker.sock:/var/run/docker.sock \\
+  -e WATCHTOWER_SCOPE={_WATCHTOWER_SCOPE} \\
+  -e WATCHTOWER_POLL_INTERVAL=300 \\
+  -e WATCHTOWER_CLEANUP=true \\
+  -e WATCHTOWER_INCLUDE_STOPPED=false \\
+  ghcr.io/nicholas-fedor/watchtower:latest
+"""
+
+
 def build_user_data(server_url: str, enroll_token: str, agent_name: str,
-                    image: str, insecure: bool = False) -> str:
+                    image: str, insecure: bool = False,
+                    auto_update: bool = True) -> str:
     """The cloud-init script that turns a bare instance into a Ghost.
 
     Installs Docker and runs the Ghost container exactly as the deploy docs
@@ -73,6 +109,13 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     GHOST_INSECURE because every Ghost image ever published understands the
     flag; an operator pinned to an older image would have the env var
     silently ignored and be back to a Ghost that never connects.
+
+    `auto_update` (on by default) adds a scoped watchtower that keeps the
+    Ghost on the newest `image` digest, and labels the Ghost so that
+    watchtower -- and only that one -- may recreate it. Off leaves the script
+    byte-for-byte what it was: the Ghost is pinned to the image it launched
+    with. See `_WATCHTOWER_RUN` for the trade this grant makes and why it is
+    one we can make on our own instances.
     """
     # The agent name is ours (unique_agent_name) and the token is base64url;
     # neither can carry a shell metacharacter, but they are still single-
@@ -83,17 +126,20 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     # anyone with ec2:GetConsoleOutput can read. Nothing here prints the
     # token, and nothing may start to.
     extra = " --insecure" if insecure else ""
+    watch = _WATCHTOWER_RUN if auto_update else ""
+    label = (f"  --label com.centurylinklabs.watchtower.scope="
+             f"{_WATCHTOWER_SCOPE} \\\n" if auto_update else "")
     return f"""#!/bin/bash
 set -euo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
 systemctl enable --now docker
-docker run -d --name ghost --restart unless-stopped \\
+{watch}docker run -d --name ghost --restart unless-stopped \\
   --network host \\
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \\
   -e GHOST_SERVER='{server_url}' \\
   -e GHOST_ENROLL_TOKEN='{enroll_token}' \\
   -v ghost-state:/var/lib/ghost/work \\
-  '{image}' \\
+{label}  '{image}' \\
   run --name '{agent_name}' --workdir /var/lib/ghost/work{extra}
 """
 
@@ -1212,7 +1258,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
 
     user_data = build_user_data(server_url, tok_raw, name,
                                 account.ghost_image,
-                                insecure=bool(account.ghost_insecure))
+                                insecure=bool(account.ghost_insecure),
+                                auto_update=bool(account.ghost_auto_update))
     try:
         iid = await asyncio.to_thread(
             fleet.launch, ami=ami, instance_type=account.instance_type,
