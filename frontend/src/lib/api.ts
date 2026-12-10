@@ -70,8 +70,6 @@ export interface Project {
   auto_vhost: boolean
   /** Probe every URL the project knows. */
   auto_httpx: boolean
-  /** Accept leads an agent proposes without a person. */
-  leads_auto_accept?: boolean
   /** Everything on, at its most thorough. Resolved by the server when
    *  the policies are read rather than copied into the fields above,
    *  so turning it off returns the project to whatever was set
@@ -256,22 +254,6 @@ export interface Target {
   /** Open services recognised as web servers, crawled or not. */
   web_services?: number
   created_at: string; updated_at: string
-}
-
-export const LEAD_KINDS = ['path_word', 'name_label', 'root', 'term', 'tech'] as const
-export type LeadKind = (typeof LEAD_KINDS)[number]
-export type LeadStatus = 'proposed' | 'accepted' | 'rejected'
-
-/** Something learned that earlier enumeration can be re-run with. */
-export interface Lead {
-  id: number; kind: LeadKind; value: string; host: string | null
-  source: 'operator' | 'agent' | 'extractor'; note: string | null
-  status: LeadStatus; created_by: string | null; decided_by: string | null
-  created_at: string; decided_at: string | null
-}
-
-export interface LeadsCreated {
-  created: Lead[]; existing: Lead[]; refused: Record<string, string>
 }
 
 /** One web server on a target: an origin to open. */
@@ -3180,16 +3162,6 @@ export const api = {
   /** Make this target a member of another engagement too — one live
    *  row, not a copy. Admin on both. Across clients the server wants
    *  `confirm` = "THIS,OTHER" and answers 428 until it gets it. */
-  leads: (project: string) => req<Lead[]>('/api/leads' + qs({ project })),
-  addLeads: (project: string, body: { kind: LeadKind; values: string[];
-                                      host?: string; note?: string }) =>
-    req<LeadsCreated>('/api/leads' + qs({ project }),
-                      { method: 'POST', body: JSON.stringify(body) }),
-  decideLead: (project: string, id: number, status: LeadStatus) =>
-    req<Lead>(`/api/leads/${id}` + qs({ project }),
-              { method: 'PATCH', body: JSON.stringify({ status }) }),
-  deleteLead: (project: string, id: number) =>
-    req<{ ok: boolean }>(`/api/leads/${id}` + qs({ project }), { method: 'DELETE' }),
   /** Every web server on a target, one per scheme://host:port/. */
   dnsRecords: (project: string, host: string) =>
     req<DnsRecord[]>(`/api/targets/${encodeURIComponent(project)}/`
@@ -3289,7 +3261,6 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
-    leads_auto_accept?: boolean
     url_wordlist?: string | null; user_agent?: string | null
     /** The rules of engagement. ISO-8601 UTC for the dates.
      *

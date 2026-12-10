@@ -1343,20 +1343,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 "Scope decides every name and address individually."),
         }
 
-    async def list_leads(status: str = "", kind: str = "",
-                         limit: int = 200) -> dict:
-        from ..routers.leads import list_leads as _list
-        if project is None:
-            return {"error": "leads belong to one engagement; pick a project"}
-        rows = await _via(_list, project=project.code, status=status or None,
-                          kind=kind or None, pr=project, session=session)
-        if isinstance(rows, dict):
-            return rows
-        lim = max(1, min(int(limit or 200), 1000))
-        return _rows([{k: r[k] for k in ("id", "kind", "value", "host",
-                                         "status", "source", "note")}
-                      for r in rows[:lim]], lim, len(rows))
-
     async def list_tags(type: str = "", q: str = "") -> dict:
         from ..routers.tags import list_tags as _list
         if project is None:
@@ -1659,17 +1645,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "genuinely need a person to choose, and says why for each. "
              "Read-only.",
              _obj({"limit": {"type": "integer"}}), lookup_results),
-        Tool("list_leads",
-             "Leads on file for this engagement: words, name labels, zones, "
-             "terms and technologies learned along the way that earlier "
-             "enumeration can use (path_word, name_label, root, term, tech), "
-             "with whether each is proposed, accepted or rejected. Check "
-             "this before proposing, so you do not suggest what is already "
-             "there. Read-only.",
-             _obj({"status": {"type": "string",
-                              "enum": ["", "proposed", "accepted", "rejected"]},
-                   "kind": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_leads),
         Tool("list_tags",
              "Every free-text tag used in this engagement, with how many "
              "targets, findings (vulns) and services carry each. Use for "
@@ -2621,27 +2596,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(kill_agent, agent_id=int(agent_id), pr=project,
                           user=user, session=session)
 
-    async def propose_leads(kind: str, values: list[str], note: str = "",
-                            host: str = "") -> dict:
-        from ..routers.leads import LeadsIn, create_leads
-        if (bad := _needs("user")):
-            return bad
-        try:
-            body = LeadsIn(kind=kind, values=list(values or []), note=note or None,
-                           host=host or None, propose=True)
-        except Exception as e:                   # noqa: BLE001
-            return {"error": f"bad arguments: {e}"}
-        out = await _via(create_leads, body=body, pr=project, user=user,
-                         session=session)
-        if "error" in out:
-            return out
-        return {"status": "accepted" if project.leads_auto_accept else
-                          "proposed -- waiting for a person to accept",
-                "created": [r["value"] for r in out["created"]],
-                "already_on_file": [f"{r['value']} ({r['status']})"
-                                    for r in out["existing"]],
-                "refused": out["refused"]}
-
     async def _tag_call(remove: bool, type: str, tags: list[str],
                         ids: list[int] | None = None,
                         hosts: list[str] | None = None) -> dict:
@@ -2686,27 +2640,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "Take free-text tags off targets, findings (vulns) or services. "
              "Same arguments as tag_items.",
              _tag_schema, untag_items, writes=True),
-        Tool("propose_leads",
-             "Suggest inputs that earlier enumeration should be re-run with, "
-             "from something you read: a blog post, a JS bundle, docs, an "
-             "error page. Kinds: path_word (a path to ask web servers for, "
-             "e.g. 'api/v2' or 'fms-admin'; may name one `host`), name_label "
-             "(a subdomain label to try under every enumerated zone, e.g. "
-             "'staging', 'fmsapi'), root (a new zone to enumerate; scope "
-             "still decides), term (a product name or codename), tech (a "
-             "technology the estate runs). Accepted leads make the standing "
-             "orders re-run content discovery / name resolution with ONLY "
-             "the new words. They stay proposed until a person accepts them "
-             "unless the project auto-accepts. Say in `note` where you saw "
-             "them. Propose specific, evidenced values -- not generic "
-             "wordlist padding.",
-             _obj({"kind": {"type": "string",
-                            "enum": ["path_word", "name_label", "root",
-                                     "term", "tech"]},
-                   "values": {"type": "array", "items": {"type": "string"}},
-                   "note": {"type": "string"},
-                   "host": {"type": "string"}}, ["kind", "values"]),
-             propose_leads, writes=True),
         Tool("set_target_flags",
              "Change a host's own fields: mark it compromised, set its "
              "notes, or correct its kind.",

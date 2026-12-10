@@ -77,7 +77,6 @@ from .. import (
     slack,
     taskqueue,
 )
-from .. import leads as leads_mod
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -1673,27 +1672,20 @@ def _geo(address: str | None) -> dict | None:
 
 
 def _too_old(a: Agent, task: AgentTask) -> bool:
-    """Is this a lead re-run this Ghost's build does not understand?
+    """Is this a task this Ghost's build does not understand?
 
-    A lead re-run (app/leads.py) asks for ONLY the new words. A Ghost
-    from before that existed ignores the arguments it does not know and
-    runs the task as a full one -- the whole wordlist again, or a whole
-    passive enumeration -- at the client, labelled as the small thing
-    that was asked for. Left queued for a newer Ghost instead.
+    A script proof on a Ghost from before scripts existed would be
+    handed to nuclei as a template. Left queued for a newer Ghost
+    instead. app/pocscript.py.
     """
-    if task.kind not in ("gobuster", "amass", "poc"):
+    if task.kind != "poc":
         return False
     try:
         args = json.loads(task.args or "{}")
     except ValueError:
         return False
-    if task.kind == "poc":
-        # A script proof on a Ghost from before scripts existed would
-        # be handed to nuclei as a template. app/pocscript.py.
-        return pocscript.is_script(args.get("language")) and not \
-            leads_mod.version_ok(a.version, pocscript.MIN_GHOST_VERSION)
-    return leads_mod.is_lead_task(task.kind, args) and not \
-        leads_mod.version_ok(a.version)
+    return pocscript.is_script(args.get("language")) and not \
+        pocscript.version_ok(a.version)
 
 
 async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
@@ -5305,7 +5297,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             continue
         if _too_old(a, cand):
             # Left queued: a newer Ghost runs it as asked, and this one
-            # would run it as a full re-run. See `_too_old`.
+            # would not understand it. See `_too_old`.
             passed_over("too_old")
             continue
         if _needs_privilege(cand) and not a.privileged:
