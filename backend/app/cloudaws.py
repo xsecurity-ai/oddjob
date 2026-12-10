@@ -77,9 +77,14 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     # The agent name is ours (unique_agent_name) and the token is base64url;
     # neither can carry a shell metacharacter, but they are still single-
     # quoted so a future caller passing something richer cannot break out.
+    #
+    # No `set -x`. It echoed every command, the `docker run` line and its
+    # GHOST_ENROLL_TOKEN included, to the instance's console output, which
+    # anyone with ec2:GetConsoleOutput can read. Nothing here prints the
+    # token, and nothing may start to.
     extra = " --insecure" if insecure else ""
     return f"""#!/bin/bash
-set -euxo pipefail
+set -euo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
 systemctl enable --now docker
 docker run -d --name ghost --restart unless-stopped \\
@@ -151,6 +156,58 @@ async def probe_server(url: str, insecure: bool) -> dict:
     return out
 
 
+#: The whole preflight's budget. `probe_server`'s own timeout is per phase
+#: (connect, read...), so it is bounded again as a whole: an operator is
+#: waiting on the Provision button.
+PREFLIGHT_TIMEOUT = 3.0
+
+#: The WARNING when the certificate does not verify from this server and
+#: Ghosts would check it. Deliberately not a refusal: on a live deployment
+#: whose certificate is issued by a private CA, this server's own
+#: verification failed while the Ghosts enrolled fine (the trust store
+#: they verify against is not this process's), so refusing would block
+#: provisions that work. The operator is told, and the never-connected
+#: hint on the Ghost (`cloud_hint`) says so again if it really does fail.
+CERT_WARNING = ("this server could not verify its own certificate at the "
+                "Server URL; if the Ghosts cannot either they will sit at "
+                "'awaiting first contact' -- tick 'Ghosts skip TLS "
+                "verification' if that happens")
+
+
+async def preflight_server(url: str, insecure: bool) -> tuple[str | None, str | None]:
+    """(refusal, warning) for launching Ghosts that dial `url`.
+
+    Probes it from this server the way `probe_server` does for Test access
+    (looked up per call, so tests swap in a fake). REFUSES only when the URL
+    does not answer at all -- a wrong scheme, port or name -- because a
+    Ghost cannot be fixed in place (no SSH, no SSM). A certificate that does
+    not verify HERE is only a warning: the TLS handshake reached a server,
+    which is an answer, and the Ghosts' trust store is not this process's
+    (see CERT_WARNING).
+
+    From this server is not from the instance: a security group or a
+    split-horizon name can still differ."""
+    try:
+        res = await asyncio.wait_for(probe_server(url, insecure),
+                                     timeout=PREFLIGHT_TIMEOUT)
+    except TimeoutError:
+        return (f"this server could not reach {url} within "
+                f"{PREFLIGHT_TIMEOUT:g}s, so Ghosts launched now would not "
+                f"either — set Server URL on the cloud account to an address "
+                f"that answers, then check it with Test access"), None
+    if (url.lower().startswith("https://") and not insecure
+            and res.get("cert_verifies") is False):
+        why = res.get("server_error")
+        return None, CERT_WARNING + (f" ({url}: {why})" if why else f" ({url})")
+    if not res.get("server_reachable"):
+        return (f"this server could not reach {url} "
+                f"({res.get('server_error') or 'no answer'}), so Ghosts "
+                f"launched now would not either — set Server URL on the cloud "
+                f"account to an address that answers, then check it with "
+                f"Test access"), None
+    return None, None
+
+
 #: How long `wait_running` waits for a launched instance to leave `pending`:
 #: 36 polls, 5 s apart, three minutes. A t3 normally gets there in under 30 s;
 #: one that has not after three minutes is not going to, and is terminated
@@ -172,6 +229,17 @@ NOT_YET_RUNNING = frozenset({"InvalidInstanceID", "IncorrectInstanceState"})
 #: The tag every Elastic IP and instance Oddjob creates carries. The sweep
 #: only ever releases an address that has it.
 OWNER_TAG = ("oddjob", "ghost")
+
+#: The description every Ghost's primary network interface is launched
+#: with (followed by the Ghost's name). Informational: the sweep goes by
+#: the tag, never by this text, which anyone can type.
+ENI_DESCRIPTION = "oddjob ghost"
+
+#: How long the post-terminate ENI check waits for the instance to reach
+#: `terminated`: 12 polls, 5 s apart, one minute. It runs after the
+#: terminate request has answered (see `terminate`), and one that takes
+#: longer is left to the sweep rather than waited on.
+TERMINATED_WAIT = {"Delay": 5, "MaxAttempts": 12}
 
 #: What AllocateAddress answers when the region's Elastic IP quota is used
 #: up. The only error the release-first swap (and a provision that keeps
@@ -238,22 +306,35 @@ class AwsFleet:
                key_name: str | None) -> str:
         """Run one instance, return its instance id. IMDSv2 required.
 
+        The network config is explicit: one primary interface with
+        `DeleteOnTermination` set, so terminating the instance removes its
+        ENI by our say-so rather than by EC2's default. Subnet and security
+        group go INSIDE that interface -- EC2 refuses SubnetId or
+        SecurityGroupIds at the top level alongside NetworkInterfaces. With
+        no subnet the default VPC's default subnet is used, as before. The
+        ENI is tagged oddjob=ghost so the sweep can find one left behind.
+
         The instance comes back `pending`; call `wait_running` before
         anything that needs it running (an address association does)."""
+        tags = [{"Key": "Name", "Value": name},
+                {"Key": OWNER_TAG[0], "Value": OWNER_TAG[1]}]
+        nic: dict = {"DeviceIndex": 0, "AssociatePublicIpAddress": True,
+                     "DeleteOnTermination": True,
+                     "Description": f"{ENI_DESCRIPTION} {name}"}
+        if subnet_id:
+            nic["SubnetId"] = subnet_id
+        if security_group_id:
+            nic["Groups"] = [security_group_id]
         kw: dict = {
             "ImageId": ami, "InstanceType": instance_type,
             "MinCount": 1, "MaxCount": 1, "UserData": user_data,
             "MetadataOptions": {"HttpTokens": "required",
                                 "HttpEndpoint": "enabled"},
-            "TagSpecifications": [{
-                "ResourceType": "instance",
-                "Tags": [{"Key": "Name", "Value": name},
-                         {"Key": OWNER_TAG[0], "Value": OWNER_TAG[1]}]}],
+            "NetworkInterfaces": [nic],
+            "TagSpecifications": [
+                {"ResourceType": "instance", "Tags": list(tags)},
+                {"ResourceType": "network-interface", "Tags": list(tags)}],
         }
-        if subnet_id:
-            kw["SubnetId"] = subnet_id
-        if security_group_id:
-            kw["SecurityGroupIds"] = [security_group_id]
         if key_name:
             kw["KeyName"] = key_name
         r = self._ec2.run_instances(**kw)
@@ -418,6 +499,93 @@ class AwsFleet:
         if not alloc:
             return None
         return None if self.release(alloc) else alloc
+
+    def instance_enis(self, instance_id: str) -> list[str]:
+        """The network interface ids attached to the instance now, or []
+        if they could not be read (logged; the sweep is the backstop)."""
+        try:
+            r = self._ec2.describe_instances(InstanceIds=[instance_id])
+        except Exception as e:          # noqa: BLE001
+            log.warning("could not read the ENIs of %s: %s", instance_id, e)
+            return []
+        out = []
+        for res in r.get("Reservations") or []:
+            for inst in res.get("Instances") or []:
+                if inst.get("InstanceId") != instance_id:
+                    continue
+                for n in inst.get("NetworkInterfaces") or []:
+                    if n.get("NetworkInterfaceId"):
+                        out.append(n["NetworkInterfaceId"])
+        return out
+
+    def cleanup_enis(self, instance_id: str, eni_ids: list[str]) -> dict:
+        """After a terminate: wait (TERMINATED_WAIT, at most) for the
+        instance to be `terminated`, then make sure its interfaces went with
+        it, deleting any left `available`. Best effort, never raises.
+
+        -> {"terminated": bool, "deleted": [...], "remaining": [...]}.
+        `remaining` is an interface still there and not deletable now (in
+        use, or the delete failed); the sweep collects it once it is
+        `available`. Not terminated in time: nothing is checked."""
+        out: dict = {"terminated": False, "deleted": [], "remaining": []}
+        try:
+            self._ec2.get_waiter("instance_terminated").wait(
+                InstanceIds=[instance_id], WaiterConfig=dict(TERMINATED_WAIT))
+        except Exception as e:          # noqa: BLE001
+            log.info("cloud: %s not terminated within the wait (%s); its "
+                     "ENI is left to the sweep", instance_id, e)
+            return out
+        out["terminated"] = True
+        if not eni_ids:
+            return out
+        try:
+            # A filter, not NetworkInterfaceIds: an id that is already gone
+            # (the expected case) is simply absent rather than failing the
+            # whole call with InvalidNetworkInterfaceID.NotFound.
+            r = self._ec2.describe_network_interfaces(Filters=[
+                {"Name": "network-interface-id", "Values": list(eni_ids)}])
+        except Exception as e:          # noqa: BLE001
+            log.warning("cloud: could not check the ENIs of %s: %s",
+                        instance_id, e)
+            out["remaining"] = list(eni_ids)
+            return out
+        for n in r.get("NetworkInterfaces") or []:
+            eni = n.get("NetworkInterfaceId")
+            if n.get("Status") == "available" and self.delete_eni(eni):
+                out["deleted"].append(eni)
+            else:
+                out["remaining"].append(eni)
+        return out
+
+    def delete_eni(self, eni_id: str) -> bool:
+        """Delete a network interface. True once it is gone (including if it
+        already was); False if EC2 refused (logged)."""
+        try:
+            self._ec2.delete_network_interface(NetworkInterfaceId=eni_id)
+            return True
+        except Exception as e:          # noqa: BLE001
+            if _gone(e):
+                return True
+            log.warning("could not delete ENI %s in %s: %s",
+                        eni_id, self.region, e)
+            return False
+
+    def orphan_enis(self) -> list[dict]:
+        """Network interfaces in this region tagged as Oddjob's and
+        `available` -- attached to nothing. Both are filtered on server-side
+        AND checked again here: an interface without the tag, or one in use,
+        is never returned, so never a candidate for deletion."""
+        r = self._ec2.describe_network_interfaces(Filters=[
+            {"Name": f"tag:{OWNER_TAG[0]}", "Values": [OWNER_TAG[1]]},
+            {"Name": "status", "Values": ["available"]}])
+        out = []
+        for n in r.get("NetworkInterfaces") or []:
+            tags = {t.get("Key"): t.get("Value") for t in n.get("TagSet") or []}
+            if (tags.get(OWNER_TAG[0]) == OWNER_TAG[1]
+                    and n.get("Status") == "available"
+                    and n.get("NetworkInterfaceId")):
+                out.append(n)
+        return out
 
     def terminate_instance(self, instance_id: str) -> None:
         """Terminate an instance that has no address yet (a launch that never
@@ -698,6 +866,48 @@ def _mint_token() -> tuple[str, dict]:
     }
 
 
+#: How long after launch a cloud Ghost may still be awaiting first contact
+#: before the list says it probably never will. Boot, Docker install and
+#: image pull take a few minutes; ten is well past that.
+NEVER_CONNECTED_AFTER = timedelta(minutes=10)
+NEVER_CONNECTED_HINT = ("never connected — check Server URL / TLS setting "
+                        "with Test access")
+
+#: Cloud states in which an instance is up and its Ghost should call in.
+_LIVE_STATES = ("running", "cycling")
+
+
+def cloud_hint(agent: Agent, now: datetime | None = None) -> str | None:
+    """NEVER_CONNECTED_HINT for a live cloud Ghost that has not made first
+    contact NEVER_CONNECTED_AFTER since it was created; else None. A
+    hand-deployed Ghost never gets one: nothing says when it was started."""
+    if (agent.cloud_account_id is None or agent.public_key
+            or agent.retired_at is not None
+            or agent.cloud_state not in _LIVE_STATES
+            or agent.created_at is None):
+        return None
+    created = agent.created_at
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    if (now or datetime.now(UTC)) - created < NEVER_CONNECTED_AFTER:
+        return None
+    return NEVER_CONNECTED_HINT
+
+
+async def check_ceiling(session: AsyncSession, account: CloudAccount,
+                        count: int) -> None:
+    """Raise CloudError if `count` more Ghosts is not allowed: fewer than
+    one, or past the account's `max_instances`. Its own function so the
+    router can refuse on it before the (network) server preflight."""
+    if count < 1:
+        raise CloudError("count must be at least 1")
+    running = await _running_count(session, account.id)
+    if running + count > account.max_instances:
+        raise CloudError(
+            f"would exceed the account's ceiling of {account.max_instances} "
+            f"instances ({running} already running); raise it or provision fewer")
+
+
 async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
                     count: int, *, server_url: str,
                     fleet: AwsFleet | None = None) -> list[Agent]:
@@ -711,13 +921,7 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
     """
     from .routers.agents import unique_agent_name
 
-    if count < 1:
-        raise CloudError("count must be at least 1")
-    running = await _running_count(session, account.id)
-    if running + count > account.max_instances:
-        raise CloudError(
-            f"would exceed the account's ceiling of {account.max_instances} "
-            f"instances ({running} already running); raise it or provision fewer")
+    await check_ceiling(session, account, count)
 
     fleet = fleet or await asyncio.to_thread(fleet_for, account)
     ami = account.ami_id or await asyncio.to_thread(fleet.resolve_ami)
@@ -884,16 +1088,25 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
     """Terminate the instance and release its address. The agent row is left
     for the caller to retire — this only deals with the cloud side. An
     address EC2 would not let go of is recorded on the row
-    (`cloud_eip_leaked`), not forgotten; `sweep_addresses` retries it."""
+    (`cloud_eip_leaked`), not forgotten; `sweep_addresses` retries it.
+
+    Once that is done, a background check (`_eni_followup`) waits a bounded
+    time for the instance to be `terminated` and deletes any of its network
+    interfaces left `available`; `drain_followups` awaits it."""
     if not agent.cloud_instance_id:
         return
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "terminating"
     await session.commit()
+    iid = agent.cloud_instance_id
+    # Read before the terminate: once the instance is gone its interfaces
+    # are no longer listed on it, and these ids are how the follow-up
+    # checks they went with it.
+    enis = await asyncio.to_thread(fleet.instance_enis, iid)
     try:
         leaked = await asyncio.to_thread(
-            fleet.terminate, agent.cloud_instance_id, agent.cloud_eip_alloc_id)
+            fleet.terminate, iid, agent.cloud_eip_alloc_id)
     except Exception as e:           # noqa: BLE001
         agent.cloud_state = "error"
         agent.cloud_note = f"terminate failed: {e}"[:500]
@@ -908,6 +1121,46 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
     else:
         agent.cloud_note = None
     await session.commit()
+    # The ENI check waits up to a minute for `terminated`; the operator is
+    # not kept waiting on it. It writes nothing to the database: an
+    # interface it cannot delete is tagged, and the sweep collects it.
+    _spawn(_eni_followup(fleet, iid, enis))
+
+
+#: Post-terminate ENI checks still running. Held so the event loop does
+#: not garbage-collect a task it only weakly references.
+_followups: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> None:
+    t = asyncio.get_running_loop().create_task(coro)
+    _followups.add(t)
+    t.add_done_callback(_followups.discard)
+
+
+async def drain_followups() -> None:
+    """Wait for this loop's post-terminate ENI checks to finish. For tests
+    and for anything that must not exit with one in flight."""
+    loop = asyncio.get_running_loop()
+    while mine := [t for t in _followups if t.get_loop() is loop]:
+        await asyncio.gather(*mine, return_exceptions=True)
+
+
+async def _eni_followup(fleet: AwsFleet, instance_id: str,
+                        enis: list[str]) -> dict:
+    try:
+        res = await asyncio.to_thread(fleet.cleanup_enis, instance_id, enis)
+    except Exception as e:              # noqa: BLE001 — best effort
+        log.warning("cloud: ENI check after terminating %s failed: %s",
+                    instance_id, e)
+        return {}
+    if res.get("deleted"):
+        log.info("cloud: deleted ENI(s) %s left by %s", res["deleted"],
+                 instance_id)
+    if res.get("remaining"):
+        log.warning("cloud: ENI(s) %s of %s still present after terminate; "
+                    "the sweep will retry", res["remaining"], instance_id)
+    return res
 
 
 async def _running_count(session: AsyncSession, account_id: int) -> int:
@@ -952,9 +1205,14 @@ async def sweep_addresses(session: AsyncSession, account: CloudAccount, *,
       deleted agent row, a release that failed inside a provision.
 
     An address that is untagged, tagged otherwise, bound to anything, or
-    named by an agent row is never touched. `fleet_for_region` is a
-    callable region -> fleet (tests pass a fake); by default the account's
-    credentials. -> {"released": [...], "still_leaked": [...]}.
+    named by an agent row is never touched.
+
+    Then network interfaces: an ENI tagged `oddjob=ghost` and `available`
+    is deleted. One untagged, tagged otherwise, or in use never is.
+
+    `fleet_for_region` is a callable region -> fleet (tests pass a fake);
+    by default the account's credentials. -> {"released": [...],
+    "still_leaked": [...], "enis_deleted": [...], "eni_errors": [...]}.
     """
     from sqlalchemy import select
 
@@ -969,6 +1227,8 @@ async def sweep_addresses(session: AsyncSession, account: CloudAccount, *,
 
     released: list[str] = []
     still: list[str] = []
+    enis_deleted: list[str] = []
+    eni_errors: list[str] = []
     for region in sorted(regions):
         fleet = await asyncio.to_thread(make, region)
         # Recorded leaks first: they are known to be ours whatever their tags.
@@ -999,5 +1259,21 @@ async def sweep_addresses(session: AsyncSession, account: CloudAccount, *,
                 released.append(alloc)
                 log.info("cloud: released orphaned Elastic IP %s (%s) in %s",
                          alloc, addr.get("PublicIp"), region)
+        # Orphaned interfaces: tagged oddjob=ghost and `available`, i.e.
+        # attached to nothing. A Ghost's ENI is deleted with its instance
+        # (DeleteOnTermination); one that outlived it is billed nothing but
+        # holds a subnet address and is clutter nobody else will remove.
+        # Its own try: a key whose policy predates DescribeNetworkInterfaces
+        # must not stop the address sweep above from being recorded.
+        try:
+            for n in await asyncio.to_thread(fleet.orphan_enis):
+                eni = n["NetworkInterfaceId"]
+                if await asyncio.to_thread(fleet.delete_eni, eni):
+                    enis_deleted.append(eni)
+                    log.info("cloud: deleted orphaned ENI %s in %s", eni, region)
+        except Exception as e:          # noqa: BLE001
+            log.warning("cloud: ENI sweep in %s failed: %s", region, e)
+            eni_errors.append(f"{region}: {e}"[:300])
     await session.commit()
-    return {"released": released, "still_leaked": still}
+    return {"released": released, "still_leaked": still,
+            "enis_deleted": enis_deleted, "eni_errors": eni_errors}
