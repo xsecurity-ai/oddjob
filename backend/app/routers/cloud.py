@@ -19,7 +19,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,6 +64,29 @@ class CloudAccountIn(BaseModel):
     #: turns scheduled rotation off (an on-demand cycle on a block still
     #: works). Default 10.
     rotate_minutes: int = Field(default=10, ge=0, le=1440)
+    #: Autoscaling: grow and shrink the fleet to fit the work, within
+    #: max_instances. Off by default.
+    autoscale_enabled: bool = False
+    #: Scale up when a project's remaining work would take longer than this
+    #: many hours. 0.25 (fifteen minutes) to a week.
+    autoscale_hours: float = Field(default=6.0, ge=0.25, le=168)
+    #: Regions autoscaling may launch into, as a list. Empty means every region
+    #: the account has enabled (the default). Each must be one the account can
+    #: actually launch in, the same rule a manual provision's region is held to.
+    autoscale_regions: list[str] = Field(default_factory=list)
+    #: The autoscaled fleet kept per project: at least this many (launched even
+    #: with no work, never drained below), never fewer than 1.
+    autoscale_min: int = Field(default=1, ge=1, le=100)
+    #: At most this many, or null for no limit of its own (max_instances is
+    #: still the hard account-wide ceiling). Must be >= autoscale_min.
+    autoscale_max: int | None = Field(default=None, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _autoscale_bounds(self) -> CloudAccountIn:
+        if self.autoscale_max is not None and self.autoscale_max < self.autoscale_min:
+            raise ValueError(
+                "autoscale_max must be at least autoscale_min")
+        return self
 
 
 class CloudAccountOut(BaseModel):
@@ -86,6 +109,11 @@ class CloudAccountOut(BaseModel):
     ghost_auto_update: bool
     max_instances: int
     rotate_minutes: int
+    autoscale_enabled: bool
+    autoscale_hours: float
+    autoscale_regions: list[str]
+    autoscale_min: int
+    autoscale_max: int | None
     #: How many Ghosts this account currently has launched.
     live_instances: int
     #: The URL a provision made now would hand its Ghosts: `server_url` if
@@ -194,6 +222,11 @@ def _out(acct: CloudAccount, live: int,
         ghost_insecure=bool(acct.ghost_insecure),
         ghost_auto_update=bool(acct.ghost_auto_update),
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
+        autoscale_enabled=bool(acct.autoscale_enabled),
+        autoscale_hours=float(acct.autoscale_hours),
+        autoscale_regions=[r for r in (acct.autoscale_regions or "").split(",")
+                           if r],
+        autoscale_min=acct.autoscale_min, autoscale_max=acct.autoscale_max,
         live_instances=live, effective_server_url=eff,
         server_url_problem=problem)
 
@@ -220,6 +253,12 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.ghost_auto_update = body.ghost_auto_update
     acct.max_instances = body.max_instances
     acct.rotate_minutes = body.rotate_minutes
+    acct.autoscale_enabled = body.autoscale_enabled
+    acct.autoscale_hours = body.autoscale_hours
+    regions = [r.strip() for r in body.autoscale_regions if r.strip()]
+    acct.autoscale_regions = ",".join(regions) or None
+    acct.autoscale_min = body.autoscale_min
+    acct.autoscale_max = body.autoscale_max
 
 
 def _set_detail(acct: CloudAccount, scope: str) -> str:

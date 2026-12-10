@@ -352,6 +352,21 @@ async def lifespan(app: FastAPI):
                         if a.access_key_id and a.secret_key_sealed
                         and now - last_sweep.get(a.id, datetime.min.replace(
                             tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
+                # Autoscaling: grow and shrink each account's fleet to the
+                # work. Its own session so a failure here cannot roll back the
+                # rotation above; off by default, so this is a no-op until an
+                # operator turns it on for an account.
+                try:
+                    from . import autoscale
+                    async with _Sess() as s3:
+                        res = await autoscale.autoscale_sweep(s3)
+                    if res["up"] or res["drained"] or res["terminated"]:
+                        print(f"autoscale: +{res['up']} launched, "
+                              f"{res['drained']} draining, "
+                              f"{res['terminated']} terminated")
+                except Exception as e:                   # noqa: BLE001
+                    print(f"autoscale: sweep failed: {e}")
+
                 for acct_id in sweep_ids:
                     last_sweep[acct_id] = now
                     try:

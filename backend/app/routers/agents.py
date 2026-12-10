@@ -2350,6 +2350,13 @@ async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
     newly-arrived agent change the answer without anything having to
     re-plan.
     """
+    # A Ghost the autoscaler has cordoned for scale-down takes no new work,
+    # whatever the routing mode: it is finishing what it holds so its instance
+    # can be terminated. This is the whole of "stop processing" — a draining
+    # Ghost is simply never the answer to "who should run this".
+    if agent.drain_requested_at is not None:
+        return False
+
     # The country gates come first, and apply in EVERY ghost_mode.
     #
     # They are not a routing preference like `geo` below -- that one
