@@ -95,6 +95,7 @@ from ..models import (
     ProxyConnection,
     ProxyGrant,
     Setting,
+    ShellSession,
     Target,
     TaskResourceSample,
     User,
@@ -545,6 +546,11 @@ class AgentOut(BaseModel):
     #: NULL would warn about ghosts that are fine.
     can_bind_privileged: bool | None = None
     bind_note: str | None = None
+    #: Whether this Ghost will open an interactive login shell on its
+    #: own box. NULL means it has not said (a build older than the
+    #: feature); the UI offers the terminal only on True, so a Ghost
+    #: that cannot serve one is not offered one that never connects.
+    host_shell: bool | None = None
     interfaces: list[str] = []
     #: The OS of the machine underneath, where it differs from
     #: `platform`. Null when undetermined — never defaulted to the
@@ -1013,6 +1019,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         outbound_ip_note=a.outbound_ip_note,
         public_name=a.public_name, public_name_note=a.public_name_note,
         can_bind_privileged=a.can_bind_privileged, bind_note=a.bind_note,
+        host_shell=a.host_shell,
         host_platform=a.host_platform,
         host_platform_source=a.host_platform_source,
         container=a.container,
@@ -5051,6 +5058,13 @@ class HeartbeatIn(BaseModel):
     #: from a build that predates cancelling, which is what the
     #: CANCEL_ACK_GRACE timeout is for.
     cancel_acked: list[int] | None = None
+    #: Whether this Ghost will open an interactive login shell on its
+    #: own box (`GHOST_HOST_SHELL`, on by default). Absent from a build
+    #: older than the feature, and absent is kept as "never said", not
+    #: false: the terminal is only offered on a Ghost that said yes, so
+    #: an older build is correctly not offered one rather than offered
+    #: one that will never open.
+    host_shell: bool | None = None
 
 
 class RetiredIn(BaseModel):
@@ -5107,6 +5121,49 @@ async def retired(body: RetiredIn,
         await slack.announce_ghost(session, pr, slack.ghost_retired,
                                    name=a.name, ip=a.outbound_ip)
     return {"ok": True, "recorded": True}
+
+
+#: A pending host shell older than this is one the Ghost never opened,
+#: and it is retired rather than asked for for ever. The same value as
+#: `c2.HOST_SHELL_PENDING_TTL`, kept local so a router does not import
+#: a router; the two are the ends of one timeout and must agree.
+HOST_SHELL_PENDING_TTL = timedelta(seconds=90)
+
+
+async def _desired_host_shells(session: AsyncSession,
+                               agent_id: int) -> list[int]:
+    """The host-shell sessions this Ghost should open. -> their ids.
+
+    The pending ones, which is the whole desired set every beat -- a
+    Ghost reconciles against it exactly as it does its listeners, so
+    one that missed a beat is right within the next. A pending shell
+    older than the TTL is one the Ghost never saw (offline, mid
+    redeploy); it is closed with a reason here rather than asked for
+    endlessly, because the beat is the thing that runs whether or not
+    anybody is looking at the list.
+    """
+    now = datetime.now(UTC)
+    rows = (await session.execute(
+        select(ShellSession).where(
+            ShellSession.agent_id == agent_id,
+            ShellSession.kind == "host",
+            ShellSession.state == "pending"))).scalars().all()
+    wanted: list[int] = []
+    changed = False
+    for s in rows:
+        created = s.created_at
+        if created is not None and created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        if created is not None and (now - created) > HOST_SHELL_PENDING_TTL:
+            s.state = "closed"
+            s.closed_at = now
+            s.probe_note = "the ghost did not open this shell in time"
+            changed = True
+        else:
+            wanted.append(s.id)
+    if changed:
+        await session.commit()
+    return sorted(wanted)
 
 
 @router.post("/heartbeat", response_model=dict)
@@ -5185,6 +5242,23 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     if body is not None and body.listeners is not None:
         await listeners.report(session, a.id, body.listeners)
     want = await listeners.desired(session, a.id)
+
+    # Whether this Ghost will open an interactive shell on its own box.
+    # Recorded when it says so -- believed over any default, like every
+    # other self-report, because it is the only side that knows whether
+    # GHOST_HOST_SHELL was set. Only written on a change, so a quiet
+    # beat touches no column.
+    if body is not None and body.host_shell is not None \
+            and a.host_shell != body.host_shell:
+        a.host_shell = body.host_shell
+
+    # The host shells this Ghost should be opening: the pending ones,
+    # whole set every beat like the listeners, for the same reason --
+    # reconciliation against a full list is what makes a Ghost that
+    # missed a beat right within one more. Stale ones (the Ghost never
+    # saw them) are retired first, so the list is only what is really
+    # still wanted.
+    host_shells = await _desired_host_shells(session, a.id)
 
     # Block reports: the Ghost telling us a host it was working is now
     # refusing it. Requeue that work for another ghost and cycle this
@@ -5512,6 +5586,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     "slots_free": 0, "max_parallel": allowed,
                     "listeners": want, "debug": bool(a.debug),
                     "proxy_enabled": bool(a.proxy_enabled),
+                    "host_shells": host_shells,
                     "cancel": cancel_ids}
         free = max(0, min(free, allowed - len(live)))
 
@@ -5544,6 +5619,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 "slots_free": 0, "max_parallel": allowed,
                 "listeners": want, "debug": bool(a.debug),
                 "proxy_enabled": bool(a.proxy_enabled),
+                "host_shells": host_shells,
                 "cancel": cancel_ids}
 
     # Up to `free`, not one. Work addressed to this agent by name
@@ -5830,6 +5906,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             "outbound_ip": a.outbound_ip,
             "listeners": want, "debug": bool(a.debug),
             "proxy_enabled": bool(a.proxy_enabled),
+            "host_shells": host_shells,
             # Running tasks an operator has asked this ghost to stop.
             # Resent every beat until acked (`cancel_acked`) or the
             # task's result arrives. A build that predates this ignores

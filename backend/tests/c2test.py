@@ -857,5 +857,119 @@ check("...and the shells it caught are still there",
       sum(1 for x in sess if x["listen_port"] == 443) >= 3,
       str(len(sess)))
 
+print("\n== an interactive shell on the ghost's own box ==")
+# A terminal to the Ghost's OWN host -- the box the engagement owns
+# and already has root on -- not a path to any target. It is the
+# SOCKS-proxy decision, an admin call, and it opens the way a caught
+# shell does: a pending row, then the Ghost binds a stream to it. A
+# host-shell session never touches a target's pwned flag.
+from app.routers import agents as _agents  # noqa: E402
+
+# A ghost that has not said whether it can serve one (an older build,
+# or one that has not beaten yet) is refused: a session no ghost will
+# open is a terminal that never connects.
+st, r = call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+check("a ghost that never reported host-shell support is refused",
+      st == 409 and "not reported" in (r.get("detail") or ""), f"{st} {r}")
+
+
+async def set_host_shell(v):
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        a.host_shell = v
+        await s.commit()
+
+
+# Turned OFF at the ghost: still refused, and nothing is created.
+asyncio.run(set_host_shell(False))
+st, r = call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+check("a ghost with host shells turned off is refused",
+      st == 409 and "turned off" in (r.get("detail") or ""), f"{st} {r}")
+
+# Supported. The POST creates a PENDING session -- nothing is pushed.
+asyncio.run(set_host_shell(True))
+st, r = call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+HSID = (r or {}).get("id")
+check("a supported ghost gets a pending host shell",
+      st == 200 and r.get("state") == "pending" and r.get("kind") == "host",
+      f"{st} {r}")
+check("...filed against no target, because it is our own box, not one "
+      "of theirs", r.get("host") is None and r.get("target_id") is None,
+      f"host={r.get('host')} target_id={r.get('target_id')}")
+
+# The list and /meta both carry the kind, so the UI tells a terminal
+# we opened from a shell we caught.
+st, meta = call(f"/api/c2/sessions/{HSID}/meta?project=C2T", token=admin)
+check("the meta endpoint reports the session kind, for the modal to poll",
+      st == 200 and meta.get("kind") == "host", f"{st} {meta}")
+allsess = call("/api/c2/sessions?project=C2T&state=all", token=admin)[1]
+check("a caught shell is kind=reverse and this one is kind=host",
+      {"reverse", "host"} <= {x["kind"] for x in allsess},
+      str({x["kind"] for x in allsess}))
+
+
+# The heartbeat's desired set carries the pending id -- how the ghost
+# learns to open it.
+async def desired_shells():
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        return await _agents._desired_host_shells(s, a.id)
+
+
+check("the pending host shell is in the beat's desired set",
+      HSID in asyncio.run(desired_shells()), str(asyncio.run(desired_shells())))
+
+
+# The ghost binds a stream to it with a HOSTSHELL frame (empty reason
+# = opened). The row flips to open and the hub holds it, so keystrokes
+# have a route. The session id is IN the frame because the ghost owns
+# the stream-id space on this tunnel, the same as a caught shell.
+async def host_shell_opens(sid, stream, reason=""):
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        hub.register(a.id, _record)
+        frame = proxytunnel.decode(
+            proxytunnel.encode_hostshell(stream, sid, reason))
+        await shellwork.on_frame(s, a, frame)
+        return (await s.get(ShellSession, sid)).state
+
+
+check("the ghost's HOSTSHELL flips the row to open",
+      asyncio.run(host_shell_opens(HSID, 777)) == "open")
+check("...and the hub now holds it, so keystrokes have a route home",
+      hub.holds(HSID) is True)
+
+
+# A ghost that cannot spawn one says why: a HOSTSHELL carrying a reason
+# closes the pending session with that reason, rather than a spinner
+# that never resolves.
+st, r = call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+HSID2 = r["id"]
+
+
+async def host_shell_refused(sid, reason):
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        frame = proxytunnel.decode(proxytunnel.encode_hostshell(0, sid, reason))
+        await shellwork.on_frame(s, a, frame)
+        row = await s.get(ShellSession, sid)
+        return row.state, row.probe_note
+
+
+why = 'exec: "/bin/bash": no such file or directory'
+state, note = asyncio.run(host_shell_refused(HSID2, why))
+check("a refused spawn closes the pending session", state == "closed", state)
+check("...and keeps the reason the ghost gave, so the operator sees it",
+      note == why, note)
+
+# The cap: a ghost holds at most MAX_HOST_SHELLS at once. HSID is
+# open; open two more to reach it, then the next is refused.
+call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+st, r = call(f"/api/c2/ghosts/{GID}/shell?project=C2T", "POST", {}, token=admin)
+check("a ghost will not open more host shells than the cap at once",
+      st == 409 and "max" in (r.get("detail") or ""), f"{st} {r}")
+
+
 print(f"\n{'=' * 56}\n  {ok} passed, {fail} failed\n{'=' * 56}")
 raise SystemExit(1 if fail else 0)

@@ -543,6 +543,10 @@ export interface C2Session {
   host: string | null
   target_id: number | null
   agent_name: string | null
+  /** `reverse` (a callback the ghost caught) or `host` (a terminal the
+   *  operator opened to the ghost's own box). Shown apart because they
+   *  are: a foothold on a client host vs a shell on our own box. */
+  kind: string
   peer: string | null
   /** Whose address that is — country, city, ASN, organisation.
    *  null when geolocation is off or the address is private.
@@ -1166,6 +1170,11 @@ export interface GhostAgent {
    *  would warn about ghosts that are fine. */
   can_bind_privileged?: boolean | null
   bind_note?: string | null
+  /** Whether this ghost will open an interactive login shell on its own
+   *  box. null means it has not said (a build older than the feature);
+   *  the terminal is offered only on true, so a ghost that cannot serve
+   *  one is not offered one that never connects. */
+  host_shell?: boolean | null
   /** What its public address is called, from a public resolver. */
   public_name?: string | null
   public_name_note?: string | null
@@ -2120,6 +2129,16 @@ export const api = {
   c2Sessions: (project: string, state: 'live' | 'ended' | 'all' = 'live',
                scans = false) =>
     req<C2Session[]>('/api/c2/sessions' + qs({ project, state, scans })),
+  /** One session's current state. What a just-opened terminal polls to
+   *  watch its session flip from `pending` to `open`. */
+  c2SessionMeta: (project: string, sid: number) =>
+    req<C2Session>(`/api/c2/sessions/${sid}/meta` + qs({ project })),
+  /** Open an interactive login shell on a Ghost's own box. Admin only.
+   *  Returns the (pending) session; the Ghost opens it a beat later and
+   *  the modal polls `c2SessionMeta` until it is `open`. */
+  c2OpenHostShell: (project: string, agentId: number) =>
+    req<C2Session>(`/api/c2/ghosts/${agentId}/shell` + qs({ project }),
+      { method: 'POST' }),
   c2Listeners: (project: string) =>
     req<C2Listener[]>('/api/c2/listeners' + qs({ project })),
   /** Tell a Ghost to hold these ports. Several at once, because an

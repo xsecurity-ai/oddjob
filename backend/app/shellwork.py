@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
@@ -45,10 +46,82 @@ async def on_frame(session: AsyncSession, agent: Agent,
     """One frame from a Ghost's shell tunnel."""
     if frame.kind == proxytunnel.ARRIVED:
         await _arrived(session, agent, frame)
+    elif frame.kind == proxytunnel.HOSTSHELL:
+        await _host_shell_opened(session, agent, frame)
     elif frame.kind == proxytunnel.DATA:
         await _data(session, agent, frame)
     elif frame.kind == proxytunnel.CLOSE:
         await _closed(session, agent, frame)
+
+
+async def _host_shell_opened(session: AsyncSession, agent: Agent,
+                             frame: proxytunnel.Frame) -> None:
+    """A login-shell PTY the operator asked for has opened, or hasn't.
+
+    The pending session was created when the operator clicked -- here
+    is the Ghost binding a stream to it (or saying why it won't). The
+    id travels in the frame rather than the server choosing a stream,
+    because on this tunnel the Ghost owns the id space: it allocates
+    the stream the PTY landed on, exactly as it does for a caught
+    shell, and the server could otherwise pick one the Ghost is
+    already using for a different session.
+
+    Everything that could go wrong here is a session that stays
+    `pending` and a terminal that never connects, so each refusal is
+    written onto the session as the reason, which the UI shows.
+    """
+    sid, reason = proxytunnel.decode_hostshell(frame)
+    s = await session.get(ShellSession, sid)
+    if (s is None or s.project_id != agent.project_id
+            or s.agent_id != agent.id or s.kind != "host"):
+        # Not ours to open. A HOSTSHELL naming a session that is not a
+        # pending host shell on THIS agent is either stale (the
+        # operator closed it, the server restarted) or wrong, and
+        # binding a stream to it would attach a terminal to the wrong
+        # row. Dropped, and the Ghost's stream is told to go.
+        await agent_close(agent, frame.stream)
+        return
+    if s.state != "pending":
+        # Already opened, closed or lost. The Ghost re-sending because
+        # it did not see the pending flag clear in time is harmless;
+        # binding a second stream to it is not.
+        if s.state != "open":
+            await agent_close(agent, frame.stream)
+        return
+
+    if reason:
+        # The Ghost could not give a shell -- host shells off, or the
+        # PTY would not spawn. Said on the session so the terminal
+        # stops waiting and shows it, rather than a spinner for ever.
+        s.state = "closed"
+        s.closed_at = datetime.now(UTC)
+        s.probe_note = reason[:200]
+        await session.commit()
+        await broker.publish("c2", action="closed",
+                             project=await _code(session, s.project_id),
+                             session=sid)
+        return
+
+    s.state = "open"
+    s.last_seen_at = datetime.now(UTC)
+    await session.commit()
+    hub.attach(agent.id, frame.stream, sid)
+    log.info("host shell session %d open on %s", sid, agent.name)
+    await broker.publish("c2", action="arrived",
+                         project=await _code(session, s.project_id),
+                         session=sid, peer=None, host=None)
+
+
+async def agent_close(agent: Agent, stream: int) -> None:
+    """Tell a Ghost to drop a stream we are not holding a session for.
+
+    A CLOSE back down the tunnel, so a PTY the server cannot or will
+    not bind does not sit open on the box with nothing reading it.
+    """
+    t = hub.tunnel(agent.id)
+    if t is not None:
+        with suppress(Exception):
+            await t.send(proxytunnel.encode(proxytunnel.CLOSE, stream, b""))
 
 
 def _announcement(payload: bytes) -> tuple[str, str | None, int | None, bool]:
