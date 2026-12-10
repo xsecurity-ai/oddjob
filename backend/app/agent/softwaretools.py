@@ -47,6 +47,15 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
     async def list_fingerprint_rules():
         return await _via(api.list_fingerprint_rules, user=user)
 
+    async def software_exposure(min_priority=0, include_noise=False, search="", limit=50):
+        if project is None:
+            return {"error": "Select an engagement to rank its software exposure."}
+        return await _via(api.software_exposure, project=project.code,
+                          min_priority=max(0, min(int(min_priority or 0), 100)),
+                          include_noise=bool(include_noise), search=str(search or "")[:200],
+                          limit=max(1, min(int(limit or 50), 500)), pr=project,
+                          session=session)
+
     ids = {"software_id": {"type": "integer"}, "deployment_id": {"type": "string"}}
     reads = [
         Tool("software_guide", "Read the Known Software skill: how to register software, "
@@ -74,6 +83,17 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
              "These run automatically over stored web exchanges; a match is evidence quoted in "
              "Known Software, never a verified version.",
              _obj({}), list_fingerprint_rules),
+        Tool("software_exposure", "What to look at first: this engagement's software grouped "
+             "by product+version across hosts and ranked 0-100. Each row lists its hosts, "
+             "version confidence, CVEs whose NVD range CONTAINS the reported version (KEV, "
+             "CVSS, EPSS, public exploits), the reasons for its priority, and a ready "
+             "`confirm` task (kind+args) to pass to task_ghost. Version-unknown rows are never "
+             "scored as vulnerable. Local data only; sends nothing to any target.",
+             _obj({"min_priority": {"type": "integer", "description": "0-100; 45+ is high"},
+                   "include_noise": {"type": "boolean",
+                                     "description": "include version-less generic labels"},
+                   "search": {"type": "string"}, "limit": {"type": "integer"}}),
+             software_exposure),
     ]
     if not allow_writes:
         return reads

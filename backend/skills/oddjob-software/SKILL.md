@@ -13,6 +13,30 @@ returned by tools. Never invent these IDs.
 MCP calls take `project` where shown below. The in-product assistant uses
 the selected engagement and omits that argument; writes must be enabled.
 
+## Start with exposure: what matters first
+
+`software_exposure(project, min_priority=0, include_noise=false)` answers
+"which of this is worth my next hour?". One row per product+version across
+the project (nmap "Apache httpd", httpx "Apache HTTP Server" and a
+`Server: Apache/2.4.49` header are one product), with its hosts and
+endpoints, version confidence, CVEs whose NVD range CONTAINS the reported
+version (KEV, CVSS, EPSS, Exploit-DB), a 0-100 `priority` with `reasons`,
+and a ready `confirm` task.
+
+- Only `affected` CVEs are a claim about the version, and even they are
+  leads: a patched or backported build (`version_confidence: distro build`)
+  reports the same version. `indeterminate` means a bound could not be
+  compared — check it by hand. A row with no version is never scored as
+  vulnerable; establish the version (below) and it will be.
+- `confirm` is `{kind: nuclei_confirm, args}`: pass it to
+  `task_ghost(kind, targets=..., args=...)` to run only those CVE templates
+  against those endpoints. Scope and rules of engagement still apply.
+- `summary.ranges_missing` true means the CVE corpus predates range
+  storage; the next NVD sync fills it. Until then wildcard CPEs are
+  counted as product-level, not as matches.
+- Each endpoint carries `software_id`/`deployment_id` when it has a
+  dossier; open it with `get_software_intel` to record research.
+
 ## Read progressively
 
 1. `list_known_software(project, search)` finds product/endpoint rows; follow
@@ -133,6 +157,7 @@ are the same project ACL as the UI.
 | Operation | Endpoint |
 |---|---|
 | Guide | `GET /api/software/guide` |
+| Ranked exposure | `GET /api/software/exposure?project=ACME&min_priority=0&include_noise=false` |
 | Find rows | `GET /api/software/deployments?project=ACME&search=Drupal&limit=100&offset=0` |
 | Read entrypoint | `GET /api/software/{software_id}/intel?deployment_id={deployment_id}` |
 | Read content | `GET /api/software/{software_id}/artifacts/{kind}/{artifact_id}?deployment_id={deployment_id}` (`kind`: file, template, evidence, run) |

@@ -1191,6 +1191,12 @@ check("Known Software intake takes it in", "error" not in inv, inv)
 ks = run(M.list_known_software("MCPT", search="Expressway"))
 check("...and lists it against the endpoint",
       "voip.acme.example:5061/tcp" in json.dumps(ks), str(ks)[:300])
+sx = run(M.software_exposure("MCPT", include_noise=True))
+check("software_exposure ranks the hand-recorded product over MCP",
+      any(i.get("product_key") == "?:cisco_expressway" or "expressway" in i.get("key", "")
+          for i in sx.get("items", [])) and "feeds" in sx, str(sx)[:300])
+check("...with the same claimed agent tool",
+      MANIFEST["software_exposure"].agent_equivalent == "software_exposure")
 tl = run(M.target_timeline("MCPT", "voip.acme.example", kind="service"))
 check("the host's timeline records who changed what",
       any("by hand" in (i.get("summary") or "") for i in tl.get("items", [])), tl)

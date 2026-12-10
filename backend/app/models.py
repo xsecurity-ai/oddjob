@@ -4086,6 +4086,14 @@ class CveRecord(Base):
     #: possible at all, and the reason a CVE row is worth storing rather
     #: than looked up by id on demand.
     cpes: Mapped[str | None] = mapped_column(Text)
+    #: JSON list of the cpeMatch entries WITH their version bounds:
+    #: {"c": criteria, "v": vulnerable, "si"/"se"/"ei"/"ee": start
+    #: including/excluding, end including/excluding}. Most NVD records
+    #: name a wildcard CPE and put the affected releases in these bounds,
+    #: so without them a range cannot be tested at all. NULL on rows
+    #: synced before the column existed: "range not recorded", never
+    #: "not affected". See app/softwarenorm.py for the comparison.
+    cpe_ranges: Mapped[str | None] = mapped_column(Text)
     #: Lowercased "vendor product" pairs pulled out of the CPEs, for a
     #: cheap first pass before the expensive one. A LIKE over this is
     #: what keeps matching a 4,000-host project from being a join

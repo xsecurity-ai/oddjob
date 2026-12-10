@@ -588,6 +588,35 @@ individual records, including the original observations and run output.
 observations. `update_software_intel` applies one typed change with a
 revision guard; a 409 means reread and merge the intended change.
 
+### Exposure: what to look at first
+
+The **Exposure** tab (default) groups the same inventory by product and
+version across the whole project, so nmap's "Apache httpd", httpx's
+"Apache HTTP Server" and a `Server: Apache/2.4.49` header are one row
+listing every host that runs it. Each row carries:
+
+- **version confidence** — established (a researcher's assessment),
+  reported (a scanner's banner), family (`2.4.x`), distro build (a
+  packager's suffix such as `-6ubuntu14`, where fixes are routinely
+  backported) or unknown;
+- **CVEs in range** from the local NVD/KEV/EPSS/Exploit-DB corpus. A CVE
+  counts only when the reported version is inside the range NVD recorded
+  (`versionStart…`/`versionEnd…` bounds, kept since this release). A
+  product-wide CPE, a bound that cannot be compared (`1.0.2k` against
+  `1.0.2.5`) or a row with no version is shown for what it is and never
+  scored as vulnerable;
+- a **0–100 priority** with its reasons in words (KEV, CVSS, public
+  exploit, EPSS, host spread; weighted by version confidence, halved for
+  client-side libraries);
+- a one-click **nuclei confirmation**: `nuclei_confirm` with `-id` naming
+  only the CVEs in range, queued through the normal task route so the
+  scope gate and rules of engagement apply.
+
+Version-less generic labels are hidden by default. Agents get the same
+list from `software_exposure` (MCP and in-product). After upgrading, the
+next NVD sync re-fetches the corpus once to fill in the version ranges;
+until it finishes, wildcard CPEs count as product-level only.
+
 ### Where inventory comes from, and keeping it current
 
 Known Software is filled from observations already in the database:
@@ -670,7 +699,7 @@ project" may mean "not yours".
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
-| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` |
+| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |

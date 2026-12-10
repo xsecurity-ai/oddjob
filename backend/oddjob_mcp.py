@@ -137,7 +137,8 @@ mcp = MCPServer("oddjob",
                              "ports/services, vulns and PoCs, scope, "
                              "domain enumeration and the Ghost agent fleet. "
                              "For software research, first call software_guide, then "
-                             "list_known_software and get_software_intel. "
+                             "list_known_software and get_software_intel; "
+                             "software_exposure ranks what to test first. "
                              "All access is scoped by the API key's "
                              "per-project ACL.")
 
@@ -294,6 +295,23 @@ async def list_fingerprint_rules() -> Any:
     They run automatically over stored web exchanges; a match is evidence, not a verified version.
     """
     return await _req("GET", "/api/software/fingerprints")
+
+
+@tool(agent_equivalent="software_exposure")
+async def software_exposure(project: str, min_priority: int = 0, include_noise: bool = False,
+                            search: str = "", limit: int = 50) -> Any:
+    """What to look at first: software grouped by product+version across hosts, ranked 0-100.
+
+    Each row: hosts/endpoints, version confidence, CVEs whose NVD range CONTAINS the
+    reported version (KEV, CVSS, EPSS, Exploit-DB), the reasons for its priority, and a
+    ready `confirm` {kind, args} to pass to task_ghost (scope and ROE still apply).
+    Version-unknown rows are never scored as vulnerable; version-less generic labels are
+    hidden unless include_noise. Local data only; sends nothing to any target.
+    """
+    return await _req("GET", "/api/software/exposure", params={
+        "project": project, "min_priority": min_priority,
+        "include_noise": str(bool(include_noise)).lower(), "search": search,
+        "limit": max(1, min(int(limit), 500))})
 
 
 @tool(writes=True, agent_equivalent="run_fingerprints")
