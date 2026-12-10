@@ -78,7 +78,7 @@ from dataclasses import dataclass, field, replace
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import clouds, geoip, katanaargs
+from . import clouds, geoip, katanaargs, portargs
 from . import domains as gen
 from .credauth import host_of
 from .db import SessionLocal
@@ -1317,7 +1317,8 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         # candidate is skipped rather than queued without it.
         try:
             args = katanaargs.prepare(c.kind, args, pr)
-        except katanaargs.KatanaArgError:
+            args = portargs.prepare(c.kind, args)
+        except (katanaargs.KatanaArgError, portargs.PortArgError):
             log.warning("automation: %s candidate %s refused: bad args",
                         c.kind, c.subject)
             continue
