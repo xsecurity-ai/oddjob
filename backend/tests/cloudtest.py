@@ -34,6 +34,8 @@ _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import asyncio
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
@@ -384,10 +386,18 @@ class FakeAws:
     """One region of a pretend AWS account. Every fake client shares it, so
     an instance launched by one fleet is there for the next -- as on EC2."""
 
-    def __init__(self):
-        self.instances = {}   # iid -> {"state", "tags"}
+    def __init__(self, quota=None):
+        self.instances = {}   # iid -> {"state", "tags", "auto_ip"}
         self.addresses = {}   # alloc -> {"ip", "assoc", "iid", "tags"}
         self.n = 0
+        # The region's Elastic IP quota: AllocateAddress answers
+        # AddressLimitExceeded once this many addresses exist. None = no limit.
+        self.quota = quota
+        # Seconds each allocate/release takes, and the most that were ever
+        # in flight at once -- how the serialization test sees overlap.
+        self.delay = 0.0
+        self.inflight = self.max_inflight = 0
+        self.mu = threading.Lock()
 
     def next(self):
         self.n += 1
@@ -413,6 +423,9 @@ class FakeEc2:
         self.release_busy = {}    # alloc -> releases still refused (lag)
         self.release_stuck = set()
         self.associate_fails = None   # an exception every associate raises
+        # Releases after which someone else (not Oddjob) allocates an
+        # address at once -- the race the release-first swap can lose.
+        self.steal_after_release = 0
 
     def _f(self, name):
         if name in self.fail:
@@ -422,7 +435,7 @@ class FakeEc2:
         self.calls.append(("run_instances", kw))
         self._f("run_instances")
         iid = f"i-fake{self.w.next():04d}"
-        self.w.instances[iid] = {"state": "pending",
+        self.w.instances[iid] = {"state": "pending", "auto_ip": self._auto_ip(),
                                  "tags": _tags(kw.get("TagSpecifications"), "instance")}
         return {"Instances": [{"InstanceId": iid, "State": {"Name": "pending"}}]}
 
@@ -439,9 +452,27 @@ class FakeEc2:
                         ec2.w.instances[i]["state"] = "running"
         return W()
 
+    def _auto_ip(self):
+        """A default-VPC auto-assigned public IP: a fresh one each time."""
+        return f"192.0.2.{self.w.next() % 250 + 1}"
+
+    def _busy(self):
+        """Hold the call open for `delay`, counting how many overlap."""
+        with self.w.mu:
+            self.w.inflight += 1
+            self.w.max_inflight = max(self.w.max_inflight, self.w.inflight)
+        time.sleep(self.w.delay)
+        with self.w.mu:
+            self.w.inflight -= 1
+
     def allocate_address(self, **kw):
         self.calls.append(("allocate_address", kw))
+        self._busy()
         self._f("allocate_address")
+        if self.w.quota is not None and len(self.w.addresses) >= self.w.quota:
+            raise FakeClientError(
+                "AddressLimitExceeded",
+                "The maximum number of addresses has been reached.")
         n = self.w.next()
         alloc = f"eipalloc-fake{n:04d}"
         self.w.addresses[alloc] = {
@@ -498,16 +529,37 @@ class FakeEc2:
                 items = [(x, a) for x, a in items if a["tags"].get(k) in f["Values"]]
         return {"Addresses": [self._shape(x, a) for x, a in items]}
 
+    def describe_instances(self, InstanceIds):
+        self.calls.append(("describe_instances", tuple(InstanceIds)))
+        out = []
+        for i in InstanceIds:
+            inst = self.w.instances.get(i)
+            if inst is None:
+                raise FakeClientError("InvalidInstanceID.NotFound", i)
+            d = {"InstanceId": i, "State": {"Name": inst["state"]}}
+            bound = [a["ip"] for a in self.w.addresses.values() if a["iid"] == i]
+            ip = bound[0] if bound else inst.get("auto_ip")
+            if ip and inst["state"] not in ("terminated", "shutting-down"):
+                d["PublicIpAddress"] = ip
+            out.append(d)
+        return {"Reservations": [{"Instances": out}]}
+
     def disassociate_address(self, AssociationId):
         self.calls.append(("disassociate_address", AssociationId))
         for a in self.w.addresses.values():
             if a["assoc"] == AssociationId:
+                # As in a default-VPC subnet: the instance gets a NEW
+                # auto-assigned public IP when its Elastic IP leaves.
+                inst = self.w.instances.get(a["iid"])
+                if inst is not None:
+                    inst["auto_ip"] = self._auto_ip()
                 a["assoc"] = a["iid"] = None
                 return {}
         raise FakeClientError("InvalidAssociationID.NotFound", AssociationId)
 
     def release_address(self, AllocationId):
         self.calls.append(("release_address", AllocationId))
+        self._busy()
         self._f("release_address")
         a = self.w.addresses.get(AllocationId)
         if a is None:
@@ -520,6 +572,12 @@ class FakeEc2:
             self.release_busy[AllocationId] -= 1
             raise FakeClientError("InvalidIPAddress.InUse", "still in use (lag)")
         del self.w.addresses[AllocationId]
+        if self.steal_after_release > 0:
+            self.steal_after_release -= 1
+            n = self.w.next()
+            self.w.addresses[f"eipalloc-other{n:04d}"] = {
+                "ip": f"198.51.100.{n % 250 + 1}", "assoc": None, "iid": None,
+                "tags": {}}
         return {}
 
     def terminate_instances(self, InstanceIds):
@@ -785,8 +843,9 @@ async def cycle_section():
         await s.refresh(a)
         out["second"] = {"ret": ip2, "cycles": a.cloud_ip_cycles, "calls": list(f.calls)}
 
-        f.ec2.fail["allocate_address"] = FakeClientError("AddressLimitExceeded")
+        f.ec2.fail["allocate_address"] = FakeClientError("UnauthorizedOperation")
         before = a.outbound_ip
+        n_calls = len(f.calls)
         try:
             await cloudaws.cycle_ip(s, a, acct, fleet=f)
             out["fail"] = None
@@ -794,11 +853,12 @@ async def cycle_section():
             await s.refresh(a)
             out["fail"] = {"msg": str(e), "state": a.cloud_state, "note": a.cloud_note,
                            "ip": a.outbound_ip, "before": before,
-                           "cycles": a.cloud_ip_cycles}
-        # Put it back so the rest of the suite has a running ghost.
-        a.cloud_state = "running"
-        a.cloud_note = None
-        await s.commit()
+                           "cycles": a.cloud_ip_cycles,
+                           "failures": a.cloud_cycle_failures,
+                           "failed_at": a.cloud_cycle_failed_at,
+                           "release": "release_address" in names(f.calls[n_calls:])}
+        # The next success clears the failure count (checked below).
+        f.ec2.fail.pop("allocate_address")
 
         # EC2 lags: the burned address reads as in use twice, then lets go.
         f = FakeFleet()
@@ -808,7 +868,9 @@ async def cycle_section():
         await s.refresh(a)
         out["lag"] = {"gone": lag_alloc not in AWS.addresses, "sleeps": list(f.sleeps),
                       "tries": f.calls.count(("release_address", lag_alloc)),
-                      "leaked": a.cloud_eip_leaked, "state": a.cloud_state}
+                      "leaked": a.cloud_eip_leaked, "state": a.cloud_state,
+                      "failures": a.cloud_cycle_failures,
+                      "failed_at": a.cloud_cycle_failed_at}
 
         # ...and one that never lets go is recorded, not dropped.
         f = FakeFleet()
@@ -867,14 +929,21 @@ check("...and releases the FIRST cycle's allocation, not the original",
       rel and rel[-1] == f1["alloc"], str(rel))
 fl = r["fail"]
 check("a reassociate failure raises CloudError", fl is not None)
-check("...marks the ghost 'error' with a note",
-      fl and fl["state"] == "error" and "ip cycle failed" in (fl["note"] or ""), str(fl))
+check("...leaves the ghost 'running' (its address is untouched) with a note",
+      fl and fl["state"] == "running" and "ip cycle failed" in (fl["note"] or "")
+      and "since" in (fl["note"] or ""), str(fl))
+check("...counts the failure, for the rotation backoff",
+      fl and fl["failures"] == 1 and fl["failed_at"] is not None, str(fl))
 check("...and does not change the address or the count",
       fl and fl["ip"] == fl["before"] and fl["cycles"] == 2, str(fl))
+check("...a non-quota allocate error does NOT fall back to the swap",
+      fl and not fl["release"], str(fl))
 lag = r["lag"]
 check("release retry: an address EC2 still calls in use is released on a later try",
       lag["gone"] and lag["tries"] == 3 and lag["sleeps"] == [1.0, 2.0]
       and lag["leaked"] is None and lag["state"] == "running", str(lag))
+check("a successful cycle resets the failure count", lag["failures"] == 0
+      and lag["failed_at"] is None, str(lag))
 stk = r["stuck"]
 check("a release that never succeeds is bounded",
       stk["tries"] == cloudaws.RELEASE_TRIES, str(stk["tries"]))
@@ -1065,6 +1134,247 @@ check("a rotation cycle after the sweep still works",
       ip and ip != before and rst == "running" and not cur_still and bound, str(r["rotate"]))
 
 # =====================================================================
+print("\n== Elastic IP quota: swap, race, serialization, provision, backoff ==")
+call("/api/projects", "POST", {"code": "CLOUD-Q", "name": "Quota"}, token=admin)
+st, _ = call("/api/ghosts/cloud?project=CLOUD-Q", "PUT",
+             {"access_key_id": AKID, "secret_key": SECRET, "max_instances": 10,
+              "ghost_image": "example/ghost:test",
+              "server_url": "https://oddjob.acme.example"}, token=admin)
+check("quota project account saved", st == 200, f"status={st}")
+QW = FakeAws(quota=3)          # its own region: three Elastic IPs, no more
+
+
+def _snap(a):
+    return {"id": a.id, "state": a.cloud_state, "alloc": a.cloud_eip_alloc_id,
+            "ip": a.outbound_ip, "src": a.outbound_ip_source, "note": a.cloud_note,
+            "iid": a.cloud_instance_id, "cycles": a.cloud_ip_cycles,
+            "failures": a.cloud_cycle_failures, "failed_at": a.cloud_cycle_failed_at}
+
+
+async def quota_section():
+    out = {}
+    async with SessionLocal() as s:
+        pr, acct = await _load(s, "CLOUD-Q")
+        acct.ami_id = "ami-pinned0001"
+        await s.commit()
+        # Four ghosts into a quota of three: the fourth keeps its instance.
+        f = FakeFleet(QW)
+        made = await cloudaws.provision(s, pr, acct, 4,
+                                        server_url="https://oddjob.acme.example",
+                                        fleet=f)
+        out["prov"] = [_snap(a) for a in made]
+        out["prov_calls"] = names(f.calls)
+        out["prov_addrs"] = len(QW.addresses)
+        ids = [a.id for a in made]
+        out["ids"] = ids
+        A, B, C, D = ids
+
+        # A cycle at quota: allocate refused, so release first, then allocate.
+        a = await s.get(Agent, A)
+        old = _snap(a)
+        f = FakeFleet(QW)
+        ip = await cloudaws.cycle_ip(s, a, acct, fleet=f)
+        await s.refresh(a)
+        out["swap"] = {"old": old, "new": _snap(a), "ret": ip, "calls": list(f.calls),
+                       "addrs": len(QW.addresses),
+                       "bound": QW.addresses.get(a.cloud_eip_alloc_id, {}).get("iid"),
+                       "old_gone": old["alloc"] not in QW.addresses}
+
+        # The race: B releases its address and someone else takes the slot.
+        b = await s.get(Agent, B)
+        old_b = _snap(b)
+        f = FakeFleet(QW)
+        f.ec2.steal_after_release = 1
+        try:
+            await cloudaws.cycle_ip(s, b, acct, fleet=f)
+            out["race_err"] = None
+        except cloudaws.CloudError as e:
+            out["race_err"] = str(e)
+        await s.refresh(b)
+        out["race"] = {"old": old_b, "new": _snap(b),
+                       "auto": QW.instances[b.cloud_instance_id]["auto_ip"],
+                       "old_gone": old_b["alloc"] not in QW.addresses,
+                       "terminated": "terminate_instances" in names(f.calls)}
+
+        # The other party lets go; the next cycle allocates afresh.
+        for k in [k for k in QW.addresses if k.startswith("eipalloc-other")]:
+            del QW.addresses[k]
+        f = FakeFleet(QW)
+        ip = await cloudaws.cycle_ip(s, b, acct, fleet=f)
+        await s.refresh(b)
+        out["recover"] = {"new": _snap(b), "ret": ip,
+                          "bound": QW.addresses.get(b.cloud_eip_alloc_id, {}).get("iid"),
+                          "released": "release_address" in names(f.calls),
+                          "addrs": len(QW.addresses)}
+
+        # D (no Elastic IP since provision) cannot get one while the quota is
+        # full: each failure is counted, the note is not re-stamped.
+        d = await s.get(Agent, D)
+        notes, fails = [d.cloud_note], []
+        for _ in range(2):
+            try:
+                await cloudaws.cycle_ip(s, d, acct, fleet=FakeFleet(QW))
+            except cloudaws.CloudError:
+                pass
+            await s.refresh(d)
+            notes.append(d.cloud_note)
+            fails.append(d.cloud_cycle_failures)
+        out["d"] = {"notes": notes, "fails": fails, "snap": _snap(d)}
+
+        # A different failure replaces the note (a new problem gets a new "since").
+        fx = FakeFleet(QW)
+        fx.ec2.fail["allocate_address"] = FakeClientError("UnauthorizedOperation")
+        try:
+            await cloudaws.cycle_ip(s, d, acct, fleet=fx)
+        except cloudaws.CloudError:
+            pass
+        await s.refresh(d)
+        out["d_other"] = _snap(d)
+    return out
+
+
+r = asyncio.run(quota_section())
+pv = r["prov"]
+check("provision at quota: all four instances kept and running",
+      len(pv) == 4 and all(p["state"] == "running" and p["iid"] for p in pv), str(pv))
+check("...three have an Elastic IP", sum(1 for p in pv if p["alloc"]) == 3, str(pv))
+noeip = [p for p in pv if not p["alloc"]]
+check("...the fourth has none, on its auto-assigned public IP, and is flagged",
+      len(noeip) == 1 and noeip[0]["ip"] and noeip[0]["ip"].startswith("192.0.2.")
+      and noeip[0]["src"] == "cloud-auto"
+      and (noeip[0]["note"] or "").startswith(cloudaws.NO_EIP_QUOTA), str(noeip))
+check("...no instance was terminated over it",
+      "terminate_instances" not in r["prov_calls"], str(r["prov_calls"]))
+check("...and the quota is exactly full", r["prov_addrs"] == 3, str(r["prov_addrs"]))
+sw = r["swap"]
+seq = [c[0] for c in sw["calls"] if c[0] in ("allocate_address", "release_address",
+                                              "associate_address")]
+check("cycle at quota uses the swap: allocate refused, release, allocate, associate",
+      seq == ["allocate_address", "release_address", "allocate_address",
+              "associate_address"], str(seq))
+check("...the IP changed and the new address is bound to the instance",
+      sw["new"]["ip"] != sw["old"]["ip"] and sw["ret"] == sw["new"]["ip"]
+      and sw["bound"] == sw["new"]["iid"] and sw["new"]["alloc"] != sw["old"]["alloc"],
+      str(sw["new"]))
+check("...the old address is gone and nothing leaked (still 3 of 3)",
+      sw["old_gone"] and sw["addrs"] == 3, f"{sw['addrs']}")
+check("...the row is running, counted, and says it used the swap",
+      sw["new"]["state"] == "running" and sw["new"]["cycles"] == 1
+      and "swap" in (sw["new"]["note"] or "") and sw["new"]["failures"] == 0, str(sw["new"]))
+rc = r["race"]
+check("race: a slot lost after the release raises CloudError naming the auto IP",
+      r["race_err"] and "could not allocate" in r["race_err"]
+      and rc["auto"] in r["race_err"], str(r["race_err"]))
+check("...the old address was released (not leaked) and the instance kept",
+      rc["old_gone"] and not rc["terminated"] and rc["new"]["state"] == "running", str(rc))
+check("...the row records no Elastic IP and the instance's auto-assigned IP",
+      rc["new"]["alloc"] is None and rc["new"]["ip"] == rc["auto"]
+      and rc["new"]["src"] == "cloud-auto", str(rc["new"]))
+check("...flagged 'no Elastic IP: quota exhausted; will retry', failure counted",
+      (rc["new"]["note"] or "").startswith(cloudaws.NO_EIP_QUOTA)
+      and rc["new"]["failures"] == 1, str(rc["new"]))
+st, gl = call("/api/ghosts?project=CLOUD-Q", token=admin)
+_rows = gl if isinstance(gl, list) else (gl or {}).get("items") or (gl or {}).get("agents") or []
+_rr = next((x for x in _rows if x.get("id") == r["ids"][3]), {})   # D, still none
+_ok = [x for x in _rows if x.get("id") == r["ids"][0]]
+check("the ghost list reports no EIP: cloud_has_eip false, the failure count",
+      _rr.get("cloud_has_eip") is False and _rr.get("cloud_cycle_failures") == 3
+      and _rr.get("cloud_cycle_failed_at"), str({k: v for k, v in _rr.items()
+                                                  if k.startswith("cloud_")}))
+check("...and cloud_has_eip true on a ghost with one",
+      _ok and _ok[0].get("cloud_has_eip") is True, str(_ok and _ok[0].get("cloud_has_eip")))
+rv = r["recover"]
+check("the next cycle recovers: a fresh Elastic IP, nothing to release",
+      rv["new"]["alloc"] and rv["bound"] == rv["new"]["iid"] and not rv["released"]
+      and rv["ret"] == rv["new"]["ip"] and rv["new"]["src"] == "cloud-cycle", str(rv))
+check("...the failure count and note reset", rv["new"]["failures"] == 0
+      and rv["new"]["failed_at"] is None and rv["new"]["note"] is None, str(rv["new"]))
+check("...and the quota is full again, not over", rv["addrs"] == 3, str(rv["addrs"]))
+dd = r["d"]
+check("a ghost with no EIP at a full quota: failures grow 1, 2",
+      dd["fails"] == [1, 2], str(dd["fails"]))
+check("...and its note is not re-stamped while the error is unchanged",
+      dd["notes"][0] == dd["notes"][1] == dd["notes"][2]
+      and dd["notes"][0].startswith(cloudaws.NO_EIP_QUOTA + " (since "), str(dd["notes"]))
+check("...it is still running, still without an address",
+      dd["snap"]["state"] == "running" and dd["snap"]["alloc"] is None, str(dd["snap"]))
+do = r["d_other"]
+check("a different error replaces the note and keeps counting",
+      "UnauthorizedOperation" in (do["note"] or "") and do["failures"] == 3, str(do))
+Q_IDS = r["ids"]
+
+
+async def serialize_section():
+    """Two cycles at once in one account. Same region: never overlapping.
+    Different regions: they may (and, with a delay, do) -- which shows the
+    measurement can see overlap at all."""
+    out = {}
+    A, _, C, _ = Q_IDS
+
+    async def one(aid):
+        async with SessionLocal() as s:
+            _, acct = await _load(s, "CLOUD-Q")
+            a = await s.get(Agent, aid)
+            return await cloudaws.cycle_ip(s, a, acct, fleet=FakeFleet(QW))
+
+    QW.delay = 0.2
+    QW.max_inflight = 0
+    ips = await asyncio.gather(one(A), one(C))
+    out["same"] = {"max": QW.max_inflight, "ips": ips, "addrs": len(QW.addresses)}
+    async with SessionLocal() as s:
+        out["same_rows"] = [_snap(await s.get(Agent, i)) for i in (A, C)]
+        c = await s.get(Agent, C)
+        c.cloud_region = "us-west-2"
+        await s.commit()
+    QW.quota = None             # no slot contention in the control run
+    QW.max_inflight = 0
+    await asyncio.gather(one(A), one(C))
+    out["diff"] = {"max": QW.max_inflight}
+    QW.delay = 0.0
+    QW.quota = 3
+    async with SessionLocal() as s:
+        c = await s.get(Agent, C)
+        c.cloud_region = "us-east-1"
+        await s.commit()
+    return out
+
+
+r = asyncio.run(serialize_section())
+check("two cycles in one account and region never overlap at EC2",
+      r["same"]["max"] == 1, str(r["same"]))
+check("...both succeed by swap at the full quota, nothing leaked",
+      all(x["state"] == "running" and x["alloc"] and x["failures"] == 0
+          for x in r["same_rows"]) and r["same"]["addrs"] == 3, str(r["same_rows"]))
+check("...while different regions are not serialized (the measurement sees overlap)",
+      r["diff"]["max"] == 2, str(r["diff"]))
+
+# Backoff: pure functions, driven by the columns the rotation loop reads.
+I = timedelta(minutes=10)
+check("backoff: the interval x 2^failures",
+      [cloudaws.cycle_backoff(I, k) for k in range(5)]
+      == [I, 2 * I, 4 * I, 8 * I, 16 * I])
+check("...capped at four hours",
+      cloudaws.cycle_backoff(I, 5) == timedelta(hours=4)
+      and cloudaws.cycle_backoff(I, 500) == timedelta(hours=4))
+_now = datetime.now(UTC)
+_ok = Agent(name="x", cloud_ip_cycled_at=_now - timedelta(minutes=11),
+            cloud_cycle_failures=0)
+check("no failures: due an interval after the last cycle",
+      cloudaws.cycle_due(_ok, I, _now)
+      and not cloudaws.cycle_due(_ok, I, _now - timedelta(minutes=2)))
+_bad = Agent(name="y", cloud_ip_cycled_at=_now - timedelta(hours=9),
+             cloud_cycle_failures=3, cloud_cycle_failed_at=_now - timedelta(minutes=79))
+check("three failures: not due 79 min after the last one (80 min wait)",
+      not cloudaws.cycle_due(_bad, I, _now))
+check("...due at 80", cloudaws.cycle_due(_bad, I, _now + timedelta(minutes=1)))
+_bad.cloud_cycle_failures = 9
+check("...and never longer than four hours",
+      cloudaws.cycle_due(_bad, I, _bad.cloud_cycle_failed_at + timedelta(hours=4))
+      and not cloudaws.cycle_due(_bad, I, _bad.cloud_cycle_failed_at
+                                 + timedelta(hours=3, minutes=59)))
+check("a never-cycled ghost is due", cloudaws.cycle_due(Agent(name="z"), I, _now))
+
+# =====================================================================
 print("\n== test access (sts get-caller-identity), against a fake ==")
 from app.models import AuditEvent, User  # noqa: E402
 from app.routers import cloud as cloud_router  # noqa: E402
@@ -1087,13 +1397,15 @@ class FakeSts:
 
 
 class FakeQuotas:
-    def __init__(self, deny):
-        self.deny = deny
+    def __init__(self, deny, applied=None):
+        self.deny, self.applied = deny, applied
 
     def get_service_quota(self, ServiceCode, QuotaCode):
         if self.deny:
             raise FakeClientError("AccessDeniedException", "not authorized")
         assert (ServiceCode, QuotaCode) == ("ec2", "L-0263D0A3")
+        if self.applied is not None:
+            return {"Quota": {"Value": float(self.applied)}}
         raise FakeClientError("NoSuchResourceException", "no applied quota")
 
     def get_aws_default_service_quota(self, ServiceCode, QuotaCode):
@@ -1101,15 +1413,22 @@ class FakeQuotas:
 
 
 QUOTA_DENY = [False]
+QUOTA_APPLIED = [None]
+EC2_DENY = [False]
+
+
+class DeniedEc2:
+    def describe_addresses(self, **kw):
+        raise FakeClientError("UnauthorizedOperation", "not authorized")
 
 
 def fake_client(service, akid, secret, region):
     if service == "sts":
         return FakeSts(akid, secret)
     if service == "service-quotas":
-        return FakeQuotas(QUOTA_DENY[0])
+        return FakeQuotas(QUOTA_DENY[0], QUOTA_APPLIED[0])
     if service == "ec2":
-        return FakeEc2(AWS, [])
+        return DeniedEc2() if EC2_DENY[0] else FakeEc2(AWS, [])
     raise AssertionError(service)
 
 
@@ -1177,6 +1496,27 @@ async def access_section():
             acct.server_url = "https://oddjob.acme.example"
             acct.ghost_insecure = False
             await s.commit()
+
+            # Elastic IP headroom, with the stored key.
+            async def head():
+                return await cloud_router.eip_headroom(project=pr.code, pr=pr, session=s)
+            out["h_default"] = await head()
+            out["h_count"] = len(AWS.addresses)
+            QUOTA_APPLIED[0] = 20
+            out["h_applied"] = await head()
+            QUOTA_APPLIED[0] = None
+            QUOTA_DENY[0] = True
+            out["h_assumed"] = await head()
+            QUOTA_DENY[0] = False
+            EC2_DENY[0] = True
+            out["h_nocount"] = await head()
+            EC2_DENY[0] = False
+            pr2 = (await s.execute(select(Project).where(Project.code == "CLOUD-2"))).scalar_one()
+            try:
+                await cloud_router.eip_headroom(project=pr2.code, pr=pr2, session=s)
+                out["h_none"] = None
+            except Exception as e:  # noqa: BLE001
+                out["h_none"] = getattr(e, "status_code", repr(e))
     finally:
         cloudaws.aws_client = real
         cloudaws.probe_server = real_probe
@@ -1228,6 +1568,25 @@ check("behind the proxy the guess is https and is probed with ghost_insecure",
       and gs.get("ghost_insecure") is True, f"{gs} {r['probes2']}")
 check("every test is audited", len(r["audit"]) >= 4 and any("refused" in d for d in r["audit"]),
       str(r["audit"]))
+hd, n_in = r["h_default"], r["h_count"]
+check("headroom: AWS-default quota, every address in the region counted",
+      hd == {"region": "us-east-1", "in_use": n_in, "quota": 5, "quota_source": "default",
+             "free": max(5 - n_in, 0), "note": None}, f"{hd} n={n_in}")
+ha = r["h_applied"]
+check("...an applied quota is used and said to be applied",
+      ha["quota"] == 20 and ha["quota_source"] == "applied"
+      and ha["free"] == max(20 - n_in, 0), str(ha))
+hs = r["h_assumed"]
+check("...an unreadable quota assumes the AWS default of 5, and says so",
+      hs["quota"] == 5 and hs["quota_source"] == "assumed"
+      and "quota not readable" in (hs["note"] or "") and hs["in_use"] == n_in, str(hs))
+hn = r["h_nocount"]
+check("...addresses that cannot be counted are unknown, not zero",
+      hn["in_use"] is None and hn["free"] is None and hn["note"], str(hn))
+check("...and no account is 409", r["h_none"] == 409, str(r["h_none"]))
+for who, tok in (("user", bob), ("readonly", carol)):
+    st, _ = call("/api/ghosts/cloud/eip-headroom?project=CLOUD-1", token=tok)
+    check(f"{who} cannot read the headroom", st == 403, f"status={st}")
 st, _ = call("/api/ghosts/cloud/test?project=CLOUD-2", "POST", {}, token=admin)
 check("test with nothing to test is 409 (before any AWS call)", st == 409, f"status={st}")
 for who, tok in (("user", bob), ("readonly", carol)):

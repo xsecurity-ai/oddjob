@@ -288,7 +288,7 @@ async def lifespan(app: FastAPI):
     async def _cloud_ip_rotation():
         from datetime import UTC, datetime, timedelta
 
-        from sqlalchemy import or_, select
+        from sqlalchemy import select
 
         from . import cloudaws
         from .db import SessionLocal as _Sess
@@ -308,14 +308,17 @@ async def lifespan(app: FastAPI):
                     for acct in accts:
                         if acct.rotate_minutes <= 0:
                             continue
-                        cutoff = now - timedelta(minutes=acct.rotate_minutes)
-                        due = (await s.execute(select(Agent).where(
+                        interval = timedelta(minutes=acct.rotate_minutes)
+                        live = (await s.execute(select(Agent).where(
                             Agent.cloud_account_id == acct.id,
                             Agent.cloud_state == "running",
                             Agent.retired_at.is_(None),
-                            or_(Agent.cloud_ip_cycled_at.is_(None),
-                                Agent.cloud_ip_cycled_at <= cutoff),
                         ))).scalars().all()
+                        # Due an interval after the last cycle -- or, while
+                        # cycles are failing, interval x 2^failures after
+                        # the last failure (capped): see cloudaws.cycle_due.
+                        due = [a for a in live
+                               if cloudaws.cycle_due(a, interval, now)]
                         for a in due:
                             try:
                                 ip = await cloudaws.cycle_ip(s, a, acct)
