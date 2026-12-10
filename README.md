@@ -238,6 +238,25 @@ addresses. It also releases unassociated addresses tagged `oddjob=ghost`
 that no Ghost holds. It never touches an address tagged otherwise, or
 one with no tags.
 
+**Region.** The Deploy with AWS dialog lists every region the account
+can launch in (`ec2:DescribeRegions`, enabled or opted in), each with
+its free Elastic IPs, and launches in the one chosen; the default is the
+account's region. A Ghost records the region it was launched in, and its
+IP cycles and its terminate go there. The account's subnet, security
+group, key pair and pinned AMI are ids in its default region, so a Ghost
+launched anywhere else gets that region's default VPC, no security group
+or key pair, and that region's current Amazon Linux image. A key without
+`ec2:DescribeRegions` is offered only the default region, and the dialog
+says why.
+
+**One Ghost, one Elastic IP: the count is capped at the free addresses
+in the region.** Provision re-reads the quota and the addresses in use
+when it is asked, under the region's lock, and refuses (409) a count
+past the room ("only K Elastic IPs available in <region>; request fewer
+or raise the quota") before anything is launched. If the quota cannot be
+read, the AWS default of 5 is assumed and the refusal says so; if the
+addresses cannot be counted at all, it refuses rather than guess.
+
 Each instance is launched with an explicit primary network interface
 (`DeleteOnTermination`, tagged `oddjob=ghost`), so terminating it removes
 the interface too. After a terminate, Oddjob waits up to a minute for the
@@ -268,7 +287,8 @@ Give the key this policy and nothing more:
         "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
         "ec2:DescribeAddresses", "ec2:AllocateAddress",
         "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces"] },
+        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRegions"] },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
       "Condition": { "StringEquals": {
         "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
