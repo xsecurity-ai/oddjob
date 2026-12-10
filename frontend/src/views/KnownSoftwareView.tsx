@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { Box, Button } from '@mui/material'
+import { Box, Button, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { SoftwareIntelligence } from '../components/SoftwareIntelligence'
@@ -11,6 +11,16 @@ function inspect(row: SoftwareDeploymentRow, tab = 'links', section?: string) {
   replace({ ...parse(window.location.pathname), expand: row.id, tab, section })
 }
 
+const uiFont = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+const cellText = { minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const
+const cellAction = {
+  ...cellText, display: 'block', p: 0, borderRadius: 0,
+  fontSize: 'inherit', fontWeight: 500, lineHeight: 'inherit', textAlign: 'left',
+  color: 'text.primary',
+  '&:hover': { bgcolor: 'transparent', textDecoration: 'underline', textUnderlineOffset: '3px' },
+  '&.Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: 2 },
+} as const
+
 export function KnownSoftwareView({ project }: {project: string | null}) {
   const selectedId = useRouteParam('expand')
   const container = useRef<HTMLDivElement>(null)
@@ -21,33 +31,58 @@ export function KnownSoftwareView({ project }: {project: string | null}) {
   })
   const selected = query.data?.items.find(r => r.id === selectedId)
   const columns = useMemo<ColumnDef<SoftwareDeploymentRow>[]>(() => [
-    { field: 'software', headerName: 'Software', flex: 1, minWidth: 130,
-      renderCell: p => <Button size="small" sx={{ textTransform: 'none' }} onClick={e => {
+    { field: 'software', headerName: 'Software', width: 170,
+      renderCell: p => <Button size="small" title={p.row.software} sx={cellAction} onClick={e => {
         e.stopPropagation(); inspect(p.row)
       }}>{p.row.software}</Button> },
-    { field: 'version', headerName: 'Version · Nuclei', flex: 1, minWidth: 190 },
-    { field: 'template_id', headerName: 'Nuclei template', width: 150, sortable: false, filterable: false,
-      renderCell: p => <Button size="small" disabled={!p.row.template_id} onClick={e => {
+    { field: 'version', headerName: 'Version (Nuclei)', width: 190,
+      renderCell: p => <Box component="span" sx={cellText} title={`Nuclei-derived version: ${p.row.version}`}>{p.row.version}</Box> },
+    { field: 'template_id', headerName: 'Nuclei template', width: 130, sortable: false, filterable: false,
+      renderCell: p => <Button size="small" disabled={!p.row.template_id} sx={cellAction}
+        title={p.row.template_id ? `View template revision ${p.row.template_revision}${p.row.template_has_result ? ' used for this version' : ' (not run)'}` : 'No template attached'} onClick={e => {
         e.stopPropagation(); inspect(p.row, 'templates', p.row.template_id ?? undefined)
-      }}>{p.row.template_id ? `View · r${p.row.template_revision}${p.row.template_has_result ? '' : ' · unrun'}` : 'No template'}</Button> },
-    { field: 'confidence', headerName: 'Confidence · agent', width: 170, type: 'number',
-      renderCell: p => p.row.confidence === null ? 'Not assessed' : `${p.row.confidence}%` },
-    { field: 'target', headerName: 'Target', flex: 2, minWidth: 210 },
-    { field: 'source_count', headerName: 'Source', width: 135, type: 'number',
-      renderCell: p => <Button size="small" sx={{ color: p.row.source_count ? 'primary.main' : 'text.secondary' }} onClick={e => {
+      }}>{p.row.template_id ? `r${p.row.template_revision}${p.row.template_has_result ? '' : ' · not run'}` : 'No template'}</Button> },
+    { field: 'confidence', headerName: 'Confidence', width: 110, type: 'number', align: 'right',
+      renderCell: p => <Box component="span" sx={{ ...cellText, fontVariantNumeric: 'tabular-nums', color: p.row.confidence === null ? 'text.secondary' : 'text.primary' }}
+        title={p.row.confidence === null ? 'Not assessed by an agent' : `Agent-written confidence${p.row.confidence_by ? ` · ${p.row.confidence_by}` : ''}`}>
+        {p.row.confidence === null ? '—' : `${p.row.confidence}%`}</Box> },
+    { field: 'target', headerName: 'Target', flex: 1, minWidth: 210,
+      renderCell: p => <Box component="span" sx={cellText} title={p.row.target}>{p.row.target}</Box> },
+    { field: 'source_count', headerName: 'Source', width: 95, type: 'number',
+      renderCell: p => p.row.source_count ? <Button size="small" sx={cellAction} title="View source code links" onClick={e => {
         e.stopPropagation(); inspect(p.row, 'links', 'source')
-      }}>{p.row.source_count ? `Located (${p.row.source_count})` : 'Not located'}</Button> },
-    { field: 'binary_count', headerName: 'Binaries / builds', width: 165, type: 'number',
-      renderCell: p => <Button size="small" sx={{ color: p.row.binary_count ? 'primary.main' : 'text.secondary' }} onClick={e => {
+      }}>{p.row.source_count} {p.row.source_count === 1 ? 'link' : 'links'}</Button> : <Box component="span" color="text.secondary" title="No source code links recorded">—</Box> },
+    { field: 'binary_count', headerName: 'Binaries / builds', width: 140, type: 'number',
+      renderCell: p => p.row.binary_count ? <Button size="small" sx={cellAction} title="View binary and build artifact links" onClick={e => {
         e.stopPropagation(); inspect(p.row, 'links', 'binary')
-      }}>{p.row.binary_count ? `Located (${p.row.binary_count})` : 'Not located'}</Button> },
+      }}>{p.row.binary_count} {p.row.binary_count === 1 ? 'link' : 'links'}</Button> : <Box component="span" color="text.secondary" title="No binary or build artifact links recorded">—</Box> },
   ], [])
   const resize = (clientY: number) => {
     const rect = container.current?.getBoundingClientRect()
     if (rect?.height) setPaneHeight(Math.max(25, Math.min(70, 100 * (rect.bottom - clientY) / rect.height)))
   }
   return (
-    <Box ref={container} sx={{ height: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+    <Box ref={container} sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column',
+      fontFamily: uiFont,
+      '&& [role="table"], && .MuiButton-root, && .MuiInputBase-root, && .MuiInputBase-input, && .MuiTypography-root, && .MuiTab-root, && .MuiTableCell-root': {
+        fontFamily: uiFont, letterSpacing: 0, textTransform: 'none', textShadow: 'none',
+      },
+      '&& .MuiButton-root': { lineHeight: 1.4 },
+      '&& .MuiPaper-root': { boxShadow: 'none', backdropFilter: 'none', bgcolor: 'background.paper',
+        borderColor: theme => alpha(theme.palette.text.primary, 0.14) },
+      '&& .head-label': { fontFamily: uiFont, fontSize: 12, fontWeight: 600, letterSpacing: 0,
+        textTransform: 'none', color: 'text.secondary', textShadow: 'none' },
+      '&& .thead': { bgcolor: 'background.paper', borderBottomColor: theme => alpha(theme.palette.text.primary, 0.16) },
+      '&& .sort-mark svg': { color: 'text.secondary' },
+      '&& [role="columnheader"]': { minHeight: 32 },
+      '&& [role="cell"]': { fontSize: 12.5, lineHeight: 1.4 },
+      '&& .custom': { width: '100%' },
+      '&& [role="cell"] .custom': { justifyContent: 'inherit' },
+      '&& .tbody [role="row"]': { minHeight: 'calc(var(--rowh, 34px) - 6px)',
+        borderBottomColor: theme => alpha(theme.palette.text.primary, 0.08) },
+      '&& .tbody [role="row"]:hover': { bgcolor: 'action.hover' },
+      '&& .tbody [role="row"].ticked, && .tbody [role="row"].ticked:hover': { bgcolor: 'action.selected' },
+    }}>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <DataTable rows={query.data?.items ?? []} columns={columns as ColumnDef[]}
           loading={query.isLoading} error={query.error} tableId="software-deployments"
