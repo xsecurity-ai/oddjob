@@ -3887,6 +3887,26 @@ class AgentTask(Base, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: An operator asked for this RUNNING task to be stopped. Columns
+    #: rather than a new `status` word, deliberately: every slot count,
+    #: every "what is this ghost holding" query and the reaper read
+    #: `status IN ('claimed', 'running')`, and a task being cancelled
+    #: is still exactly that -- it is on the ghost, holding a slot,
+    #: until the ghost says it has stopped. A `cancelling` status would
+    #: have made it vanish from all of them while its scanner was still
+    #: sending packets. The UI reads the pair and says "cancelling".
+    #:
+    #: Delivered on the holder's heartbeat (`cancel: [ids]`) until
+    #: `cancel_acked_at` is set -- by the ghost's ack on a later beat,
+    #: or by its result. A ghost that never acks (a build that predates
+    #: this, or one that is offline) is closed out after
+    #: CANCEL_ACK_GRACE as `cancelled`, and whatever it sends later is
+    #: discarded. See `routers/agents.py`, "cancelling running work".
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    cancel_acked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
 
 class TaskResourceSample(Base, TimestampMixin):
     """How much of a ghost one task used.

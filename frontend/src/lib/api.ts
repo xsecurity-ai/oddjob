@@ -1065,9 +1065,11 @@ export interface GhostTaskRow {
   id: number
   kind: string
   subject: string
-  /** awaiting | in progress | complete | failed. What an operator
-   *  reading a table means by the stored queued/claimed/running
-   *  /done/failed. */
+  /** awaiting | in progress | cancelling | complete | failed |
+   *  cancelled. What an operator reading a table means by the stored
+   *  queued/claimed/running/done/failed/cancelled. `cancelling` is a
+   *  running task an operator has asked to stop, until its ghost
+   *  reports it stopped. */
   state: string
   raw_status: string
   agent_id: number | null
@@ -1101,6 +1103,21 @@ export interface GhostTaskRow {
   band_size: number | null
   /** Sorts every waiting task on the project into dispatch order. */
   queue_order: number | null
+  /** When an operator asked this running task to stop, and when its
+   *  ghost said it had heard. Null on anything nobody cancelled. */
+  cancel_requested_at?: string | null
+  cancel_acked_at?: string | null
+}
+
+/** What cancelling a task did: removed it from the queue (`queued` ->
+ *  `cancelled`), or asked its ghost to stop it (`running` ->
+ *  `cancelling`). */
+export interface TaskCancelled {
+  ok: boolean
+  task_id: number
+  was: 'queued' | 'running'
+  state: 'cancelled' | 'cancelling'
+  note: string
 }
 
 /** One task with its raw tool output and import result. The tasks table
@@ -2440,12 +2457,14 @@ export const api = {
     queue_order: number | null
   }>>('/api/ghosts/queue' + qs({ project })),
 
-  /** Take a queued task back out. Refused once an agent has it: the
-   *  scan is already running and deleting the row would only lose the
-   *  result. */
+  /** Cancel a task. Queued, it is taken out of the queue. Running, its
+   *  ghost is told on its next heartbeat and stops it gracefully
+   *  (SIGTERM, then SIGKILL after 10s); the task reads `cancelling`
+   *  until then and keeps whatever partial output it had, unimported.
+   *  409 once it has finished. */
   cancelGhostTask: (project: string, id: number) =>
-    req<void>(`/api/ghosts/tasks/${id}` + qs({ project }),
-              { method: 'DELETE' }),
+    req<TaskCancelled>(`/api/ghosts/tasks/${id}/cancel` + qs({ project }),
+                       { method: 'POST' }),
 
   /** Move a queued task within its band of its own queue (one agent's,
    *  or the pool). Past the end is `moved: false`, not an error. */

@@ -395,6 +395,12 @@ func (r *callbackRun) report(ctx context.Context, window time.Duration) map[stri
 	switch {
 	case len(hits) > 0:
 		state, why = "found", "a connection arrived on the callback port"
+	case Cancelled(ctx):
+		// Stopped before the window closed, so the silence covers only
+		// part of the time the payload was given. Not `absent`.
+		state = "unknown"
+		why = "the task was cancelled before the callback window closed, " +
+			"so this test did not finish measuring"
 	case r.substituted == 0:
 		// Checked before reachability: a port the world can reach is
 		// still a port the payload never pointed at, and the silence
@@ -443,13 +449,27 @@ func Run(ctx context.Context, runner Runner, args map[string]any,
 	// A child killed by a signal is noted on the way past and stamped
 	// on the result here, so no runner has to copy it -- see childexit.go.
 	ctx, kills := withKillSink(ctx)
+	start := time.Now()
+	// An operator's cancel is decided HERE, once, for every runner:
+	// whatever a runner returns once its context was cancelled -- a
+	// failure, a half-finished `done` -- becomes `cancelled`, keeping
+	// its partial output. See asCancelled for what is cleared and why.
+	settle := func(res Result) Result {
+		if Cancelled(ctx) {
+			return asCancelled(res, time.Since(start))
+		}
+		return res
+	}
 	cb := openCallback(ctx, args)
 	if cb == nil {
-		return kills.apply(runner(ctx, args, workDir))
+		return settle(kills.apply(runner(ctx, args, workDir)))
 	}
 	cb.prove(ctx)
 	res := kills.apply(runner(ctx, args, workDir))
-	return withCallback(res, cb.report(ctx, callbackWindow(args)))
+	// The listener is closed inside report. A cancelled task does not
+	// wait out the callback window: WaitFor returns on the dead context,
+	// and report says the test measured nothing rather than `absent`.
+	return settle(withCallback(res, cb.report(ctx, callbackWindow(args))))
 }
 
 // withCallback folds the callback report into a result's JSON output.

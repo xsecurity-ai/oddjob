@@ -2419,13 +2419,29 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           session=session)
 
     async def cancel_ghost_task(task_id: int) -> dict:
-        from ..routers.agents import cancel_task
+        from ..routers.agents import cancel_task_post
         if (bad := _needs("user")):
             return bad
-        r = await _via(cancel_task, task_id=int(task_id), pr=project,
-                       user=user, session=session)
-        return r if isinstance(r, dict) and "error" in r else {
-            "ok": True, "task_id": int(task_id), "status": "cancelled"}
+        return await _via(cancel_task_post, task_id=int(task_id), pr=project,
+                          user=user, session=session)
+
+    async def cancel_ghost_tasks(ids: list[int] | None = None, kind: str = "",
+                                 agent_id: int | None = None,
+                                 which: str = "any", all_active: bool = False,
+                                 limit: int = 1000) -> dict:
+        from ..routers.agents import BulkCancelIn, cancel_tasks
+        if (bad := _needs("user")):
+            return bad
+        try:
+            body = BulkCancelIn(
+                ids=[int(i) for i in (ids or [])], kind=kind or None,
+                agent_id=int(agent_id) if agent_id is not None else None,
+                which=which or "any", all_active=bool(all_active),
+                limit=max(1, min(int(limit), 5000)))
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(cancel_tasks, body=body, pr=project, user=user,
+                          session=session)
 
     async def set_ghost_task_priority(task_ids: str, priority: str) -> dict:
         from ..routers.agents import BulkPriorityIn, set_tasks_priority
@@ -2739,9 +2755,29 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "stop being offered.",
              _obj({"names": {"type": "string"}}, ["names"]),
              reject_domain_candidates, writes=True),
-        Tool("cancel_ghost_task", "Take a queued task back out of the queue.",
+        Tool("cancel_ghost_task",
+             "Cancel a Ghost task. A queued one is removed from the queue; a "
+             "RUNNING one is terminated gracefully on its ghost (SIGTERM to "
+             "the scanner, SIGKILL after 10s) on the ghost's next heartbeat, "
+             "reads 'cancelling' until it stops, and keeps its partial output "
+             "unimported. Never retried.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              cancel_ghost_task, writes=True),
+        Tool("cancel_ghost_tasks",
+             "Cancel many Ghost tasks at once: named in `ids`, or by `kind` / "
+             "`agent_id`, narrowed by `which` (any, queued, running); `all` "
+             "for everything waiting or running. Queued tasks are removed; "
+             "running ones are terminated gracefully on their ghosts and keep "
+             "partial output unimported. Finished tasks are listed under "
+             "`skipped`.",
+             _obj({"ids": {"type": "array", "items": {"type": "integer"}},
+                   "kind": {"type": "string"},
+                   "agent_id": {"type": "integer"},
+                   "which": {"type": "string",
+                             "enum": ["any", "queued", "running"]},
+                   "all_active": {"type": "boolean"},
+                   "limit": {"type": "integer"}}, []),
+             cancel_ghost_tasks, writes=True),
         Tool("retry_ghost_task", "Put a failed task back in the queue.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True),

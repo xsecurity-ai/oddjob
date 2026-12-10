@@ -2416,15 +2416,50 @@ async def set_ghost_routing(project: str, max_parallel: int | None = None,
 
 @tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_task")
 async def cancel_ghost_task(project: str, task_id: int) -> Any:
-    """Delete a QUEUED Ghost task that has not started.
+    """Cancel a Ghost task: take it out of the queue, or stop it running.
 
-    Refused with a 409 once the task is running, and rightly: deleting
-    the row here would not stop the scan — it is already executing on the
-    ghost — and would only throw away the result when it reports. Killing
-    the ghost is what stops work that has started.
+    QUEUED: deleted; nothing had been sent. RUNNING (or claimed): the
+    ghost holding it is told on its next heartbeat and terminates the work
+    gracefully -- SIGTERM to the scanner's process group, SIGKILL ten
+    seconds later if it has not exited, an in-process runner stopped
+    through its context, any callback listener closed. The task then
+    reads `cancelling` until the ghost reports it `cancelled`, with
+    whatever partial output it had kept on the task and NOT imported
+    (import_ghost_task can file it by hand). It is never retried. A ghost
+    too old to understand the request is given ~90s, then the task is
+    closed as cancelled and anything that ghost sends later is discarded.
+
+    Returns `was` (queued|running) and `state` (cancelled|cancelling).
+    409 for a task that has already finished.
     """
-    return await _req("DELETE", f"/api/ghosts/tasks/{task_id}",
+    return await _req("POST", f"/api/ghosts/tasks/{task_id}/cancel",
                       params={"project": project})
+
+
+@tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_tasks")
+async def cancel_ghost_tasks(project: str, ids: list[int] | None = None,
+                             kind: str = "", agent_id: int | None = None,
+                             which: str = "any", all_active: bool = False,
+                             limit: int = 1000) -> Any:
+    """Cancel many Ghost tasks at once -- queued ones removed, running ones
+    terminated gracefully on their ghosts.
+
+    Name them in `ids`, or choose by filter: `kind`, `agent_id` (the ghost
+    holding or addressed), narrowed by `which` = any | queued | running.
+    `all_active` with no other filter cancels every waiting and running task on
+    the engagement; at least one selector is required. Same semantics as
+    cancel_ghost_task per task: queued work is deleted, running work is
+    asked to stop (SIGTERM, then SIGKILL after 10s) and keeps its partial
+    output unimported. Returns `cancelled` (ids now gone or closed),
+    `cancelling` (ids whose ghost has been asked to stop) and `skipped`
+    (named ids that had already finished, with why).
+    """
+    return await _req("POST", "/api/ghosts/tasks/cancel",
+                      params={"project": project},
+                      json={"ids": list(ids or []), "kind": kind or None,
+                            "agent_id": agent_id, "which": which or "any",
+                            "all_active": bool(all_active),
+                            "limit": max(1, min(int(limit), 5000))})
 
 
 @tool(writes=True, agent_equivalent="import_ghost_task")

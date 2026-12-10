@@ -239,7 +239,8 @@ print("\n--- the Ghost subsystem is reachable over MCP ---")
 for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
-          "cancel_ghost_task", "import_ghost_task", "kill_ghost",
+          "cancel_ghost_task", "cancel_ghost_tasks", "import_ghost_task",
+          "kill_ghost",
           "cloud_status", "set_ghost_task_priority", "move_ghost_task",
           "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
           "set_ghost_kind_limit"):
@@ -873,9 +874,20 @@ check("a pooled task says its detail is unavailable rather than empty",
       pts["detail_available"] is False and "pool" in pts["note"], pts)
 
 print("\n--- stopping work ---")
+_cq = run(M.cancel_ghost_task("MCPT", pooled["id"]))
 check("cancel_ghost_task deletes a queued task",
-      run(M.cancel_ghost_task("MCPT", pooled["id"])).get("ok") is True)
+      _cq.get("ok") is True and _cq.get("was") == "queued", _cq)
 check("...and it is gone", "error" in run(M.ghost_task_status("MCPT", pooled["id"])))
+check("cancel_ghost_task says it stops RUNNING work, gracefully",
+      all(w in MANIFEST["cancel_ghost_task"].description
+          for w in ("RUNNING", "SIGTERM", "partial output")))
+check("a bulk cancel with no selection is refused, not 'everything'",
+      "error" in run(M.cancel_ghost_tasks("MCPT")))
+_bq = run(M.task_ghost("MCPT", "nmap", "web.acme.example"))
+_bc = run(M.cancel_ghost_tasks("MCPT", ids=[_bq["id"], 99999999]))
+check("cancel_ghost_tasks removes queued work and names what it skipped",
+      _bc.get("cancelled") == [_bq["id"]] and _bc.get("cancelling") == []
+      and _bc.get("skipped", {}).get("99999999") == "no such task", _bc)
 check("retry refuses a task that has not failed",
       run(M.retry_ghost_task("MCPT", tid)).get("error") == "HTTP 409")
 check("a bulk retry with no selection is refused, not 'everything'",
