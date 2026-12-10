@@ -949,6 +949,29 @@ def _replay_note(state: str, code: str, ghost: Agent | None) -> str:
     }.get(state, f"{state} on {who}")
 
 
+async def _log_replay(session: AsyncSession, task: AgentTask, target_id: int,
+                      web_id: int, *, actor: str, method: str, url: str,
+                      status: int | None, err: str | None) -> None:
+    """One log book entry per replay task.
+
+    Outcome `info`, always: a replay is an attempt whose meaning is in
+    the response, and only whoever wrote the payload knows whether a 200
+    was the bypass or the error page. The entry says it was sent and
+    where the answer is; a person (or the model that sent it) records
+    the verdict with add_logbook_entry. Keyed on the task, so a result
+    delivered twice is still one entry.
+    """
+    from .. import logbook
+    answer = status if status is not None else (err or "no answer")
+    await logbook.record_auto(
+        session, target_id=target_id, project_id=task.project_id,
+        key=f"replay-task:{task.id}", source="system", actor=actor,
+        action=f"Replayed request: {method} {url}"[:logbook.ACTION_MAX - 12]
+               + f" -> {answer}"[:12],
+        outcome="info", technique="replay", web_id=web_id, task_id=task.id,
+        url=url or None)
+
+
 async def apply_replay(session: AsyncSession, task: AgentTask,
                        *, actor: str) -> dict:
     """File one ghost's replayed exchange as a new web row.
@@ -1020,6 +1043,8 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
         # Byte-identical to something already recorded. Pointing at it
         # rather than failing on the unique constraint is the useful
         # answer: "you already have this exact exchange".
+        await _log_replay(session, task, known.id, existing.id, actor=actor,
+                          method=method, url=url, status=status, err=err)
         return {"web_id": existing.id, "status_code": status,
                 "elapsed_ms": elapsed, "error": err, "duplicate": True}
 
@@ -1052,9 +1077,13 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
     await record(session, known.id, "web",
                  f"request replayed via {actor}: {method} {url} -> "
                  f"{status if status is not None else err}")
+    await _log_replay(session, task, known.id, new.id, actor=who,
+                      method=method, url=url, status=status, err=err)
     await session.commit()
     if pr is not None:
         await broker.publish("web", action="create", host=known.host,
+                             project=pr.code)
+        await broker.publish("logbook", action="create", host=known.host,
                              project=pr.code)
     return {"web_id": new.id, "status_code": status, "elapsed_ms": elapsed,
             "error": err, "duplicate": False}

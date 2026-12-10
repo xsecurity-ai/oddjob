@@ -1604,6 +1604,33 @@ export interface TimelineEvent {
   summary: string; detail: string | null
   actor: string | null; source: string | null
 }
+/** One attempt against a target, and how it went. See backend app/logbook.py. */
+export type LogbookOutcome = 'success' | 'failure' | 'partial' | 'inconclusive' | 'info'
+export const LOGBOOK_OUTCOMES: LogbookOutcome[] =
+  ['success', 'failure', 'partial', 'inconclusive', 'info']
+export const LOGBOOK_SOURCES = ['manual', 'assistant', 'mcp', 'ghost', 'system'] as const
+export interface LogbookEntry {
+  id: number; target_id: number; host: string | null; project: string | null
+  created_at: string; updated_at: string
+  author_user_id: number | null; source: string; actor: string | null
+  action: string; outcome: LogbookOutcome; technique: string | null
+  detail: string | null
+  port: number | null; url: string | null; web_id: number | null
+  task_id: number | null; vuln_id: number | null; poc_id: number | null
+  tags: string[]
+  /** Written by the code that ran the attempt (a PoC run, a replay). */
+  automatic: boolean
+  /** Author with user, or an admin of the engagement. Decided server-side. */
+  can_edit: boolean
+}
+export interface LogbookPage extends Page<LogbookEntry> { counts?: Record<string, number> }
+export interface LogbookFilters {
+  outcome?: string; source?: string; technique?: string; q?: string; host?: string
+}
+export interface LogbookWrite {
+  action?: string; outcome?: LogbookOutcome; technique?: string | null
+  detail?: string | null; tags?: string[]; port?: number | null; url?: string | null
+}
 export interface PublicDefaults {
   slack_channel_prefix: string
   slack_default_private: boolean
@@ -2146,6 +2173,19 @@ export const api = {
     req<TimelineEvent>(
       `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/timeline`,
       { method: 'POST', body: JSON.stringify(body) }),
+  logbook: (project: string, host: string, f: LogbookFilters = {}) =>
+    req<LogbookPage>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/logbook`
+      + qs({ ...f, limit: 500 })),
+  projectLogbook: (project: string, f: LogbookFilters = {}, limit = 200, offset = 0) =>
+    req<LogbookPage>('/api/logbook' + qs({ project, ...f, limit, offset })),
+  addLogbook: (project: string, host: string, body: LogbookWrite) =>
+    req<LogbookEntry>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/logbook`,
+      { method: 'POST', body: JSON.stringify(body) }),
+  editLogbook: (id: number, body: LogbookWrite) =>
+    req<LogbookEntry>(`/api/logbook/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLogbook: (id: number) => req<void>(`/api/logbook/${id}`, { method: 'DELETE' }),
   importFormats: () => req<ImportFormat[]>('/api/scans/formats'),
 
   remediationStatus: () => req<RemediationStatus>('/api/agent/remediation'),

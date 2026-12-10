@@ -5761,12 +5761,15 @@ async def submit_result(task_id: int, body: ResultIn,
         try:
             args = json.loads(t.args or "{}")
             if pid := args.get("poc_id"):
-                poc = await apply_poc(session, int(pid), t.output)
+                poc = await apply_poc(session, int(pid), t.output,
+                                      task_id=t.id, project_id=t.project_id,
+                                      actor=f"ghost:{a.name}")
                 if poc is not None:
                     await session.commit()
-                    await broker.publish("pocs", action="result",
-                                         project=await _project_code(
-                                             session, t.project_id))
+                    code = await _project_code(session, t.project_id)
+                    await broker.publish("pocs", action="result", project=code)
+                    # The run also wrote a log book entry (pocwork).
+                    await broker.publish("logbook", action="create", project=code)
         except Exception as e:                   # noqa: BLE001
             # Never fatal to the result import. The task ran, the
             # output is stored, and a proof whose row could not be

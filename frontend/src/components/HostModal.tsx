@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, SEVERITY_RANK, type HttpxFingerprint, type TlsInfo } from '../lib/api'
 import { altHostnames, asnLabel, expiryNote, listText, resolvedAddresses } from '../lib/evidence'
 import { Timeline } from './Timeline'
+import { LogBook } from './LogBook'
 import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
 import { TargetAgentPane } from './TargetAgentPane'
@@ -853,6 +854,9 @@ function Body({ project, host, onVuln }: {
           </TableBody>
         </Table>
       </Section>
+
+      {/* ---- log book: what was tried, and how it went ---- */}
+      <LogBook project={project} host={host} canWrite={canWrite(project)} onVuln={onVuln} />
 
       {/* ---- timeline ---- */}
       <Timeline project={project} host={host} canWrite={canWrite(project)} />

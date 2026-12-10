@@ -172,6 +172,11 @@ async def get_current_user(request: Request,
             u = await session.get(User, k.user_id)
             if u and u.is_active:
                 request.state.auth_user = u      # see the note below
+                # Which key, by its name. The log book labels an entry
+                # written through a key (the operator's MCP client) with
+                # it, so "who tried this" says "claude-laptop" rather
+                # than only the person who minted the key.
+                request.state.api_key_name = k.name
                 return u
             break
         raise HTTPException(401, "invalid or revoked api key")
