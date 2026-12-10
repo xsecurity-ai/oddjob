@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Stack,
-  TextField, Tooltip, Typography, alpha,
+  Alert, Autocomplete, Box, Button, Checkbox, CircularProgress, Dialog,
+  DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem,
+  Paper, Stack, Switch, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -45,6 +45,11 @@ export interface CloudDraft {
   ghost_auto_update: boolean
   max_instances: string
   rotate_minutes: string
+  autoscale_enabled: boolean
+  autoscale_hours: string
+  autoscale_regions: string[]
+  autoscale_min: string
+  autoscale_max: string          // '' = no limit of its own
 }
 
 /** The server's defaults, so a blank form submits what a fresh account
@@ -55,6 +60,8 @@ export const blankCloudDraft = (): CloudDraft => ({
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
   server_url: '', ghost_insecure: false, ghost_auto_update: true,
   max_instances: '10', rotate_minutes: '10',
+  autoscale_enabled: false, autoscale_hours: '6', autoscale_regions: [],
+  autoscale_min: '1', autoscale_max: '',
 })
 
 export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
@@ -68,6 +75,11 @@ export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   ghost_auto_update: a.ghost_auto_update,
   max_instances: String(a.max_instances),
   rotate_minutes: String(a.rotate_minutes),
+  autoscale_enabled: a.autoscale_enabled,
+  autoscale_hours: String(a.autoscale_hours),
+  autoscale_regions: a.autoscale_regions ?? [],
+  autoscale_min: String(a.autoscale_min),
+  autoscale_max: a.autoscale_max == null ? '' : String(a.autoscale_max),
 })
 
 /** What is wrong with the draft, or null. Mirrors the server's bounds so
@@ -80,6 +92,23 @@ export function draftProblem(d: CloudDraft): string | null {
   const rot = Number(d.rotate_minutes)
   if (d.rotate_minutes.trim() === '' || !Number.isInteger(rot) || rot < 0 || rot > 1440) {
     return 'Rotation must be a whole number of minutes from 0 (off) to 1440.'
+  }
+  if (d.autoscale_enabled) {
+    const hours = Number(d.autoscale_hours)
+    if (d.autoscale_hours.trim() === '' || !(hours >= 0.25 && hours <= 168)) {
+      return 'Scale-up threshold must be between 0.25 and 168 hours.'
+    }
+    const mn = Number(d.autoscale_min)
+    if (!Number.isInteger(mn) || mn < 1 || mn > 100) {
+      return 'Minimum fleet size must be a whole number from 1 to 100.'
+    }
+    if (d.autoscale_max.trim() !== '') {
+      const mx = Number(d.autoscale_max)
+      if (!Number.isInteger(mx) || mx < 1 || mx > 100) {
+        return 'Maximum fleet size must be a whole number from 1 to 100, or blank for no limit.'
+      }
+      if (mx < mn) return 'Maximum fleet size must be at least the minimum.'
+    }
   }
   return null
 }
@@ -104,6 +133,11 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     ghost_auto_update: d.ghost_auto_update,
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
+    autoscale_enabled: d.autoscale_enabled,
+    autoscale_hours: Number(d.autoscale_hours) || 6,
+    autoscale_regions: d.autoscale_regions.map((r) => r.trim()).filter(Boolean),
+    autoscale_min: Number(d.autoscale_min) || 1,
+    autoscale_max: d.autoscale_max.trim() === '' ? null : Number(d.autoscale_max),
   }
 }
 
@@ -116,7 +150,8 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
   secretSet?: boolean
   disabled?: boolean
 }) {
-  const f = (k: Exclude<keyof CloudDraft, 'ghost_insecure' | 'ghost_auto_update'>) => ({
+  const f = (k: Exclude<keyof CloudDraft,
+    'ghost_insecure' | 'ghost_auto_update' | 'autoscale_enabled' | 'autoscale_regions'>) => ({
     value: value[k],
     disabled,
     size: 'small' as const,
@@ -194,9 +229,50 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
           image it launched with.
         </Typography>
       </Box>
+      <Box sx={{ border: `1px solid ${alpha(neon.cyan, 0.25)}`, borderRadius: 1,
+        p: 1.5, mt: 0.5 }}>
+        <FormControlLabel
+          control={<Switch size="small" checked={value.autoscale_enabled}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, autoscale_enabled: e.target.checked })} />}
+          label={<Typography sx={{ fontSize: 13, fontWeight: 600 }}>
+            Autoscale the fleet to fit the work</Typography>} />
+        <Typography sx={{ fontSize: 11, color: neon.muted, ml: 0.5, mb: 1 }}>
+          Launch a ghost when clearing the queue would take longer than the
+          threshold; drain idle ones as the work winds down. Never below the
+          minimum, never past the account's max-instances ceiling.
+        </Typography>
+        {value.autoscale_enabled && <Stack spacing={1.5}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+            <TextField label="Scale up when work exceeds (hours)" type="number"
+              {...f('autoscale_hours')}
+              helperText="Scale down at 30 min of work left or 15 min idle (fixed)." />
+            <TextField label="Min fleet size" type="number" {...f('autoscale_min')}
+              helperText="At least 1. Kept even with no work." />
+            <TextField label="Max fleet size" type="number" {...f('autoscale_max')}
+              helperText="Blank = no limit (max instances still caps)." />
+          </Stack>
+          <Autocomplete multiple freeSolo disableCloseOnSelect
+            size="small" options={COMMON_AWS_REGIONS}
+            value={value.autoscale_regions} disabled={disabled}
+            onChange={(_, v) => onChange({ ...value,
+              autoscale_regions: (v as string[]).map((r) => r.trim()).filter(Boolean) })}
+            renderInput={(params) => <TextField {...params} label="Autoscale regions"
+              helperText="Leave empty for all regions the account has enabled." />} />
+        </Stack>}
+      </Box>
     </Stack>
   )
 }
+
+/** A short list of common AWS regions to seed the autoscale-regions picker.
+ *  It is freeSolo, so any region the account has enabled can still be typed. */
+export const COMMON_AWS_REGIONS = [
+  'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2',
+  'ca-central-1', 'eu-west-1', 'eu-west-2', 'eu-central-1',
+  'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1',
+  'sa-east-1',
+]
 
 /** The least the key needs. Kept beside the README's copy; the server
  *  calls nothing outside it (Service Quotas is optional, for the access
@@ -462,6 +538,12 @@ export function CloudAccountEditor({ scope, project }: {
           </Box>
           {' · '}IP rotation{' '}
           {acct.rotate_minutes ? `every ${acct.rotate_minutes} min` : 'off'}
+          {' · '}autoscale{' '}
+          <Box component="span" sx={{ color: acct.autoscale_enabled ? neon.green : neon.muted }}>
+            {acct.autoscale_enabled
+              ? `on (${acct.autoscale_min}–${acct.autoscale_max ?? '∞'}, >${acct.autoscale_hours}h)`
+              : 'off'}
+          </Box>
           {acct.effective_server_url && (
             <>{' · '}ghosts dial{' '}
               <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace',

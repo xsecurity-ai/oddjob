@@ -1359,6 +1359,16 @@ export interface CloudAccount {
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
   rotate_minutes: number
+  /** Autoscaling: grow and shrink the fleet to the work. Off by default. */
+  autoscale_enabled: boolean
+  /** Scale up when a project's remaining work would take longer than this. */
+  autoscale_hours: number
+  /** Regions autoscaling may launch into; empty = every enabled region. */
+  autoscale_regions: string[]
+  /** Fleet kept per project: at least this many (never below 1). */
+  autoscale_min: number
+  /** At most this many, or null for no limit of its own. */
+  autoscale_max: number | null
   /** Ghosts this account currently has launched. */
   live_instances: number
   /** The URL a provision made now would hand its ghosts. */
@@ -1383,6 +1393,11 @@ export interface CloudAccountIn {
   ghost_auto_update?: boolean
   max_instances?: number
   rotate_minutes?: number
+  autoscale_enabled?: boolean
+  autoscale_hours?: number
+  autoscale_regions?: string[]
+  autoscale_min?: number
+  autoscale_max?: number | null
 }
 /** POST /api/ghosts/cloud/test: who the key is, or why AWS refused it. */
 export interface CloudAccessTest {

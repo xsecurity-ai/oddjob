@@ -1,0 +1,350 @@
+"""Autoscaling: grow and shrink a cloud account's Ghost fleet to fit the work.
+
+Off by default, per cloud account (`CloudAccount.autoscale_enabled`). When on,
+`autoscale_sweep` — driven once a minute from main.py's cloud loop — sizes each
+account's fleet to the queue:
+
+* **Scale up.** When the estimated time to clear a project's remaining work
+  (queued + in-flight) is longer than the account's `autoscale_hours`, launch
+  ONE more Ghost this tick, in one of the account's `autoscale_regions`
+  (default: any region the account has enabled), up to `max_instances`. One per
+  tick is deliberate: it is self-correcting and cannot overshoot a burst.
+
+* **Scale down, gracefully.** A Ghost is NEVER torn out from under running
+  work. Only an idle Ghost (nothing claimed or running) is scaled down, and
+  only one the autoscaler itself launched (`autoscaled`). It is drained when it
+  has sat idle past `IDLE_GRACE`, or when the whole project will finish within
+  `SCALE_DOWN_ETA` — except we never drain the last active Ghost while work
+  remains, which would strand the queue. Draining is a cordon: `drain_requested_at`
+  is set, the dispatcher then hands it no new work (`_may_claim`), and it is
+  terminated only once it is idle AND holds no live terminal — any open host
+  shell is deactivated (closed) a tick before the instance is destroyed.
+
+The ETA math is a pure function (`eta_seconds`) so it can be unit-tested without
+a database or AWS; everything with side effects wraps it.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from . import cloudaws
+from .models import Agent, AgentTask, CloudAccount, Project, ShellSession
+
+#: Scale-DOWN thresholds. Constants, not settings: the operator sets only the
+#: scale-up threshold (`autoscale_hours`); these are the "it's basically done"
+#: and "this one is doing nothing" lines, which do not vary by engagement.
+SCALE_DOWN_ETA = timedelta(minutes=30)   # whole project clears within this
+IDLE_GRACE = timedelta(minutes=15)       # a Ghost claimed nothing for this long
+
+#: ETA model. A kind with fewer than MIN_SAMPLES recent finishes has no trusted
+#: average, so it is costed at DEFAULT_TASK_SECONDS; HISTORY_WINDOW bounds how
+#: far back "recent" reaches.
+DEFAULT_TASK_SECONDS = 180.0
+MIN_SAMPLES = 3
+HISTORY_WINDOW = timedelta(days=7)
+
+#: A Ghost heard from within this counts as live capacity. Generous on purpose:
+#: under-counting capacity makes the ETA look worse and over-provisions.
+LIVE_WITHIN = timedelta(minutes=10)
+
+#: Task statuses that are still work: queued (waiting), claimed (handed out,
+#: not started), running. Matches the dispatcher's own "owes work" set.
+REMAINING = ("queued", "claimed", "running")
+#: Statuses that occupy a slot on a Ghost right now.
+ON_GHOST = ("claimed", "running")
+
+
+# --------------------------------------------------------------- pure ETA math
+def eta_seconds(remaining_by_kind: dict[str, int],
+                avg_by_kind: dict[str, float],
+                capacity: int,
+                default_secs: float = DEFAULT_TASK_SECONDS) -> float:
+    """Seconds to clear the remaining work at `capacity` tasks at once.
+
+    `remaining_by_kind` counts queued + in-flight tasks per kind; `avg_by_kind`
+    is the average seconds a task of that kind has recently taken; a kind with
+    no history is costed at `default_secs`. Capacity is floored at 1, so a
+    project with work and no live Ghost yet gets a large (not infinite) ETA —
+    which is exactly what makes it scale up from zero.
+    """
+    cap = max(int(capacity), 1)
+    total = 0.0
+    for kind, n in remaining_by_kind.items():
+        total += n * avg_by_kind.get(kind, default_secs)
+    return total / cap
+
+
+def wants_scale_up(eta_s: float, threshold_hours: float) -> bool:
+    return eta_s > threshold_hours * 3600.0
+
+
+def wants_scale_down(eta_s: float) -> bool:
+    """The whole project is nearly done — fewer than SCALE_DOWN_ETA of work."""
+    return eta_s < SCALE_DOWN_ETA.total_seconds()
+
+
+# ----------------------------------------------------------- database readings
+async def _remaining_by_kind(session: AsyncSession, project_id: int
+                             ) -> dict[str, int]:
+    rows = await session.execute(
+        select(AgentTask.kind, func.count())
+        .where(AgentTask.project_id == project_id,
+               AgentTask.status.in_(REMAINING))
+        .group_by(AgentTask.kind))
+    return {k: int(c) for k, c in rows}
+
+
+async def _avg_by_kind(session: AsyncSession, project_id: int, now: datetime
+                      ) -> dict[str, float]:
+    cutoff = now - HISTORY_WINDOW
+    rows = await session.execute(
+        select(AgentTask.kind,
+               func.avg(func.extract(
+                   "epoch", AgentTask.finished_at - AgentTask.started_at)),
+               func.count())
+        .where(AgentTask.project_id == project_id,
+               AgentTask.started_at.is_not(None),
+               AgentTask.finished_at.is_not(None),
+               AgentTask.finished_at >= cutoff)
+        .group_by(AgentTask.kind))
+    out: dict[str, float] = {}
+    for kind, avg, n in rows:
+        if n >= MIN_SAMPLES and avg and avg > 0:
+            out[kind] = float(avg)
+    return out
+
+
+async def _capacity(session: AsyncSession, project_id: int, now: datetime
+                   ) -> int:
+    """Parallel task slots across this project's live, non-draining Ghosts."""
+    rows = await session.execute(
+        select(Agent.capacity).where(
+            Agent.project_id == project_id,
+            Agent.retired_at.is_(None),
+            Agent.drain_requested_at.is_(None),
+            Agent.last_seen_at.is_not(None),
+            Agent.last_seen_at >= now - LIVE_WITHIN))
+    return sum(int(c) if c and c > 0 else 1 for (c,) in rows)
+
+
+async def project_eta_seconds(session: AsyncSession, project_id: int,
+                              now: datetime) -> float:
+    remaining = await _remaining_by_kind(session, project_id)
+    if not remaining:
+        return 0.0
+    avg = await _avg_by_kind(session, project_id, now)
+    cap = await _capacity(session, project_id, now)
+    return eta_seconds(remaining, avg, cap)
+
+
+async def _on_ghost_count(session: AsyncSession, agent_id: int) -> int:
+    return int(await session.scalar(
+        select(func.count()).select_from(AgentTask).where(
+            AgentTask.agent_id == agent_id,
+            AgentTask.status.in_(ON_GHOST))) or 0)
+
+
+async def _active_shells(session: AsyncSession, agent_id: int) -> list[ShellSession]:
+    return list((await session.execute(
+        select(ShellSession).where(
+            ShellSession.agent_id == agent_id,
+            ShellSession.state.in_(("pending", "open"))))).scalars())
+
+
+async def _idle_since(session: AsyncSession, agent: Agent) -> datetime:
+    """When this Ghost last had a task finish — or, if it never has, when it was
+    created, so a brand-new Ghost is given time to pick work up before it looks
+    idle enough to drain."""
+    last = await session.scalar(
+        select(func.max(AgentTask.finished_at)).where(
+            AgentTask.agent_id == agent.id))
+    return last or agent.created_at
+
+
+# ----------------------------------------------------------------- the actions
+async def _autoscaled_fleet(session: AsyncSession, account: CloudAccount,
+                            project_id: int) -> list[Agent]:
+    """The autoscaler's own live Ghosts for this project on this account."""
+    return list((await session.execute(
+        select(Agent).where(
+            Agent.cloud_account_id == account.id,
+            Agent.project_id == project_id,
+            Agent.autoscaled.is_(True),
+            Agent.retired_at.is_(None)))).scalars())
+
+
+def _allowed_regions(account: CloudAccount) -> list[str] | None:
+    """The regions the operator restricted autoscaling to, or None for 'any the
+    account has enabled' (the default)."""
+    raw = (account.autoscale_regions or "").strip()
+    if not raw:
+        return None
+    return [r.strip() for r in raw.split(",") if r.strip()]
+
+
+async def _scale_up_one(session: AsyncSession, pr: Project,
+                        account: CloudAccount) -> Agent | None:
+    """Launch one autoscaled Ghost in the first allowed region that has room.
+
+    Needs a server URL on the account: a background launch has no request to
+    infer one from. Skips (and says so) if none is set."""
+    if not account.server_url:
+        print(f"autoscale: account {account.id} has no server_url set; "
+              f"cannot launch unattended")
+        return None
+
+    allowed = _allowed_regions(account)
+    if allowed is None:
+        # "All regions": prefer the home region, then whatever else the
+        # account has enabled, so the configured VPC/AMI is used when it can be.
+        try:
+            info = await cloudaws.account_regions(account)
+            names = [r.get("region") for r in info.get("regions", [])
+                     if r.get("region")]
+        except cloudaws.CloudError:
+            names = []
+        allowed = [account.region] + [n for n in names if n != account.region]
+    else:
+        # Keep the home region first among the operator's choices when present.
+        allowed = ([account.region] if account.region in allowed else []) + \
+                  [r for r in allowed if r != account.region]
+
+    last_err: str | None = None
+    for region in allowed:
+        try:
+            agents = await cloudaws.provision(
+                session, pr, account, 1,
+                server_url=account.server_url, region=region)
+        except cloudaws.CapacityError as e:
+            last_err = str(e)           # region full of EIPs; try the next
+            continue
+        except cloudaws.CloudError as e:
+            # Ceiling reached, or the account cannot launch at all: stop.
+            print(f"autoscale: {pr.code}: scale-up refused: {e}")
+            return None
+        for a in agents:
+            a.autoscaled = True
+        await session.commit()
+        a = agents[0]
+        print(f"autoscale: {pr.code}: launched {a.name} in {region} "
+              f"(eta over {account.autoscale_hours}h)")
+        return a
+    if last_err:
+        print(f"autoscale: {pr.code}: no region had room to scale up: {last_err}")
+    return None
+
+
+async def _terminate_drained(session: AsyncSession, agent: Agent,
+                             account: CloudAccount) -> bool:
+    """Finish a drained Ghost: deactivate a live terminal first (a tick before
+    the box dies, so the operator sees it close), otherwise terminate and
+    retire. Returns True only when the instance was actually terminated."""
+    shells = await _active_shells(session, agent.id)
+    if shells:
+        for s in shells:
+            s.state = "closed"
+        await session.commit()
+        print(f"autoscale: closed {len(shells)} terminal(s) on {agent.name} "
+              f"before terminating it")
+        return False                    # terminate on the next tick
+    try:
+        await cloudaws.terminate(session, agent, account)
+    except cloudaws.CloudError as e:
+        print(f"autoscale: terminate {agent.name} failed: {e}")
+        return False
+    agent.retired_at = datetime.now(UTC)
+    agent.retired_reason = "autoscaled down (fleet larger than the work)"
+    if agent.status != "disabled":
+        agent.status = "disabled"
+    await session.commit()
+    print(f"autoscale: terminated {agent.name} (drained)")
+    return True
+
+
+async def _projects_for_account(session: AsyncSession, account: CloudAccount
+                               ) -> list[Project]:
+    if account.project_id is not None:
+        pr = await session.get(Project, account.project_id)
+        return [pr] if pr else []
+    # Site account: every project that has no account of its own.
+    own = set((await session.execute(
+        select(CloudAccount.project_id).where(
+            CloudAccount.project_id.is_not(None)))).scalars())
+    projects = (await session.execute(select(Project))).scalars().all()
+    return [p for p in projects if p.id not in own]
+
+
+async def _account_tick(session: AsyncSession, account: CloudAccount,
+                        now: datetime, summary: dict) -> None:
+    min_n = max(1, account.autoscale_min)        # floor is never below 1
+    max_n = account.autoscale_max                # None == no limit of its own
+    for pr in await _projects_for_account(session, account):
+        eta = await project_eta_seconds(session, pr.id, now)
+        fleet = await _autoscaled_fleet(session, account, pr.id)
+        active = [a for a in fleet if a.drain_requested_at is None]
+
+        # SCALE DOWN. Only ever cordon an IDLE Ghost — one running a task is
+        # never torn down — and never below the floor. Cordon when the whole
+        # project is nearly done, or when this one has sat idle past the grace.
+        if len(active) > min_n:
+            down = wants_scale_down(eta)
+            for a in list(active):
+                if len(active) <= min_n:
+                    break
+                if await _on_ghost_count(session, a.id) > 0:
+                    continue
+                idle_long = (now - await _idle_since(session, a)) > IDLE_GRACE
+                if not (idle_long or down):
+                    continue
+                a.drain_requested_at = now
+                active.remove(a)
+                await session.commit()
+                summary["drained"] += 1
+                print(f"autoscale: {pr.code}: draining {a.name} "
+                      f"({'idle' if idle_long else 'winding down'})")
+
+        # Finish draining Ghosts: deactivate any live terminal, then terminate
+        # once idle. A cordoned Ghost takes no new work (`_may_claim`), so once
+        # it holds nothing it is only waiting to be cleaned up.
+        for a in fleet:
+            if a.drain_requested_at is None:
+                continue
+            if await _on_ghost_count(session, a.id) == 0 and \
+                    await _terminate_drained(session, a, account):
+                summary["terminated"] += 1
+
+        # SCALE UP, one Ghost per tick. The floor comes first — keep at least
+        # `min_n` even with no work — then the workload: launch when clearing
+        # the queue would take longer than the threshold, up to `max_n` and
+        # always within the account's hard `max_instances` ceiling.
+        need_floor = len(active) < min_n
+        over_cap = max_n is not None and len(active) >= max_n
+        want_work = wants_scale_up(eta, account.autoscale_hours) and not over_cap
+        if need_floor or want_work:
+            running = await cloudaws._running_count(session, account.id)
+            if running < account.max_instances and \
+                    await _scale_up_one(session, pr, account):
+                summary["up"] += 1
+
+
+async def autoscale_sweep(session: AsyncSession,
+                          now: datetime | None = None) -> dict:
+    """One pass over every account with autoscaling on. Returns a small summary
+    (`up`, `drained`, `terminated`) for the loop's log. One account's failure
+    never stops the next."""
+    now = now or datetime.now(UTC)
+    summary = {"up": 0, "drained": 0, "terminated": 0}
+    accounts = (await session.execute(
+        select(CloudAccount).where(
+            CloudAccount.autoscale_enabled.is_(True)))).scalars().all()
+    for account in accounts:
+        try:
+            await _account_tick(session, account, now, summary)
+        except cloudaws.CloudError as e:
+            print(f"autoscale: account {account.id}: {e}")
+        except Exception as e:                           # noqa: BLE001
+            print(f"autoscale: account {account.id} failed: {e}")
+    return summary
