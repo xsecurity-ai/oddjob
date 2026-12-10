@@ -886,6 +886,50 @@ export interface ProxyGrant {
   revoked_at: string | null
 }
 
+export type ProxyOutcome =
+  'allowed' | 'refused_auth' | 'refused_agent' | 'refused_scope' | 'refused_command'
+
+/** One connection the ghost proxy allowed or refused. The volume,
+ *  duration and SNI fields are null on a refusal and while the relay
+ *  is still open: null is "no answer", never zero. */
+export interface ProxyConnection {
+  id: number
+  at: string
+  closed_at: string | null
+  duration_ms: number | null
+  agent_id: number | null
+  agent_name: string | null
+  grant_id: number | null
+  grant_username: string | null
+  grant_note: string | null
+  host: string
+  port: number
+  outcome: ProxyOutcome | string
+  reason: string | null
+  bytes_up: number | null
+  bytes_down: number | null
+  /** The server name in the client's TLS ClientHello, read in the clear. */
+  tls_sni: string | null
+  /** The TLS name differs from the host the scope gate ruled on. */
+  sni_mismatch: boolean
+  /** Ciphertext as far as anyone can tell: an SNI was seen, or a TLS port. */
+  encrypted: boolean
+}
+
+export interface ProxyConnectionPage {
+  rows: ProxyConnection[]
+  total: number
+  limit: number
+  offset: number
+  /** What is and is not captured. The server's words, shown as given. */
+  note: string
+}
+
+export interface ProxyConnectionFilter {
+  agent_id?: number; grant_id?: number; outcome?: string; host?: string
+  since?: string; until?: string; limit?: number; offset?: number
+}
+
 export interface WebAddress {
   id: number; target_id: number; service_id: number | null
   host: string; project_code: string
@@ -2233,6 +2277,16 @@ export const api = {
     req<{ grant: ProxyGrant; username: string; password: string }>(
       `/api/ghosts/${agentId}/proxy/grants` + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),
+
+  /** The proxy connection log for a project, newest first. Admin,
+   *  like the grants. */
+  proxyConnections: (project: string, f: ProxyConnectionFilter = {}) =>
+    req<ProxyConnectionPage>('/api/ghosts/proxy/connections' + qs({ project, ...f })),
+
+  /** Attempts that belong to no project -- credentials that resolved
+   *  to nothing. Site admin only. */
+  proxyConnectionsUnscoped: (f: Omit<ProxyConnectionFilter, 'agent_id' | 'grant_id'> = {}) =>
+    req<ProxyConnectionPage>('/api/ghosts/proxy/connections/unscoped' + qs({ ...f })),
 
   /** Revoke one. It stops working on the next connection. */
   revokeProxyGrant: (project: string, agentId: number, grantId: number) =>

@@ -3651,6 +3651,21 @@ class ProxyConnection(Base):
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False)
 
+    # Written once, when the relay ends (`proxyauth.finish`). All four
+    # stay NULL on a refusal -- there was no relay to measure -- and on
+    # a connection still open. NULL is "no answer", never zero.
+    #: When the relay ended.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Client -> target bytes, as relayed.
+    bytes_up: Mapped[int | None] = mapped_column(BigInteger)
+    #: Target -> client bytes, as relayed.
+    bytes_down: Mapped[int | None] = mapped_column(BigInteger)
+    #: The server_name in the client's TLS ClientHello, read from the
+    #: first record as it crosses the relay -- no decryption, the
+    #: hello is plaintext. It can differ from `host`, which is what
+    #: the scope gate ruled on; that difference is the point of it.
+    tls_sni: Mapped[str | None] = mapped_column(String(253))
+
 
 class AgentDebugLog(Base):
     """One line a ghost logged, kept only while debug is on.

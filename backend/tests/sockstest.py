@@ -1028,5 +1028,390 @@ check("a host outside the scope list is NOT written, even though the "
       "connection was permitted when it opened",
       _w4 is False and len(_rows4) == 0, (_w4, len(_rows4)))
 
+
+# ======================================== what the proxy can still see
+# The operator's ask: Oddjob must keep visibility into what goes
+# through the proxy. For HTTPS that is metadata only -- so the
+# metadata has to be there: how long, how much, and the TLS name.
+import time as _time  # noqa: E402
+
+from app import tlssni as _sni  # noqa: E402
+
+
+def _client_hello(name):
+    """A real ClientHello, from Python's own TLS stack."""
+    ctx = _ssl.create_default_context()
+    inc, out = _ssl.MemoryBIO(), _ssl.MemoryBIO()
+    obj = ctx.wrap_bio(inc, out, server_hostname=name)
+    try:
+        obj.do_handshake()
+    except _ssl.SSLWantReadError:
+        pass
+    return out.read()
+
+
+print("\n== the TLS server name, read off the first record ==")
+_hello = _client_hello("vhost.acme.example")
+check("a real ClientHello yields its SNI",
+      _sni.server_name(_hello) == "vhost.acme.example",
+      _sni.server_name(_hello))
+_sn = _sni.Sniffer()
+for _piece in (_hello[:1], _hello[1:4], _hello[4:200], _hello[200:]):
+    _sn.feed(_piece)
+check("...and so does one split across reads, the way TCP delivers it",
+      _sn.done and _sn.sni == "vhost.acme.example", (_sn.done, _sn.sni))
+_sn = _sni.Sniffer()
+_sn.feed(_hello[:len(_hello) // 2])
+check("half a hello is not guessed at: no name yet, still waiting",
+      _sn.sni is None and not _sn.done)
+check("a truncated record parses to nothing rather than raising",
+      _sni.server_name(_hello[:len(_hello) // 2]) is None)
+# The handshake message split across two TLS records: legal and rare.
+# Reassembling it means holding more of the stream; giving up is the
+# documented answer.
+_frag = _hello[5:]
+_cut = 40
+_two = (bytes((0x16,)) + _hello[1:3] + _cut.to_bytes(2, "big") + _frag[:_cut]
+        + bytes((0x16,)) + _hello[1:3]
+        + (len(_frag) - _cut).to_bytes(2, "big") + _frag[_cut:])
+_sn = _sni.Sniffer()
+_sn.feed(_two)
+check("a hello fragmented across records is given up on quietly",
+      _sn.done and _sn.sni is None, (_sn.done, _sn.sni))
+_sn = _sni.Sniffer()
+_sn.feed(b"GET / HTTP/1.1\r\nHost: app.acme.example\r\n\r\n")
+check("plain HTTP is not TLS, and is let go at once",
+      _sn.done and _sn.sni is None)
+_sn = _sni.Sniffer()
+_sn.feed(b"\x16\x03\x01\xff\xff" + b"\x00" * 10)
+check("a record claiming more than TLS allows is not buffered for",
+      _sn.done and _sn.sni is None)
+for _junk in (b"\x16\x03\x01\x00\x04\x01\x00\x00\xff",
+              b"\x16\x03\x01\x00\x06\x01\x00\x00\x02\x03\x03",
+              bytes(range(256)), b""):
+    try:
+        _r = _sni.server_name(_junk)
+        check(f"junk {_junk[:6].hex()}… is no name, not an exception",
+              _r is None, _r)
+    except Exception as e:                               # noqa: BLE001
+        check(f"junk {_junk[:6].hex()}… is no name, not an exception",
+              False, repr(e))
+check("an IP-literal hello carries no SNI, and none is invented",
+      _sni.server_name(_client_hello("198.51.100.7")) is None)
+check("the name is lowercased and has no trailing dot",
+      _sni.server_name(_client_hello("Shop.ACME.example")) == "shop.acme.example")
+
+
+print("\n== an allowed connection is measured when it closes ==")
+from app import proxyhub as _phub  # noqa: E402
+from app.models import Agent as _Agent  # noqa: E402
+from app.models import Project as _P3  # noqa: E402
+from app.models import ProjectScope as _Sc3  # noqa: E402
+from app.models import ProxyGrant as _PG  # noqa: E402
+from app.proxytunnel import OPEN as _OPEN  # noqa: E402
+
+_VIS = {}
+
+
+async def _vis_setup():
+    async with _Sess() as s:
+        pr = _P3(code="SOCKV", name="Proxy visibility")
+        s.add(pr)
+        await s.flush()
+        s.add(_Sc3(project_id=pr.id, kind="wildcard", value="*.acme.example",
+                   included=True))
+        a = _Agent(project_id=pr.id, name="vis-ghost", status="online",
+                   callback_key_hash="x" * 64, proxy_enabled=True)
+        off = _Agent(project_id=pr.id, name="vis-offline", status="online",
+                     callback_key_hash="y" * 64, proxy_enabled=True)
+        s.add_all([a, off])
+        await s.flush()
+        u1, p1, h1 = new_grant()
+        u2, p2, h2 = new_grant()
+        g = _PG(agent_id=a.id, project_id=pr.id, username=u1,
+                password_hash=h1, note="vis-note")
+        g2 = _PG(agent_id=off.id, project_id=pr.id, username=u2,
+                 password_hash=h2)
+        s.add_all([g, g2])
+        await s.commit()
+        _VIS.update(pid=pr.id, aid=a.id, off=off.id, gid=g.id, gid2=g2.id,
+                    user=u1, pw=p1, user2=u2, pw2=p2)
+
+_aio.run(_vis_setup())
+
+
+def _socks_session(port, user, pw, host, dport, payloads=(), gap=0.0):
+    """A real SOCKS5 client. -> (reply code, bytes echoed back)."""
+    s = _socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        s.sendall(bytes((5, 1, socks.USERPASS)))
+        s.recv(2)
+        u, p = user.encode(), pw.encode()
+        s.sendall(bytes((1, len(u))) + u + bytes((len(p),)) + p)
+        h = host.encode()
+        s.sendall(bytes((5, 1, 0, socks.ATYP_DOMAIN, len(h))) + h
+                  + struct.pack("!H", dport))
+        rep = s.recv(10)
+        if len(rep) < 2 or rep[1] != socks.OK:
+            return (rep[1] if len(rep) > 1 else None), b""
+        want = 0
+        for chunk in payloads:
+            s.sendall(chunk)
+            want += len(chunk)
+            if gap:
+                _time.sleep(gap)
+        got = b""
+        while len(got) < want:
+            b = s.recv(65536)
+            if not b:
+                break
+            got += b
+        return rep[1], got
+    finally:
+        s.close()
+
+
+async def _wait_closed(host, outcome="allowed", timeout=5.0):
+    """The newest row for `host`, once closed out if it was allowed.
+
+    A refusal is written before the client is answered, so it is there
+    at once and never gets a `closed_at` to wait for.
+    """
+    end = _aio.get_running_loop().time() + timeout
+    while True:
+        async with _Sess() as s:
+            r = (await s.execute(
+                _sel(_PC).where(_PC.host == host, _PC.outcome == outcome)
+                .order_by(_PC.id.desc()))).scalars().first()
+        if outcome != "allowed" or (r is not None and r.closed_at is not None) \
+                or _aio.get_running_loop().time() > end:
+            return r
+        await _aio.sleep(0.05)
+
+
+async def _relay_once(host, dport, payloads, outcome="allowed", gap=0.0):
+    # A fake Ghost: confirms every dial and echoes every byte. The
+    # relay under test is the real one, end to end over a socket.
+    holder = {}
+
+    async def send(raw):
+        f = decode(raw)
+        t = holder["t"]
+        if f.kind == _OPEN:
+            t.on_frame(decode(encode(OPENED, f.stream, b"")))
+        elif f.kind == DATA:
+            t.on_frame(decode(encode(DATA, f.stream, f.payload)))
+
+    holder["t"] = _phub.hub.register(_VIS["aid"], send)
+    srv, port = await _listen()
+    try:
+        code, got = await _aio.get_running_loop().run_in_executor(
+            None, _socks_session, port, _VIS["user"], _VIS["pw"], host,
+            dport, payloads, gap)
+        return code, got, await _wait_closed(host, outcome)
+    finally:
+        _phub.hub.drop(_VIS["aid"])
+        srv.close()
+        await srv.wait_closed()
+
+
+_h2 = _client_hello("other.acme.example")
+# Two writes with a pause, so the hello reaches the relay as two reads
+# -- the case the sniffer has to wait across.
+_code, _got, _row = _aio.run(_relay_once(
+    "app.acme.example", 443, (_h2[:300], _h2[300:], b"\x17\x03\x03\x00\x05hello"),
+    gap=0.05))
+check("an in-scope CONNECT through a connected ghost is relayed",
+      _code == socks.OK and len(_got) == len(_h2) + 10, (_code, len(_got)))
+check("...and its row is closed out", _row is not None
+      and _row.closed_at is not None, _row and _row.closed_at)
+if _row is not None:
+    check("...with the bytes that went up",
+          _row.bytes_up == len(_h2) + 10, (_row.bytes_up, len(_h2) + 10))
+    check("...and the bytes that came down",
+          _row.bytes_down == len(_h2) + 10, _row.bytes_down)
+    check("...after it opened, not before",
+          _row.closed_at >= _row.at, (_row.at, _row.closed_at))
+    check("...and the TLS name the client really asked for",
+          _row.tls_sni == "other.acme.example", _row.tls_sni)
+    check("...which differs from the host the gate ruled on",
+          _row.host == "app.acme.example" and _row.tls_sni != _row.host)
+    check("...and no reason, because nothing went wrong",
+          _row.reason is None, _row.reason)
+
+_code, _got, _row = _aio.run(_relay_once(
+    "plain.acme.example", 80,
+    (b"GET / HTTP/1.1\r\nHost: plain.acme.example\r\n\r\n",)))
+check("a plain-HTTP relay is measured too",
+      _row is not None and _row.bytes_up == 44 and _row.bytes_down == 44,
+      _row and (_row.bytes_up, _row.bytes_down))
+check("...and carries no SNI, because it had no TLS",
+      _row is not None and _row.tls_sni is None, _row and _row.tls_sni)
+
+_code, _got, _row = _aio.run(_relay_once("evil.example", 443, (_h2,),
+                                         outcome="refused_scope"))
+check("an out-of-scope CONNECT is refused", _code == socks.NOT_ALLOWED, _code)
+check("...and its row keeps every volume column NULL",
+      _row is not None and _row.outcome == "refused_scope"
+      and _row.closed_at is None and _row.bytes_up is None
+      and _row.bytes_down is None and _row.tls_sni is None,
+      _row and (_row.outcome, _row.closed_at, _row.bytes_up))
+
+
+async def _offline():
+    srv, port = await _listen()
+    try:
+        code, _g = await _aio.get_running_loop().run_in_executor(
+            None, _socks_session, port, _VIS["user2"], _VIS["pw2"],
+            "down.acme.example", 443)
+        return code, await _wait_closed("down.acme.example")
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+_code, _row = _aio.run(_offline())
+check("an allowed CONNECT through a ghost with no tunnel is unreachable",
+      _code == socks.NET_UNREACHABLE, _code)
+check("...and its row says it was never relayed, rather than reading as "
+      "a success", _row is not None and _row.outcome == "allowed"
+      and (_row.reason or "").startswith("not relayed")
+      and _row.bytes_up == 0 and _row.closed_at is not None,
+      _row and (_row.reason, _row.bytes_up))
+
+# The CONNECT front end shares the relay, so it shares the numbers.
+check("the CONNECT listener uses the same measured relay",
+      "relay(" in _inspect.getsource(_ph.handle)
+      and "_pump_client" not in _inspect.getsource(_ph.handle))
+check("...and no session is held open across the relay",
+      "SessionLocal" not in _inspect.getsource(_ps.relay))
+
+
+print("\n== the connection log, over the API ==")
+import json as _json  # noqa: E402
+import urllib.error as _ue  # noqa: E402
+import urllib.request as _ur  # noqa: E402
+
+_BASE = _os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
+
+
+def _call(path, method="GET", body=None, token=None):
+    r = _ur.Request(_BASE + path, method=method)
+    if body is not None:
+        r.data = _json.dumps(body).encode()
+        r.add_header("Content-Type", "application/json")
+    if token:
+        r.add_header("Authorization", f"Bearer {token}")
+    try:
+        with _ur.urlopen(r, timeout=30) as x:
+            raw = x.read()
+            return x.status, (_json.loads(raw) if raw else None)
+    except _ue.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, _json.loads(raw)
+        except Exception:                                # noqa: BLE001
+            return e.code, raw[:300]
+
+
+_root = _call("/api/auth/setup", "POST",
+              {"username": "root", "password": "root-password-1"})[1]["access_token"]
+
+
+def _user(name, role):
+    _call("/api/users", "POST",
+          {"username": name, "password": name + "-password-1"}, token=_root)
+    if role:
+        _call("/api/projects/SOCKV/acl", "POST",
+              {"username": name, "role": role}, token=_root)
+    return _call("/api/auth/login", "POST",
+                 {"username": name, "password": name + "-password-1"}
+                 )[1]["access_token"]
+
+
+_tok = {r: _user(f"socks-{r}", r) for r in ("readonly", "user", "admin")}
+_tok["none"] = _user("socks-none", None)
+_CONN = "/api/ghosts/proxy/connections"
+
+_st, _pg = _call(f"{_CONN}?project=SOCKV", token=_root)
+check("a site admin reads the project's log", _st == 200, _st)
+_st, _pg = _call(f"{_CONN}?project=SOCKV", token=_tok["admin"])
+check("a project admin reads it", _st == 200, (_st, _pg))
+_rows = _pg["rows"] if _st == 200 else []
+check("...every connection on the project, allowed and refused",
+      _pg.get("total") == 4 and len(_rows) == 4, _pg.get("total"))
+check("...newest first", [r["id"] for r in _rows]
+      == sorted((r["id"] for r in _rows), reverse=True))
+check("...with the note that HTTPS contents are not captured",
+      "NOT captured" in _pg.get("note", "") and "Web view" in _pg.get("note", ""))
+_tls = next((r for r in _rows if r["host"] == "app.acme.example"), {})
+check("a row names its ghost and its grant",
+      _tls.get("agent_name") == "vis-ghost"
+      and _tls.get("grant_username") == _VIS["user"]
+      and _tls.get("grant_note") == "vis-note", _tls)
+check("...carries bytes, duration and SNI",
+      _tls.get("bytes_up") and _tls.get("bytes_down")
+      and _tls.get("duration_ms") is not None
+      and _tls.get("tls_sni") == "other.acme.example", _tls)
+check("...and flags the SNI that differs from the host asked for",
+      _tls.get("sni_mismatch") is True and _tls.get("encrypted") is True, _tls)
+_plain = next((r for r in _rows if r["host"] == "plain.acme.example"), {})
+check("a plain-HTTP row is not flagged as encrypted or mismatched",
+      _plain.get("encrypted") is False and _plain.get("sni_mismatch") is False,
+      _plain)
+check("credential attempts with no project are NOT in a project's log",
+      not any(r["host"] == "198.51.100.9" for r in _rows))
+
+
+def _q(qs, tok=None):
+    st, pg = _call(f"{_CONN}?project=SOCKV&{qs}", token=tok or _tok["admin"])
+    return st, (pg.get("rows", []) if isinstance(pg, dict) else []), pg
+
+_st, _r, _ = _q("outcome=refused_scope")
+check("filter by outcome", _st == 200 and [x["host"] for x in _r]
+      == ["evil.example"], [x["host"] for x in _r])
+_st, _r, _ = _q("host=OTHER.acme")
+check("filter by host also matches the SNI, case-blind",
+      [x["host"] for x in _r] == ["app.acme.example"], [x["host"] for x in _r])
+_st, _r, _ = _q("host=%25")
+check("a % in the host filter is literal, not a wildcard",
+      _st == 200 and _r == [], len(_r))
+_st, _r, _ = _q(f"agent_id={_VIS['off']}")
+check("filter by ghost", [x["host"] for x in _r] == ["down.acme.example"],
+      [x["host"] for x in _r])
+_st, _r, _ = _q(f"grant_id={_VIS['gid']}")
+check("filter by grant",
+      sorted(x["host"] for x in _r)
+      == ["app.acme.example", "evil.example", "plain.acme.example"],
+      [x["host"] for x in _r])
+_st, _r, _ = _q("since=2999-01-01T00:00:00Z")
+check("since in the future: nothing", _st == 200 and _r == [], _st)
+_st, _r, _ = _q("until=2000-01-01T00:00:00")
+check("until in the past: nothing (a bare time is UTC)",
+      _st == 200 and _r == [], _st)
+_st, _r, _pg2 = _q("limit=1&offset=1")
+check("limit and offset page, and total still counts everything",
+      _st == 200 and len(_r) == 1 and _pg2["total"] == 4
+      and _r[0]["id"] == _rows[1]["id"], (_st, len(_r)))
+check("a limit over the cap is refused, not silently clipped",
+      _q("limit=501")[0] == 422)
+check("an unknown outcome is a 422, not an empty page",
+      _q("outcome=refused_typo")[0] == 422)
+
+print("\n-- who can read it --")
+check("readonly is refused", _q("", _tok["readonly"])[0] == 403)
+check("user is refused, as for the grants", _q("", _tok["user"])[0] == 403)
+check("a non-member is told the project does not exist",
+      _q("", _tok["none"])[0] == 404)
+_st, _u = _call(f"{_CONN}/unscoped", token=_root)
+check("a site admin reads the attempts that have no project",
+      _st == 200 and any(r["host"] == "198.51.100.9" for r in _u["rows"]),
+      _st)
+check("...and only those",
+      _st == 200 and all(r["host"] not in ("app.acme.example", "evil.example")
+                         for r in _u["rows"]))
+check("a project admin cannot read them",
+      _call(f"{_CONN}/unscoped", token=_tok["admin"])[0] == 403)
+check("...nor a user", _call(f"{_CONN}/unscoped", token=_tok["user"])[0] == 403)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

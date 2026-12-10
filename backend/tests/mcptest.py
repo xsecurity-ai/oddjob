@@ -1016,6 +1016,80 @@ call("/api/settings", "PATCH", {"values": {"proxy.enabled": False}}, token=admin
 off = run(M.set_ghost_proxy("MCPT", aid, False))
 check("set_ghost_proxy switches it off again", off.get("proxy_enabled") is False, off)
 
+print("\n--- what went through the proxy ---")
+# Rows written straight to the database: the relay that writes them is
+# sockstest's to drive. What is under test here is the tool's path,
+# filters and ACL against the real route.
+from datetime import UTC as _UTC  # noqa: E402
+from datetime import datetime as _dtm  # noqa: E402
+from datetime import timedelta as _td  # noqa: E402
+
+from sqlalchemy import select as _sel  # noqa: E402
+
+from app.db import SessionLocal as _Sess  # noqa: E402
+from app.models import Project as _Proj  # noqa: E402
+from app.models import ProxyConnection as _PC  # noqa: E402
+
+
+async def _seed_conns():
+    async with _Sess() as s:
+        pid = (await s.execute(_sel(_Proj.id).where(
+            _Proj.code == "MCPT"))).scalar_one()
+        now = _dtm.now(_UTC)
+        s.add_all([
+            _PC(project_id=pid, agent_id=aid, grant_id=gr["grant"]["id"],
+                host="web.acme.example", port=443, outcome="allowed",
+                at=now - _td(seconds=5), closed_at=now, bytes_up=517,
+                bytes_down=4096, tls_sni="admin.acme.example"),
+            _PC(project_id=pid, agent_id=aid, grant_id=gr["grant"]["id"],
+                host="198.51.100.20", port=22, outcome="refused_scope",
+                reason="198.51.100.20 is not in scope", at=now),
+            _PC(project_id=None, host="web.acme.example", port=443,
+                outcome="refused_auth", reason="no such proxy credential",
+                at=now),
+        ])
+        await s.commit()
+
+run(_seed_conns())
+check("list_proxy_connections is registered read-only",
+      "list_proxy_connections" in MANIFEST
+      and not MANIFEST["list_proxy_connections"].writes)
+check("...and is a recorded MCP-only decision, not drift",
+      "list_proxy_connections" in MCP_ONLY
+      and MANIFEST["list_proxy_connections"].agent_equivalent is None)
+pc = run(M.list_proxy_connections("MCPT"))
+check("list_proxy_connections reads the project's log",
+      pc.get("total") == 2 and len(pc.get("connections", [])) == 2, pc)
+check("...without the attempt that belongs to no project",
+      all(c["outcome"] != "refused_auth" for c in pc.get("connections", [])))
+check("...and says HTTPS contents are not captured",
+      "NOT captured" in (pc.get("note") or ""), pc.get("note"))
+_c = next((c for c in pc.get("connections", []) if c["port"] == 443), {})
+check("...with volume, duration, SNI and the mismatch flag",
+      _c.get("bytes_up") == 517 and _c.get("bytes_down") == 4096
+      and _c.get("duration_ms") is not None
+      and _c.get("tls_sni") == "admin.acme.example"
+      and _c.get("sni_mismatch") is True, _c)
+check("...and whose credential it was",
+      _c.get("grant_username") == gr["username"], _c)
+f1 = run(M.list_proxy_connections("MCPT", outcome="refused_scope"))
+check("filters by outcome", [c["host"] for c in f1.get("connections", [])]
+      == ["198.51.100.20"], f1)
+f2 = run(M.list_proxy_connections("MCPT", host="admin.acme"))
+check("filters by host, matching the SNI too",
+      [c["port"] for c in f2.get("connections", [])] == [443], f2)
+f3 = run(M.list_proxy_connections("MCPT", agent_id=aid,
+                                  grant_id=gr["grant"]["id"], limit=1))
+check("filters by ghost and grant, and honours the limit",
+      f3.get("returned") == 1 and f3.get("total") == 2, f3)
+check("an unknown outcome is the server's 422, not an empty list",
+      run(M.list_proxy_connections("MCPT", outcome="nope")).get("error")
+      == "HTTP 422")
+os.environ["ODDJOB_API_KEY"] = k2
+check("a `user` key gets the server's 403, as for the grants",
+      run(M.list_proxy_connections("MCPT")).get("error") == "HTTP 403")
+os.environ["ODDJOB_API_KEY"] = key["key"]
+
 print("\n--- exploits keep the host out of the lookup ---")
 check("service_leads has no host parameter",
       "host" not in inspect.signature(M.service_leads).parameters)
