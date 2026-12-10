@@ -185,6 +185,12 @@ class Project(Base, TimestampMixin):
     #: estate, chosen on purpose.
     ghost_max_parallel: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
+    #: Per-kind ceilings on top of that, PER GHOST: a JSON object
+    #: {kind: max running at once on one ghost}, e.g. {"nuclei_dast": 1}.
+    #: For the kind whose cost a slot does not describe -- a nuclei
+    #: -dast run grows to 600 MB, and four of them in a 1.2 GB container
+    #: were OOM-killed in turn. NULL or {} is no per-kind limits.
+    ghost_kind_limits: Mapped[str | None] = mapped_column(Text)
 
     #: What each target color means on THIS engagement: JSON object of
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
@@ -3781,6 +3787,18 @@ class AgentTask(Base, TimestampMixin):
         Integer, default=0, server_default="0")
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued", index=True)
+
+    #: How many times a ghost reported this task's scanner killed by the
+    #: kernel's OOM killer (the result's `oom` flag). Counted apart from
+    #: `attempts`: it says the ghost ran short of memory, not that the
+    #: task is wrong, so it is requeued without spending one -- up to
+    #: MAX_OOM_KILLS, after which it fails with advice to lower the
+    #: kind's parallelism. `oom_agent_id` is the ghost it last died on,
+    #: which the next hand-out avoids if another can take it. Not a
+    #: foreign key: a hint, and a deleted ghost's id matches nothing.
+    oom_kills: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    oom_agent_id: Mapped[int | None] = mapped_column(Integer)
 
     #: What the agent sent back. `output` is the raw tool output and is
     #: what gets imported; `summary` is for the UI; `stderr` is kept

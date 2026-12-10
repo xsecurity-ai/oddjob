@@ -2520,6 +2520,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
                               **({"import_as": import_as} if import_as else {})),
                           pr=project, _=user, session=session)
 
+    async def set_ghost_kind_limit(kind: str, max_per_ghost: int) -> dict:
+        from ..routers.agents import RoutingIn, set_routing
+        # Admin, as the routing endpoint is.
+        if (bad := _needs("admin")):
+            return bad
+        try:
+            body = RoutingIn(kind_limits={str(kind).strip(): int(max_per_ghost)})
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(set_routing, body=body, pr=project, _=user,
+                          session=session)
+
     async def import_report(content: str, fmt: str = "auto",
                             mode: str = "strict") -> dict:
         from ..routers.scans import ImportBody
@@ -2833,6 +2845,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "task_id": {"type": "integer"},
                    "import_as": {"type": "string"}},
                   ["agent_id", "task_id"]), import_ghost_task, writes=True),
+        Tool("set_ghost_kind_limit",
+             "Cap how many tasks of one kind any single ghost runs at once "
+             "on this engagement, e.g. nuclei_dast at 1 when ghosts are "
+             "being OOM-killed. 0 removes the cap. Needs admin.",
+             _obj({"kind": {"type": "string"},
+                   "max_per_ghost": {"type": "integer"}},
+                  ["kind", "max_per_ghost"]),
+             set_ghost_kind_limit, writes=True),
         Tool("import_report",
              "Import a scan report pasted as text — nmap XML, nuclei "
              "JSONL, gobuster and the rest; `fmt=auto` detects it. "

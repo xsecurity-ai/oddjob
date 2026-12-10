@@ -4846,5 +4846,182 @@ check("...so it is in progress on that ghost, not stuck claimed-and-unsent",
       str(_row)[:160])
 
 
+print("== a scanner OOM-killed is requeued, not charged an attempt ==")
+# The ticket: four nuclei_dast in a 1.2 GB ghost, the kernel killing
+# them in turn, each failure charged as an attempt and retried on the
+# same kind of ghost until it failed for good -- reported as "exit -1"
+# with a templates diagnosis. The ghost now says `oom: true`; the
+# server requeues without an attempt, prefers another ghost, and stops
+# after MAX_OOM_KILLS with advice on what to change.
+call("/api/projects", "POST", {"code": "OOMT", "name": "OOM test"}, token=admin)
+
+
+def _oom_agent(name):
+    st, e = call("/api/ghosts?project=OOMT", "POST",
+                 {"name": name, "target_os": "linux"}, token=admin)
+    k = (e or {}).get("callback_key")
+    call("/api/ghosts/register", "POST",
+         {"platform": "linux", "arch": "amd64", "version": "test",
+          "hostname": name, "privileged": False,
+          "tools": {"nuclei": "3.4.0"}}, key=k)
+    return ((e or {}).get("agent") or {}).get("id"), k
+
+
+OA, OKA = _oom_agent("oom-a")
+OB, OKB = _oom_agent("oom-b")
+
+
+def _hb(k, running=()):
+    st, hb = call("/api/ghosts/heartbeat", "POST",
+                  {"ready": True, "running_tasks": list(running),
+                   "slots_free": 4, "capacity": 4}, key=k)
+    return [t["id"] for t in (hb or {}).get("tasks", [])]
+
+
+def _row(tid, project="OOMT"):
+    rows = call(f"/api/ghosts/tasks?project={project}", token=admin)[1] or []
+    return next((r for r in rows if r["id"] == tid), {})
+
+
+_OOM_ERR = ("nuclei_dast did not run (killed by signal 9 (SIGKILL — OOM "
+            "confirmed; container memory limit 1200 MB, memory.events "
+            "oom_kill=4, was 3 when it started)): ")
+
+
+def _oom(tid, k):
+    return call(f"/api/ghosts/tasks/{tid}/result", "POST",
+                {"status": "failed", "output": "", "stderr": "",
+                 "exit_code": -1, "error": _OOM_ERR,
+                 "killed_signal": 9, "oom": True}, key=k)
+
+
+_hb(OKB)   # both online before the task exists, so neither is alone
+_hb(OKA)
+st, ot = call("/api/ghosts/tasks?project=OOMT", "POST",
+              {"kind": "nuclei_dast",
+               "args": {"targets": ["https://a.acme.example/?q=1"]}},
+              token=admin)
+OT = (ot or {}).get("id")
+got = _hb(OKA)
+check("a ghost takes the nuclei_dast", OT in got, str(got))
+st, _ = _oom(OT, OKA)
+check("an OOM result is accepted", st == 200, f"status={st}")
+row = _row(OT)
+check("an OOM kill puts it back in the queue", row.get("state") == "awaiting",
+      str(row)[:160])
+check("WITHOUT spending an attempt", row.get("attempts") == 0,
+      str(row.get("attempts")))
+check("counted as an OOM kill instead", row.get("oom_kills") == 1,
+      str(row.get("oom_kills")))
+check("and the note says so, with the ghost's own evidence",
+      "killed for memory" in (row.get("notes") or "")
+      and "without spending an attempt" in (row.get("notes") or "")
+      and "OOM confirmed" in (row.get("notes") or ""),
+      str(row.get("notes"))[:200])
+got = _hb(OKA)
+check("the ghost it died on is passed over while another can take it",
+      OT not in got, str(got))
+got = _hb(OKB)
+check("...and the other ghost gets it", OT in got, str(got))
+
+_oom(OT, OKB)
+row = _row(OT)
+check("a second OOM kill requeues again", row.get("state") == "awaiting"
+      and row.get("oom_kills") == 2 and row.get("attempts") == 0, str(row)[:160])
+check("...and now it is the OTHER ghost that is passed over",
+      OT not in _hb(OKB), "")
+check("...so the first takes it back", OT in _hb(OKA), "")
+_oom(OT, OKA)
+row = _row(OT)
+check("the third OOM kill stops it", row.get("state") == "failed", str(row)[:160])
+check("...still without an attempt spent", row.get("attempts") == 0,
+      str(row.get("attempts")))
+check("...and says what to change: per-kind parallelism",
+      "set_ghost_kind_limit" in (row.get("notes") or "")
+      and "OOM-killed 3 times" in (row.get("notes") or ""),
+      str(row.get("notes"))[:240])
+st, back = call(f"/api/ghosts/tasks/{OT}/retry?project=OOMT", "POST", {},
+                token=admin)
+check("restarting it by hand resets the OOM count too",
+      st == 200 and _row(OT).get("oom_kills") == 0, str(_row(OT))[:160])
+call(f"/api/ghosts/tasks/{OT}?project=OOMT", "DELETE", token=admin)
+
+print("-- with no other ghost, the one it died on is better than none --")
+st, ot2 = call("/api/ghosts/tasks?project=OOMT", "POST",
+               {"kind": "nuclei_dast",
+                "args": {"targets": ["https://b.acme.example/?q=1"]}},
+               token=admin)
+OT2 = (ot2 or {}).get("id")
+check("taken", OT2 in _hb(OKA), "")
+_oom(OT2, OKA)
+call(f"/api/ghosts/{OB}/kill?project=OOMT", "POST", {}, token=admin)
+check("with the other ghost gone, it goes back to the same one",
+      OT2 in _hb(OKA), "")
+call(f"/api/ghosts/tasks/{OT2}/result", "POST",
+     {"status": "done", "output": "", "exit_code": 0}, key=OKA)
+
+print("-- a SIGKILL the ghost did not count as OOM is an ordinary failure --")
+st, ot3 = call("/api/ghosts/tasks?project=OOMT", "POST",
+               {"kind": "nuclei_dast",
+                "args": {"targets": ["https://c.acme.example/?q=1"]}},
+               token=admin)
+OT3 = (ot3 or {}).get("id")
+_hb(OKA)
+call(f"/api/ghosts/tasks/{OT3}/result", "POST",
+     {"status": "failed", "exit_code": -1, "killed_signal": 9, "oom": False,
+      "error": "nuclei_dast did not run (killed by signal 9 (SIGKILL — not "
+               "counted as an OOM kill by this container)): "}, key=OKA)
+row = _row(OT3)
+check("...and spends an attempt like any other",
+      row.get("attempts") == 1 and row.get("oom_kills") == 0, str(row)[:160])
+call(f"/api/ghosts/tasks/{OT3}?project=OOMT", "DELETE", token=admin)
+
+print("== a per-kind ceiling per ghost ==")
+OC, OKC = _oom_agent("oom-c")
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 1}}, token=admin)
+check("the routing takes a per-kind limit",
+      st == 200 and (r or {}).get("kind_limits") == {"nuclei_dast": 1}, str(r)[:160])
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"not_a_kind": 1}}, token=admin)
+check("...and refuses a kind that does not exist", st == 422, f"status={st}")
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 65}}, token=admin)
+check("...or a limit past 64", st == 422, f"status={st}")
+st, r = call("/api/ghosts/routing?project=OOMT", token=admin)
+check("...leaving what was set", (r or {}).get("kind_limits") == {"nuclei_dast": 1},
+      str(r)[:160])
+_dast = []
+for i in range(3):
+    st, t = call("/api/ghosts/tasks?project=OOMT", "POST",
+                 {"kind": "nuclei_dast",
+                  "args": {"targets": [f"https://d{i}.acme.example/?q=1"]}},
+                 token=admin)
+    _dast.append(t["id"])
+st, lt = call("/api/ghosts/tasks?project=OOMT", "POST",
+              {"kind": "nslookup", "args": {"targets": ["e.acme.example"]}},
+              token=admin)
+got = _hb(OKC)
+check("four free slots, three nuclei_dast waiting: one nuclei_dast handed out",
+      len([g for g in got if g in _dast]) == 1, str(got))
+check("...and the other kinds still fill the slots", lt["id"] in got, str(got))
+held_dast = [g for g in got if g in _dast]
+got2 = _hb(OKC, running=got)
+check("while it runs, no second nuclei_dast on that ghost",
+      not [g for g in got2 if g in _dast], str(got2))
+got3 = _hb(OKA)
+check("...but another ghost takes its own one",
+      len([g for g in got3 if g in _dast]) == 1, str(got3))
+for tid in held_dast:
+    call(f"/api/ghosts/tasks/{tid}/result", "POST",
+         {"status": "done", "output": "", "exit_code": 0}, key=OKC)
+got4 = _hb(OKC)
+check("once it finishes, the ghost may take the next",
+      len([g for g in got4 if g in _dast]) == 1, str(got4))
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 0}}, token=admin)
+check("0 removes the limit", (r or {}).get("kind_limits") == {}, str(r)[:160])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

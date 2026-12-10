@@ -440,12 +440,15 @@ func (r *callbackRun) report(ctx context.Context, window time.Duration) map[stri
 func Run(ctx context.Context, runner Runner, args map[string]any,
 	workDir string) Result {
 
+	// A child killed by a signal is noted on the way past and stamped
+	// on the result here, so no runner has to copy it -- see childexit.go.
+	ctx, kills := withKillSink(ctx)
 	cb := openCallback(ctx, args)
 	if cb == nil {
-		return runner(ctx, args, workDir)
+		return kills.apply(runner(ctx, args, workDir))
 	}
 	cb.prove(ctx)
-	res := runner(ctx, args, workDir)
+	res := kills.apply(runner(ctx, args, workDir))
 	return withCallback(res, cb.report(ctx, callbackWindow(args)))
 }
 

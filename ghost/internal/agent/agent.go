@@ -803,6 +803,15 @@ func cannotRun(running []string, agentBaseMB int) []string {
 			out = append(out, k)
 		}
 	}
+	// The heavy child scanners against the container's memory LIMIT,
+	// counting the full cost of the ones already running rather than
+	// what they hold so far -- see capacity.ChildOverBudget.
+	for _, k := range capacity.ChildOverBudget() {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
 	sort.Strings(out)
 	return out
 }
@@ -1171,6 +1180,9 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 		log.Printf("task %d: could not mark running: %v", t.ID, err)
 	}
 
+	// In flight for the child-process memory budget until it returns.
+	defer capacity.Track(t.Kind)()
+
 	start := time.Now()
 	// How much of this host the run costs. Measured around the task by
 	// sampling its own process tree, so the figure is the tool's and not
@@ -1218,12 +1230,15 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 			res.Summary, res.ExitCode, res.Error, resource); err != nil {
 			log.Printf("task %d: spool: %v", t.ID, err)
 		}
+		if err := a.sp.NoteKill(t.ID, res.KilledSignal, res.OOM); err != nil {
+			log.Printf("task %d: spool: %v", t.ID, err)
+		}
 	}
 
 	a.report(ctx, t.ID, client.Result{
 		Status: res.Status, Output: res.Output, Stderr: res.Stderr,
 		Summary: res.Summary, ExitCode: res.ExitCode, Error: res.Error,
-		Resource: resource,
+		Resource: resource, KilledSignal: res.KilledSignal, OOM: res.OOM,
 	})
 
 	// Per-task cleanup: remove any temp files this task left behind.
@@ -1459,7 +1474,7 @@ func (a *Agent) drain(ctx context.Context) {
 		a.report(ctx, e.TaskID, client.Result{
 			Status: e.Status, Output: e.Output, Stderr: e.Stderr,
 			Summary: e.Summary, ExitCode: e.ExitCode, Error: e.Error,
-			Resource: e.Resource,
+			Resource: e.Resource, KilledSignal: e.KilledSignal, OOM: e.OOM,
 		})
 	}
 }

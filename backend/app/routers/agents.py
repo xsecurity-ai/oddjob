@@ -727,6 +727,13 @@ class AgentPatch(BaseModel):
 
 class RoutingIn(BaseModel):
     mode: str | None = Field(None, description="mesh | primary | geo")
+    #: Per-kind ceilings, PER GHOST, merged into what is set: {kind: n}
+    #: sets one, {kind: 0} removes it, kinds not named are left alone.
+    #: Merged rather than replaced so that setting one kind's limit
+    #: does not need the others restated (and cannot race them away).
+    kind_limits: dict[str, int] | None = Field(
+        None, description="{kind: max running at once on one ghost}; "
+                          "0 removes that kind's limit")
     #: How many tasks one agent may run at once on this engagement.
     #: A ceiling: the agent's own assessment of its host still applies
     #: and the lower of the two wins.
@@ -767,6 +774,8 @@ class RoutingOut(BaseModel):
     completed_last_hour: int = 0
     #: The engagement's ceiling on simultaneous tasks per agent.
     max_parallel: int = 5
+    #: Per-kind ceilings per ghost, {kind: n}. Empty is none.
+    kind_limits: dict[str, int] = {}
 
 
 class TaskIn(BaseModel):
@@ -837,6 +846,14 @@ class ResultIn(BaseModel):
         default=None,
         description="How much of the ghost this run used: cpu_seconds, "
                     "mem_peak_bytes, net_bytes, duration_seconds")
+    #: A child scanner that ended on a signal rather than exiting: its
+    #: number, and whether the ghost's cgroup counted an OOM kill during
+    #: the run (or it was a SIGKILL with no counter to say otherwise).
+    #: Both optional and new; an older ghost sends neither and is
+    #: treated exactly as before. An `oom` failure is requeued without
+    #: spending an attempt -- see MAX_OOM_KILLS.
+    killed_signal: int | None = None
+    oom: bool | None = None
 
 
 def _tools(raw: str | None) -> dict:
@@ -1794,6 +1811,60 @@ def _interrupted(status: str, error: str | None) -> bool:
     """Is this result an agent reporting its own death under the task?"""
     return (status != "done"
             and (error or "").lstrip().lower().startswith(INTERRUPTED_MARK))
+
+
+#: How many times a task's scanner may be OOM-killed (the result's `oom`
+#: flag, the ghost's cgroup evidence) before the task is failed. Not
+#: counted as attempts: running out of memory is about the ghost and
+#: what else it was running, not the task, and the requeue prefers a
+#: different ghost. Bounded all the same, because a task too big for
+#: every ghost in the fleet would otherwise go round for ever.
+MAX_OOM_KILLS = 3
+
+
+def kind_limits(pr) -> dict[str, int]:
+    """The project's per-kind, per-ghost ceilings, {kind: n}. Anything
+    unreadable is no limit rather than an error: a bad value in this
+    column must not stop the queue."""
+    try:
+        raw = json.loads(getattr(pr, "ghost_kind_limits", None) or "{}")
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): int(v) for k, v in raw.items()
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+
+
+def _oom_result(t: AgentTask, a: Agent, body: ResultIn, now: datetime) -> bool:
+    """Handle a result whose scanner was OOM-killed. True if it requeued.
+
+    Requeued WITHOUT spending an attempt, to the pool, remembering which
+    ghost it died on so the next hand-out prefers another. After
+    MAX_OOM_KILLS it fails, and the error says what to change.
+    """
+    t.oom_kills = (t.oom_kills or 0) + 1
+    t.oom_agent_id = a.id
+    sig = f"signal {body.killed_signal}" if body.killed_signal else "a signal"
+    if t.oom_kills < MAX_OOM_KILLS:
+        t.status = "queued"
+        t.agent_id = None
+        t.claimed_at = t.started_at = t.finished_at = None
+        t.error = (f"{t.kind} was killed for memory on {a.name} ({sig}; OOM "
+                   f"kill {t.oom_kills} of {MAX_OOM_KILLS} allowed), "
+                   f"requeued without spending an attempt, preferring "
+                   f"another ghost: {body.error or ''}")[:4000]
+        return True
+    t.status = "failed"
+    t.finished_at = now
+    t.error = (f"{body.error or t.kind + ' was killed for memory'} [OOM-killed "
+               f"{t.oom_kills} times, last on {a.name}. The ghosts running "
+               f"it do not have the memory for it alongside their other "
+               f"work: lower how many run at once -- set_ghost_kind_limit "
+               f"({t.kind}, 1) for this kind, or set_ghost_parallel for the "
+               f"ghost -- or give the ghost more memory, then restart it "
+               f"by hand]")[:4000]
+    return False
 
 
 #: Task kinds whose output is a list of hostnames rather than a scan
@@ -3071,7 +3142,8 @@ async def read_routing(pr: Project = Depends(require_project("readonly")),
         geoip_available=await geoip.enabled(session),
         current_primary=first.id if (mode == "primary" and first) else None,
         current_primary_name=first.name if (mode == "primary" and first) else None,
-        eligible=len(eligible), unassigned_tasks=pending)
+        eligible=len(eligible), unassigned_tasks=pending,
+        kind_limits=kind_limits(pr))
 
 
 @router.put("/routing", response_model=RoutingOut)
@@ -3099,6 +3171,22 @@ async def set_routing(body: RoutingIn,
             raise HTTPException(
                 422, f"not ISO 3166-1 alpha-2 country codes: {bad[:5]}")
         pr.scan_countries = countrygate.render(body.scan_countries)
+    if body.kind_limits is not None:
+        lim = kind_limits(pr)
+        for kind, n in body.kind_limits.items():
+            kind = (kind or "").strip()
+            if kind not in TASK_KINDS:
+                raise HTTPException(
+                    422, f"{kind!r} is not a task kind; one of "
+                         f"{', '.join(sorted(TASK_KINDS))}")
+            if not isinstance(n, int) or not 0 <= n <= 64:
+                raise HTTPException(
+                    422, f"the limit for {kind} is 0 (none) to 64, not {n!r}")
+            if n == 0:
+                lim.pop(kind, None)
+            else:
+                lim[kind] = n
+        pr.ghost_kind_limits = json.dumps(lim, sort_keys=True) if lim else None
     await session.commit()
     await broker.publish("agents", action="routing", project=pr.code)
     return await read_routing(pr=pr, _=_, session=session)
@@ -3697,6 +3785,8 @@ class TaskRow(BaseModel):
     agent_id: int | None = None
     agent_name: str | None = None
     attempts: int = 0
+    #: Times its scanner was OOM-killed. Not attempts: see MAX_OOM_KILLS.
+    oom_kills: int = 0
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -3792,7 +3882,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             state=_STATE.get(t.status, t.status), raw_status=t.status,
             agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
-            attempts=t.attempts or 0,
+            attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
             created_at=t.created_at, started_at=t.started_at,
             finished_at=t.finished_at, notes=t.error,
             requested_by=who.get(t.requested_by),
@@ -3888,7 +3978,7 @@ async def task_detail(task_id: int,
         id=t.id, kind=t.kind, subject=_subject(t.kind, args),
         state=_STATE.get(t.status, t.status), raw_status=t.status,
         agent_id=t.agent_id, agent_name=agent_name,
-        attempts=t.attempts or 0,
+        attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
         finished_at=t.finished_at, notes=t.error,
         requested_by=requested_by,
@@ -3973,6 +4063,7 @@ def _restart(t: AgentTask, user: User) -> None:
     t.queue_pos = None
     t.attempts = 0
     t.interruptions = 0
+    t.oom_kills = 0
     t.claimed_at = t.started_at = t.finished_at = None
     t.output = t.stderr = t.summary = None
     t.exit_code = None
@@ -5126,6 +5217,31 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     def slots_used() -> int:
         return len(chosen) - len(express_ids)
 
+    # The project's per-kind ceilings, per ghost: what this agent holds
+    # of a kind plus what this beat has handed it already.
+    per_kind = kind_limits(pr_obj)
+
+    def at_kind_limit(kind: str) -> bool:
+        cap = per_kind.get(kind)
+        if not cap:
+            return False
+        held_k = sum(1 for h in held if h.kind == kind
+                     and h.status in ("claimed", "running"))
+        return held_k + sum(1 for c in chosen if c.kind == kind) >= cap
+
+    # Ghosts other than this one that could take a task this one was
+    # OOM-killed on. Looked up once, and only if such a task comes up.
+    _others: list[Agent] | None = None
+
+    async def another_could_take(cand: AgentTask) -> bool:
+        nonlocal _others
+        if _others is None:
+            _others = [o for o in await _eligible_agents(session, a.project_id)
+                       if o.id != a.id]
+        return any(_has_tool(o, cand.kind)
+                   and (o.privileged or not _needs_privilege(cand))
+                   for o in _others)
+
     # One timestamp for every claim this beat makes. See `_claim`.
     claim_at = datetime.now(UTC)
 
@@ -5178,6 +5294,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # this agent will take it on a later beat. Slots are counted
             # in tasks and this one costs several.
             passed_over("heavy_cap")
+            continue
+        if at_kind_limit(cand.kind):
+            # The project's per-kind ceiling, which applies to addressed
+            # work too: it exists because of what the kind does to one
+            # ghost's memory, and that is the same whoever chose it.
             continue
         if cand.kind in unaffordable:
             # The host cannot hold one of these right now. Left
@@ -5248,6 +5369,14 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # Stays in the pool for an agent with room. This is
                 # what pooling is for.
                 passed_over("heavy_cap")
+                continue
+            if at_kind_limit(cand.kind):
+                continue
+            if (cand.oom_agent_id == a.id
+                    and await another_could_take(cand)):
+                # It was OOM-killed HERE last time. Another ghost that
+                # can run it is online, so leave it for that one; with
+                # none, this one is better than nothing.
                 continue
             if cand.kind in unaffordable:
                 # Same again, and this is the case that matters: a
@@ -5753,6 +5882,8 @@ async def submit_result(task_id: int, body: ResultIn,
                  and t.kind not in NO_REQUEUE_KINDS)
     interrupted = (_interrupted(body.status, body.error)
                    and t.kind not in NO_REQUEUE_KINDS)
+    oom = (body.status != "done" and bool(body.oom)
+           and t.kind not in NO_REQUEUE_KINDS)
     if body.status == "done":
         t.status = "done"
         t.finished_at = now
@@ -5803,6 +5934,10 @@ async def submit_result(task_id: int, body: ResultIn,
                        f"it stopped {t.interruptions} times with this task in "
                        f"flight -- it may be what is killing them; restart "
                        f"it by hand to try again]")[:4000]
+    elif oom:
+        # The kernel killed the scanner for memory. Not an attempt --
+        # see _oom_result.
+        requeued = _oom_result(t, a, body, now)
     else:
         t.attempts = (t.attempts or 0) + 1
         if (t.attempts <= MAX_RETRIES and _retryable(body.error or "")
@@ -5835,7 +5970,9 @@ async def submit_result(task_id: int, body: ResultIn,
                        detail=f"task {t.id} {t.status}"
                               + ((f" (requeued after interruption "
                                   f"{t.interruptions})" if interrupted
-                                  else f" (requeued, attempt {t.attempts})")
+                                  else f" (requeued after OOM kill {t.oom_kills})"
+                                  if oom else
+                                  f" (requeued, attempt {t.attempts})")
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))
