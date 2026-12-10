@@ -361,14 +361,33 @@ check("a cloud target is still port scanned",
 p = plan(Snapshot(auto_nmap="top100", targets=ESTATE))
 check("nmap picks every host including the address",
       len(p) == 4, [c.subject for c in p])
-check("...top100 is nmap's own -F, not a port list of ours",
-      p[0].args == {"profile": "quick"}, p[0].args)
+check("...top100 is nmap's own -F, not a port list of ours, and "
+      "aggressive (-sV -O -A) by default",
+      p[0].args == {"profile": "quick", "aggressive": True}, p[0].args)
+check("...every top100 task is aggressive",
+      all(c.args.get("aggressive") is True for c in p),
+      [c.args for c in p])
 p = plan(Snapshot(auto_nmap="full", targets=ESTATE))
 check("...and full names the range, because -p- and -F are exclusive",
       p[0].args.get("ports") == "1-65535", p[0].args)
 check("...and full also queues a UDP top-ports pass per host",
       len(p) == 8 and any(c.args.get("technique") == "udp" for c in p),
       [(c.subject, c.args) for c in p])
+# -O needs an open TCP port to fingerprint; the UDP pass finds none.
+check("...the full TCP sweep is aggressive, the UDP pass is not",
+      all(c.args.get("aggressive") is True for c in p
+          if c.args.get("technique") != "udp")
+      and not any("aggressive" in c.args for c in p
+                  if c.args.get("technique") == "udp"),
+      [c.args for c in p])
+check("...and planning does not mutate the shared profile table",
+      all("aggressive" not in a for ps in NMAP_PROFILES.values() for a in ps),
+      NMAP_PROFILES)
+for _prof in ("top100", "full"):
+    _p = plan(Snapshot(auto_nmap=_prof, nmap_aggressive=False, targets=ESTATE))
+    check(f"opting out leaves {_prof} as a plain -sV scan",
+          _p and not any("aggressive" in c.args for c in _p),
+          [c.args for c in _p])
 # No profile names its own scripts any more, and this is the
 # assertion that keeps it that way. The ghost adds `--script` with
 # every -sV, nmap honours only the LAST --script on the line, and a
@@ -489,6 +508,18 @@ check("an unknown nmap setting is refused, not coerced to off", st == 422, st)
 st, pr = call("/api/projects/AUTO2", token=admin)
 check("...and the refusal left the previous value alone",
       (pr or {}).get("auto_nmap") == "full", (pr or {}).get("auto_nmap"))
+
+check("a project's nmap standing order is aggressive unless opted out",
+      (pr or {}).get("nmap_aggressive") is True, (pr or {}).get("nmap_aggressive"))
+st, pr = call("/api/projects/AUTO2", "PATCH", {"nmap_aggressive": False},
+              token=admin)
+check("...the opt-out saves and comes back",
+      st == 200 and (pr or {}).get("nmap_aggressive") is False, (st, pr))
+st, pr = call("/api/projects/AUTO2", "PATCH", {"nmap_aggressive": None},
+              token=admin)
+check("...a null is 'not sent', not a 500 on a NOT NULL column",
+      st == 200 and (pr or {}).get("nmap_aggressive") is False, (st, pr))
+call("/api/projects/AUTO2", "PATCH", {"nmap_aggressive": True}, token=admin)
 
 # A non-admin must not be able to start scanning a client's estate.
 call("/api/users", "POST",
@@ -613,6 +644,14 @@ async def zones():
               "zone.acme.example" not in got.get("nmap", []), got.get("nmap"))
         check("nmap is queued for the host that really is in scope",
               got.get("nmap") == ["one.zone.acme.example"], got.get("nmap"))
+        # Through the database, not just plan(): the column's default
+        # reaches the task the ghost actually receives.
+        _nargs = [json.loads(raw) for (raw,) in (await s.execute(
+            select(AgentTask.args).where(AgentTask.project_id == pr.id,
+                                         AgentTask.kind == "nmap"))).all()]
+        check("...and the queued task carries aggressive=true",
+              _nargs and all(a.get("aggressive") is True for a in _nargs),
+              _nargs)
         check("...and the apex was a candidate, so that meant something",
               "zone.acme.example" in [h for h, _ in
                                       (await snapshot(s, pr)).targets])
@@ -1560,6 +1599,17 @@ check("the sink sets every policy to its MOST thorough value",
 check("...and turns on the boolean ones",
       _eff.auto_amass and _eff.auto_resolve_ips and _eff.auto_reverse_dns
       and _eff.auto_vhost and _eff.auto_httpx)
+# The most thorough nmap is the aggressive one, even on a project
+# that opted out underneath the sink.
+_sinkn = [c for c in plan(Snapshot(kitchen_sink=True, nmap_aggressive=False,
+                                   **_estate)) if c.kind == "nmap"]
+check("the sink's nmap TCP sweeps are aggressive, its UDP pass is not",
+      _sinkn
+      and all(c.args.get("aggressive") is True for c in _sinkn
+              if c.args.get("technique") != "udp")
+      and not any(c.args.get("aggressive") for c in _sinkn
+                  if c.args.get("technique") == "udp"),
+      [c.args for c in _sinkn])
 
 _kinds = {c.kind for c in plan(_sink)}
 for _k in ("amass", "nslookup", "nmap", "katana", "gobuster", "vhost",

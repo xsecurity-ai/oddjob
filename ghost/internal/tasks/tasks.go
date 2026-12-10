@@ -526,6 +526,30 @@ func nmapArgv(args map[string]any, outPath string, tg []string, rawSockets bool)
 		}
 	}
 	extra := extraArgs(args)
+	// Aggressive: what the standing orders ask of a new host (`-sV -O
+	// -A`). -A is -O -sV -sC --traceroute; -O is said outright as well
+	// so the command line reads as what was asked for.
+	//
+	// OS detection and traceroute both need raw sockets. Without them
+	// nmap does not degrade -- it prints "TCP/IP fingerprinting (for OS
+	// scan) requires root privileges. QUITTING!" and exits 1, so the
+	// whole scan, ports and all, is lost to the one part it could not
+	// do. Unprivileged, the only piece of -A that still runs is -sC,
+	// and runNmap says in the summary that the OS was not looked at.
+	//
+	// Not on a UDP task: the server never asks, and OS detection needs
+	// an open TCP port to fingerprint against, which -sU does not find.
+	if nmapAggressive(args) && str(args, "technique") != "udp" {
+		if rawSockets {
+			for _, f := range []string{"-O", "-A"} {
+				if !hasFlag(argv, f) && !hasFlag(extra, f) {
+					argv = append(argv, f)
+				}
+			}
+		} else if !hasFlag(extra, "-sC", "-A") {
+			argv = append(argv, "-sC")
+		}
+	}
 	// Scripts, whenever version detection is on.
 	//
 	// -sV asks what is listening; the script engine is what turns
@@ -540,8 +564,17 @@ func nmapArgv(args map[string]any, outPath string, tg []string, rawSockets bool)
 	// says `--script ssl-cert` means that script, and nmap takes the
 	// LAST --script on the line, so appending ours would silently
 	// replace theirs.
+	//
+	// `-A` and `-sC` are NOT a choice of scripts in that sense. They
+	// add the `default` category, and nmap ADDS categories from -sC to
+	// whatever --script names rather than one replacing the other --
+	// only a second --script overrides the first. So an aggressive
+	// scan keeps the curated set as well; suppressing it would have
+	// made the "more thorough" scan drop ssl-enum-ciphers, vuln and
+	// the rest. -A implies -sV, so it also counts as version detection.
 	ownScripts := nseEnabled(extra)
-	if !ownScripts && hasFlag(argv, "-sV") {
+	versioned := hasFlag(argv, "-sV", "-A") || hasFlag(extra, "-sV", "-A")
+	if !scriptsChosen(extra) && versioned {
 		argv = append(argv, "--script", NSEScripts)
 	}
 	// The User-Agent only reaches the wire through nmap's http NSE
@@ -794,8 +827,24 @@ func explainExec(detail string) string {
 // not anything is listening.
 const UDPTopPorts = "20"
 
+// nmapAggressive reports whether the task asked for `-O -A` on top of
+// the version scan. The standing orders set it on every TCP scan of a
+// new host; a ghost built before it existed ignores the key.
+func nmapAggressive(args map[string]any) bool {
+	return boolOr(args, "aggressive", false)
+}
+
+// scriptsChosen reports whether the caller named their own scripts --
+// an explicit `--script`, which replaces ours because nmap honours only
+// the last one. `-A`/`-sC` do not count: they combine with --script.
+func scriptsChosen(extra []string) bool {
+	return hasFlag(extra, "--script")
+}
+
 // nseEnabled reports whether these arguments turn the script engine
-// on. `-A` implies `-sC`, which is why it counts.
+// on at all. `-A` implies `-sC`, which is why it counts. This decides
+// whether a User-Agent is worth sending, NOT whether the caller chose
+// the scripts -- that is scriptsChosen.
 func nseEnabled(extra []string) bool {
 	for _, a := range extra {
 		if a == "-A" || a == "-sC" || a == "--script" ||
@@ -899,7 +948,7 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 		if l.ipv6 {
 			argv = append([]string{"-6"}, argv...)
 		}
-		rr := runCmd(ctx, timeout(args, 2*time.Hour), "nmap", argv...)
+		rr := runCmd(ctx, timeout(args, nmapBudget(args)), "nmap", argv...)
 		x := readOut(out)
 		if i == 0 {
 			r, xml = rr, x
@@ -939,8 +988,32 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	if !priv {
 		sum += " — unprivileged, connect scan: " + advice
 	}
+	if note := aggressiveNote(args, priv); note != "" {
+		sum += " — " + note
+	}
 	return Result{Status: "done", Output: xml, Stderr: tail(r.stderr, 4000),
 		Summary: sum, ExitCode: r.code}
+}
+
+// aggressiveNote says what an aggressive scan could not do, so a host
+// with no OS recorded reads as "not looked at", not "could not tell".
+func aggressiveNote(args map[string]any, raw bool) string {
+	if !nmapAggressive(args) || raw || str(args, "technique") == "udp" {
+		return ""
+	}
+	return "aggressive scan without root: OS detection and traceroute " +
+		"skipped (-O needs raw sockets); ran -sV -sC only"
+}
+
+// nmapBudget is the default wall-clock limit for one nmap run. OS
+// detection adds probe rounds per host, so an aggressive scan gets an
+// hour more than the two a plain one has always had. A server-set
+// `timeout_seconds` still wins.
+func nmapBudget(args map[string]any) time.Duration {
+	if nmapAggressive(args) {
+		return 3 * time.Hour
+	}
+	return 2 * time.Hour
 }
 
 // ------------------------------------------------------------ masscan

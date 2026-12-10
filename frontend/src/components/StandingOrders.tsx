@@ -179,6 +179,8 @@ function useStandingOrders(project: string) {
   // Not forced by the sink, deliberately — see the Row below.
   const poc = String(pr.data?.auto_poc ?? 'off')
   const sink = Boolean(pr.data?.kitchen_sink)
+  // Default on: a project row from before the column existed reads true.
+  const aggressive = pr.data?.nmap_aggressive ?? true
   // What is ACTUALLY in force. With the sink open every policy is at
   // its most thorough regardless of the columns underneath, and a
   // panel that showed the stored values would be showing something
@@ -196,7 +198,7 @@ function useStandingOrders(project: string) {
   return {
     admin: roleOn(project) === 'admin',
     busy: pr.isLoading || save.isPending,
-    save, on, nmap, web, nuclei, poc, live: inForce, sink,
+    save, on, nmap, aggressive, web, nuclei, poc, live: inForce, sink,
   }
 }
 
@@ -280,7 +282,7 @@ function Row({ label, help, children }: {
 /** The controls themselves. Separate from the dialog so the shape can
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
-  const { admin, busy, save, on, nmap, web, nuclei, poc, sink } =
+  const { admin, busy, save, on, nmap, aggressive, web, nuclei, poc, sink } =
     useStandingOrders(project)
 
   const pick = (value: string, options: { value: string; label: string }[],
@@ -356,6 +358,24 @@ export function StandingOrdersControls({ project }: { project: string }) {
           + 'hours of traffic at the far end.'}>
         {pick(sink ? 'full' : nmap, NMAP,
               (v) => save.mutate({ auto_nmap: v }), sink)}
+      </Row>
+
+      {/* How thorough the scan above is, not whether it runs — so on
+          by default, and not counted as an order in force. The sink
+          holds it on, like everything else at its most thorough. */}
+      <Row label="nmap OS detection"
+        help={'Scans new hosts with -sV -O -A: OS detection, traceroute '
+          + 'and nmap’s default scripts as well as the version scan. TCP '
+          + 'only; the UDP pass is unchanged. A Ghost without raw sockets '
+          + 'cannot do -O and says so in the task summary.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={sink || aggressive}
+              disabled={!admin || busy || sink}
+              onChange={(e) => save.mutate({ nmap_aggressive: e.target.checked })} />
+          }
+          label="" />
       </Row>
 
       <Row label="Web discovery"

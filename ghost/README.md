@@ -508,6 +508,12 @@ reports honestly whether it has it rather than discovering mid-scan:
 - Without raw sockets, nmap is given `-sT` and masscan refuses outright —
   it does not degrade, so Oddjob will not offer it against an
   unprivileged Ghost.
+- A standing-order nmap of a new host asks for `aggressive`: `-sV -O -A`
+  on its TCP scans. With raw sockets the Ghost adds `-O -A`; without
+  them it adds only `-sC` (nmap quits outright on `-O` unprivileged) and
+  says in the task summary that OS detection was skipped. Ghosts built
+  before this ignore the key and run a plain `-sV` scan — redeploy from
+  the current image to get OS detection.
 
 ---
 
