@@ -4386,7 +4386,7 @@ st, j = call("/api/ghosts/tasks?project=PORTS", "POST",
                           "465,4000,4003,4002,4001,4000,465 -O -A"}},
              token=admin)
 check("flags inside `ports` are refused with a 422, not queued",
-      st == 422 and "not a port list" in str(j), f"{st} {str(j)[:160]}")
+      st == 422 and "must be ports and ranges" in str(j), f"{st} {str(j)[:160]}")
 st, j = call(f"/api/ghosts/{PID}/tasks?project=PORTS", "POST",
              {"kind": "nmap", "args": {"targets": ["www.acme.example"],
                                        "ports": "80 443"}}, token=admin)
