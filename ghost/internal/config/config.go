@@ -123,6 +123,20 @@ type Config struct {
 	// --parallel: a limit set by whoever deployed the agent onto this
 	// machine is one a remote operator cannot undo.
 	Proxy bool
+
+	// HostShell is whether this agent will open an interactive login
+	// shell on its own box when the operator asks (`GHOST_HOST_SHELL`).
+	// ON by default, because a Ghost runs on infrastructure the
+	// engagement owns and a terminal to it is ordinary operation -- the
+	// box an operator already has root on, not a path to any target.
+	//
+	// Opt-OUT, unlike Proxy's opt-in, for that reason: a shell on your
+	// own box is not the fleet-wide risk a proxy into a client network
+	// is. But it is still a switch whoever deployed the agent holds, so
+	// `GHOST_HOST_SHELL=0` on a locked-down host refuses it and the
+	// server is told, rather than opening a session that never
+	// connects.
+	HostShell bool
 }
 
 // hasSavedIdentity reports whether a previous run already enrolled.
@@ -214,6 +228,8 @@ func Defaults() *Config {
 		WorkDir:     defaultWorkDir(),
 		MaxSilence:  12 * time.Hour,
 		PublicIPURL: recon.DefaultPublicIPURL,
+		// On by default: see the field. GHOST_HOST_SHELL=0 turns it off.
+		HostShell: true,
 	}
 }
 
@@ -301,6 +317,21 @@ func (c *Config) FromEnv() {
 		default:
 			log.Printf("WARNING: GHOST_PROXY=%q is not on/off — "+
 				"proxying stays OFF", v)
+		}
+	}
+
+	// Host shells are ON by default (set in Defaults), so this only
+	// ever turns them OFF -- the opposite direction from PROXY, which
+	// is off by default and this turns on.
+	if v := env("HOST_SHELL"); v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			c.HostShell = true
+		case "0", "false", "no", "off":
+			c.HostShell = false
+		default:
+			log.Printf("WARNING: GHOST_HOST_SHELL=%q is not on/off — "+
+				"host shells stay %v", v, c.HostShell)
 		}
 	}
 	// Same rule: only when the flag was left alone. A bad value is

@@ -6,6 +6,8 @@ import (
 	"log"
 	"sort"
 	"sync"
+
+	"github.com/xsecurity-ai/oddjob/ghost/internal/socksrelay"
 )
 
 // Spec is one listener Oddjob has asked this Ghost to hold.
@@ -62,11 +64,17 @@ type Manager struct {
 	closer func()
 	held   map[string]*held
 	status map[int]Status
+	// hostShells maps a server session id to the stream a login-shell
+	// PTY was opened on. Separate from `held`, which is listeners: a
+	// host shell holds no port, only a PTY and a stream, and keeping
+	// them apart is what lets the idle check below keep the tunnel up
+	// for a shell with no listener behind it.
+	hostShells map[int]uint32
 }
 
 func NewManager(dial func(context.Context) (Transport, error)) *Manager {
 	return &Manager{dial: dial, held: map[string]*held{},
-		status: map[int]Status{}}
+		status: map[int]Status{}, hostShells: map[int]uint32{}}
 }
 
 // Report is what to tell Oddjob on the next beat.
@@ -134,7 +142,14 @@ func (m *Manager) Reconcile(ctx context.Context, want []Spec) {
 	}
 
 	m.mu.Lock()
-	idle := len(m.held) == 0 && m.mux != nil
+	// The tunnel is torn down only when there is NOTHING left on it --
+	// no listener AND no live stream. `mux.live()` counts every sink,
+	// which includes the host-shell PTYs: a terminal the operator
+	// opened keeps the tunnel up even though it holds no port, and
+	// closing the mux from under it would drop their shell. Without the
+	// `live()` check this closed the one thing a host shell needs the
+	// instant the last listener went.
+	idle := len(m.held) == 0 && m.mux != nil && m.mux.live() == 0
 	stop := m.closer
 	m.mu.Unlock()
 	if idle && stop != nil {
@@ -194,6 +209,124 @@ func (m *Manager) open(ctx context.Context, spec Spec) {
 	m.mu.Unlock()
 	m.note(spec.ID, true, "")
 	log.Printf("shell: holding %s", spec.key())
+}
+
+// hostShellProc is a login-shell PTY the manager relays bytes to and
+// from. The real one (hostshell_unix.go) wraps a creack/pty master; a
+// Windows build has none. It is an interface, and spawnHostShell a var,
+// so the open/pump logic here is exercised in a test with a fake pair
+// of pipes rather than a real terminal.
+type hostShellProc interface {
+	write(b []byte) error
+	read(b []byte) (int, error)
+	close() error
+}
+
+// ReconcileHostShells opens the interactive shells the operator has
+// asked for, by session id.
+//
+// Reconcile, not command, exactly like the listeners: `want` is the
+// whole desired set every beat, so a Ghost that missed one is right on
+// the next. But it only ever OPENS -- a shell absent from `want` is NOT
+// closed here. Once the server sees a shell open it drops the id from
+// the pending set it sends, so the id leaving `want` is the normal case
+// for a running terminal; closing on absence would kill it the instant
+// it worked. A host shell ends only when the operator closes it (a
+// CLOSE down the tunnel) or its PTY exits.
+func (m *Manager) ReconcileHostShells(ctx context.Context, want []int) {
+	for _, sid := range want {
+		m.mu.Lock()
+		_, running := m.hostShells[sid]
+		m.mu.Unlock()
+		if running {
+			continue
+		}
+		m.openHostShell(ctx, sid)
+	}
+}
+
+// openHostShell spawns a login-shell PTY for one pending session and
+// announces it on the stream it landed on.
+func (m *Manager) openHostShell(ctx context.Context, sid int) {
+	mux, err := m.tunnel(ctx)
+	if err != nil {
+		// No route home, so there is nothing to announce the shell on
+		// and no point spawning one. The server's own timeout closes
+		// the pending session, and the next beat retries -- it does not
+		// need the tunnel to ask again. Logged, because a tunnel that
+		// will not come up is the operator's to know about.
+		log.Printf("shell: host shell %d: no tunnel home: %v", sid, err)
+		return
+	}
+	hp, err := spawnHostShell()
+	if err != nil {
+		// The tunnel is up but the PTY would not start -- host shells
+		// off on this build, or no shell on the box. SAY so, on stream
+		// 0 (it binds nothing), so the server closes the pending session
+		// with the reason instead of leaving the operator's terminal
+		// waiting on a shell that is never coming.
+		if sendErr := m.send(ctx, mux, socksrelay.HOSTSHELL, 0,
+			socksrelay.HostShellPayload(sid, err.Error())); sendErr != nil {
+			log.Printf("shell: host shell %d refused (%v); could not tell "+
+				"the server: %v", sid, err, sendErr)
+		}
+		return
+	}
+
+	id := mux.add(hp)
+	m.mu.Lock()
+	m.hostShells[sid] = id
+	m.mu.Unlock()
+	// Announced BEFORE any bytes move, like a caught shell: a DATA frame
+	// for a stream the server has not been told to bind has nowhere to
+	// go. Empty reason = opened; the server binds this session to this
+	// stream.
+	if err := m.send(ctx, mux, socksrelay.HOSTSHELL, id,
+		socksrelay.HostShellPayload(sid, "")); err != nil {
+		log.Printf("shell: host shell %d: could not announce: %v", sid, err)
+		mux.drop(ctx, id)
+		m.mu.Lock()
+		delete(m.hostShells, sid)
+		m.mu.Unlock()
+		return
+	}
+	log.Printf("shell: host shell %d open on stream %d", sid, id)
+	go m.pumpHostShell(ctx, mux, id, sid, hp)
+}
+
+// pumpHostShell relays what the login shell prints home until it ends.
+// Mirrors Listener.read: read a chunk, send DATA, drop on EOF -- the
+// drop closes the sink (killing the PTY) and tells the server.
+func (m *Manager) pumpHostShell(ctx context.Context, mux *Mux, id uint32,
+	sid int, hp hostShellProc) {
+	defer func() {
+		mux.drop(ctx, id)
+		m.mu.Lock()
+		delete(m.hostShells, sid)
+		m.mu.Unlock()
+	}()
+	buf := make([]byte, ReadChunk)
+	for {
+		n, err := hp.read(buf)
+		if n > 0 {
+			if sendErr := m.send(ctx, mux, socksrelay.DATA, id,
+				buf[:n]); sendErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// send serialises one frame onto a mux. A thin wrapper so the host-shell
+// paths use the mux's own write mutex rather than reaching past it --
+// two goroutines writing a websocket interleave into something neither
+// end can decode.
+func (m *Manager) send(ctx context.Context, mux *Mux, kind byte,
+	id uint32, payload []byte) error {
+	return mux.send(ctx, kind, id, payload)
 }
 
 // tunnel returns the live mux, dialling one if there is none.
@@ -260,6 +393,14 @@ func (m *Manager) tunnel(ctx context.Context) (*Mux, error) {
 
 // releaseAll drops every listener and forgets what was reported
 // about them, so the next Reconcile binds them again from scratch.
+//
+// Host-shell tracking is cleared too. When the tunnel dies the mux is
+// closed, which closes every sink -- so the PTYs are already killed by
+// the time this runs; forgetting the ids keeps a stale stream from
+// blocking a re-open. The pump goroutines also delete their own id on
+// the way out, which is harmless to repeat: a map delete of a missing
+// key does nothing. The server marks these sessions `lost`, not
+// pending, so it does not ask for them again.
 func (m *Manager) releaseAll() {
 	m.mu.Lock()
 	all := make([]*held, 0, len(m.held))
@@ -268,6 +409,7 @@ func (m *Manager) releaseAll() {
 		delete(m.held, key)
 		delete(m.status, h.spec.ID)
 	}
+	m.hostShells = map[int]uint32{}
 	m.mu.Unlock()
 	for _, h := range all {
 		h.stop()

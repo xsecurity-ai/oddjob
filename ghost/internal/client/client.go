@@ -234,6 +234,13 @@ type HeartbeatResp struct {
 	//: every beat until acked through HeartbeatReq.CancelAcked. Absent
 	//: from an older server, which has nothing to cancel.
 	Cancel []int `json:"cancel,omitempty"`
+	//: Session ids of the interactive shells the operator has asked this
+	//: Ghost to open on its OWN box. The whole set every beat, the same
+	//: reconcile model as Listeners: a Ghost that missed a beat is right
+	//: within the next, and an id that drops off the list is one the
+	//: server no longer wants opened. Absent from an older server means
+	//: "open none".
+	HostShells []int `json:"host_shells,omitempty"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.
@@ -511,6 +518,13 @@ type HeartbeatReq struct {
 	// never received). The server stops resending those. Omitted when
 	// there is nothing to ack, which is also what an older agent sends.
 	CancelAcked []int `json:"cancel_acked,omitempty"`
+	// HostShell is whether this agent will open an interactive login
+	// shell on its own box (`GHOST_HOST_SHELL`, on by default). Always
+	// sent: false is an answer -- the operator turned it off -- and the
+	// server reads an absent field as "a build too old to say", which it
+	// treats as unknown rather than as yes, so the terminal is not
+	// offered on a Ghost that will not serve it.
+	HostShell bool `json:"host_shell"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

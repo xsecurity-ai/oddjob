@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -45,6 +45,11 @@ class SessionOut(BaseModel):
     host: str | None
     target_id: int | None
     agent_name: str | None
+    #: `reverse` (a callback the Ghost caught) or `host` (a terminal
+    #: the operator opened to the Ghost's own box). The UI shows them
+    #: apart because they are: one is a foothold on a client's host,
+    #: the other is a shell on our own attack infrastructure.
+    kind: str
     peer: str | None
     #: WHOSE address that is: country, city, ASN, organisation.
     #:
@@ -128,7 +133,7 @@ def _out(s: ShellSession, host: str | None, agent: str | None,
          code: str, n: int) -> SessionOut:
     return SessionOut(
         id=s.id, project_code=code, host=host, target_id=s.target_id,
-        agent_name=agent, peer=s.peer, peer_geo=_peer_geo(s.peer),
+        agent_name=agent, kind=s.kind, peer=s.peer, peer_geo=_peer_geo(s.peer),
         encrypted=bool(s.encrypted),
         probe=s.probe, probe_note=s.probe_note,
         listen_port=s.listen_port,
@@ -228,6 +233,34 @@ async def transcript(sid: int, project: str = Query(...),
         id=e.id, seq=e.seq, command=e.command, output=e.output, actor=who,
         at=e.created_at.isoformat() if e.created_at else None)
         for e, who in rows]
+
+
+@router.get("/sessions/{sid}/meta", response_model=SessionOut)
+async def session_meta(sid: int, project: str = Query(...),
+                       pr: Project = Depends(require_project("readonly")),
+                       _: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """One session's current state.
+
+    The list is the usual way to see sessions, but a terminal that has
+    just opened one needs to watch THAT one flip from `pending` to
+    `open` without re-reading every session on the engagement. A host
+    shell is created `pending` and the Ghost opens it a beat later;
+    this is what the modal polls in between.
+    """
+    s = await _session(session, sid, pr)
+    host = None
+    if s.target_id is not None:
+        t = await session.get(Target, s.target_id)
+        host = t.host if t else None
+    agent = None
+    if s.agent_id is not None:
+        a = await session.get(Agent, s.agent_id)
+        agent = a.name if a else None
+    n = (await session.execute(
+        select(func.count(ShellExchange.id))
+        .where(ShellExchange.session_id == sid))).scalar_one()
+    return _out(s, host, agent, pr.code, n)
 
 
 @router.post("/sessions/{sid}/input", response_model=dict)
@@ -423,6 +456,121 @@ async def relabel(sid: int, body: LabelIn, project: str = Query(...),
     s.label = (body.label or "").strip()[:200] or None
     await session.commit()
     return {"ok": True, "label": s.label}
+
+
+#: How many host shells one Ghost will hold at once. A host shell is a
+#: real PTY and a tracked stream on the box, and opening them without
+#: limit is a resource leak dressed as a feature. A handful is working
+#: two things at once; past that is a mistake or a stuck modal
+#: reopening, and the operator closes one before opening another.
+MAX_HOST_SHELLS = 3
+
+#: How long a host shell may sit `pending` before it is given up on.
+#: The Ghost opens one on its next beat -- seconds -- so a session
+#: still pending after this is one the Ghost never saw: offline,
+#: mid-redeploy, or a tunnel that would not come up. Closed with a
+#: reason rather than left as a spinner for ever. Read on the beat and
+#: when the list is built, so an offline Ghost's stale request is
+#: cleared by the next thing that looks, not only by another beat.
+HOST_SHELL_PENDING_TTL = timedelta(seconds=90)
+
+
+@router.post("/ghosts/{agent_id}/shell", response_model=SessionOut)
+async def open_host_shell(agent_id: int, project: str = Query(...),
+                          pr: Project = Depends(require_project("admin")),
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    """Open an interactive login shell on a Ghost's own box.
+
+    **`admin`, and only ever to the Ghost itself.** This is a terminal
+    on infrastructure the engagement provisioned -- the box the Ghost
+    runs on, which the operator already owns and already has root on --
+    not a path to any target. It is the SOCKS-proxy decision, not the
+    reverse-shell one: the difference between a Ghost that runs the
+    tasks it is given and one an operator drives by hand, which is an
+    admin call and is audited as one.
+
+    Nothing is pushed. A `pending` session is created and its id goes
+    out in the next heartbeat's desired set; the Ghost spawns the PTY,
+    allocates a stream and binds it with a HOSTSHELL frame, and the row
+    flips to `open` -- usually within a beat. The operator's terminal
+    polls `/meta` until then. The Ghost owns the stream id on this
+    tunnel, so the open is announced UP rather than commanded down, the
+    same as a caught shell.
+
+    Refused when the Ghost says it cannot serve one (`GHOST_HOST_SHELL`
+    off, or a build too old to report), because a session that no Ghost
+    will open is a terminal that never connects.
+    """
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, f"no ghost {agent_id} in {pr.code}")
+    if a.status == "disabled":
+        raise HTTPException(409, f"{a.name} is retired and will not open a shell")
+    if a.host_shell is False:
+        raise HTTPException(
+            409, f"{a.name} has host shells turned off (GHOST_HOST_SHELL=0). "
+                 f"It will not open one; nothing was created.")
+    if a.host_shell is None:
+        raise HTTPException(
+            409, f"{a.name} has not reported whether it supports an interactive "
+                 f"shell — it is likely a build older than the feature. Update "
+                 f"the ghost and try again.")
+
+    await _expire_pending_host_shells(session, a.id)
+
+    live = (await session.execute(
+        select(func.count(ShellSession.id)).where(
+            ShellSession.agent_id == a.id,
+            ShellSession.kind == "host",
+            ShellSession.state.in_(("pending", "open"))))).scalar_one()
+    if live >= MAX_HOST_SHELLS:
+        raise HTTPException(
+            409, f"{a.name} already has {live} host shell(s) open or opening "
+                 f"(max {MAX_HOST_SHELLS}). Close one before opening another.")
+
+    s = ShellSession(
+        project_id=pr.id, agent_id=a.id, kind="host", target_id=None,
+        peer=None, listen_port=None, state="pending",
+        # It is our own login shell, not a callback to classify. Marked
+        # a shell outright so the list does not show it as "pending"
+        # probe, which means something different -- "we asked and are
+        # waiting to hear" -- and would read as broken here.
+        probe="shell", probe_note="interactive shell on the ghost's own host",
+        last_seen_at=datetime.now(UTC))
+    session.add(s)
+    await session.flush()
+    await audit.record(
+        session, "ui", "c2.hostshell.open", user=user, commit=True,
+        project_code=pr.code,
+        detail=f"opened an interactive shell on {a.name} (session {s.id})")
+    await broker.publish("c2", action="hostshell", project=pr.code,
+                         session=s.id, agent=a.id)
+    return _out(s, None, a.name, pr.code, 0)
+
+
+async def _expire_pending_host_shells(session: AsyncSession,
+                                      agent_id: int) -> None:
+    """Close host shells that have sat `pending` too long on this Ghost.
+
+    A Ghost opens one on its next beat; one still pending past
+    `HOST_SHELL_PENDING_TTL` is one the Ghost never saw, and leaving it
+    counts against the per-Ghost cap for ever. Closed with the reason,
+    so the operator sees why rather than a terminal that never wakes.
+    """
+    cutoff = datetime.now(UTC) - HOST_SHELL_PENDING_TTL
+    stale = (await session.execute(
+        select(ShellSession).where(
+            ShellSession.agent_id == agent_id,
+            ShellSession.kind == "host",
+            ShellSession.state == "pending",
+            ShellSession.created_at < cutoff))).scalars().all()
+    for s in stale:
+        s.state = "closed"
+        s.closed_at = datetime.now(UTC)
+        s.probe_note = "the ghost did not open this shell in time"
+    if stale:
+        await session.commit()
 
 
 #: How much typing to hold before writing it to the transcript.

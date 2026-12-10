@@ -834,6 +834,10 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		ProxyAllowed: a.cfg.Proxy,
 		// Cancels acted on since the last beat that got through.
 		CancelAcked: acked,
+		// Whether this Ghost will open an interactive shell on its own
+		// box: the operator's switch AND whether this build can, so the
+		// server only offers the terminal where it will actually open.
+		HostShell: a.cfg.HostShell && shell.HostShellSupported(),
 	})
 	if err == nil {
 		// Heard: drop exactly what was sent. An id acked while this
@@ -901,6 +905,7 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptServerParallel(resp.MaxParallel)
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
+	a.adoptHostShells(ctx, resp.HostShells)
 	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
 }
@@ -1054,6 +1059,41 @@ func (a *Agent) adoptListeners(ctx context.Context, want []shell.Spec) {
 		a.mu.Unlock()
 	}
 	m.Reconcile(ctx, want)
+}
+
+// adoptHostShells opens the interactive shells Oddjob has asked this
+// Ghost to put on its own box, by session id.
+//
+// The same reconcile model as adoptListeners, sharing its manager and
+// tunnel -- a host shell is another stream on the same socket home. It
+// is gated on this host's OWN switch as well as the server's request:
+// the server only asks a Ghost that reported it will serve one, but a
+// Ghost does not open a shell its operator turned off on the strength
+// of what a server says. Same principle as --parallel and --proxy -- a
+// limit set by whoever deployed the agent is one a remote operator, or
+// a compromised server, cannot override.
+func (a *Agent) adoptHostShells(ctx context.Context, want []int) {
+	if !(a.cfg.HostShell && shell.HostShellSupported()) {
+		return
+	}
+	a.mu.Lock()
+	m := a.shells
+	a.mu.Unlock()
+	if m == nil {
+		if len(want) == 0 {
+			// Nothing asked for and no tunnel: do not dial. A Ghost with
+			// no shells looks like one that never heard of them.
+			return
+		}
+		m = shell.NewManager(func(dctx context.Context) (shell.Transport, error) {
+			return socksrelay.DialPath(dctx, a.cfg.Server,
+				socksrelay.ShellPath, a.id)
+		})
+		a.mu.Lock()
+		a.shells = m
+		a.mu.Unlock()
+	}
+	m.ReconcileHostShells(ctx, want)
 }
 
 // listenerReport is what to tell Oddjob about its listeners, or nil
