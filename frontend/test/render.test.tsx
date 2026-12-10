@@ -34,7 +34,8 @@ import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentPanel } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
 import { KnownSoftwareView } from '../src/views/KnownSoftwareView'
-import { ExposureDetail } from '../src/components/SoftwareExposure'
+import { ExposureDetail, SoftwareExposure } from '../src/components/SoftwareExposure'
+import { SoftwarePivot } from '../src/components/SoftwarePivot'
 import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
 import softwareFixture from '../../scripts/fixtures/known-software.json'
@@ -358,10 +359,32 @@ software.setQueryData(['software-exposure', 'ACME', false], { items: [apacheRow,
   caveat: 'Ranked from what this engagement has RECORDED.', summary: { groups: 2, with_affected_cves: 1, kev: 1,
   version_unknown: 1, ranges_missing: true } })
 window.location.search = ''
-const exposure = renderToString(<QueryClientProvider client={software}><AuthProvider>
+// By Version is the default tab: the deployment inventory read one row per
+// unique software + version, with By Target alongside it.
+const byVersion = renderToString(<QueryClientProvider client={software}><AuthProvider>
   <KnownSoftwareView project="ACME" />
 </AuthProvider></QueryClientProvider>)
-check('Exposure is the default view and ranks with tier and KEV',
+check('By Version is the default tab, listing unique software and version',
+      byVersion.includes('By Version') && byVersion.includes('By Target')
+      && byVersion.includes('One row per unique product and version')
+      && byVersion.includes('Drupal') && byVersion.includes('>nginx<'))
+// By Target is the inverse grouping: one row per target. Rendered directly --
+// the tab is local state renderToString cannot click, and the grouping, not
+// the toggle, is what this covers. Two products on one target collapse to a
+// single row whose Software count is 2.
+const byTarget = renderToString(<QueryClientProvider client={software}>
+  <SoftwarePivot axis="target" loading={false} error={null} onIntel={() => {}}
+    rows={[softwareRow, { ...softwareRow, id: '5:EMPTY', software: 'nginx' }]} />
+</QueryClientProvider>)
+check('By Target groups by target and counts the software on it',
+      byTarget.includes('www.acme.example') && byTarget.includes('Software')
+      && byTarget.includes('Deployments') && byTarget.includes('>2<'))
+// Exposure still ranks with tier and KEV; it is one tab over now, rendered
+// here directly the same way its detail test below is.
+const exposure = renderToString(<QueryClientProvider client={software}>
+  <SoftwareExposure project="ACME" onIntel={() => {}} />
+</QueryClientProvider>)
+check('Exposure ranks with tier and KEV',
       exposure.includes('Priority') && exposure.includes('critical') && exposure.includes('KEV')
       && exposure.indexOf('Apache HTTP Server') < exposure.indexOf('>nginx<'))
 check('hidden noise and missing ranges are said, not silently dropped',
