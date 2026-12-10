@@ -179,6 +179,8 @@ a = a or {}
 check("secret_set is true", a.get("secret_set") is True, str(a.get("secret_set")))
 check("access key id echoed", a.get("access_key_id") == AKID)
 check("rotate_minutes defaults to 10", a.get("rotate_minutes") == 10, str(a.get("rotate_minutes")))
+check("ghost_auto_update defaults to true", a.get("ghost_auto_update") is True,
+      str(a.get("ghost_auto_update")))
 check("max_instances defaults to 10", a.get("max_instances") == 10)
 check("no instances yet", a.get("live_instances") == 0)
 check("the secret is not in the PUT response", SECRET not in json.dumps(a))
@@ -291,6 +293,19 @@ check("a PUT that leaves it out turns it off (the form always sends it)",
 check("an explicit server_url is the effective one, with no problem",
       (a or {}).get("effective_server_url") == "https://oddjob.acme.example"
       and (a or {}).get("server_url_problem") is None, str(a)[:300])
+
+# ghost_auto_update rides the same PUT and is on unless the form turns it off.
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "ghost_auto_update": False}, token=admin)
+check("ghost_auto_update is accepted on PUT", st == 200
+      and (a or {}).get("ghost_auto_update") is False, f"status={st} {str(a)[:200]}")
+check("...stored", q("SELECT ghost_auto_update FROM cloud_accounts c JOIN projects p "
+                     "ON p.id = c.project_id WHERE p.code = 'CLOUD-1'")[0][0] is False)
+check("...and read back", call(ACCT, token=admin)[1].get("ghost_auto_update") is False)
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"},
+             token=admin)
+check("a PUT that leaves it out turns it back on (the form always sends it)",
+      st == 200 and (a or {}).get("ghost_auto_update") is True, str(a)[:200])
 
 # Explicit http:// is the operator's call: it gets past the URL check and
 # stops at the ceiling (max 1, asked for 2) -- before any fleet is built.
@@ -2297,6 +2312,31 @@ check("insecure appends --insecure to the `run` subcommand's flags",
       ud1.endswith(RUN + " --insecure\n"), ud1[-120:])
 check("...and changes nothing else",
       ud1.replace(" --insecure\n", "\n") == ud0)
+
+# auto_update (on by default) adds a scoped watchtower and labels the Ghost so
+# that watchtower -- and only it -- may recreate it. Off is byte-for-byte the
+# old script. The default-on calls above (ud0/ud1) must still end on the `run`
+# line, so the watchtower block is emitted BEFORE the Ghost's docker run.
+udA = cloudaws.build_user_data("https://oddjob.acme.example", "tok", "acme-cloud-1",
+                               "example/ghost:test", auto_update=True)
+udN = cloudaws.build_user_data("https://oddjob.acme.example", "tok", "acme-cloud-1",
+                               "example/ghost:test", auto_update=False)
+check("auto_update is the default", udA == ud0, "default build differs from auto_update=True")
+check("auto_update runs a scoped watchtower",
+      "--name watchtower" in udA and "WATCHTOWER_SCOPE=ghost" in udA
+      and "watchtower:latest" in udA, udA[:400])
+check("...on the bridge with the docker socket, not host networking",
+      "-v /var/run/docker.sock:/var/run/docker.sock" in udA
+      and "--network bridge" in udA, udA)
+check("...and labels the Ghost for that scope",
+      "--label com.centurylinklabs.watchtower.scope=ghost" in udA, udA)
+check("...started before the Ghost so it is already watching",
+      udA.index("--name watchtower") < udA.index("--name ghost"), "ordering")
+check("...and the Ghost's run line is still last",
+      udA.endswith(RUN + "\n"), udA[-120:])
+check("auto_update=False is the old script byte for byte: no watchtower, no label",
+      "watchtower" not in udN and "--label" not in udN
+      and udN.endswith(RUN + "\n"), udN)
 
 
 async def insecure_provision_section():
