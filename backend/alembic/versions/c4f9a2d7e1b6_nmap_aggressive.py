@@ -9,14 +9,14 @@ opt-out for an estate where OS fingerprinting is unwelcome.
 server_default, because the table has rows and the column is NOT NULL.
 
 Revision ID: c4f9a2d7e1b6
-Revises: b3e8d51f0a27
+Revises: d7a3e15c9b40
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "c4f9a2d7e1b6"
-down_revision = "b3e8d51f0a27"
+down_revision = "d7a3e15c9b40"
 branch_labels = None
 depends_on = None
 
