@@ -48,7 +48,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import AliasChoices, BaseModel, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -1198,6 +1198,48 @@ PRIORITY_NORMAL = 0
 #: controls.
 PRIORITY_INTERACTIVE = 100
 
+#: "Launch now" (`POST /tasks/{id}/launch`): the next thing that ghost
+#: is handed, slot or no slot. Above every interactive task. A caller
+#: that sets a priority this high through the task API is asking for
+#: the same thing, and gets it.
+PRIORITY_LAUNCH = 1000
+
+#: Kinds an operator sits and waits on. Addressed to a ghost at the
+#: interactive band, one of these is handed over even when every slot
+#: is taken -- see `_express`.
+INTERACTIVE_KINDS = frozenset({"replay"})
+
+#: At most this many express tasks handed to one ghost per beat, over
+#: and above its slots. Bounded so a script replaying five hundred
+#: requests cannot use the express lane to run five hundred at once.
+EXPRESS_PER_BEAT = 4
+
+
+def _express(t: AgentTask) -> bool:
+    """Is this addressed task handed over whether or not a slot is free?
+
+    Two cases. A replay at the interactive band: one HTTP request,
+    seconds of work and no memory to speak of, that somebody is staring
+    at a dialog waiting for. Priority alone put it at the head of the
+    queue but it still waited for a SLOT, and on a fleet at
+    `--parallel 2` with both slots holding twenty-minute amass runs the
+    head of the queue is twenty minutes away. And a task an operator
+    pressed "launch now" on, which says the same thing in so many words.
+
+    Not an override of the ghost's own memory veto (see `heartbeat`),
+    of the scope gate, or of the heavy cap -- only of the slot count.
+    """
+    p = t.priority or 0
+    return p >= PRIORITY_LAUNCH or (t.kind in INTERACTIVE_KINDS
+                                    and p >= PRIORITY_INTERACTIVE)
+
+
+def _express_sql():
+    """`_express` as a WHERE clause, for the cheap "any waiting?" test."""
+    return or_(AgentTask.priority >= PRIORITY_LAUNCH,
+               and_(AgentTask.kind.in_(tuple(INTERACTIVE_KINDS)),
+                    AgentTask.priority >= PRIORITY_INTERACTIVE))
+
 
 def _next_up(*where) -> object:
     """The next slice of the queue, taking each kind in turn.
@@ -2008,10 +2050,19 @@ async def pick_ghost(session: AsyncSession,
     """
     rows = (await session.execute(
         select(Agent).where(Agent.project_id == project_id,
-                            Agent.status != "disabled")
+                            Agent.status != "disabled",
+                            Agent.retired_at.is_(None))
         .order_by(Agent.priority, Agent.id))).scalars().all()
     if not rows:
         return None, DISPATCH_ABSENT
+    # Only a ghost whose build can run a replay. "Holding nothing" used
+    # to be the whole test for idle, and a ghost that cannot run the
+    # work it is offered holds nothing for ever -- so the one broken
+    # ghost in a fleet looked like the most idle one and was handed
+    # EVERY replay: 35 on one engagement, pinned to a ghost that had
+    # completed nothing and failed nothing, all sitting `awaiting`.
+    # If none can (all of them predate saying), the old order stands.
+    able = [a for a in rows if _can_take(a, "replay")] or list(rows)
     busy = {aid for (aid,) in (await session.execute(
         select(AgentTask.agent_id).where(
             AgentTask.project_id == project_id,
@@ -2023,15 +2074,30 @@ async def pick_ghost(session: AsyncSession,
         seen = _aware(a.last_seen)
         return seen is not None and (now - seen) < OFFLINE_AFTER
 
-    live = [a for a in rows if beating(a)]
-    for a in live:
+    def pressured(a: Agent) -> bool:
+        # The ghost's own memory/disk veto, as its last beat recorded
+        # it. The express lane does not override that (see `_express`),
+        # so a vetoing ghost is the last live choice, not an idle one.
+        try:
+            note = json.loads(a.last_dispatch or "{}")
+        except ValueError:
+            return False
+        return isinstance(note, dict) and bool(note.get("pressured"))
+
+    live = [a for a in able if beating(a)]
+    willing = [a for a in live if not pressured(a)]
+    for a in willing:
         if a.id not in busy:
             return a, DISPATCH_IDLE
-    if live:
+    if willing:
         # All of them are working. The first in the same order the rest
         # of the router uses, so this is the one a reader can predict.
+        # A replay goes to a busy ghost straight away regardless -- it
+        # does not wait for a slot (`_express`).
+        return willing[0], DISPATCH_BUSY
+    if live:
         return live[0], DISPATCH_BUSY
-    return rows[0], DISPATCH_ABSENT
+    return able[0], DISPATCH_ABSENT
 
 
 async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
@@ -3793,13 +3859,21 @@ async def launch_task_now(task_id: int,
                           pr: Project = Depends(require_project("user")),
                           user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_session)):
-    """Give a queued task to an online agent immediately, bypassing the
-    normal capacity model.
+    """Put a queued task on an online agent's next beat, slot or no slot.
 
-    This is for "I want this scan running NOW" — the operator overrides
-    the agent's own judgement about how much it can carry. The task is
-    claimed by the least-loaded eligible agent and set to running; the
-    agent picks it up on its next heartbeat (within ~15 s).
+    This is for "I want this scan running NOW" -- the operator overrides
+    the agent's own judgement about how many it can carry. The task is
+    addressed to the least-loaded online agent able to run it and raised
+    to PRIORITY_LAUNCH, which `heartbeat` hands over on that agent's
+    next beat even when every slot is taken (`_express`). The ghost's
+    memory veto, the scope gate and the heavy cap still apply.
+
+    It used to set the task `claimed` directly. A heartbeat only hands
+    out what it claims itself, so that task was never sent: the ghost
+    did not know it held it, and ten minutes later the abandon sweep
+    put it back in the pool "because the agent did not survive to
+    finish it" -- which is the only reason launching ever appeared to
+    work. The state stays `queued` (awaiting) until the beat takes it.
 
     Only one task per call: a batch override would be a different
     feature with different failure modes.
@@ -3812,15 +3886,18 @@ async def launch_task_now(task_id: int,
             409, f"task {task_id} is {t.status}, not queued. "
                  f"Launch now only works on a task that is still waiting.")
 
-    # Find the least-loaded online agent for this project.
-    agents = (await session.execute(
+    now = datetime.now(UTC)
+    agents = [a for a in (await session.execute(
         select(Agent).where(
             Agent.project_id == pr.id,
             Agent.retired_at.is_(None),
             Agent.status == "online",
         ))).scalars().all()
+        if _can_take(a, t.kind)
+        and (s := _aware(a.last_seen)) is not None and now - s < OFFLINE_AFTER]
     if not agents:
-        raise HTTPException(409, "no online agents to launch this against")
+        raise HTTPException(
+            409, f"no online agent can run a {t.kind} task to launch this on")
 
     # Count what each already holds.
     load = {a.id: 0 for a in agents}
@@ -3836,16 +3913,17 @@ async def launch_task_now(task_id: int,
 
     target = min(agents, key=lambda a: (load[a.id], a.id))
     t.agent_id = target.id
-    t.status = "claimed"
-    t.claimed_at = datetime.now(UTC)
-    t.priority = max((s.priority for s in [t]), default=0)  # keep
+    t.priority = max(t.priority or 0, PRIORITY_LAUNCH)
     await session.commit()
     await audit.record(session, "ui", "ghost.task.launch", user=user,
                        project_code=pr.code,
                        detail=f"launched {t.kind} task {t.id} on {target.name}",
                        commit=True)
     await broker.publish("agents", action="task", project=pr.code)
-    return {"ok": True, "agent": target.name, "agent_id": target.id}
+    return {"ok": True, "agent": target.name, "agent_id": target.id,
+            "state": _STATE["queued"], "raw_status": "queued",
+            "note": f"goes to {target.name} on its next heartbeat, ahead "
+                    f"of everything and whether or not a slot is free"}
 
 
 @router.delete("/tasks/{task_id}", status_code=204)
@@ -4570,6 +4648,14 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     else:
         free = max(0, allowed - len(doing)) if said else 0
 
+    # The agent's veto, told apart from it merely being full. Both
+    # arrive as `ready: false`; only the veto is about the HOST (memory,
+    # disk), and only the veto stops the express lane below. A ghost
+    # with every slot busy can still send one replayed request.
+    pressured = bool(
+        said is False and body is not None
+        and len(doing) < max(1, int(body.capacity or allowed)))
+
     # What this beat decided, kept on the agent for `GET /api/ghosts`.
     # The inputs above were read and thrown away, so a ghost vetoing
     # itself on memory, one the server read as full and one the
@@ -4590,6 +4676,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 "slots_free": body.slots_free if body is not None else None,
                 "unaffordable": sorted(unaffordable),
                 "free": free, "handed_out": handed,
+                # Read by `pick_ghost`: a ghost holding itself off on
+                # memory is not where to send somebody's replay.
+                "pressured": pressured,
                 "skipped": dict(skipped), **extra}
         if why_idle:
             note["why_idle"] = why_idle
@@ -4636,7 +4725,18 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     "listeners": want, "debug": bool(a.debug)}
         free = max(0, min(free, allowed - len(live)))
 
-    if free <= 0:
+    # Express work waiting for this ghost? Asked only when the slots
+    # are full -- otherwise the ordinary pass below takes it first
+    # anyway, priority being what it orders by. See `_express`.
+    express_waiting = False
+    if free <= 0 and not pressured and not (held and body is None):
+        express_waiting = (await session.execute(
+            select(AgentTask.id).where(
+                AgentTask.agent_id == a.id,
+                AgentTask.status == "queued",
+                _express_sql()).limit(1))).first() is not None
+
+    if free <= 0 and not express_waiting:
         if said is False:
             # The agent's own veto. Its reason travels as
             # `capacity_reason` -- "holding off: 12.0% memory free" --
@@ -4670,14 +4770,27 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     def heavy_held() -> int:
         return heavy_now + sum(1 for c in chosen if c.kind in HEAVY_KINDS)
 
+    # Express tasks ride over the slot count, so they are not counted
+    # against it. See `_express`.
+    express_ids: set[int] = set()
+
+    def slots_used() -> int:
+        return len(chosen) - len(express_ids)
+
     # One timestamp for every claim this beat makes. See `_claim`.
     claim_at = datetime.now(UTC)
 
     for cand in (await session.execute(
             _next_up(AgentTask.agent_id == a.id,
                      AgentTask.status == "queued"))).scalars():
-        if len(chosen) >= free:
-            break
+        exp = not pressured and _express(cand)
+        if exp:
+            if len(express_ids) >= EXPRESS_PER_BEAT:
+                continue
+        elif slots_used() >= free:
+            # `continue`, not `break`: an express task further down the
+            # window still goes. The window is DISPATCH_WINDOW rows.
+            continue
         why = await scope_refusal(cand) or await _script_refusal(session, cand)
         if why is not None:
             drop(cand, why)
@@ -4734,9 +4847,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             continue
         if await _claim(session, a.id, cand, claim_at):
             chosen.append(cand)
+            if exp:
+                express_ids.add(cand.id)
 
     examined = 0
-    if len(chosen) < free:
+    if slots_used() < free:
         # Then the project's pool, each kind in turn, subject to the
         # routing policy. Walked rather than filtered in SQL because "is this
         # agent the primary right now" is a question about live
@@ -4748,7 +4863,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                      AgentTask.status == "queued"))).scalars().all()
         examined = len(pool)
         for cand in pool:
-            if len(chosen) >= free:
+            if slots_used() >= free:
                 break
             why = (await scope_refusal(cand)
                    or await _script_refusal(session, cand))

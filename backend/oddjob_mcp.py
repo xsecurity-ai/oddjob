@@ -1745,6 +1745,11 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     install's `tools` list, or a nuclei template — and is merged under
     targets/ports.
 
+    `ports` is a port list and nothing else: digits, commas, ranges and
+    T:/U: prefixes (`22,80,443`, `1-1024`, `T:80,U:53`). Repeats are
+    removed for you; anything else -- a flag such as `-O` -- is refused
+    with a 422. Scanner flags go in `args={"extra": "..."}`.
+
 
     Leave `agent_id` out to queue to the pool and let the project's
     routing choose; a geo-routed project then needs a `region`. Queued at

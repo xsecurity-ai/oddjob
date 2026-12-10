@@ -130,6 +130,24 @@ BATCH = 250
 #: It bounds how wrong a single cycle can be.
 WEB_PER_CYCLE = 250
 
+#: The most queued tasks of a capped kind a project may hold before the
+#: standing orders stop adding more of it.
+#:
+#: Unlike `BATCH` this IS a limit on the queue, and only for the kinds
+#: in `BACKLOG_CAPPED_KINDS`. Every other policy is bounded by the
+#: estate and its subjects take seconds, so queueing the whole backlog
+#: at once is right -- see "a cycle does the whole backlog". amass is
+#: neither: a task runs for minutes, holds a heavy slot, and its
+#: subject list is fed by lead re-runs rather than by the estate. One
+#: engagement reached 911 queued and 1,809 failed amass tasks, every
+#: Ghost slot full of them and an operator's replays waiting behind.
+#: 200 is several hours of work for a ten-Ghost fleet at two slots
+#: each; the next cycle tops it back up as tasks drain, so nothing is
+#: withheld, only paced. Hand-queued tasks count towards it, because
+#: they occupy the same slots, but are never refused by it.
+AUTO_BACKLOG_CAP = 200
+BACKLOG_CAPPED_KINDS = frozenset({"amass"})
+
 #: How often to look. Long enough that a quiet installation costs
 #: nothing, short enough that adding a host and seeing it resolve feels
 #: like the feature working rather than a cron job.
@@ -934,13 +952,30 @@ def lead_reruns(s: Snapshot, allow, limit: int | None = None
                            L.GOBUSTER_ONLY: True}, "leads")
                 for u, new in want if u in ok][:cap]
 
-    labels = (s.leads.get("name_label") or {}).get(None, set())
+    # Accepted before `leads.clean` refused numbers, so filtered here as
+    # well: the rows already in the database are the ones that flooded.
+    labels = {v for v in (s.leads.get("name_label") or {}).get(None, set())
+              if L.usable_label(v)}
     if labels and s.auto_amass:
-        # Under every zone amass has already enumerated: a naming
+        # Under every ZONE amass has already enumerated: a naming
         # scheme learned on one zone of an estate is usually the
         # estate's, and the zones it is tried under are ones the scope
         # already admits.
-        zones = sorted({z for k, z in s.tasked if k == "amass"} | s.searched)
+        #
+        # Zones, not every name that was ever handed to amass. `tasked`
+        # and `searched` both hold individual hostnames -- the Kitchen
+        # Sink enumerate walks every known host from the host itself
+        # down to its apex, so `a.b.acme.example` lands there as well
+        # as `acme.example`. Reading them as zones put each label in
+        # front of every host the project knew: `15.apps.<zone>`,
+        # `15.rpr.<zone>`, `1990.api.alt.www4.<zone>` -- nine hundred
+        # queued amass tasks from two words. The zones are the ones
+        # `auto_amass` itself would enumerate: registrable domains and
+        # the zones the scope names.
+        real = set(s.scope_zones) | {
+            gen.registrable(h) for h, _ in name_subjects(s) if not is_ip(h)}
+        done = {z for k, z in s.tasked if k == "amass"} | s.searched
+        zones = sorted(z for z in done if z in real)
         want2 = [(z, sorted(labels - s.lead_covered.get(("amass", z), set())))
                  for z in zones]
         want2 = [(z, new[:L.MAX_WORDS_PER_TASK]) for z, new in want2 if new]
@@ -1267,9 +1302,15 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
     # copy impossible rather than merely unplanned.
     in_flight = await outstanding_subjects(
         session, pr.id, tuple({c.kind for c in want}))
+    # Room left under the backlog cap, per capped kind. See
+    # AUTO_BACKLOG_CAP.
+    room = await backlog_room(
+        session, pr.id, {c.kind for c in want} & BACKLOG_CAPPED_KINDS)
     queued: dict[str, int] = {}
     pending = 0
     for c in want:
+        if c.kind in room and room[c.kind] <= 0:
+            continue
         # What this task will actually be pointed at. Almost every
         # policy names one subject and scans exactly it; a crawl
         # seeded from content discovery names the origin as its
@@ -1326,6 +1367,8 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
                       kind=c.kind, args=json.dumps(args),
                       import_as=_import_as(c.kind), status="queued")
         session.add(t)
+        if c.kind in room:
+            room[c.kind] -= 1
         queued[c.policy] = queued.get(c.policy, 0) + 1
         pending += 1
         # Flushed in batches rather than accumulating the whole backlog
@@ -1342,6 +1385,24 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         log.info("standing orders for %s queued %s", pr.code,
                  ", ".join(f"{n} {p}" for p, n in sorted(queued.items())))
     return queued
+
+
+async def backlog_room(session: AsyncSession, project_id: int,
+                       kinds: set[str]) -> dict[str, int]:
+    """{kind: how many more may be queued} for each capped kind.
+
+    Counts `queued` only -- what is waiting. A task a Ghost holds is
+    already using the slot it was going to use.
+    """
+    if not kinds:
+        return {}
+    have = dict((await session.execute(
+        select(AgentTask.kind, func.count(AgentTask.id)).where(
+            AgentTask.project_id == project_id,
+            AgentTask.kind.in_(tuple(kinds)),
+            AgentTask.status == "queued")
+        .group_by(AgentTask.kind))).all())
+    return {k: max(0, AUTO_BACKLOG_CAP - int(have.get(k, 0))) for k in kinds}
 
 
 def _import_as(kind: str) -> str | None:

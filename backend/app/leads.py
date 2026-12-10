@@ -88,6 +88,27 @@ _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*
 _WORD_BAD = re.compile(r"[\s?#]|\.\.|://")
 
 
+def usable_label(v: str) -> bool:
+    """Is this a name label worth guessing under a zone?
+
+    Not when any part of it is purely numeric. `15` and `1990` are the
+    labels an extractor lifts out of a page -- a year, a version, an
+    article number -- and nobody names a host after them. Both were
+    accepted on one engagement and turned into `15.<zone>` and
+    `1990.<zone>` under every zone the project had enumerated: 2,700
+    amass tasks, every one of which either failed or found nothing,
+    holding every Ghost slot while an operator's replays waited.
+
+    Syntactic on purpose. The planner runs every minute and must not
+    resolve anything to decide what to queue; asking DNS is the Ghost's
+    job, once the task exists.
+    """
+    v = (v or "").strip(".").lower()
+    if not v or not _LABEL.match(v):
+        return False
+    return not any(part.isdigit() for part in v.split("."))
+
+
 def clean(kind: str, value: str) -> str:
     """The canonical spelling of a lead, or ValueError saying why not."""
     if kind not in KINDS:
@@ -108,6 +129,10 @@ def clean(kind: str, value: str) -> str:
         if not _LABEL.match(v) or len(v) > 120:
             raise ValueError(f"{value!r} is not a DNS label (e.g. 'staging' "
                              f"or 'api.dev')")
+        if not usable_label(v):
+            raise ValueError(f"{value!r} is a number, not a naming scheme -- "
+                             f"a purely numeric label is never guessed "
+                             f"under a zone")
         return v
     if kind == "root":
         try:

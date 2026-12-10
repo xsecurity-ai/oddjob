@@ -494,6 +494,12 @@ class ReplayOut(BaseModel):
     dispatch: str
     #: queued | claimed | running | done | failed | cancelled
     state: str = "queued"
+    #: Always false. A replay is queued ready to go: addressed to a
+    #: ghost that can run it, at a priority the heartbeat hands over
+    #: even when every slot is busy (`agents._express`). Nobody has to
+    #: call `/api/ghosts/tasks/{id}/launch` -- said here because an API
+    #: caller reading `queued` once took it to mean exactly that.
+    launch_needed: bool = False
     #: One sentence an operator can read without knowing any of the above.
     note: str = ""
     web: WebAddressOut | None = None
@@ -854,9 +860,9 @@ async def replay(web_id: int, body: ReplayIn,
     note = {
         DISPATCH_IDLE: f"queued on {ghost.name}, which is idle — it will go "
                        f"on that ghost's next heartbeat",
-        DISPATCH_BUSY: f"queued on {ghost.name}, which is mid-scan. It is "
-                       f"ahead of everything else in that ghost's queue and "
-                       f"goes as soon as a slot frees",
+        DISPATCH_BUSY: f"queued on {ghost.name}, which is mid-scan. A "
+                       f"replay does not wait for a slot: it goes on that "
+                       f"ghost's next heartbeat, ahead of its backlog",
         DISPATCH_ABSENT: f"queued on {ghost.name}, which is not currently "
                          f"checking in. It will go when that ghost comes "
                          f"back — nothing else in {code} is beating",
