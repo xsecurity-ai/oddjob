@@ -1016,7 +1016,7 @@ func (a *Agent) adoptProxy(ctx context.Context, serverOn bool) {
 			return
 		}
 		p = newProxyTunnel(func(dctx context.Context) (tunnelConn, error) {
-			return socksrelay.Dial(dctx, a.cfg.Server, id)
+			return socksrelay.Dial(dctx, a.cfg.Server, id, a.cfg.Insecure)
 		})
 		a.mu.Lock()
 		a.proxy = p
@@ -1052,7 +1052,7 @@ func (a *Agent) adoptListeners(ctx context.Context, want []shell.Spec) {
 		}
 		m = shell.NewManager(func(dctx context.Context) (shell.Transport, error) {
 			return socksrelay.DialPath(dctx, a.cfg.Server,
-				socksrelay.ShellPath, a.id)
+				socksrelay.ShellPath, a.id, a.cfg.Insecure)
 		})
 		a.mu.Lock()
 		a.shells = m
@@ -1087,7 +1087,7 @@ func (a *Agent) adoptHostShells(ctx context.Context, want []int) {
 		}
 		m = shell.NewManager(func(dctx context.Context) (shell.Transport, error) {
 			return socksrelay.DialPath(dctx, a.cfg.Server,
-				socksrelay.ShellPath, a.id)
+				socksrelay.ShellPath, a.id, a.cfg.Insecure)
 		})
 		a.mu.Lock()
 		a.shells = m
