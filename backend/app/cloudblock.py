@@ -170,12 +170,13 @@ async def _requeue_on_host(session: AsyncSession, agent: Agent, host: str,
 
 def _maybe_cycle(agent: Agent) -> None:
     """Fire a background IP cycle, unless one happened very recently."""
-    last = agent.cloud_ip_cycled_at
-    if last is not None:
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=UTC)
-        if datetime.now(UTC) - last < CYCLE_DEBOUNCE:
-            return
+    from .cloudaws import cycle_due
+
+    # Debounced on the last cycle, and backed off on failing ones exactly
+    # as scheduled rotation is: a full quota does not empty because a
+    # target keeps blocking.
+    if not cycle_due(agent, CYCLE_DEBOUNCE, datetime.now(UTC)):
+        return
     asyncio.create_task(_cycle_background(agent.id, agent.cloud_account_id))
 
 

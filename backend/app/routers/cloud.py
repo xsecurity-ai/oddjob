@@ -281,6 +281,23 @@ async def test_access(request: Request, body: CloudTestIn | None = None,
     return res
 
 
+@router.get("/eip-headroom", response_model=dict)
+async def eip_headroom(project: str = Query(...),
+                       pr: Project = Depends(require_project("admin")),
+                       session: AsyncSession = Depends(get_session)):
+    """How many Elastic IPs the account's region has room for, read with the
+    stored key: {region, in_use, quota, quota_source, free, note}. Its own
+    call rather than part of the account GET because it goes to AWS, and the
+    account is re-read on every fleet event. `quota_source` "assumed" means
+    the quota could not be read and the AWS default stands in for it."""
+    acct = await _get_account(session, pr.id)
+    secret = cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None
+    if acct is None or not acct.access_key_id or not secret:
+        raise HTTPException(409, "no usable access key and secret on the account")
+    return await asyncio.to_thread(
+        cloudaws.eip_headroom, acct.access_key_id, secret, acct.region)
+
+
 @router.post("/provision", response_model=dict, status_code=201)
 async def provision(body: ProvisionIn, request: Request,
                     project: str = Query(...),
@@ -305,18 +322,23 @@ async def provision(body: ProvisionIn, request: Request,
         raise HTTPException(400, str(e)) from e
     ok = [a for a in agents if a.cloud_state == "running"]
     bad = [a for a in agents if a.cloud_state != "running"]
+    no_eip = [a for a in ok if not a.cloud_eip_alloc_id]
     await audit.record(
         session, "ui", "cloud.provision", user=user, project_code=pr.code,
         detail=f"provisioned {len(ok)}/{len(agents)} ghost(s) "
                f"({acct.instance_type} in {acct.region}) -> {server_url}"
-               + (" (TLS verification off)" if acct.ghost_insecure else ""))
+               + (" (TLS verification off)" if acct.ghost_insecure else "")
+               + (f"; {len(no_eip)} without an Elastic IP (quota full)"
+                  if no_eip else ""))
     # The provision already committed; this audit row is its own commit.
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
     return {"ok": True, "launched": len(ok), "failed": len(bad),
+            "no_eip": len(no_eip),
             "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,
-                        "ip": a.outbound_ip, "note": a.cloud_note}
+                        "ip": a.outbound_ip, "note": a.cloud_note,
+                        "has_eip": bool(a.cloud_eip_alloc_id)}
                        for a in agents]}
 
 

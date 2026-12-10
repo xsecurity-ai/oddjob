@@ -266,11 +266,18 @@ function CloudDetail({ agent, canCycle, canTerminate, cycling, cycleError,
       <Typography sx={{ fontSize: 11, color: neon.muted }}>
         Public IP: <Box component="span" sx={{ color: neon.text,
           fontFamily: 'ui-monospace, monospace' }}>{agent.outbound_ip ?? '—'}</Box>
+        {agent.cloud_has_eip === false && (
+          <Box component="span" sx={{ color: neon.yellow }}> (no Elastic IP)</Box>
+        )}
         {' · '}Cycled {agent.cloud_ip_cycles ?? 0} time(s)
         {agent.cloud_ip_cycled_at ? `, last ${ago(agent.cloud_ip_cycled_at)}` : ''}
+        {(agent.cloud_cycle_failures ?? 0) > 0
+          ? ` · ${agent.cloud_cycle_failures} failed in a row, backing off` : ''}
       </Typography>
       {agent.cloud_note && (
-        <Alert severity={state === 'error' ? 'error' : 'info'} sx={{ fontSize: 11.5, py: 0 }}>
+        <Alert severity={state === 'error' ? 'error'
+          : (agent.cloud_cycle_failures ?? 0) > 0 || agent.cloud_has_eip === false
+            ? 'warning' : 'info'} sx={{ fontSize: 11.5, py: 0 }}>
           {agent.cloud_note}
         </Alert>
       )}
@@ -1464,11 +1471,19 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
               `${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}\n`
               + `IP cycled ${row.cloud_ip_cycles ?? 0} time(s)`
               + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
+              + ((row.cloud_cycle_failures ?? 0) > 0
+                ? `\n${row.cloud_cycle_failures} cycle(s) failed in a row; backing off` : '')
               + (row.cloud_note ? `\n${row.cloud_note}` : '')}>
               <Chip size="small" label={state} sx={{
                 height: 17, fontSize: 9.5, color,
                 bgcolor: alpha(color, 0.14) }} />
             </Tooltip>
+            {row.cloud_has_eip === false && live && (
+              <Tooltip title={'No Elastic IP: the region\'s quota was full. On the '
+                + 'instance\'s auto-assigned public IP; rotation retries the allocation.'}>
+                <Box sx={{ color: neon.yellow, fontSize: 10.5 }}>no EIP</Box>
+              </Tooltip>
+            )}
             {(row.cloud_ip_cycles ?? 0) > 0 && (
               <Tooltip title={`Address rotated ${row.cloud_ip_cycles} time(s)`
                 + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')}>

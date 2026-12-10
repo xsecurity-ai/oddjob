@@ -1204,6 +1204,13 @@ export interface GhostAgent {
   cloud_eip_leaked?: string[]
   cloud_ip_cycled_at?: string | null
   cloud_ip_cycles?: number
+  /** False on a cloud ghost with no Elastic IP bound: it is on its
+   *  instance's auto-assigned public IP (the quota was full) and rotation
+   *  will try to allocate one. Null for a hand-deployed ghost. */
+  cloud_has_eip?: boolean | null
+  /** Scheduled IP cycles failed in a row; rotation backs off on them. */
+  cloud_cycle_failures?: number
+  cloud_cycle_failed_at?: string | null
   /** Hosts refusing this ghost right now (open, within the cooldown) —
    *  what the dispatcher is steering work away from. */
   active_blocks?: GhostBlock[]
@@ -1294,15 +1301,28 @@ export interface CloudAccessTest {
   cert_verifies?: boolean | null
 }
 
+/** GET /api/ghosts/cloud/eip-headroom: Elastic IP room in the account's
+ *  region. `in_use`/`free` are null when the addresses could not be
+ *  counted; `quota_source` "assumed" means the AWS default stands in. */
+export interface CloudEipHeadroom {
+  region: string
+  in_use: number | null
+  quota: number
+  quota_source: 'applied' | 'default' | 'assumed'
+  free: number | null
+  note: string | null
+}
 export interface CloudProvisionResult {
   ok: boolean
   launched: number
   failed: number
+  /** Launched, but left on the auto-assigned public IP: the quota was full. */
+  no_eip?: number
   /** What the launched ghosts were told to dial, and whether they verify. */
   server_url: string
   ghost_insecure: boolean
   agents: Array<{ id: number; name: string; state: string | null
-                  ip: string | null; note: string | null }>
+                  ip: string | null; note: string | null; has_eip?: boolean }>
 }
 /** Shown once, at enrollment. None of it is recoverable afterwards. */
 export interface AgentEnrolled {
@@ -2542,6 +2562,10 @@ export const api = {
                     body: { access_key_id?: string; secret_key?: string; region?: string }) =>
     req<CloudAccessTest>('/api/ghosts/cloud/test' + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),
+  /** Elastic IP quota headroom in the account's region, read from AWS
+   *  with the stored key. Admin. */
+  cloudEipHeadroom: (project: string) =>
+    req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom' + qs({ project })),
   /** Launch `count` ghosts on the account and enrol them. Admin. */
   provisionCloud: (project: string, count: number) =>
     req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),

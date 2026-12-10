@@ -3342,6 +3342,14 @@ class Agent(Base, TimestampMixin):
         DateTime(timezone=True))
     cloud_ip_cycles: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False)
+    #: Scheduled IP cycles that have failed in a row, and when the last one
+    #: did. Rotation backs off on them (interval x 2^failures, capped; see
+    #: `cloudaws.cycle_due`) instead of retrying a full Elastic IP quota every
+    #: interval; both reset on the next successful cycle.
+    cloud_cycle_failures: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
+    cloud_cycle_failed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
 
 class CloudAccount(Base, TimestampMixin):

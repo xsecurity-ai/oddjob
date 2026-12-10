@@ -6,7 +6,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api, type CloudAccessTest, type CloudAccount, type CloudAccountIn,
-  type CloudProvisionResult,
+  type CloudEipHeadroom, type CloudProvisionResult,
 } from '../lib/api'
 import { neon } from '../theme'
 
@@ -250,6 +250,25 @@ function ServerCheck({ r }: { r: CloudAccessTest }) {
   )
 }
 
+/** What provisioning `n` more ghosts does to the region's Elastic IPs.
+ *  Rotation allocates the new address before releasing the old, which
+ *  needs one free slot; with none it releases first (a brief IP gap). A
+ *  ghost launched with no slot at all keeps its auto-assigned public IP. */
+export function headroomWarning(h: CloudEipHeadroom, n: number): string | null {
+  if (h.free === null) return null
+  const k = h.free
+  if (n < k) return null
+  const assumed = h.quota_source === 'assumed'
+    ? ` (quota assumed: the AWS default of ${h.quota}; it could not be read)` : ''
+  let msg = `${n} ghost${n === 1 ? '' : 's'} with ${k} free Elastic IP${k === 1 ? '' : 's'}`
+    + `${assumed}: rotation will release-then-allocate (brief IP gap).`
+  if (n > k) {
+    msg += ` ${n - k} will get no Elastic IP: they keep the instance's`
+      + ' auto-assigned public IP, are flagged, and rotation retries the allocation.'
+  }
+  return msg
+}
+
 function ProvisionResult({ r }: { r: CloudProvisionResult }) {
   return (
     <Alert severity={r.failed ? (r.launched ? 'warning' : 'error') : 'success'}
@@ -259,6 +278,7 @@ function ProvisionResult({ r }: { r: CloudProvisionResult }) {
         <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace' }}>
           {r.server_url}</Box>
         {r.ghost_insecure ? ' with TLS verification off' : ''}.
+        {r.no_eip ? ` ${r.no_eip} without an Elastic IP (quota full).` : ''}
       </Box>
       {r.agents.map((a) => (
         <Box key={a.id} sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>
@@ -325,7 +345,19 @@ export function CloudAccountDialog({ project, onClose }: {
   })
   const provision = useMutation({
     mutationFn: (n: number) => api.provisionCloud(project, n),
-    onSettled: refresh,
+    onSettled: () => {
+      refresh()
+      void qc.invalidateQueries({ queryKey: ['ghost-cloud-eip', project] })
+    },
+  })
+  // Elastic IP room, read from AWS: only once there is a key to read with,
+  // and not refetched on every fleet event (it is a provider call).
+  const headroom = useQuery({
+    queryKey: ['ghost-cloud-eip', project],
+    queryFn: () => api.cloudEipHeadroom(project),
+    enabled: !!acct && acct.secret_set && !!acct.access_key_id,
+    staleTime: 60_000,
+    retry: false,
   })
 
   const problem = draft ? draftProblem(draft) : null
@@ -333,6 +365,7 @@ export function CloudAccountDialog({ project, onClose }: {
   const countOk = Number.isInteger(n) && n >= 1 && n <= 50
   const canProvision = !!acct && acct.secret_set && !!acct.access_key_id
     && !acct.server_url_problem
+  const eipWarn = headroom.data && countOk ? headroomWarning(headroom.data, n) : null
   // Provisioning uses what is SAVED; say so when the form says otherwise.
   const unsavedTarget = !!acct && !!draft && (
     draft.server_url.trim() !== (acct.server_url ?? '')
@@ -416,6 +449,19 @@ export function CloudAccountDialog({ project, onClose }: {
               {acct.ghost_insecure ? 'off' : 'on'}</Box>
             {unsavedTarget ? ' — unsaved changes above are not used until saved' : ''}
           </Typography>
+        )}
+        {headroom.data && (
+          <Typography sx={{ fontSize: 11.5, color: neon.muted, mt: 0.5 }}>
+            Elastic IPs in {headroom.data.region}:{' '}
+            {headroom.data.in_use === null
+              ? `could not be counted${headroom.data.note ? ` (${headroom.data.note})` : ''}`
+              : `${headroom.data.in_use} of ${headroom.data.quota} in use, ${headroom.data.free} free`
+                + (headroom.data.quota_source === 'assumed'
+                  ? ' (quota assumed: AWS default)' : '')}
+          </Typography>
+        )}
+        {eipWarn && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{eipWarn}</Alert>
         )}
         {acct?.server_url_problem && (
           <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{acct.server_url_problem}</Alert>
