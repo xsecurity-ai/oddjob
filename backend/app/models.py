@@ -251,6 +251,13 @@ class Project(Base, TimestampMixin):
     #: explicitly rather than a default hiding behind a checkbox.
     auto_nmap: Mapped[str] = mapped_column(
         String(16), default="off", server_default="off")
+    #: Whether the TCP scans `auto_nmap` queues are `-sV -O -A` rather
+    #: than `-sV` alone. On by default, unlike the policies themselves:
+    #: it changes how thorough a scan already switched on is, not
+    #: whether one runs. The opt-out is for an estate where OS
+    #: fingerprinting is unwelcome. See automation.NMAP_PROFILES.
+    nmap_aggressive: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true")
 
     #: "off" | "crawl" | "gobuster" | "both". Not a bool because the
     #: two do different things and cost different amounts: a crawl

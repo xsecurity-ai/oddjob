@@ -56,6 +56,8 @@ export interface Project {
   /** 'off' | 'top100' | 'full'. Not a boolean: the hundred commonest
    *  ports and all 65,535 are hours apart in traffic at the far end. */
   auto_nmap: string
+  /** -sV -O -A on standing-order TCP scans. Default on. */
+  nmap_aggressive: boolean
   /** 'off' | 'crawl' | 'gobuster' | 'both'. Crawling follows what the
    *  application links to; content discovery asks for what it does
    *  not, so neither covers the other. */
@@ -3114,7 +3116,8 @@ export const api = {
     /** Standing orders. Admin only — the server answers 403 to anyone
      *  else, which is why the UI does not offer them to a plain user. */
     auto_amass?: boolean; auto_resolve_ips?: boolean
-    auto_reverse_dns?: boolean; auto_nmap?: string; auto_web?: string;
+    auto_reverse_dns?: boolean; auto_nmap?: string; nmap_aggressive?: boolean
+    auto_web?: string;
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean

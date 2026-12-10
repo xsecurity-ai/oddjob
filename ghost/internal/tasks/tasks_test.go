@@ -754,3 +754,105 @@ func TestUDPNeedsRawSockets(t *testing.T) {
 		t.Error("a connect scan needs no raw sockets")
 	}
 }
+
+// The standing orders' new-host scan: `-sV -O -A`, with the curated
+// script set still on the line. -A adds the `default` category and
+// nmap combines that with --script, so counting -A as "the caller
+// chose scripts" would have made the more thorough scan run fewer.
+func TestNmapArgvAggressiveWithRawSockets(t *testing.T) {
+	for _, args := range []map[string]any{
+		{"profile": "quick", "aggressive": true},
+		{"ports": "1-65535", "aggressive": true},
+	} {
+		argv := nmapArgv(args, "/tmp/o.xml", []string{"h.example"}, true)
+		joined := strings.Join(argv, " ")
+		for _, f := range []string{"-sV", "-sS", "-O", "-A"} {
+			if !has(argv, f) {
+				t.Errorf("%v: missing %s: %v", args, f, argv)
+			}
+		}
+		if !strings.Contains(joined, "--script "+NSEScripts) {
+			t.Errorf("%v: -A suppressed the curated scripts: %v", args, argv)
+		}
+		if strings.Count(joined, "--script ") != 1 {
+			t.Errorf("%v: more than one --script: %v", args, argv)
+		}
+		if args["ports"] != nil && has(argv, "-F") {
+			t.Errorf("-F with -p: %v", argv)
+		}
+		if argv[len(argv)-1] != "h.example" {
+			t.Errorf("targets must be last: %v", argv)
+		}
+	}
+	if aggressiveNote(map[string]any{"aggressive": true}, true) != "" {
+		t.Error("a privileged aggressive scan should carry no skip note")
+	}
+}
+
+// Without raw sockets -O makes nmap quit before scanning anything, so
+// it is left off -- and so is -A, which carries it -- and the summary
+// says the OS was not looked at.
+func TestNmapArgvAggressiveWithoutRawSockets(t *testing.T) {
+	args := map[string]any{"profile": "quick", "aggressive": true}
+	argv := nmapArgv(args, "/tmp/o.xml", []string{"h.example"}, false)
+	if has(argv, "-O") || has(argv, "-A") || has(argv, "--traceroute") {
+		t.Errorf("root-only flags on an unprivileged scan: %v", argv)
+	}
+	if !has(argv, "-sC") || !has(argv, "-sV") {
+		t.Errorf("unprivileged aggressive scan lost -sC/-sV: %v", argv)
+	}
+	if !strings.Contains(strings.Join(argv, " "), "--script "+NSEScripts) {
+		t.Errorf("-sC suppressed the curated scripts: %v", argv)
+	}
+	if n := aggressiveNote(args, false); !strings.Contains(n, "OS detection") {
+		t.Errorf("no note that OS detection was skipped: %q", n)
+	}
+	if nmapBudget(args) <= nmapBudget(map[string]any{}) {
+		t.Error("an aggressive scan should get a longer default budget")
+	}
+}
+
+// Not aggressive, or a UDP task: exactly what it was before.
+func TestNmapArgvNotAggressiveUnchanged(t *testing.T) {
+	for _, raw := range []bool{true, false} {
+		for _, args := range []map[string]any{
+			{"profile": "quick"},
+			{"ports": "1-65535", "aggressive": false},
+			{"technique": "udp", "aggressive": true},
+		} {
+			argv := nmapArgv(args, "/tmp/o.xml", []string{"h"}, raw)
+			if has(argv, "-O") || has(argv, "-A") || has(argv, "-sC") {
+				t.Errorf("%v raw=%v: aggressive flags leaked: %v", args, raw, argv)
+			}
+			if aggressiveNote(args, raw) != "" {
+				t.Errorf("%v raw=%v: unexpected note", args, raw)
+			}
+		}
+	}
+}
+
+// An explicit --script still replaces the curated set, aggressive or
+// not: nmap honours only the last --script, so ours would drop theirs.
+func TestNmapArgvExplicitScriptStillWinsWhenAggressive(t *testing.T) {
+	argv := nmapArgv(map[string]any{"aggressive": true,
+		"extra": "--script ssl-cert"}, "/tmp/o.xml", []string{"h"}, true)
+	joined := strings.Join(argv, " ")
+	if strings.Contains(joined, NSEScripts) {
+		t.Errorf("caller's --script overridden: %v", argv)
+	}
+	if !has(argv, "-A") || !strings.Contains(joined, "--script ssl-cert") {
+		t.Errorf("lost -A or the caller's script: %v", argv)
+	}
+	// A caller's own -A is not duplicated.
+	argv = nmapArgv(map[string]any{"aggressive": true, "extra": "-A"},
+		"/tmp/o.xml", []string{"h"}, true)
+	n := 0
+	for _, a := range argv {
+		if a == "-A" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("-A appears %d times: %v", n, argv)
+	}
+}

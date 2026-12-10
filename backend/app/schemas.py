@@ -156,6 +156,8 @@ class ProjectUpdate(BaseModel):
     auto_resolve_ips: bool | None = None
     auto_reverse_dns: bool | None = None
     auto_nmap: str | None = None
+    #: `-sV -O -A` on standing-order TCP scans. Default on.
+    nmap_aggressive: bool | None = None
     #: "off" | "crawl" | "gobuster" | "both".
     auto_web: str | None = None
     #: "off" | "vuln" | "tech" | "both".
@@ -316,6 +318,7 @@ class ProjectOut(ProjectBase):
     auto_resolve_ips: bool = False
     auto_reverse_dns: bool = False
     auto_nmap: str = "off"
+    nmap_aggressive: bool = True
     auto_nuclei: str = "off"
     # Both of these were accepted by ProjectUpdate and never declared
     # here, so the API took the write, stored it, and then never said
