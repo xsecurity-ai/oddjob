@@ -230,6 +230,10 @@ type HeartbeatResp struct {
 	//: means false, which is the only safe reading: a tunnel into a
 	//: client's network is not something to open on a guess.
 	ProxyEnabled bool `json:"proxy_enabled"`
+	//: Running tasks an operator has asked this agent to stop. Resent on
+	//: every beat until acked through HeartbeatReq.CancelAcked. Absent
+	//: from an older server, which has nothing to cancel.
+	Cancel []int `json:"cancel,omitempty"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.
@@ -301,7 +305,7 @@ type Resource struct {
 }
 
 type Result struct {
-	Status   string    `json:"status"` // done | failed
+	Status   string    `json:"status"` // done | failed | cancelled
 	Output   string    `json:"output,omitempty"`
 	Stderr   string    `json:"stderr,omitempty"`
 	Summary  string    `json:"summary,omitempty"`
@@ -502,6 +506,11 @@ type HeartbeatReq struct {
 	// false is an answer, and the server reads absence as "a build too
 	// old to say".
 	ProxyAllowed bool `json:"proxy_allowed"`
+	// CancelAcked is every id from an earlier beat's `cancel` that this
+	// agent has acted on -- stopped, or did not know (already finished,
+	// never received). The server stops resending those. Omitted when
+	// there is nothing to ack, which is also what an older agent sends.
+	CancelAcked []int `json:"cancel_acked,omitempty"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

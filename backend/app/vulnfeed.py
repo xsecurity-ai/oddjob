@@ -497,6 +497,32 @@ def _cvss(metrics: dict) -> tuple[float | None, str | None, str | None]:
     return None, None, None
 
 
+#: cpeMatch bound field -> the short key stored in `cpe_ranges`.
+_RANGE_KEYS = {"versionStartIncluding": "si", "versionStartExcluding": "se",
+               "versionEndIncluding": "ei", "versionEndExcluding": "ee"}
+
+
+def _cpe_ranges(cve: dict) -> list[dict]:
+    """Each cpeMatch with its bounds, compactly.
+
+    Kept apart from `_cpes` because `cpes` is read with LIKE by the lead
+    engine and must stay a list of plain CPE strings.
+    """
+    out: list[dict] = []
+    for conf in cve.get("configurations") or []:
+        for node in conf.get("nodes") or []:
+            for m in node.get("cpeMatch") or []:
+                c = m.get("criteria")
+                if not c:
+                    continue
+                entry = {"c": c, "v": bool(m.get("vulnerable", True))}
+                for k, short in _RANGE_KEYS.items():
+                    if m.get(k):
+                        entry[short] = str(m[k])[:64]
+                out.append(entry)
+    return out
+
+
 def _cpes(cve: dict) -> tuple[list[str], str]:
     """Every CPE in the record, and a cheap product index for it."""
     out: list[str] = []
@@ -528,6 +554,7 @@ def parse_cve(item: dict) -> dict | None:
             break
     score, vector, sev = _cvss(cve.get("metrics") or {})
     cpes, products = _cpes(cve)
+    ranges = _cpe_ranges(cve)
 
     def _dt(v):
         if not v:
@@ -544,6 +571,10 @@ def parse_cve(item: dict) -> dict | None:
         "summary": summary[:8000] or None,
         "cvss_score": score, "cvss_vector": vector, "severity": sev,
         "cpes": json.dumps(cpes[:200]) if cpes else None,
+        # "[]" rather than NULL when NVD lists no configurations, so a
+        # synced-but-unanalysed CVE is distinguishable from a row synced
+        # before ranges were kept.
+        "cpe_ranges": json.dumps(ranges[:200]),
         "products": products or None,
     }
 

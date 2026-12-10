@@ -137,7 +137,8 @@ mcp = MCPServer("oddjob",
                              "ports/services, vulns and PoCs, scope, "
                              "domain enumeration and the Ghost agent fleet. "
                              "For software research, first call software_guide, then "
-                             "list_known_software and get_software_intel. "
+                             "list_known_software and get_software_intel; "
+                             "software_exposure ranks what to test first. "
                              "All access is scoped by the API key's "
                              "per-project ACL.")
 
@@ -296,6 +297,23 @@ async def list_fingerprint_rules() -> Any:
     return await _req("GET", "/api/software/fingerprints")
 
 
+@tool(agent_equivalent="software_exposure")
+async def software_exposure(project: str, min_priority: int = 0, include_noise: bool = False,
+                            search: str = "", limit: int = 50) -> Any:
+    """What to look at first: software grouped by product+version across hosts, ranked 0-100.
+
+    Each row: hosts/endpoints, version confidence, CVEs whose NVD range CONTAINS the
+    reported version (KEV, CVSS, EPSS, Exploit-DB), the reasons for its priority, and a
+    ready `confirm` {kind, args} to pass to task_ghost (scope and ROE still apply).
+    Version-unknown rows are never scored as vulnerable; version-less generic labels are
+    hidden unless include_noise. Local data only; sends nothing to any target.
+    """
+    return await _req("GET", "/api/software/exposure", params={
+        "project": project, "min_priority": min_priority,
+        "include_noise": str(bool(include_noise)).lower(), "search": search,
+        "limit": max(1, min(int(limit), 500))})
+
+
 @tool(writes=True, agent_equivalent="run_fingerprints")
 async def run_fingerprints(project: str, dry_run: bool = True, limit: int = 2000) -> Any:
     """Evaluate the fingerprint rules over a project's stored web exchanges; sends no traffic.
@@ -385,8 +403,12 @@ async def run_poc_template(project: str, host: str, url: str,
     use create_poc to record it.
 
     The proof is stored `unconfirmed`; a run that matches makes it
-    confirmed, which is the run's claim and not this tool's. Returns
-    `poc_id` and `task_id`; read the verdict with poc_status. Example:
+    confirmed, which is the run's claim and not this tool's. Check the
+    target's log book (get_target.logbook or logbook_check) before
+    repeating an attempt; record the outcome with add_logbook_entry
+    afterwards (a run that reports back adds its own entry, but not why
+    it was tried). Returns `poc_id` and `task_id`; read the verdict with
+    poc_status. Example:
 
         run_poc_template("ACME", "app.acme.example",
                          "https://app.acme.example/",
@@ -762,11 +784,19 @@ async def get_target(project: str, host: str) -> Any:
     exactly this shape for the host modal in the UI. The four-call
     version also silently had no implants in it, because nobody adding
     C2 tracking thought to come and add a fifth call.
+
+    `logbook` is what has already been TRIED against the target and how
+    it went -- counts by outcome and the most recent attempts, failures
+    first, one line each. Read it before proposing an attack.
+    Check the target's log book (get_target.logbook or logbook_check)
+    before repeating an attempt; record the outcome with
+    add_logbook_entry afterwards.
     """
     detail = await _req("GET", f"/api/targets/{project}/{host}/detail")
     if _failed(detail):
         return detail
     dns = await _req("GET", f"/api/targets/{project}/{host}/dns")
+    lb = await _req("GET", f"/api/targets/{project}/{host}/logbook/digest")
     return {
         "target": detail.get("target"),
         # product and version are carried deliberately: they are what
@@ -787,6 +817,10 @@ async def get_target(project: str, host: str) -> Any:
         # Every DNS record type seen at the name (nslookup results).
         "dns_records": [{k: r.get(k) for k in ("rtype", "name", "value", "last_seen")}
                         for r in (dns if isinstance(dns, list) else [])][:200],
+        # Compact and capped server-side (logbook.DIGEST_N); an error
+        # envelope is passed through rather than dropped, so a missing
+        # log book is never mistaken for an empty one.
+        "logbook": lb,
     }
 
 
@@ -1472,7 +1506,7 @@ async def target_timeline(project: str, host: str, kind: str | None = None,
     """What was found and done to one target, newest first.
 
     `kind` filters to one of: discovered, note, scan, service, vuln, poc,
-    credential, change, status.
+    credential, change, status, logbook.
     """
     page = await _req("GET", f"/api/targets/{project}/{host}/timeline",
                       params={"kind": kind, "limit": limit})
@@ -1513,44 +1547,81 @@ async def add_target_note(project: str, host: str, text: str) -> Any:
                             "detail": text.strip() if len(lines) > 1 else None})
 
 
-@tool(agent_equivalent="list_leads")
-async def list_leads(project: str, status: str = "", kind: str = "",
-                     limit: int = 200) -> Any:
-    """Leads on file: inputs learned along the way that earlier enumeration
-    can be re-run with (path_word, name_label, root, term, tech), and
-    whether each is proposed, accepted or rejected. Check before proposing.
+@tool(agent_equivalent="add_logbook_entry", writes=True)
+async def add_logbook_entry(project: str, host: str, action: str, outcome: str,
+                            detail: str | None = None, technique: str | None = None,
+                            tags: list[str] | None = None, port: int | None = None,
+                            url: str | None = None, web_id: int | None = None,
+                            task_id: int | None = None, vuln_id: int | None = None,
+                            poc_id: int | None = None) -> Any:
+    """Record an attempt against a target in its LOG BOOK, and how it went.
+
+    Log EVERY meaningful attempt, including the ones that failed. A failed
+    attempt is as valuable as a success -- it tells the next person not to
+    repeat it. `action` is one line (<=200): "SQLi on /login username
+    param", "Default creds on Tomcat manager". `outcome` is success |
+    failure | partial | inconclusive (it ran and proved nothing) | info.
+    `technique` is a short category (sqli, auth, recon, ...) and is what
+    logbook_check matches on; `detail` is markdown -- commands, payloads,
+    why it failed. The references (port, url, web_id, task_id, vuln_id,
+    poc_id) link the entry to the evidence. Needs `user` on the project;
+    the entry is labelled with this API key's name.
     """
-    rows = await _req("GET", "/api/leads",
-                      params={"project": project, "status": status or None,
-                              "kind": kind or None})
-    lim = max(1, min(int(limit or 200), 1000))
-    items = [{k: r.get(k) for k in ("id", "kind", "value", "host", "status",
-                                    "source", "note")} for r in rows[:lim]]
-    out: dict[str, Any] = {"items": items, "returned": len(items),
-                           "total": len(rows)}
-    if len(rows) > lim:
-        out["truncated"] = f"showing {lim} of {len(rows)}"
+    body: dict[str, Any] = {"action": action, "outcome": outcome}
+    for k, v in (("detail", detail), ("technique", technique), ("tags", tags),
+                 ("port", port), ("url", url), ("web_id", web_id),
+                 ("task_id", task_id), ("vuln_id", vuln_id), ("poc_id", poc_id)):
+        if v is not None:
+            body[k] = v
+    return await _req("POST", f"/api/targets/{project}/{quote(host, safe='')}/logbook",
+                      json=body)
+
+
+_LOGBOOK_ROW = ("id", "host", "outcome", "action", "technique", "created_at",
+                "actor", "source", "detail", "port", "url", "web_id", "task_id",
+                "vuln_id", "poc_id")
+
+
+@tool(agent_equivalent="list_logbook")
+async def list_logbook(project: str, host: str | None = None, outcome: str | None = None,
+                       technique: str | None = None, q: str | None = None,
+                       limit: int = 50) -> Any:
+    """The log book: what has been TRIED and how it went, newest first.
+
+    One host, or the whole engagement with `host` omitted. `outcome` takes
+    a comma list (success, failure, partial, inconclusive, info); `q`
+    searches action, detail, technique and tags. Read it before proposing
+    an attack -- a failed attempt is as valuable as a success, it tells
+    you not to repeat it. Details are cut to 400 characters here.
+    """
+    lim = max(1, min(int(limit or 50), 500))
+    params = {"outcome": outcome, "technique": technique, "q": q, "limit": lim}
+    if host:
+        page = await _req("GET", f"/api/targets/{project}/{quote(host, safe='')}/logbook",
+                          params=params)
+    else:
+        page = await _req("GET", "/api/logbook", params={"project": project, **params})
+    out = _rows(page, _LOGBOOK_ROW, lim)
+    if not _failed(out):
+        for r in out["items"]:
+            if r.get("detail") and len(r["detail"]) > 400:
+                r["detail"] = r["detail"][:400] + "…"
     return out
 
 
-@tool(agent_equivalent="propose_leads", writes=True)
-async def propose_leads(project: str, kind: str, values: list[str],
-                        note: str = "", host: str = "") -> Any:
-    """Suggest inputs earlier enumeration should be re-run with, from
-    something you read (a blog post, a JS bundle, docs).
+@tool(agent_equivalent="logbook_check")
+async def logbook_check(project: str, host: str, technique: str | None = None,
+                        q: str | None = None) -> Any:
+    """Have we tried this? Prior attempts against `host` matching a technique.
 
-    Kinds: path_word (a path to ask web servers for; may name one `host`),
-    name_label (a subdomain label tried under every enumerated zone),
-    root (a new zone; scope still decides), term, tech. Filed as
-    PROPOSED -- a person accepts them, unless the project auto-accepts --
-    and once accepted the standing orders re-run content discovery or
-    name resolution with only the new words. Say in `note` where you
-    saw them.
+    Matches an exact `technique` (sqli, auth, recon, ...) OR `q` anywhere
+    in an entry's action, detail or tags. Returns the matches with outcome
+    and when, and a one-line `verdict`: "3 prior attempts: 2 failed (...),
+    1 succeeded (...)" or "no prior attempts recorded". Call it before
+    repeating an attempt; give at least one of technique and q.
     """
-    return await _req("POST", "/api/leads", params={"project": project},
-                      json={"kind": kind, "values": list(values),
-                            "note": note or None, "host": host or None,
-                            "propose": True})
+    return await _req("GET", f"/api/targets/{project}/{quote(host, safe='')}/logbook/check",
+                      params={"technique": technique, "q": q})
 
 
 @tool(agent_equivalent="list_tags")
@@ -1960,6 +2031,10 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     Read `warning` in the reply: set when no online ghost (or not the
     named one) can run the kind -- its build has no runner for it, or
     it lacks the tool. The task is queued anyway and waits for one.
+
+    Check the target's log book (get_target.logbook or logbook_check)
+    before repeating an attempt; record the outcome with
+    add_logbook_entry afterwards.
     """
     k = (kind or "").strip().lower()
     task_args: dict[str, Any] = dict(args or {})
@@ -2023,6 +2098,10 @@ async def replay_request(project: str, web_id: int | None = None, raw: str = "",
                            "Content-Type: application/x-www-form-urlencoded\n"
                            "\nnext={{callback_url}}",
                        callback="tcp")
+
+    Check the target's log book (get_target.logbook or logbook_check)
+    before repeating an attempt; record the outcome with
+    add_logbook_entry afterwards.
     """
     if (web_id is None) == (not (url or "").strip()):
         return {"error": "give exactly one of `web_id` (a captured exchange) "
@@ -2198,6 +2277,10 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
     (no runner in its build, or no tool); the tasks are queued anyway
     and wait in the pool for one that can. list_ghosts' `cannot_run`
     says which ghost lacks what.
+
+    Check the target's log book (get_target.logbook or logbook_check)
+    before repeating an attempt; record the outcome with
+    add_logbook_entry afterwards.
     """
     k = (kind or "").strip().lower()
     if k in ("install", "shell"):
@@ -2333,15 +2416,50 @@ async def set_ghost_routing(project: str, max_parallel: int | None = None,
 
 @tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_task")
 async def cancel_ghost_task(project: str, task_id: int) -> Any:
-    """Delete a QUEUED Ghost task that has not started.
+    """Cancel a Ghost task: take it out of the queue, or stop it running.
 
-    Refused with a 409 once the task is running, and rightly: deleting
-    the row here would not stop the scan — it is already executing on the
-    ghost — and would only throw away the result when it reports. Killing
-    the ghost is what stops work that has started.
+    QUEUED: deleted; nothing had been sent. RUNNING (or claimed): the
+    ghost holding it is told on its next heartbeat and terminates the work
+    gracefully -- SIGTERM to the scanner's process group, SIGKILL ten
+    seconds later if it has not exited, an in-process runner stopped
+    through its context, any callback listener closed. The task then
+    reads `cancelling` until the ghost reports it `cancelled`, with
+    whatever partial output it had kept on the task and NOT imported
+    (import_ghost_task can file it by hand). It is never retried. A ghost
+    too old to understand the request is given ~90s, then the task is
+    closed as cancelled and anything that ghost sends later is discarded.
+
+    Returns `was` (queued|running) and `state` (cancelled|cancelling).
+    409 for a task that has already finished.
     """
-    return await _req("DELETE", f"/api/ghosts/tasks/{task_id}",
+    return await _req("POST", f"/api/ghosts/tasks/{task_id}/cancel",
                       params={"project": project})
+
+
+@tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_tasks")
+async def cancel_ghost_tasks(project: str, ids: list[int] | None = None,
+                             kind: str = "", agent_id: int | None = None,
+                             which: str = "any", all_active: bool = False,
+                             limit: int = 1000) -> Any:
+    """Cancel many Ghost tasks at once -- queued ones removed, running ones
+    terminated gracefully on their ghosts.
+
+    Name them in `ids`, or choose by filter: `kind`, `agent_id` (the ghost
+    holding or addressed), narrowed by `which` = any | queued | running.
+    `all_active` with no other filter cancels every waiting and running task on
+    the engagement; at least one selector is required. Same semantics as
+    cancel_ghost_task per task: queued work is deleted, running work is
+    asked to stop (SIGTERM, then SIGKILL after 10s) and keeps its partial
+    output unimported. Returns `cancelled` (ids now gone or closed),
+    `cancelling` (ids whose ghost has been asked to stop) and `skipped`
+    (named ids that had already finished, with why).
+    """
+    return await _req("POST", "/api/ghosts/tasks/cancel",
+                      params={"project": project},
+                      json={"ids": list(ids or []), "kind": kind or None,
+                            "agent_id": agent_id, "which": which or "any",
+                            "all_active": bool(all_active),
+                            "limit": max(1, min(int(limit), 5000))})
 
 
 @tool(writes=True, agent_equivalent="import_ghost_task")

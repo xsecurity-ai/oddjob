@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import (
@@ -263,6 +265,10 @@ def deployment_summary(deployment: Deployment) -> dict:
     attached = template or (intel.templates[-1] if intel.templates else None)
     return {
         "version": version_label(interpretation.knowledge) if interpretation else "Not established",
+        # What the inventory reported when the deployment was recorded --
+        # unverified, and shown as such beside the established version
+        # rather than in place of it.
+        "reported_version": deployment.version,
         "confidence": deployment.confidence,
         "confidence_by": deployment.assessed_by,
         "template_id": attached.id if attached else None,
@@ -405,6 +411,28 @@ def detections(wid: int, raw_extra: str | None, sources: str | None):
                "\n".join(lines), label)
 
 
+@dataclass
+class Observation:
+    """One stored claim that a product runs somewhere, with what the
+    exposure rollup needs beyond the dossier import's tuple."""
+    name: str
+    endpoint: str
+    version: str | None
+    source: str
+    observed: datetime
+    detail: str
+    #: service | rule | nuclei | tech | asset
+    kind: str
+    host: str = ""
+    port: int | None = None
+    cpes: list[str] = field(default_factory=list)
+    banner: str | None = None
+    #: nmap's detection method for services: probed | table | manual.
+    method: str | None = None
+    service_name: str | None = None
+    tunnel: str | None = None
+
+
 async def inventory(session: AsyncSession, project_id: int):
     """Yield existing observations only. No probes, DNS, or agent tasks.
 
@@ -412,16 +440,40 @@ async def inventory(session: AsyncSession, project_id: int):
     researcher decision. Source IDs and observation timestamps survive import.
     Raw exchanges are deliberately not copied into this general-purpose view.
     """
+    async for o in observations(session, project_id):
+        yield o.name, o.endpoint, o.version, o.source, o.observed, o.detail
+
+
+def _cpe_list(raw: str | None) -> list[str]:
+    try:
+        value = json.loads(raw) if raw else []
+    except (ValueError, TypeError):
+        return []
+    return [str(c) for c in value if isinstance(c, str)] if isinstance(value, list) else []
+
+
+async def observations(session: AsyncSession, project_id: int):
+    """Every stored software observation in a project, richly.
+
+    The one reader of the inventory: `inventory` (the dossier import)
+    and the exposure rollup both come through here, so the two cannot
+    disagree about what has been observed.
+    """
     rows = await session.execute(select(
         Service.id, Target.host, Service.port, Service.protocol, Service.product,
-        Service.version, Service.method, Service.updated_at,
+        Service.version, Service.method, Service.updated_at, Service.cpe,
+        Service.banner, Service.name, Service.tunnel,
     ).join(Target).where(in_project(project_id), Service.product.is_not(None)))
-    for sid, host, port, protocol, product, version, method, observed in rows:
+    for (sid, host, port, protocol, product, version, method, observed, cpe,
+         banner, sname, tunnel) in rows:
         if product and product.strip():
             endpoint = f"{host}:{port}/{protocol}"
-            yield product, endpoint, version, f"Service {sid}", observed, (
+            yield Observation(
+                product, endpoint, version, f"Service {sid}", observed,
                 f"Stored service product: {product}\nReported version: {version or 'unknown'}"
-                f"\nDetection method: {method or 'not recorded'}")
+                f"\nDetection method: {method or 'not recorded'}",
+                kind="service", host=host, port=port, cpes=_cpe_list(cpe), banner=banner,
+                method=method, service_name=sname, tunnel=tunnel)
 
     # A web row is one captured exchange, so when it was observed is when
     # it was captured: `created_at`. `updated_at` moves for bookkeeping
@@ -444,9 +496,12 @@ async def inventory(session: AsyncSession, project_id: int):
         # view shows them; those copies are skipped below rather than
         # imported a second time with less said about them.
         explained: set[str] = set()
+        host, port = url_host_port(url)
         for name, version, source, detail, label in detections(wid, extra, sources):
             explained.add(label)
-            yield name, url, version, source, observed, detail
+            yield Observation(name, url, version, source, observed, detail,
+                              kind="nuclei" if source.startswith("Nuclei") else "rule",
+                              host=host, port=port)
         if not raw:
             continue
         try:
@@ -463,17 +518,37 @@ async def inventory(session: AsyncSession, project_id: int):
             name, sep, version = label.rpartition(":")
             if not sep or not version[:1].isdigit():
                 name, version = label, ""
-            yield name, url, version, f"Web exchange {wid}", observed, (
-                f"Technology label: {label}\nSource: {sources or 'not recorded'}")
+            yield Observation(name, url, version, f"Web exchange {wid}", observed, (
+                f"Technology label: {label}\nSource: {sources or 'not recorded'}"),
+                kind="tech", host=host, port=port)
 
     rows = await session.execute(select(
         WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version, WebAsset.updated_at,
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
     for aid, url, name, version, observed in rows:
         if name and name.strip():
-            yield name, url, version, f"Web asset {aid}", observed, (
+            host, port = url_host_port(url)
+            yield Observation(name, url, version, f"Web asset {aid}", observed, (
                 f"Library inferred from asset: {name}\nReported version: {version or 'unknown'}"
-                "\nA library reference does not establish ownership of its hosting server.")
+                "\nA library reference does not establish ownership of its hosting server."),
+                kind="asset", host=host, port=port)
+
+
+def url_host_port(endpoint: str) -> tuple[str, int | None]:
+    """(host, port) for a URL or a `host:port/proto` endpoint."""
+    e = (endpoint or "").strip()
+    if "://" in e:
+        try:
+            u = urlsplit(e)
+            port = u.port or {"http": 80, "https": 443}.get(u.scheme.lower())
+            return (u.hostname or "").lower(), port
+        except ValueError:
+            return "", None
+    hostport = e.split("/", 1)[0]
+    host, sep, port = hostport.rpartition(":")
+    if sep and port.isdigit():
+        return host.strip("[]").lower(), int(port)
+    return hostport.lower(), None
 
 
 def add_observation(doc: Dossier, endpoint: str, version: str | None,

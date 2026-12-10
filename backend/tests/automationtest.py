@@ -659,6 +659,50 @@ async def zones():
 
 asyncio.run(zones())
 
+print("\n--- the amass backlog cap paces the queue, and refills as it drains ---")
+# A zone owed amass would be queued -- unless the project is already
+# holding AUTO_BACKLOG_CAP amass tasks. Then nothing new, until one
+# finishes and the next cycle tops the queue back up.
+call("/api/projects", "POST", {"code": "CAPZ", "name": "Capped"}, token=admin)
+call("/api/projects/CAPZ/scope", "POST",
+     {"lines": ["*.capped.acme.example"]}, token=admin)
+call("/api/targets?project=CAPZ", "POST",
+     {"host": "one.capped.acme.example"}, token=admin)
+
+
+async def backlog_cap():
+    from app.automation import AUTO_BACKLOG_CAP
+
+    async def fresh(s, pr):
+        return (await s.execute(select(AgentTask.id).where(
+            AgentTask.project_id == pr.id, AgentTask.kind == "amass",
+            AgentTask.args.like('%"capped.acme.example"%')))).all()
+
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "CAPZ"))).scalar_one()
+        s.add(Agent(project_id=pr.id, name="cap-ghost", status="online",
+                    callback_key_hash="c" * 64))
+        s.add_all([AgentTask(project_id=pr.id, kind="amass", status="queued",
+                             args=json.dumps({"domain": f"b{i}.acme.example"}))
+                   for i in range(AUTO_BACKLOG_CAP)])
+        pr.auto_amass = True
+        await s.commit()
+        n = await run_once(s, pr)
+        check(f"no new amass while {AUTO_BACKLOG_CAP} are already queued",
+              not await fresh(s, pr) and not n.get("auto_amass"), n)
+        one = (await s.execute(select(AgentTask).where(
+            AgentTask.project_id == pr.id, AgentTask.kind == "amass",
+            AgentTask.status == "queued").limit(1))).scalar_one()
+        one.status = "done"
+        await s.commit()
+        n = await run_once(s, pr)
+        check("...and it is topped back up as the backlog drains",
+              len(await fresh(s, pr)) == 1 and n.get("auto_amass") == 1, n)
+
+
+asyncio.run(backlog_cap())
+
 print("\n--- the walk sees zones a registrable-domain-only derivation misses ---")
 # A project scoped `*.api.openai.com` has a target under that zone.
 # The registrable domain is `openai.com`; the wildcard does NOT cover

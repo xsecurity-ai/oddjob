@@ -832,9 +832,16 @@ func TestNmapArgvExplicitScriptStillWinsWhenAggressive(t *testing.T) {
 // broken scanner: TestMain sees it and exits 1 without a word.
 const stubExitEnv = "GHOST_TEST_STUB_EXIT1"
 
+// runStub, when set (by a platform's test file), gets a chance to act
+// as a stand-in scanner before any test runs -- see cancel_unix_test.go.
+var runStub func()
+
 func TestMain(m *testing.M) {
 	if os.Getenv(stubExitEnv) == "1" {
 		os.Exit(1)
+	}
+	if runStub != nil {
+		runStub()
 	}
 	os.Exit(m.Run())
 }

@@ -86,7 +86,9 @@ def why_unconfirmed(poc: Poc | None) -> str | None:
 
 
 async def apply_result(session: AsyncSession, poc_id: int,
-                       output: str) -> Poc | None:
+                       output: str, *, task_id: int | None = None,
+                       project_id: int | None = None,
+                       actor: str | None = None) -> Poc | None:
     """Record what a `poc` task reported. -> the row, or None.
 
     Tolerant of a payload it does not recognise, and deliberately so:
@@ -134,4 +136,21 @@ async def apply_result(session: AsyncSession, poc_id: int,
     # today" and "this is fixed" are different claims.
     poc.status = {0: "confirmed", 1: "not_reproduced",
                   2: "unconfirmed"}[code]
+
+    # The log book: one entry per RUN (keyed on the task that ran it),
+    # because a proof run is exactly the kind of attempt the next person
+    # should see before running it again -- and a run that did not
+    # reproduce is the half nothing else on the target says. Exit codes
+    # map without judgement: 0 worked, 1 ran and did not, 2 proved
+    # nothing either way. Never fatal: see `logbook.record_auto`.
+    if task_id is not None and project_id is not None:
+        from . import logbook
+        await logbook.record_auto(
+            session, target_id=poc.target_id, project_id=project_id,
+            key=f"poc-task:{task_id}", source="ghost", actor=actor,
+            action=f"PoC run: {poc.title}"[:logbook.ACTION_MAX],
+            outcome={0: "success", 1: "failure", 2: "inconclusive"}[code],
+            technique="poc", detail=poc.verdict, poc_id=poc.id,
+            task_id=task_id, vuln_id=poc.vuln_id,
+            url=poc.target_url or None)
     return poc

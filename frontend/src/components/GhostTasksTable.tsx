@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Tooltip, alpha } from '@mui/material'
 import ReplayIcon from '@mui/icons-material/ReplayOutlined'
 import MoreVertIcon from '@mui/icons-material/MoreVertOutlined'
+import StopIcon from '@mui/icons-material/StopCircleOutlined'
 import type { ColumnDef } from '../lib/columns'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -10,6 +11,7 @@ import {
 import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { useAuth } from '../lib/auth'
 import { DataTable } from './DataTable'
+import { CancelTaskDialog, type CancelTarget } from './CancelTaskDialog'
 import { neon } from '../theme'
 
 /**
@@ -24,15 +26,22 @@ import { neon } from '../theme'
  * first, by `queue_order` -- the server's reading of the dispatcher's
  * own ranking, band then hand placement then fairness -- and everything
  * else behind them newest first. Right-click a waiting row to move it
- * or change its priority; the same menu is behind the ⋮ button.
+ * or change its priority; the same menu is behind the ⋮ button, and on
+ * a running row it is where a task is terminated. Click a running row
+ * to watch it, and stop it from there too.
  */
 
 const STATE_COLOR: Record<string, string> = {
   'complete': neon.green,
   'in progress': neon.cyan,
+  'cancelling': neon.orange,
   'awaiting': neon.yellow,
   'failed': neon.red,
+  'cancelled': neon.muted,
 }
+
+/** States a task is still on a ghost in: the clock ticks for both. */
+const LIVE = new Set(['in progress', 'cancelling'])
 
 /**
  * A ticking clock, but only while something is actually running.
@@ -129,18 +138,23 @@ function queueComparator(a: unknown, b: unknown): number {
   return x === y ? 0 : x < y ? -1 : 1
 }
 
-/** The modal that opens when a completed task row is clicked. Shows the
- *  tool's raw output and offers to re-run the importer over it. */
+/** The modal that opens when a task row is clicked. Shows the tool's
+ *  raw output and offers to re-run the importer over it; on a running
+ *  task, offers to terminate it, and follows it until it stops. */
 export function TaskDetailModal({ project, taskId, onClose }: {
   project: string; taskId: number | null; onClose: () => void
 }) {
   const qc = useQueryClient()
   const { canWrite } = useAuth()
+  const [confirm, setConfirm] = useState<CancelTarget | null>(null)
 
   const detail = useQuery({
     queryKey: ['ghost-task-detail', project, taskId],
     queryFn: () => api.ghostTaskDetail(project, taskId!),
     enabled: taskId !== null,
+    // Followed while it is still on a ghost, so "cancelling…" turns into
+    // "cancelled" (and the partial output appears) without a reopen.
+    refetchInterval: (q) => (LIVE.has(String(q.state.data?.state ?? '')) ? 3000 : false),
   })
 
   const reimport = useMutation({
@@ -166,8 +180,36 @@ export function TaskDetailModal({ project, taskId, onClose }: {
     <Dialog open={taskId !== null} onClose={onClose} maxWidth="lg" fullWidth>
       <DialogTitle sx={{ color: neon.text, fontSize: 15 }}>
         Task #{taskId} — {d?.kind ?? ''} on {d?.subject ?? ''}
+        {d && (
+          <Box component="span" sx={{ ml: 1.5, fontSize: 12, fontWeight: 600,
+                                      color: STATE_COLOR[d.state] ?? neon.muted }}>
+            {d.state === 'cancelling' ? 'cancelling…' : d.state}
+          </Box>
+        )}
       </DialogTitle>
       <DialogContent dividers>
+        {/* A running task: what it is, and the way to stop it. */}
+        {d && LIVE.has(d.state) && (
+          <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ color: neon.muted, fontSize: 12, flex: 1 }}>
+              {d.state === 'cancelling'
+                ? `Asked to stop${d.agent_name ? ` on ${d.agent_name}` : ''}. `
+                  + 'It reads cancelled once the ghost reports it stopped; '
+                  + 'whatever it had found is kept here, not imported.'
+                : `Running${d.agent_name ? ` on ${d.agent_name}` : ''}. `
+                  + 'Its output arrives when it finishes.'}
+            </Box>
+            {canWrite(project) && d.state === 'in progress' && (
+              <Button variant="outlined" size="small" startIcon={<StopIcon />}
+                onClick={() => setConfirm({ id: d.id, kind: d.kind, subject: d.subject,
+                                            running: true, agent: d.agent_name })}
+                sx={{ color: neon.red, borderColor: alpha(neon.red, 0.4),
+                      '&:hover': { borderColor: neon.red } }}>
+                Terminate
+              </Button>
+            )}
+          </Box>
+        )}
         {/* The tool's actual output. Monospace, scrollable, because a
             masscan over a /16 is several megabytes of JSON. */}
         <Box sx={{ mb: 2 }}>
@@ -219,7 +261,7 @@ export function TaskDetailModal({ project, taskId, onClose }: {
 
         {/* Reimport button. Only when the task has importable output and
             the operator can write to the project. */}
-        {canWrite(project) && d?.import_as && (
+        {canWrite(project) && d?.import_as && !LIVE.has(d.state) && (
           <Button
             variant="outlined"
             size="small"
@@ -228,7 +270,8 @@ export function TaskDetailModal({ project, taskId, onClose }: {
             disabled={reimport.isPending || !d?.has_output}
             sx={{ color: neon.cyan, borderColor: alpha(neon.cyan, 0.4), '&:hover': { borderColor: neon.cyan } }}
           >
-            {reimport.isPending ? 'Re-importing…' : 'Re-import'}
+            {reimport.isPending ? 'Importing…'
+              : d.state === 'cancelled' ? 'Import partial output' : 'Re-import'}
           </Button>
         )}
         {reimport.isError && (
@@ -237,6 +280,8 @@ export function TaskDetailModal({ project, taskId, onClose }: {
           </Box>
         )}
       </DialogContent>
+      <CancelTaskDialog project={project} task={confirm}
+        onClose={() => setConfirm(null)} />
     </Dialog>
   )
 }
@@ -259,7 +304,7 @@ export function GhostTasksTable({ project }: { project: string }) {
   // running means no timer, which matters because this table sits
   // on a page people leave open.
   const anyRunning = useMemo(
-    () => (q.data ?? []).some((t) => t.state === 'in progress'),
+    () => (q.data ?? []).some((t) => LIVE.has(t.state)),
     [q.data])
   const now = useNow(anyRunning)
 
@@ -322,19 +367,26 @@ export function GhostTasksTable({ project }: { project: string }) {
       field: 'state', headerName: 'Status', width: 124,
       type: 'singleSelect', // The words the rows carry (agents.py `_STATE`), not the stored
       // status: filtering on "done" matched nothing because rows say "complete".
-      valueOptions: ['awaiting', 'in progress', 'complete', 'failed', 'cancelled'],
+      valueOptions: ['awaiting', 'in progress', 'cancelling', 'complete', 'failed', 'cancelled'],
       renderCell: (p) => {
         const c = STATE_COLOR[String(p.value)] ?? neon.muted
         return (
           <Box sx={{ color: c, fontWeight: 600, fontSize: 12 }}>
-            {p.value}
+            {p.value === 'cancelling'
+              ? (
+                <Tooltip title={p.row.cancel_acked_at
+                  ? 'The ghost has heard and is stopping it.'
+                  : 'Asked to stop; the ghost hears on its next heartbeat.'}>
+                  <span>cancelling…</span>
+                </Tooltip>)
+              : p.value}
             {/* How long it has been going. A task that has run for
                 two minutes and one that has been wedged for three
                 hours look identical otherwise, and the second is
                 the one worth knowing about. Shown inline so it can
                 be scanned down the column, with the full reading on
                 hover. */}
-            {p.row.state === 'in progress' && p.row.started_at && (
+            {LIVE.has(p.row.state) && p.row.started_at && (
               <Tooltip title={`Running for ${elapsedLong(
                 now - new Date(String(p.row.started_at)).getTime())}`}>
                 <Box component="span" sx={{ color: neon.muted,
@@ -390,10 +442,9 @@ export function GhostTasksTable({ project }: { project: string }) {
       filterable: false, align: 'center', headerAlign: 'center',
       renderCell: (p) => {
         if (!canWrite(project)) return null
-        const isFailed = p.row.state === 'failed'
-        const isQueued = p.row.state === 'awaiting'
-        // A running or complete task has nothing to act on.
-        if (!isFailed && !isQueued) return null
+        // Waiting (move, prioritize, cancel), running (terminate) or
+        // failed (retry). A finished or cancelling task has nothing.
+        if (!['awaiting', 'in progress', 'failed'].includes(p.row.state)) return null
         return (
           <TaskActions onOpen={(el) => setMenu({ row: p.row, anchor: { el } })} />
         )
@@ -417,16 +468,16 @@ export function GhostTasksTable({ project }: { project: string }) {
           // Only where there is something to do; anywhere else the
           // browser's own menu (copy, inspect) is the useful one.
           if (!canWrite(project)) return
-          if (row.state !== 'awaiting' && row.state !== 'failed') return
+          if (!['awaiting', 'in progress', 'failed'].includes(row.state)) return
           e.preventDefault()
           setMenu({ row, anchor: { x: e.clientX, y: e.clientY } })
         }}
         onRowClick={(row) => {
-          // Completed tasks with output open the detail modal. A task
-          // that has not finished has nothing to show yet, and one with
-          // no importable output (a lookup, a poc) has nothing to
-          // re-import.
-          if (row.state === 'complete' && row.has_output) {
+          // Finished tasks with output open the detail modal -- a
+          // cancelled one included, for its partial output. A running
+          // one opens it too: that is where it is watched and stopped.
+          if (LIVE.has(row.state)
+              || ((row.state === 'complete' || row.state === 'cancelled') && row.has_output)) {
             setSelectedTask(row.id)
           }
         }}
@@ -442,6 +493,10 @@ export function GhostTasksTable({ project }: { project: string }) {
           id: menu.row.id,
           queued: menu.row.state === 'awaiting',
           failed: menu.row.state === 'failed',
+          running: menu.row.state === 'in progress',
+          kind: menu.row.kind,
+          subject: menu.row.subject,
+          agent: menu.row.agent_name,
           priority: menu.row.priority,
           band_rank: menu.row.band_rank,
           band_size: menu.row.band_size,

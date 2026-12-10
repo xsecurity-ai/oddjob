@@ -34,6 +34,8 @@ import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentPanel } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
 import { KnownSoftwareView } from '../src/views/KnownSoftwareView'
+import { ExposureDetail } from '../src/components/SoftwareExposure'
+import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
 import softwareFixture from '../../scripts/fixtures/known-software.json'
 import { AuthProvider } from '../src/lib/auth'
@@ -333,6 +335,50 @@ check('selection opens a separate resizable pane with no inline dropdown',
       && !split.includes('class="detail"') && !split.includes('class="chev"'))
 check('missing template is disabled and selected row is highlighted',
       /disabled=""[^>]*>No template/.test(split) && split.includes('aria-selected="true"'))
+
+const apacheRow: ExposureRow = {
+  id: 'apache:http_server@2.4.49', key: 'apache:http_server@2.4.49', product: 'Apache HTTP Server',
+  product_key: 'apache:http_server', vendor: 'apache', category: 'server', identity: 'alias',
+  cpe: ['cpe:2.3:a:apache:http_server'], version: '2.4.49', version_kind: 'exact',
+  version_confidence: 'reported', hosts: ['web1.acme.example', 'web2.acme.example'],
+  endpoints: [{ host: 'web1.acme.example', port: 80, endpoint: 'web1.acme.example:80/tcp', label: 'Apache httpd',
+    version_raw: '2.4.49', distro: '', confidence: 'reported', best_source: 'service', sources: ['Service 1'],
+    conflicting_versions: ['2.4.48'], observed_at: null, software_id: 7, deployment_id: 'dep-1' }],
+  noise: false, affected: [{ cve: 'CVE-2099-1001', verdict: 'affected', cvss: 7.5, severity: 'high', kev: true,
+    kev_added: null, epss: 0.9, summary: 'Test record', ranges_recorded: true, exploit: true }],
+  affected_total: 1, indeterminate: [], product_level_cves: 2, ranges_missing: 0,
+  exploits: [{ edb_id: 990001, title: 'Acme test exploit', type: 'remote', verified: true, cves: ['CVE-2099-1001'] }],
+  kev: true, max_cvss: 7.5, priority: 85, tier: 'critical', reasons: ['1 CISA KEV CVE(s) in range: CVE-2099-1001'],
+  confirm: { kind: 'nuclei_confirm', args: { targets: ['http://web1.acme.example:80'], extra: '-etags authenticated -id CVE-2099-1001' }, note: 'n' },
+}
+const unknownRow: ExposureRow = { ...apacheRow, id: 'f5:nginx@?', key: 'f5:nginx@?', product: 'nginx', version: '',
+  version_confidence: 'unknown', affected: [], affected_total: 0, exploits: [], kev: false, max_cvss: null,
+  priority: 0, tier: 'info', reasons: ['version unknown: CVEs cannot be matched until one is established'], confirm: null }
+software.setQueryData(['software-exposure', 'ACME', false], { items: [apacheRow, unknownRow], total: 2, hidden_noise: 3,
+  caveat: 'Ranked from what this engagement has RECORDED.', summary: { groups: 2, with_affected_cves: 1, kev: 1,
+  version_unknown: 1, ranges_missing: true } })
+window.location.search = ''
+const exposure = renderToString(<QueryClientProvider client={software}><AuthProvider>
+  <KnownSoftwareView project="ACME" />
+</AuthProvider></QueryClientProvider>)
+check('Exposure is the default view and ranks with tier and KEV',
+      exposure.includes('Priority') && exposure.includes('critical') && exposure.includes('KEV')
+      && exposure.indexOf('Apache HTTP Server') < exposure.indexOf('>nginx<'))
+check('hidden noise and missing ranges are said, not silently dropped',
+      exposure.includes('3 hidden') && exposure.includes('predate version-range storage'))
+const detail = renderToString(<QueryClientProvider client={software}>
+  <ExposureDetail row={apacheRow} project="ACME" onIntel={() => {}} />
+</QueryClientProvider>)
+check('exposure detail gives reasons, endpoints, CVEs, exploits and a confirmation action',
+      detail.includes('Why this priority') && detail.includes('web1.acme.example:80/tcp')
+      && detail.includes('CVE-2099-1001') && /EDB-(<!-- -->)?990001/.test(detail)
+      && detail.includes('Queue nuclei confirmation') && /also seen: (<!-- -->)?2\.4\.48/.test(detail)
+      && detail.includes('Intel'))
+const unknownDetail = renderToString(<QueryClientProvider client={software}>
+  <ExposureDetail row={unknownRow} project="ACME" onIntel={() => {}} />
+</QueryClientProvider>)
+check('an unknown version offers no confirmation and asks for the version',
+      !unknownDetail.includes('Queue nuclei confirmation') && unknownDetail.includes('establish the version'))
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

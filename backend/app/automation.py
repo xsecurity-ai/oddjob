@@ -138,8 +138,7 @@ WEB_PER_CYCLE = 250
 #: in `BACKLOG_CAPPED_KINDS`. Every other policy is bounded by the
 #: estate and its subjects take seconds, so queueing the whole backlog
 #: at once is right -- see "a cycle does the whole backlog". amass is
-#: neither: a task runs for minutes, holds a heavy slot, and its
-#: subject list is fed by lead re-runs rather than by the estate. One
+#: neither: a task runs for minutes and holds a heavy slot. One
 #: engagement reached 911 queued and 1,809 failed amass tasks, every
 #: Ghost slot full of them and an operator's replays waiting behind.
 #: 200 is several hours of work for a ten-Ghost fleet at two slots
@@ -407,11 +406,6 @@ class Snapshot:
     #: `username`, `password`). Merged into web tasks by `run_once` so
     #: a crawl is authenticated when the engagement says it should be.
     creds: dict[str, dict] = field(default_factory=dict)
-    #: Accepted leads: {kind: {host-or-None: {value}}}. None is the
-    #: whole engagement. See app/leads.py.
-    leads: dict[str, dict[str | None, set[str]]] = field(default_factory=dict)
-    #: {(kind, subject): words a lead re-run has already sent}.
-    lead_covered: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
 #: What each policy is set to when the kitchen sink is open.
@@ -932,8 +926,6 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
             out += [Candidate("nmap", h, _nmap_args(a, s.nmap_aggressive),
                               "auto_nmap")
                     for a in NMAP_PROFILES[s.auto_nmap]]
-
-    out += lead_reruns(s, allow, limit)
     return out
 
 
@@ -942,73 +934,6 @@ def _nmap_args(profile: dict, aggressive: bool) -> dict:
     if aggressive and profile.get("technique") != "udp":
         return {**profile, **NMAP_AGGRESSIVE}
     return dict(profile)
-
-
-def lead_reruns(s: Snapshot, allow, limit: int | None = None
-                ) -> list[Candidate]:
-    """Re-runs owed because an accepted lead is new input. app/leads.py.
-
-    Only for a subject its standing order has ALREADY run (it is in
-    `tasked`), and only with the words that subject has not been sent.
-    A subject the base run has not reached yet is the base run's to
-    do first; a lead re-run racing it would be the same origin asked
-    twice at once.
-    """
-    from . import leads as L
-    out: list[Candidate] = []
-    cap = WEB_PER_CYCLE if limit is None else min(limit, WEB_PER_CYCLE)
-
-    paths = s.leads.get("path_word") or {}
-    if paths and s.auto_web in WEB_KINDS and "gobuster" in WEB_KINDS[s.auto_web]:
-        everywhere = paths.get(None, set())
-        want: list[tuple[str, list[str]]] = []
-        for u in sorted(s.web_urls):
-            ul = u.lower()
-            if ("gobuster", ul) not in s.tasked:
-                continue
-            words = everywhere | paths.get((host_of(u) or "").lower(), set())
-            new = sorted(words - s.lead_covered.get(("gobuster", ul), set()))
-            if new:
-                want.append((u, new[:L.MAX_WORDS_PER_TASK]))
-        ok = set(allow("gobuster", [u for u, _ in want]))
-        out += [Candidate("gobuster", u,
-                          {"targets": [u], L.GOBUSTER_WORDS: new,
-                           L.GOBUSTER_ONLY: True}, "leads")
-                for u, new in want if u in ok][:cap]
-
-    # Accepted before `leads.clean` refused numbers, so filtered here as
-    # well: the rows already in the database are the ones that flooded.
-    labels = {v for v in (s.leads.get("name_label") or {}).get(None, set())
-              if L.usable_label(v)}
-    if labels and s.auto_amass:
-        # Under every ZONE amass has already enumerated: a naming
-        # scheme learned on one zone of an estate is usually the
-        # estate's, and the zones it is tried under are ones the scope
-        # already admits.
-        #
-        # Zones, not every name that was ever handed to amass. `tasked`
-        # and `searched` both hold individual hostnames -- the Kitchen
-        # Sink enumerate walks every known host from the host itself
-        # down to its apex, so `a.b.acme.example` lands there as well
-        # as `acme.example`. Reading them as zones put each label in
-        # front of every host the project knew: `15.apps.<zone>`,
-        # `15.rpr.<zone>`, `1990.api.alt.www4.<zone>` -- nine hundred
-        # queued amass tasks from two words. The zones are the ones
-        # `auto_amass` itself would enumerate: registrable domains and
-        # the zones the scope names.
-        real = set(s.scope_zones) | {
-            gen.registrable(h) for h, _ in name_subjects(s) if not is_ip(h)}
-        done = {z for k, z in s.tasked if k == "amass"} | s.searched
-        zones = sorted(z for z in done if z in real)
-        want2 = [(z, sorted(labels - s.lead_covered.get(("amass", z), set())))
-                 for z in zones]
-        want2 = [(z, new[:L.MAX_WORDS_PER_TASK]) for z, new in want2 if new]
-        ok = set(allow("amass", [z for z, _ in want2]))
-        out += [Candidate("amass", z,
-                          {"domain": z, L.AMASS_WORDS: new, L.AMASS_ONLY: True,
-                           "mode": "passive"}, "leads")
-                for z, new in want2 if z in ok][:cap]
-    return out
 
 
 #: Worst first. The `auto_poc` value is a FLOOR, so "medium" means
@@ -1105,15 +1030,6 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     # which is the exact complaint this exists to end.
     scope_zones = await walked_zones(session, pr.id)
 
-    # Accepted leads, and what lead re-runs have already sent. A `root`
-    # lead is a zone like any other here: amass is asked about it once,
-    # and only if the scope gate admits it (`allow` in `plan`).
-    from . import leads as lead_mod
-    lead_sets = await lead_mod.accepted(session, pr.id)
-    scope_zones |= {r for vs in (lead_sets.get("root") or {}).values()
-                    for r in vs}
-    lead_covered = await lead_mod.covered(session, pr.id)
-
     # DERIVED, not hand-listed. A kind missing from this tuple has no
     # entry in `tasked`, so its "have we already done this" check can
     # never be true and the policy re-queues the same subject on every
@@ -1198,9 +1114,7 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
         # Loaded here with the rest of the estate so `gaps` can ask it
         # without a session, and so `run_once` does not load it twice.
         scope=await index_for(session, pr.id),
-        creds=creds_by_host,
-        leads={k: dict(v) for k, v in lead_sets.items()},
-        lead_covered=dict(lead_covered))
+        creds=creds_by_host)
 
 
 async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:

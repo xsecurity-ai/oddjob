@@ -320,6 +320,22 @@ on every heartbeat and removes it on a clean exit; finding it at startup
 is how the next process knows, and says at registration, how the last
 one ended. `list_ghosts` shows the restart count and that account.
 
+### Cancelling a running task
+
+Cancelling a task in Oddjob (the task table, `cancel_ghost_task`, or
+`POST /api/ghosts/tasks/{id}/cancel`) removes it if it is still queued.
+If it is running, the Ghost holding it hears on its next heartbeat
+(`cancel: [ids]`) and stops it gracefully: a child scanner's whole
+process group gets SIGTERM, then SIGKILL ten seconds later if it is
+still there (a plain kill on Windows); an in-process runner stops on its
+context; a callback listener closes without waiting out its window. The
+task reports `cancelled` with whatever partial output it had, which is
+kept on the task and not imported. It is not an OOM kill or an
+interruption, and it is never retried. The Ghost acks the id on its next
+beat; one that predates this never does, and after about 90 seconds
+Oddjob closes the task out on its own and discards whatever that Ghost
+sends for it later.
+
 ### Carrying the SOCKS proxy
 
 A Ghost can carry an operator's browser traffic into the network it sits

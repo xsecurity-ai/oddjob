@@ -30,7 +30,7 @@ from .routers import (
     findings,
     google,
     health,
-    leads,
+    logbook,
     magic,
     meta,
     projects,
@@ -583,7 +583,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           audit.router,
           vulnfeeds.router,
           health.router,
-          leads.router,
+          logbook.router,
           tags.router,
           timeline.router,
           meta.router):
@@ -639,7 +639,7 @@ if _DIST.is_dir():
     # so webtest asserts it against route.ts instead. `ghost-debug`
     # is here because that test is what caught it missing.
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
-                  "credentials", "leads", "reports", "import", "config", "users",
+                  "credentials", "reports", "import", "config", "users",
                   "profile", "ghosts", "ghost-debug", "settings", "health",
                   "agent", "c2", "timeline", "software")
 

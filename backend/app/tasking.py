@@ -15,7 +15,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import AgentTask
@@ -24,16 +24,36 @@ log = logging.getLogger("oddjob.tasking")
 
 #: Statuses that mean no agent ever took the task, so nothing was sent.
 #:
-#: `cancelled` only. A task is cancelled while queued and never after:
-#: the UI's delete refuses anything past `queued` and says why, and
-#: killing an agent marks its work `failed`, not this. So this is the
-#: one status that proves the client saw no traffic.
+#: `cancelled` only, and only for a task no agent ever claimed: a task
+#: cancelled while it was RUNNING was on a ghost sending packets until
+#: it was stopped, which is why the queries below go through `was_sent`
+#: rather than reading this tuple alone. Killing an agent marks its work
+#: `failed`, not this.
 #:
 #: `failed` is deliberately NOT here. It covers a scan that ran and
 #: errored as well as one refused at dispatch, and re-running the
 #: first against a client because the second shares its status is the
 #: worse mistake of the two.
 NEVER_SENT = ("cancelled",)
+
+
+def was_sent():
+    """SQL: this task may have put traffic on the wire.
+
+    `cancelled` meant "never left the queue" for as long as a task could
+    only be cancelled while queued. A RUNNING task can now be cancelled
+    too (see `routers/agents.py`, "cancelling running work"), and that
+    one was on a ghost, sending packets, until it was stopped -- so the
+    status alone no longer proves nothing was sent. `claimed_at` does:
+    it is set when an agent takes the task and kept when it is cancelled
+    from there, and a task deleted from the queue was never claimed.
+
+    Counting a stopped scan as attempted is the safe side for both
+    callers: a standing order must not quietly re-run what an operator
+    has just pressed Cancel on.
+    """
+    return or_(AgentTask.status.notin_(NEVER_SENT),
+               AgentTask.claimed_at.is_not(None))
 
 
 async def tasked_subjects(
@@ -76,7 +96,7 @@ async def tasked_subjects(
             select(AgentTask.kind, AgentTask.args).where(
                 AgentTask.project_id == project_id,
                 AgentTask.kind.in_(kinds),
-                AgentTask.status.notin_(NEVER_SENT)))).all():
+                was_sent()))).all():
         try:
             a = json.loads(raw or "{}")
         except ValueError:

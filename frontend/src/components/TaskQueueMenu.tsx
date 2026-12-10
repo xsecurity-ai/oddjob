@@ -12,11 +12,13 @@ import ReplayIcon from '@mui/icons-material/ReplayOutlined'
 import FlagIcon from '@mui/icons-material/FlagOutlined'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import CheckIcon from '@mui/icons-material/Check'
+import StopIcon from '@mui/icons-material/StopCircleOutlined'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   api, TASK_PRIORITIES, type QueueMove, type TaskPriority,
 } from '../lib/api'
 import { neon } from '../theme'
+import { CancelTaskDialog, type CancelTarget } from './CancelTaskDialog'
 
 /**
  * The colors of the four bands. Red for critical because it is the one
@@ -51,6 +53,13 @@ export interface QueueMenuTask {
   /** Still waiting. Only waiting work can be moved or reprioritized. */
   queued: boolean
   failed?: boolean
+  /** On a ghost now, and not already being cancelled: it can be
+   *  terminated. */
+  running?: boolean
+  /** For the cancel confirmation, which names what it is stopping. */
+  kind?: string
+  subject?: string
+  agent?: string | null
   priority: TaskPriority | string
   /** Place within its band of its own queue, and the band's size. The
    *  server computes both with the dispatcher's ordering, so "already at
@@ -64,7 +73,8 @@ export type MenuAnchor = { x: number; y: number } | { el: HTMLElement }
 
 /**
  * Right-click (or ⋮) on a Ghost task: move it within its queue, change
- * its priority, launch it now, or retry it if it failed.
+ * its priority, launch it now, retry it if it failed, or cancel it --
+ * take it out of the queue, or terminate it if it is running.
  *
  * Moves are within the task's BAND of its own queue — one agent's
  * addressed work, or the pool — because that is all it competes with:
@@ -72,17 +82,23 @@ export type MenuAnchor = { x: number; y: number } | { el: HTMLElement }
  * rather than offering a move that would look like it did nothing.
  * Moves that cannot happen (already first, already last) are disabled.
  */
-export function TaskQueueMenu({ project, task, anchor, onClose, allowLaunch = true }: {
+export function TaskQueueMenu({ project, task, anchor, onClose, allowLaunch = true,
+                               allowCancel = true }: {
   project: string
   task: QueueMenuTask | null
   anchor: MenuAnchor | null
   onClose: () => void
   /** The queue dialog has no use for "launch now"; the table does. */
   allowLaunch?: boolean
+  /** The queue dialog has its own delete button on every row. */
+  allowCancel?: boolean
 }) {
   const qc = useQueryClient()
   const [sub, setSub] = useState<HTMLElement | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  // Copied out of `task` when chosen: the menu closes as the dialog
+  // opens, and the parent clears `task` with it.
+  const [confirm, setConfirm] = useState<CancelTarget | null>(null)
 
   const refresh = async () => {
     await qc.invalidateQueries({ queryKey: ['ghost-tasks', project] })
@@ -164,6 +180,16 @@ export function TaskQueueMenu({ project, task, anchor, onClose, allowLaunch = tr
         <ListItemText>Retry</ListItemText>
       </MenuItem>,
     ] : []),
+    ...(allowCancel && (task.queued || task.running) ? [
+      <Divider key="d2" />,
+      <MenuItem key="cancel" dense
+        onClick={() => act(() => setConfirm({
+          id: task.id, kind: task.kind ?? 'task', subject: task.subject ?? `#${task.id}`,
+          running: !!task.running, agent: task.agent ?? null }))}>
+        <ListItemIcon><StopIcon fontSize="small" sx={{ color: neon.red }} /></ListItemIcon>
+        <ListItemText>{task.running ? 'Terminate…' : 'Cancel…'}</ListItemText>
+      </MenuItem>,
+    ] : []),
   ] : []
 
   return (
@@ -200,6 +226,8 @@ export function TaskQueueMenu({ project, task, anchor, onClose, allowLaunch = tr
       </Menu>
       {/* The usual failure is a race: an agent took the task while the
           menu was open. Said, rather than a row that refuses to move. */}
+      <CancelTaskDialog project={project} task={confirm}
+        onClose={() => setConfirm(null)} />
       <Snackbar open={!!err} autoHideDuration={6000} onClose={() => setErr(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity="error" variant="filled" onClose={() => setErr(null)}

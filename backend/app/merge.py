@@ -37,6 +37,7 @@ from .models import (
     AgentSession,
     Event,
     Implant,
+    LogbookEntry,
     Poc,
     Service,
     Target,
@@ -327,7 +328,10 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     # because it has already moved. If the survivor had its own, it now
     # has two; the older stays the one its window opens, and the other
     # is still listed (`/api/agent/sessions?targets=true`).
-    for model in (Vuln, Poc, Event, AgentSession):
+    # The log book too: what was tried against the machine is about the
+    # machine. `auto_key` is globally unique, so two automatic entries
+    # can never collide on the way across.
+    for model in (Vuln, Poc, Event, AgentSession, LogbookEntry):
         await session.execute(
             update(model).where(model.target_id == src.id)
             .values(target_id=dst.id))

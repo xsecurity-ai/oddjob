@@ -166,8 +166,6 @@ class ProjectUpdate(BaseModel):
     auto_httpx: bool | None = None
     auto_poc: str | None = None
     kitchen_sink: bool | None = None
-    #: Accept leads an agent proposes without a person. app/leads.py.
-    leads_auto_accept: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -335,7 +333,6 @@ class ProjectOut(ProjectBase):
     auto_vhost: bool = False
     auto_httpx: bool = False
     auto_poc: str = "off"
-    leads_auto_accept: bool = False
     #: Everything on, at its most thorough. Resolved when the
     #: policies are read rather than copied into the fields above, so
     #: turning it off returns the project to whatever was set before.

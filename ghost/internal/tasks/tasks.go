@@ -30,7 +30,7 @@ import (
 )
 
 type Result struct {
-	Status   string // done | failed
+	Status   string // done | failed | cancelled (see cancel.go)
 	Output   string
 	Stderr   string
 	Summary  string
@@ -346,6 +346,9 @@ type execResult struct {
 	// killed is set when the child ended on a signal this agent did not
 	// send -- not the timeout below, not a cancelled task.
 	killed *childKill
+	// cancelled: an operator asked for the task to stop and this child
+	// was stopped for it. See cancel.go.
+	cancelled bool
 }
 
 func runCmd(ctx context.Context, limit time.Duration, name string,
@@ -383,10 +386,15 @@ func runCmd(ctx context.Context, limit time.Duration, name string,
 	cmd := exec.CommandContext(ctx, name, argv...) //nolint:gosec // G204: name is a literal, no shell; argv intentionally carries operator-supplied flags — see above
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	// SIGTERM to the child's process group when ctx ends, SIGKILL after
+	// KillGrace -- see stopGracefully. Before this it was CommandContext's
+	// default, an immediate SIGKILL of the leader alone.
+	finished := stopGracefully(cmd)
 	// Read before the run so a kill can be attributed: the counter is
 	// cumulative, and only a rise DURING this child says it was OOM.
 	oomBefore, beforeOK := capacity.OOMKills()
 	err := cmd.Run()
+	finished()
 
 	r := execResult{stdout: out.String(), stderr: errb.String(), err: err}
 	// errors.As, not a bare type assertion. cmd.Run() returns the
@@ -418,6 +426,12 @@ func runCmd(ctx context.Context, limit time.Duration, name string,
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		r.err = fmt.Errorf("timed out after %s", limit)
+	}
+	// Last, so it wins over the deadline: a cancel that lands as the
+	// budget runs out is still the operator's.
+	if Cancelled(ctx) {
+		r.cancelled = true
+		r.err = ErrCancelled
 	}
 	return r
 }

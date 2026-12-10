@@ -79,6 +79,15 @@ type Agent struct {
 	// The kind is what lets the affordability check charge an
 	// in-process crawl to the agent's own heap -- see capacity.Load.
 	running map[int]string
+	// cancels holds each running task's own CancelCauseFunc, keyed like
+	// `running` and kept in step with it: set where a task is added,
+	// deleted where it is removed. Cancelling one with tasks.ErrCancelled
+	// is how Oddjob's `cancel` reaches a scan -- see applyCancels.
+	cancels map[int]context.CancelCauseFunc
+	// acks are cancel ids this agent has acted on and not yet told the
+	// server about. Sent on the next beat; cleared only once that beat
+	// has been answered, so a failed beat resends them.
+	acks map[int]struct{}
 	// cap_ is what this host was assessed able to run at once, and the
 	// reasoning. Re-derived as load changes, which is what makes the
 	// tuning live rather than a decision taken once at install.
@@ -145,6 +154,8 @@ func New(cfg *config.Config) *Agent {
 		cfg:     cfg,
 		sp:      sp,
 		running: map[int]string{},
+		cancels: map[int]context.CancelCauseFunc{},
+		acks:    map[int]struct{}{},
 		bootID:  newBootID(),
 		// Created disabled. Nothing is kept until Oddjob says so on
 		// a heartbeat, so the ordinary case costs an atomic load.
@@ -623,35 +634,58 @@ func (a *Agent) Run(ctx context.Context) error {
 			batch = []client.Task{*resp.Task}
 		}
 		for i := range batch {
-			t := batch[i]
-			a.mu.Lock()
-			a.running[t.ID] = t.Kind
-			a.busy, a.current = true, t.ID
-			a.mu.Unlock()
-			go func() {
-				defer func() {
-					a.mu.Lock()
-					delete(a.running, t.ID)
-					a.busy = len(a.running) > 0
-					if !a.busy {
-						a.current = 0
-					} else {
-						for id := range a.running {
-							a.current = id
-							break
-						}
-					}
-					a.mu.Unlock()
-					// Ask for the next one straight away rather than
-					// waiting out a heartbeat interval: a queue of
-					// four hundred lookups should not take an extra
-					// eight seconds per task to get through.
-					a.Wake()
-				}()
-				a.execute(ctx, &t)
-			}()
+			a.dispatch(ctx, batch[i])
 		}
 	}
+}
+
+// dispatch starts one task in its own goroutine and returns a channel
+// closed once it has finished, been reported, and given its slot back.
+// Run ignores the channel; a test waits on it.
+func (a *Agent) dispatch(ctx context.Context, t client.Task) <-chan struct{} {
+	fin := make(chan struct{})
+	// Its own context, so Oddjob can stop THIS task without touching the
+	// others. A child of the agent's: shutting the agent down still ends
+	// every task, with a cause that is not tasks.ErrCancelled and so is
+	// not reported as an operator's cancel.
+	tctx, tcancel := context.WithCancelCause(ctx)
+	a.mu.Lock()
+	a.running[t.ID] = t.Kind
+	if a.cancels == nil {
+		a.cancels = map[int]context.CancelCauseFunc{}
+	}
+	a.cancels[t.ID] = tcancel
+	a.busy, a.current = true, t.ID
+	a.mu.Unlock()
+	go func() {
+		defer close(fin)
+		defer func() {
+			a.mu.Lock()
+			delete(a.running, t.ID)
+			delete(a.cancels, t.ID)
+			a.busy = len(a.running) > 0
+			if !a.busy {
+				a.current = 0
+			} else {
+				for id := range a.running {
+					a.current = id
+					break
+				}
+			}
+			a.mu.Unlock()
+			// Ask for the next one straight away rather than waiting
+			// out a heartbeat interval: a queue of four hundred lookups
+			// should not take an extra eight seconds per task to get
+			// through.
+			a.Wake()
+		}()
+		// Released after the result is reported, never before:
+		// cancelling the context of a task that has finished is a
+		// no-op, and a context leaked per task is not.
+		defer tcancel(nil)
+		a.execute(ctx, tctx, &t)
+	}()
+	return fin
 }
 
 // beat checks in and reports what this agent is doing.
@@ -701,6 +735,11 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 	}
 	sort.Ints(ids)
 	sort.Strings(kinds)
+	acked := make([]int, 0, len(a.acks))
+	for id := range a.acks {
+		acked = append(acked, id)
+	}
+	sort.Ints(acked)
 	// Named `allowed`, not `capacity`: the package of that name is
 	// called just below, and a local would shadow it.
 	first, allowed, why := a.current, a.cap_, a.capWhy
@@ -764,7 +803,7 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		MemFree: pres.MemFree, Running: kinds,
 	})
 
-	return a.cli.Heartbeat(ctx, client.HeartbeatReq{
+	resp, err := a.cli.Heartbeat(ctx, client.HeartbeatReq{
 		Ready:          free > 0,
 		RunningTask:    first,
 		RunningTasks:   ids,
@@ -793,7 +832,19 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		// This host's own consent, so Oddjob can say why a tunnel it
 		// switched on is not coming up. See proxy.go.
 		ProxyAllowed: a.cfg.Proxy,
+		// Cancels acted on since the last beat that got through.
+		CancelAcked: acked,
 	})
+	if err == nil {
+		// Heard: drop exactly what was sent. An id acked while this
+		// beat was in flight stays for the next one.
+		a.mu.Lock()
+		for _, id := range acked {
+			delete(a.acks, id)
+		}
+		a.mu.Unlock()
+	}
+	return resp, err
 }
 
 // cannotRun is every kind this ghost should not be offered, from
@@ -843,11 +894,61 @@ func cannotRun(running []string, agentBaseMB int) []string {
 // writing into a hole until it is put back.
 func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.reclaimLogger()
+	// Before anything else: an operator waiting on a Cancel button is
+	// waiting on this, and a stopped task frees its slot for whatever
+	// this same response hands out.
+	a.applyCancels(resp.Cancel)
 	a.adoptServerParallel(resp.MaxParallel)
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
 	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
+}
+
+// applyCancels stops each running task Oddjob has asked to stop.
+//
+// The task's context is cancelled with tasks.ErrCancelled as the cause,
+// and everything else follows from that inside the task's own
+// goroutine: a child scanner's process group gets SIGTERM and then
+// SIGKILL (tasks.stopGracefully), an in-process runner returns on its
+// context, a callback listener closes without waiting out its window,
+// and tasks.Run reports the result as `cancelled` with whatever partial
+// output there was. Its slot and its memory budget are released when
+// that goroutine returns, exactly as on a normal finish -- there is no
+// second path to keep in step with the first.
+//
+// Idempotent, and every id is acked whether or not it was running
+// here: a task that has already finished, or that this process never
+// received (a restart in between), has nothing to stop, and saying so
+// is what stops the server resending it. Cancelling twice is a no-op;
+// a CancelCauseFunc keeps the first cause.
+func (a *Agent) applyCancels(ids []int) {
+	if len(ids) == 0 {
+		return
+	}
+	a.mu.Lock()
+	// Lazily, for an Agent a test built by hand rather than with New.
+	if a.acks == nil {
+		a.acks = map[int]struct{}{}
+	}
+	var stopped, unknown []int
+	for _, id := range ids {
+		if cancel, ok := a.cancels[id]; ok {
+			cancel(tasks.ErrCancelled)
+			stopped = append(stopped, id)
+		} else {
+			unknown = append(unknown, id)
+		}
+		a.acks[id] = struct{}{}
+	}
+	a.mu.Unlock()
+	for _, id := range stopped {
+		log.Printf("task %d: cancelled from Oddjob — stopping it", id)
+	}
+	if len(unknown) > 0 {
+		log.Printf("cancel for task(s) %v: not running here (finished, or "+
+			"never received) — acknowledged, nothing to stop", unknown)
+	}
 }
 
 // adoptOutboundIP re-baselines the block tracker when Oddjob reports a
@@ -1215,7 +1316,14 @@ func (a *Agent) registerWithRetry(ctx context.Context) error {
 // moment two could — whichever finished first cleared `busy` while the
 // other was still going, and the server was told there was a free slot
 // that did not exist.
-func (a *Agent) execute(ctx context.Context, t *client.Task) {
+//
+// Two contexts, and the split is the point: `run` is the task's own,
+// which Oddjob's cancel ends, and only the runner sees it. Everything
+// said to the server -- "started", and above all the result -- goes on
+// `ctx`, the agent's. Reporting on the task's context meant a cancelled
+// task's `cancelled` result was itself cancelled on the way out, and sat
+// in the spool until the next drain.
+func (a *Agent) execute(ctx, run context.Context, t *client.Task) {
 	log.Printf("task %d: %s", t.ID, t.Kind)
 	if a.sp != nil {
 		if err := a.sp.Begin(t.ID, t.Kind); err != nil {
@@ -1273,7 +1381,7 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 		// server about the task it is running -- see TaskSecret.
 		targs := tasks.Decode(t.Args)
 		targs[tasks.TaskIDKey] = t.ID
-		return tasks.Run(ctx, runner, targs, a.cfg.WorkDir)
+		return tasks.Run(run, runner, targs, a.cfg.WorkDir)
 	}()
 
 	log.Printf("task %d: %s in %s — %s", t.ID, res.Status,

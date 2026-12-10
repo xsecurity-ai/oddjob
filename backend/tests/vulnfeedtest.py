@@ -106,6 +106,19 @@ check("and a product index for the cheap first pass",
       "apache http server" in (rec["products"] or ""), str(rec["products"]))
 check("a record with no id is refused rather than stored as null",
       parse_cve({"cve": {}}) is None)
+_ranged = parse_cve({"cve": {"id": "CVE-2099-0001", "configurations": [{"nodes": [{"cpeMatch": [
+    {"vulnerable": True, "criteria": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+     "versionStartIncluding": "2.4.0", "versionEndExcluding": "2.4.50"},
+    {"vulnerable": False, "criteria": "cpe:2.3:o:acme:os:-:*:*:*:*:*:*:*"}]}]}]}})
+check("NVD version bounds are kept beside the CPE, not dropped",
+      json.loads(_ranged["cpe_ranges"]) == [
+          {"c": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", "v": True,
+           "si": "2.4.0", "ee": "2.4.50"},
+          {"c": "cpe:2.3:o:acme:os:-:*:*:*:*:*:*:*", "v": False}], _ranged["cpe_ranges"])
+check("...and the plain CPE list is unchanged for the LIKE-based lead engine",
+      json.loads(_ranged["cpes"])[0] == "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*")
+check("a synced record with no configurations is '[]', distinct from never-synced NULL",
+      parse_cve({"cve": {"id": "CVE-2099-0002"}})["cpe_ranges"] == "[]")
 
 print("\n== matching is approximate, and errs toward showing you more ==")
 check("noise words are not searched on",

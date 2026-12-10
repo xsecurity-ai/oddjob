@@ -13,10 +13,10 @@ ok = fail = 0
 client = httpx.Client(base_url=BASE, timeout=30)
 
 
-def check(label, condition):
+def check(label, condition, extra=""):
     global ok, fail
     if condition: ok += 1; print(f"  PASS  {label}")
-    else: fail += 1; print(f"  FAIL  {label}")
+    else: fail += 1; print(f"  FAIL  {label} {extra}")
 
 
 def call(path, method="GET", body=None, token=None):
@@ -341,6 +341,207 @@ page = call("/api/software/deployments?project=ACME&limit=1", token=admin).json(
 check("catalog advertises remaining rows", page["returned"] == 1 and page["total"] > 1
       and page["next_offset"] == 1)
 
+print("\n== normalization: one product, however it was spelled ==")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import softwarenorm as norm  # noqa: E402
+
+for label, version, cpes, key, clean, vkind in [
+    ("Apache httpd", "2.4.49", None, "apache:http_server", "2.4.49", "exact"),
+    ("Apache HTTP Server", "2.4.49", None, "apache:http_server", "2.4.49", "exact"),
+    ("Apache/2.4.49 (Unix)", None, None, "apache:http_server", "2.4.49", "exact"),
+    ("Microsoft-IIS/10.0", None, None, "microsoft:internet_information_services", "10.0", "exact"),
+    ("Microsoft IIS httpd", "10.0", None, "microsoft:internet_information_services", "10.0", "exact"),
+    ("OpenSSH", "7.4p1 Debian-10+deb9u7", None, "openbsd:openssh", "7.4p1", "exact"),
+    ("nginx", "1.18.0-6ubuntu14", None, "f5:nginx", "1.18.0", "exact"),
+    ("Lighttpd httpd", "1.4.35", None, "lighttpd:lighttpd", "1.4.35", "exact"),
+    ("Apache Tomcat", "9.0.x", None, "apache:tomcat", "9.0", "family"),
+    ("PHP", "v8.1.2", None, "php:php", "8.1.2", "exact"),
+    ("Acme Widget", None, ["cpe:/a:acme:widget:3.1"], "acme:widget", "3.1", "exact"),
+    ("Apache httpd", None, ["cpe:/a:apache:http_server:2.4.52"], "apache:http_server", "2.4.52",
+     "exact"),
+    ("jQuery", "", None, "jquery:jquery", "", "unknown"),
+    ("Apache HTTP Server", "Unknown", None, "apache:http_server", "", "unknown"),
+    ("Something Custom", "HTTP/1.1", None, "?:something_custom", "", "unknown"),
+]:
+    n = norm.normalize(label, version, cpes)
+    check(f"normalize {label!r} {version!r} -> {key} {clean or 'unknown'}",
+          (n.product.key, n.version.clean, n.version.kind) == (key, clean, vkind))
+check("a distribution build is flagged (backports possible)",
+      norm.parse_version("7.4p1 Debian-10+deb9u7").distro
+      and norm.parse_version("1.18.0-6ubuntu14").distro == "-6ubuntu14"
+      and not norm.parse_version("2.4.49 (Unix)").distro)
+check("banner parsing takes name/version tokens and skips protocol versions",
+      norm.parse_banner("Server: Apache/2.4.49 (Unix) OpenSSL/1.0.2k HTTP/1.1")
+      == [("Apache", "2.4.49"), ("OpenSSL", "1.0.2k")]
+      and norm.parse_banner("SSH-2.0-OpenSSH_7.4p1 Debian-10") == [("OpenSSH", "7.4p1")])
+for a, b, want in [("2.4.49", "2.4.50", -1), ("2.4.9", "2.4.49", -1), ("2.4", "2.4.0", 0),
+                   ("7.4p1", "7.4", 0), ("1.0.2k", "1.0.2", 1), ("1.0.2k", "1.0.2l", -1),
+                   ("2.0rc1", "2.0", -1), ("10.0", "8.5", 1), ("1.0.2k", "1.0.2.1", None)]:
+    check(f"compare {a} vs {b} = {want}", norm.compare(a, b) == want)
+_apache = (("apache", "http_server"),)
+_wild = "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+for entry, version, want in [
+    ({"c": _wild, "si": "2.4.0", "ee": "2.4.50"}, "2.4.49", norm.AFFECTED),
+    ({"c": _wild, "si": "2.4.0", "ee": "2.4.50"}, "2.4.50", norm.NOT_AFFECTED),
+    ({"c": _wild, "si": "2.4.51"}, "2.4.49", norm.NOT_AFFECTED),
+    ({"c": _wild, "si": "2.4.0", "ee": "2.4.50"}, "", norm.ANY_VERSION),
+    ({"c": _wild}, "2.4.49", norm.ANY_VERSION),
+    ({"c": _wild, "ee": "2.4.50", "v": False}, "2.4.49", None),
+    ({"c": "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*", "ee": "9.9"}, "2.4.49", None),
+    ({"c": "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"}, "2.4.49", norm.AFFECTED),
+    ({"c": "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"}, "2.4.48", norm.NOT_AFFECTED),
+    ({"c": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*", "ee": "1.0.2.5"}, "1.0.2k",
+     norm.INDETERMINATE),
+]:
+    cpe = _apache if "apache" in entry["c"] and "tomcat" not in entry["c"] else (
+        (("openssl", "openssl"),) if "openssl" in entry["c"] else _apache)
+    check(f"range {entry} vs {version or 'no version'} -> {want}",
+          norm.entry_verdict(entry, cpe, version) == want)
+check("a legacy wildcard row is 'range unknown', never affected",
+      norm.legacy_verdict(_wild, _apache, "2.4.49") == norm.RANGE_UNKNOWN)
+
+print("\n== exposure: grouped, correlated, ranked ==")
+from _pg import connect  # noqa: E402
+
+call("/api/projects", "POST", {"code": "EXPO", "name": "EXPO", "members": [
+    {"username": "writer", "role": "user"}, {"username": "reader", "role": "readonly"}]}, admin)
+for host in ("web1.acme.example", "web2.acme.example", "ssh.acme.example",
+             "misc.acme.example"):
+    call("/api/targets?project=EXPO", "POST", {"host": host}, admin)
+for body in (
+    {"host": "web1.acme.example", "port": 80, "name": "http", "product": "Apache httpd",
+     "version": "2.4.49", "method": "probed"},
+    {"host": "ssh.acme.example", "port": 22, "name": "ssh", "product": "OpenSSH",
+     "version": "7.4p1 Debian-10+deb9u7", "method": "probed"},
+    {"host": "misc.acme.example", "port": 8080, "name": "http", "product": "nginx"},
+    {"host": "misc.acme.example", "port": 4433, "name": "ssl", "product": "OpenSSL",
+     "version": "1.0.2k", "method": "probed"},
+    {"host": "misc.acme.example", "port": 9000, "name": "http",
+     "product": "Acme Widget Console"},
+):
+    check(f"seed service {body['host']}:{body['port']}",
+          call("/api/services?project=EXPO", "POST", body, admin).status_code == 201)
+# A second spelling of the same product, recorded by hand.
+check("seed hand-recorded service", call("/api/services?project=EXPO", "PUT", {
+    "host": "web2.acme.example", "port": 443, "product": "Apache", "version": "2.4.49",
+    "name": "https", "evidence": "Server: Apache/2.4.49 (Unix)"}, admin).status_code in (200, 201))
+# A dossier for the same endpoint as a scanner row must not double it.
+call("/api/software/register?project=EXPO", "POST",
+     {"name": "Apache HTTP Server", "endpoint": "web1.acme.example:80/tcp"}, admin)
+
+W = "cpe:2.3:a:{}:{}:*:*:*:*:*:*:*:*"
+
+
+def _cve(cid, vendor, product, cvss, ranges, *, kev=False, epss=None, legacy=None):
+    cpes = legacy or [r["c"] for r in ranges]
+    return (cid, cvss, json.dumps(cpes), None if legacy else json.dumps(ranges),
+            f"{vendor} {product}".replace("_", " "), kev, epss, f"Test record {cid}")
+
+
+_cves = [
+    _cve("CVE-2099-1001", "apache", "http_server", 7.5,
+         [{"c": W.format("apache", "http_server"), "v": True, "si": "2.4.49", "ei": "2.4.49"}],
+         kev=True, epss=0.9),
+    _cve("CVE-2099-1002", "apache", "http_server", 9.8,
+         [{"c": W.format("apache", "http_server"), "v": True, "ee": "2.4.50"}]),
+    _cve("CVE-2099-1003", "apache", "http_server", 9.9,
+         [{"c": W.format("apache", "http_server"), "v": True, "si": "2.4.51", "ee": "2.4.60"}],
+         kev=True),
+    _cve("CVE-2099-1004", "apache", "http_server", 10.0, [],
+         legacy=[W.format("apache", "http_server")]),
+    _cve("CVE-2099-1005", "apache", "http_server", 5.0, [],
+         legacy=["cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"]),
+    _cve("CVE-2099-1006", "f5", "nginx", 9.8,
+         [{"c": W.format("f5", "nginx"), "v": True, "ee": "1.99.0"}], kev=True),
+    _cve("CVE-2099-1007", "openssl", "openssl", 7.0,
+         [{"c": W.format("openssl", "openssl"), "v": True, "ee": "1.0.2.5"}]),
+    _cve("CVE-2099-1008", "openbsd", "openssh", 5.3,
+         [{"c": W.format("openbsd", "openssh"), "v": True, "ee": "7.5"}]),
+]
+with connect() as con:
+    for row in _cves:
+        con.execute("INSERT INTO cve_records (id, cvss_score, cpes, cpe_ranges, products, kev, "
+                    "epss, summary) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", row)
+    con.execute("INSERT INTO exploits (id, title, cves, verified) VALUES "
+                "(990001, 'Acme test exploit', 'CVE-2099-1001', true), "
+                "(990002, 'Substring trap', 'CVE-2099-10010', false)")
+
+ex = call("/api/software/exposure?project=EXPO", token=tokens["reader"])
+check("reader reads exposure", ex.status_code == 200, )
+ex = ex.json()
+items = {i["key"]: i for i in ex["items"]}
+ap = items.get("apache:http_server@2.4.49")
+check("three spellings of Apache are one row across two hosts",
+      ap is not None and ap["hosts"] == ["web1.acme.example", "web2.acme.example"]
+      and len(ap["endpoints"]) == 2)
+check("a dossier for a scanned endpoint is deduped, and links back to Intel",
+      ap and any(e["software_id"] and e["deployment_id"] for e in ap["endpoints"]
+                 if e["host"] == "web1.acme.example"))
+got = {c["cve"] for c in (ap or {}).get("affected", [])}
+check("CVEs whose range contains 2.4.49 are affected (bounds and legacy exact CPE)",
+      got == {"CVE-2099-1001", "CVE-2099-1002", "CVE-2099-1005"})
+check("out-of-range CVE is not claimed, even a KEV one", "CVE-2099-1003" not in got)
+check("a legacy wildcard CPE is product-level, not a match", ap and ap["product_level_cves"] == 1
+      and ap["ranges_missing"] == 2)
+check("KEV, max CVSS and exploit availability ride on the row",
+      ap and ap["kev"] and ap["max_cvss"] == 9.8 and
+      [x["edb_id"] for x in ap["exploits"]] == [990001])
+check("an exploit naming CVE-2099-10010 is not an exploit for CVE-2099-1001",
+      ap and all(x["edb_id"] != 990002 for x in ap["exploits"]))
+check("affected CVEs are KEV-first", ap and ap["affected"][0]["cve"] == "CVE-2099-1001"
+      and ap["affected"][0]["exploit"])
+check("Apache ranks first, critical, with reasons in words",
+      ex["items"][0]["key"] == "apache:http_server@2.4.49" and ap["tier"] == "critical"
+      and any("KEV" in r for r in ap["reasons"]))
+ng = items.get("f5:nginx@?")
+check("version unknown is never scored as vulnerable, even beside a KEV CVE",
+      ng is not None and ng["affected"] == [] and ng["priority"] == 0
+      and ng["product_level_cves"] == 1 and any("version unknown" in r for r in ng["reasons"]))
+ssl = items.get("openssl:openssl@1.0.2k")
+check("an uncomparable bound is indeterminate, not affected",
+      ssl and ssl["affected"] == [] and [c["cve"] for c in ssl["indeterminate"]]
+      == ["CVE-2099-1007"] and ssl["priority"] == 5)
+ssh = items.get("openbsd:openssh@7.4p1")
+check("a distribution build is matched but its confidence says backports are possible",
+      ssh and ssh["version_confidence"] == "distro build" and ssh["affected_total"] == 1
+      and 0 < ssh["priority"] < ap["priority"])
+check("version-less unmapped labels are hidden by default",
+      not any("acme_widget" in k for k in items) and ex["hidden_noise"] >= 1)
+noisy = call("/api/software/exposure?project=EXPO&include_noise=true", token=admin).json()
+check("...and shown on request", any(i["key"].startswith("?:acme_widget") and i["noise"]
+                                     for i in noisy["items"]))
+pri = [i["priority"] for i in ex["items"]]
+check("rows are ordered by priority", pri == sorted(pri, reverse=True))
+hi = call("/api/software/exposure?project=EXPO&min_priority=45", token=admin).json()
+check("min_priority filters", [i["key"] for i in hi["items"]] == ["apache:http_server@2.4.49"])
+check("feed status and caveat travel with the answer", "feeds" in ex and "Ranked" in ex["caveat"])
+check("outsider cannot read exposure", call("/api/software/exposure?project=EXPO",
+                                            token=tokens["outsider"]).status_code in (403, 404))
+check("exposure requires a project", call("/api/software/exposure",
+                                          token=admin).status_code == 422)
+cf = ap["confirm"]
+check("a nuclei confirmation is ready for the affected CVEs on the right endpoints",
+      cf["kind"] == "nuclei_confirm"
+      and cf["args"]["targets"] == ["http://web1.acme.example:80", "https://web2.acme.example:443"]
+      and "-id CVE-2099-1001,CVE-2099-1002,CVE-2099-1005" in cf["args"]["extra"])
+check("no confirmation is offered where nothing is suspected", ng["confirm"] is None)
+r = call("/api/ghosts/tasks?project=EXPO", "POST", {"kind": cf["kind"], "args": cf["args"]},
+         tokens["reader"])
+check("a reader cannot queue the confirmation", r.status_code == 403)
+r = call("/api/ghosts/tasks?project=EXPO", "POST", {"kind": cf["kind"], "args": cf["args"]},
+         tokens["writer"])
+check("a writer queues it through the normal task route", r.status_code == 201
+      and r.json()["kind"] == "nuclei_confirm", r.text[:300])
+call("/api/projects/EXPO/scope", "POST", {"lines": ["web1.acme.example"]}, admin)
+r = call("/api/ghosts/tasks?project=EXPO", "POST", {"kind": cf["kind"], "args": cf["args"]},
+         tokens["writer"])
+check("the scope gate still refuses an endpoint outside scope", r.status_code in (403, 422),
+      )
+check("deployments carry the reported version beside the established one",
+      any(d.get("reported_version") == "Unknown" for d in call(
+          "/api/software/deployments?project=EXPO", token=admin).json()["items"]))
+
+
 async def in_product():
     from sqlalchemy import select
 
@@ -374,6 +575,15 @@ async def in_product():
                                                  scope_ids=scope, role="admin")}
             denied = await confined["get_software_intel"].fn(software_id=newid, deployment_id=did)
             check("conversation scope cannot widen even for a site admin", denied.get("status") == 404)
+        expo = await session.scalar(select(Project).where(Project.code == "EXPO"))
+        ro = {t.name: t for t in build(session, expo, user, False, role="readonly")}
+        check("software_exposure is offered read-only", "software_exposure" in ro)
+        agent_view = await ro["software_exposure"].fn(min_priority=0)
+        check("the agent sees the same ranking as HTTP",
+              [i["key"] for i in agent_view["items"]] == [i["key"] for i in ex["items"]])
+        none = {t.name: t for t in build(session, None, user, False, role="admin")}
+        check("exposure needs a selected engagement",
+              "error" in await none["software_exposure"].fn())
         readonly = {t.name: t for t in build(session, acme, user, True, role="readonly")}
         denied = await readonly["register_software"].fn(name="Forbidden", endpoint="x.acme.example")
         check("in-product write handler also enforces project role", denied.get("status") == 403)

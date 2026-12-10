@@ -196,13 +196,6 @@ class Project(Base, TimestampMixin):
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
     #: found"}. See app/targetcolors.py.
     target_color_legend: Mapped[str | None] = mapped_column(Text)
-    #: Leads an AGENT proposes are accepted without a person when this
-    #: is on. Off by default: an accepted lead makes the standing orders
-    #: send new traffic at the client, and a model's guess should not do
-    #: that unreviewed unless the operator said so. Operator-entered
-    #: leads are accepted either way. See app/leads.py.
-    leads_auto_accept: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false")
 
     #: Countries this ENGAGEMENT is authorised to test, as ISO 3166-1
     #: alpha-2 codes, comma-separated. Empty or NULL means everywhere,
@@ -2228,38 +2221,78 @@ class Tag(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
-class Lead(Base, TimestampMixin):
-    """Something learned that earlier enumeration could use.
+#: Who wrote a log book entry. `manual` is a person in the UI or the
+#: API with a session; `assistant` the in-product agent; `mcp` an API
+#: key (the operator's own MCP client, usually); `ghost` and `system`
+#: are the automatic entries `app/logbook.record_auto` writes.
+LOGBOOK_SOURCES = ("manual", "assistant", "mcp", "ghost", "system")
+#: What came of the attempt. `inconclusive` is "it ran and proved
+#: nothing" -- the could-not-test answer -- and must stay distinct from
+#: `failure`, which is "it ran and did not work". `info` is a record
+#: that something was done with no pass/fail to it (a replay sent).
+LOGBOOK_OUTCOMES = ("success", "failure", "partial", "inconclusive", "info")
 
-    A word from a blog post worth asking a web server for, a name
-    label worth trying under a zone, a new apex. The standing orders
-    read ACCEPTED leads and re-run the stage that consumes them with
-    only what is new -- see app/leads.py for the rules and the why.
+
+class LogbookEntry(Base, TimestampMixin):
+    """One thing somebody (or something) TRIED against a target, and how
+    it went.
+
+    Not the timeline. `events` is everything that happened to a target,
+    most of it written by importers; a scan finishing is an event. This
+    is narrower and deliberate: an attempt, with an outcome, written so
+    the next person -- or the next model -- going through the target
+    can see what has been tried and not try it again. A failed attempt
+    is the half nothing else records: a finding exists only when
+    something worked, and "SQLi on /login was tried with sqlmap level 5
+    and got nowhere" is otherwise lost the moment the tester's terminal
+    closes.
+
+    Hangs off the TARGET, like notes, so a shared target shows the same
+    log book in every engagement it belongs to (see `TargetShare`).
+    `project_id` is provenance -- the engagement it was written in --
+    not visibility.
     """
-    __tablename__ = "leads"
+    __tablename__ = "target_logbook"
+    __table_args__ = (
+        Index("ix_target_logbook_target_created", "target_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    #: path_word | name_label | root | term | tech. See leads.KINDS.
-    kind: Mapped[str] = mapped_column(String(16), index=True)
-    #: Normalised by leads.clean, so one word is one row.
-    value: Mapped[str] = mapped_column(String(255))
-    #: Narrows a lead to one host; None is the whole engagement.
-    target_id: Mapped[int | None] = mapped_column(
-        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
-    #: operator | agent | extractor
-    source: Mapped[str] = mapped_column(String(16), default="operator")
-    #: Where it was seen and why it is worth trying.
-    note: Mapped[str | None] = mapped_column(Text)
-    #: proposed | accepted | rejected
-    status: Mapped[str] = mapped_column(String(16), default="proposed",
-                                        index=True)
-    created_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"))
-    decided_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"))
-    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    author_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: LOGBOOK_SOURCES
+    source: Mapped[str] = mapped_column(String(16), default="manual",
+                                        server_default="manual")
+    #: A username, "assistant(alice)", an API key's name, a ghost's name.
+    actor: Mapped[str | None] = mapped_column(String(128))
+    #: One line: "SQLi on /login username param".
+    action: Mapped[str] = mapped_column(String(200))
+    #: LOGBOOK_OUTCOMES
+    outcome: Mapped[str] = mapped_column(String(16), index=True)
+    #: Short category -- sqli, auth, recon -- lowercased. What
+    #: `logbook_check` matches exactly.
+    technique: Mapped[str | None] = mapped_column(String(64), index=True)
+    #: Markdown. Commands run, payloads, why it failed.
+    detail: Mapped[str | None] = mapped_column(Text)
+    # References. Plain integers rather than foreign keys: the thing an
+    # entry points at may be deleted (a web row pruned, a task purged)
+    # and the record that it was tried must outlive it.
+    port: Mapped[int | None] = mapped_column(Integer)
+    url: Mapped[str | None] = mapped_column(Text)
+    web_id: Mapped[int | None] = mapped_column(Integer)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    vuln_id: Mapped[int | None] = mapped_column(Integer)
+    poc_id: Mapped[int | None] = mapped_column(Integer)
+    #: JSON list of short strings.
+    tags: Mapped[str | None] = mapped_column(Text)
+    #: Set only on automatic entries: "poc-task:123", "replay-task:45".
+    #: Unique, so one PoC run or one replay is one entry however many
+    #: times its result is delivered.
+    auto_key: Mapped[str | None] = mapped_column(String(64), unique=True)
 
 
 class TargetOrigin(Base, TimestampMixin):
@@ -3854,6 +3887,26 @@ class AgentTask(Base, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: An operator asked for this RUNNING task to be stopped. Columns
+    #: rather than a new `status` word, deliberately: every slot count,
+    #: every "what is this ghost holding" query and the reaper read
+    #: `status IN ('claimed', 'running')`, and a task being cancelled
+    #: is still exactly that -- it is on the ghost, holding a slot,
+    #: until the ghost says it has stopped. A `cancelling` status would
+    #: have made it vanish from all of them while its scanner was still
+    #: sending packets. The UI reads the pair and says "cancelling".
+    #:
+    #: Delivered on the holder's heartbeat (`cancel: [ids]`) until
+    #: `cancel_acked_at` is set -- by the ghost's ack on a later beat,
+    #: or by its result. A ghost that never acks (a build that predates
+    #: this, or one that is offline) is closed out after
+    #: CANCEL_ACK_GRACE as `cancelled`, and whatever it sends later is
+    #: discarded. See `routers/agents.py`, "cancelling running work".
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    cancel_acked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
 
 class TaskResourceSample(Base, TimestampMixin):
     """How much of a ghost one task used.
@@ -4053,6 +4106,14 @@ class CveRecord(Base):
     #: possible at all, and the reason a CVE row is worth storing rather
     #: than looked up by id on demand.
     cpes: Mapped[str | None] = mapped_column(Text)
+    #: JSON list of the cpeMatch entries WITH their version bounds:
+    #: {"c": criteria, "v": vulnerable, "si"/"se"/"ei"/"ee": start
+    #: including/excluding, end including/excluding}. Most NVD records
+    #: name a wildcard CPE and put the affected releases in these bounds,
+    #: so without them a range cannot be tested at all. NULL on rows
+    #: synced before the column existed: "range not recorded", never
+    #: "not affected". See app/softwarenorm.py for the comparison.
+    cpe_ranges: Mapped[str | None] = mapped_column(Text)
     #: Lowercased "vendor product" pairs pulled out of the CPEs, for a
     #: cheap first pass before the expensive one. A LIKE over this is
     #: what keeps matching a 4,000-host project from being a join
