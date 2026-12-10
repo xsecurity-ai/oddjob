@@ -702,7 +702,7 @@ project" may mean "not yours".
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
