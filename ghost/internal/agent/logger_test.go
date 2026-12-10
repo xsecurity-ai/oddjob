@@ -111,7 +111,7 @@ func TestOnHeartbeatReclaimsBeforeAdopting(t *testing.T) {
 	defer log.SetFlags(log.Flags())
 
 	b := debuglog.New()
-	a := &Agent{dbg: b, cap_: 1, cfg: &config.Config{}, running: map[int]bool{}}
+	a := &Agent{dbg: b, cap_: 1, cfg: &config.Config{}, running: map[int]string{}}
 	a.logw = b.Tee(io.Discard)
 	log.SetOutput(a.logw)
 

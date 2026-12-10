@@ -145,6 +145,13 @@ type RegisterReq struct {
 	//: detected. Absence of a marker is not proof of absence of a
 	//: container.
 	Container string `json:"container,omitempty"`
+	//: A random id per process. The server counts restarts by it: a
+	//: ghost OOM-killed every two minutes re-registers within seconds
+	//: and otherwise just looks online.
+	BootID string `json:"boot_id,omitempty"`
+	//: How the previous process ended, "" if it ended cleanly. Prose,
+	//: built from what that process left on disk -- see runstate.go.
+	LastExit string `json:"last_exit,omitempty"`
 }
 
 type RegisterResp struct {
@@ -219,6 +226,10 @@ type HeartbeatResp struct {
 	//: open blocks were measured from the old address and may not hold
 	//: from the new one. Absent from an older server means "no change".
 	OutboundIP string `json:"outbound_ip,omitempty"`
+	//: Oddjob's half of the proxy switch. Absent from an older server
+	//: means false, which is the only safe reading: a tunnel into a
+	//: client's network is not something to open on a guess.
+	ProxyEnabled bool `json:"proxy_enabled"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.
@@ -297,6 +308,12 @@ type Result struct {
 	ExitCode int       `json:"exit_code"`
 	Error    string    `json:"error,omitempty"`
 	Resource *Resource `json:"resource,omitempty"`
+	// A child scanner killed by a signal: its number, and whether the
+	// cgroup's OOM counter says the kernel's OOM killer sent it. Omitted
+	// otherwise. A server that predates them ignores both; one that
+	// knows them requeues an OOM kill without spending an attempt.
+	KilledSignal int  `json:"killed_signal,omitempty"`
+	OOM          bool `json:"oom,omitempty"`
 }
 
 // newNonce mirrors the identity package's: 128 bits, used once.
@@ -478,6 +495,13 @@ type HeartbeatReq struct {
 	// a host that never answered is never in here -- so the server can
 	// trust it as "was working, now is not" without re-deriving it.
 	Blocked []blockwatch.Report `json:"blocked,omitempty"`
+	// ProxyAllowed is THIS agent's half of the proxy switch
+	// (`--proxy` / GHOST_PROXY), reported so that an operator turning
+	// proxying on in Oddjob is told when the Ghost will not follow,
+	// instead of watching a tunnel that never comes up. Always sent:
+	// false is an answer, and the server reads absence as "a build too
+	// old to say".
+	ProxyAllowed bool `json:"proxy_allowed"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

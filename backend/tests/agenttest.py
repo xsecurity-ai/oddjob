@@ -871,6 +871,112 @@ check("and the note keeps what went before",
 st, err = call(f"/api/ghosts/tasks/{FT}/retry?project=AGENT", "POST", {}, token=admin)
 check("restarting one that is already queued is refused", st == 409,
       f"status={st}")
+# Out of the way, so the pool below holds only the task under test.
+call(f"/api/ghosts/tasks/{FT}?project=AGENT", "DELETE", token=admin)
+
+print("-- the agent dying under a task does not spend its attempts --")
+# What a ghost sends, from its next start, for each task the last
+# process was running when the kernel killed it. An OOM kill takes
+# every task in the process; charging each an attempt is how a shared
+# host failed 213 tasks in 35 minutes.
+INTERRUPTED = ("the agent stopped while this task was running; it did not "
+               "complete and produced no output (previous run did not shut "
+               "down cleanly)")
+st, it = call(f"/api/ghosts/{FID}/tasks?project=AGENT", "POST",
+              {"kind": "nslookup", "args": {"targets": ["crash.acme.example"]}},
+              token=admin)
+IT = (it or {}).get("id")
+
+
+def interrupt_once():
+    st, hb = call("/api/ghosts/heartbeat", "POST",
+                  {"ready": True, "running_tasks": [], "slots_free": 1},
+                  key=FKEY)
+    handed = IT in [t["id"] for t in (hb or {}).get("tasks", [])]
+    st, _ = call(f"/api/ghosts/tasks/{IT}/result", "POST",
+                 {"status": "failed", "output": "", "stderr": "",
+                  "summary": "", "exit_code": -1, "error": INTERRUPTED},
+                 key=FKEY)
+    row = next((r for r in call("/api/ghosts/tasks?project=AGENT",
+                                token=admin)[1] if r["id"] == IT), {})
+    return handed and st == 200, row
+
+
+ok, row = interrupt_once()
+check("an interrupted task was handed out and reported", ok, str(row)[:140])
+check("it goes back in the queue", row.get("state") == "awaiting",
+      str(row)[:160])
+check("WITHOUT an attempt spent on it", (row.get("attempts") or 0) == 0,
+      str(row.get("attempts")))
+check("and says it was interrupted, not that it failed",
+      "interrupted" in (row.get("notes") or "")
+      and "without spending an attempt" in (row.get("notes") or ""),
+      str(row.get("notes"))[:160])
+st, ags = call("/api/ghosts?project=AGENT", token=admin)
+fa = next((x for x in (ags or []) if x["id"] == FID), {})
+check("the ghost's interrupted count shows it",
+      fa.get("interrupted_tasks") == 1 and fa.get("last_interrupted_at"),
+      str({k: fa.get(k) for k in ("interrupted_tasks",
+                                  "last_interrupted_at")}))
+# Bounded, though: a task that is ITSELF what kills the agent would
+# otherwise kill the next one, and the next, for ever.
+for _ in range(4):
+    ok, row = interrupt_once()
+check("five interruptions are all forgiven",
+      ok and row.get("state") == "awaiting"
+      and (row.get("attempts") or 0) == 0, str(row)[:160])
+ok, row = interrupt_once()
+check("the sixth stops it: it may be the cause",
+      ok and row.get("state") == "failed", str(row)[:160])
+check("and says so", "may be what is killing them" in (row.get("notes") or ""),
+      str(row.get("notes"))[:200])
+
+print("-- restarting many by hand --")
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST", {}, token=admin)
+check("an empty bulk restart is refused rather than restarting everything",
+      st == 422, f"status={st}")
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST",
+              {"error_contains": "THE AGENT STOPPED"}, token=admin)
+check("failed tasks can be restarted by filter",
+      st == 200 and IT in (br or {}).get("ids", []), f"{st} {str(br)[:160]}")
+row = next((r for r in call("/api/ghosts/tasks?project=AGENT",
+                            token=admin)[1] if r["id"] == IT), {})
+check("...back in the queue", row.get("state") == "awaiting", str(row)[:140])
+st, br = call("/api/ghosts/tasks/retry?project=AGENT", "POST",
+              {"ids": [IT, 99999999]}, token=admin)
+check("a named task that is not failed is reported, not touched",
+      st == 200 and (br or {}).get("restarted") == 0
+      and "not failed" in (br or {}).get("skipped", {}).get(str(IT), "")
+      and (br or {}).get("skipped", {}).get("99999999") == "no such task",
+      str(br)[:200])
+call(f"/api/ghosts/tasks/{IT}?project=AGENT", "DELETE", token=admin)
+
+print("-- restarts are counted, and an unclean one is described --")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-one"}, key=FKEY)
+# One start announces twice; that is one boot, not two.
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-one"}, key=FKEY)
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-two",
+      "last_exit": "previous run did not shut down cleanly (agent at 640 MB "
+                   "of a 680 MB limit)"}, key=FKEY)
+st, ags = call("/api/ghosts?project=AGENT", token=admin)
+fa = next((x for x in (ags or []) if x["id"] == FID), {})
+check("two starts, counted by boot id rather than by registration",
+      fa.get("boot_count") == 2, str(fa.get("boot_count")))
+check("one of them after an unclean stop, in the ghost's words",
+      fa.get("unclean_exits") == 1 and "640 MB" in (fa.get("last_exit") or ""),
+      str({k: fa.get(k) for k in ("unclean_exits", "last_exit")}))
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "boot_id": "boot-three"},
+     key=FKEY)
+fa = next((x for x in call("/api/ghosts?project=AGENT", token=admin)[1]
+           if x["id"] == FID), {})
+check("a clean start clears the last-exit account but not the count",
+      fa.get("last_exit") is None and fa.get("unclean_exits") == 1
+      and fa.get("boot_count") == 3, str(fa)[:10] + str(
+          {k: fa.get(k) for k in ("boot_count", "unclean_exits", "last_exit")}))
 call(f"/api/ghosts/{FID}/kill?project=AGENT", "POST", {}, token=admin)
 
 print("== the queue can be looked at and taken back out ==")
@@ -1695,6 +1801,42 @@ check("writes really do add the mutating ones",
       str(sorted(set(_rw) - set(_ro))))
 check("applying lookup results is a WRITE and is not offered without them",
       "apply_lookup_results" not in _ro, "")
+
+
+# The fleet throttles and the bulk restart, through the in-product
+# agent: the same router functions the MCP tools reach over HTTP.
+async def _fleet_tools():
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).limit(1))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        was = int(pr.ghost_max_parallel or 0)
+        t = {x.name: x for x in _build(s, pr, u, True, role="admin")}
+        out = {
+            "routing": await t["set_ghost_routing"].fn(max_parallel=3),
+            "routing_none": await t["set_ghost_routing"].fn(),
+            "parallel": await t["set_ghost_parallel"].fn(agent_id=99999999,
+                                                         n=2),
+            "retry_none": await t["retry_ghost_tasks"].fn(),
+            "retry_kind": await t["retry_ghost_tasks"].fn(kind="nmap",
+                                                          limit=5),
+        }
+        await t["set_ghost_routing"].fn(max_parallel=was)
+        return out
+
+
+_ft = _aio.run(_fleet_tools())
+check("the agent can set the project ceiling",
+      _ft["routing"].get("max_parallel") == 3, str(_ft["routing"])[:140])
+check("...and is told when it asked to change nothing",
+      "error" in _ft["routing_none"], str(_ft["routing_none"]))
+check("set_ghost_parallel reaches the endpoint (an unknown ghost is a 404)",
+      _ft["parallel"].get("status") == 404, str(_ft["parallel"]))
+check("a bulk restart with no selection is refused through the agent too",
+      _ft["retry_none"].get("status") == 422, str(_ft["retry_none"])[:140])
+check("...and one with a filter runs",
+      "restarted" in _ft["retry_kind"], str(_ft["retry_kind"])[:140])
+for _n in ("set_ghost_routing", "set_ghost_parallel", "retry_ghost_tasks"):
+    check(f"{_n} is a write, not offered read-only", _n not in _ro, "")
 # Discoverability is half the bug being fixed. The operator asked the
 # agent to "add all the lookup results" and it said it did not know
 # what was meant — there was no tool, and a tool nobody's phrasing
@@ -3401,6 +3543,26 @@ _pg = call("/api/ghosts?project=AGENT", "POST",
            {"name": "proxy-subject"}, token=admin)[1]
 PID = ((_pg or {}).get("agent") or {}).get("id")
 check("a ghost to proxy through", isinstance(PID, int), str(_pg)[:120])
+PKEY = (_pg or {}).get("callback_key")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "0.4.7",
+      "hostname": "proxy-box", "privileged": False, "tools": {}}, key=PKEY)
+
+
+def _pbeat(**extra):
+    """A heartbeat from the proxy subject that takes no work: the
+    pool is full of tasks from earlier in this suite."""
+    return call("/api/ghosts/heartbeat", "POST",
+                {"ready": False, "slots_free": 0, **extra}, key=PKEY)
+
+
+# The switch has to REACH the ghost. The tunnel client shipped with no
+# way to learn it: nothing on the heartbeat said proxying was on, so
+# even a ghost that had wanted to dial could not have known when.
+st, hb = _pbeat()
+check("the heartbeat says proxying is off before it is switched on",
+      st == 200 and isinstance(hb, dict) and hb.get("proxy_enabled") is False,
+      f"status={st} {str(hb)[:160]}")
 
 st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
              {"enabled": True}, token=admin)
@@ -3408,6 +3570,49 @@ check("enabling proxying on a ghost succeeds", st == 200,
       f"status={st} {str(a)[:200]}")
 check("...and the ghost comes back with it on",
       isinstance(a, dict) and a.get("proxy_enabled") is True, str(a)[:120])
+# This ghost is a build that has never said whether it can proxy --
+# which is what every ghost before the tunnel client looks like, and
+# was the whole of the bug: switched on, never connected, no reason
+# given. Advice, not a refusal: the setting is stored regardless.
+_w = (a or {}).get("warning") or ""
+check("...with a warning that this build has never reported proxy support",
+      "never reported proxy support" in _w and "0.4.7" in _w, repr(_w))
+check("...and that the listener itself is off on this Oddjob",
+      "proxy.enabled" in _w, repr(_w))
+check("...and it is not connected",
+      isinstance(a, dict) and a.get("proxy_connected") is False, str(a)[:120])
+
+st, hb = _pbeat(proxy_allowed=False)
+check("the heartbeat now carries proxy_enabled: true",
+      st == 200 and isinstance(hb, dict) and hb.get("proxy_enabled") is True,
+      f"status={st} {str(hb)[:160]}")
+st, rows = call("/api/ghosts?project=AGENT", token=admin)
+_row = next((r for r in (rows or []) if r.get("id") == PID), {})
+check("the fleet row records the ghost's own switch as off",
+      _row.get("proxy_allowed") is False, str(_row.get("proxy_allowed")))
+
+st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
+             {"enabled": True}, token=admin)
+_w = (a or {}).get("warning") or ""
+check("a ghost running without --proxy is named as the reason",
+      "--proxy" in _w and "never reported" not in _w, repr(_w))
+
+# Absent is "no new answer", not "false": a beat from an older build
+# must not erase what a newer one said.
+_pbeat()
+st, rows = call("/api/ghosts?project=AGENT", token=admin)
+_row = next((r for r in (rows or []) if r.get("id") == PID), {})
+check("a beat without the field leaves the recorded answer alone",
+      _row.get("proxy_allowed") is False, str(_row.get("proxy_allowed")))
+
+_pbeat(proxy_allowed=True)
+st, a = call(f"/api/ghosts/{PID}/proxy?project=AGENT", "PATCH",
+             {"enabled": True}, token=admin)
+_w = (a or {}).get("warning") or ""
+check("a ghost that will dial gets no warning about itself",
+      "--proxy" not in _w and "never reported" not in _w, repr(_w))
+check("...and its row says so",
+      isinstance(a, dict) and a.get("proxy_allowed") is True, str(a)[:160])
 
 st, g = call(f"/api/ghosts/{PID}/proxy/grants?project=AGENT", "POST",
              {"note": "a browser"}, token=admin)
@@ -3440,6 +3645,12 @@ check("switching proxying back off succeeds", st == 200,
       f"status={st} {str(a)[:200]}")
 check("...and it is off", isinstance(a, dict)
       and a.get("proxy_enabled") is False, str(a)[:120])
+check("...with nothing to warn about", isinstance(a, dict)
+      and not a.get("warning"), str((a or {}).get("warning")))
+st, hb = _pbeat(proxy_allowed=True)
+check("...and the heartbeat tells the ghost to close its tunnel",
+      isinstance(hb, dict) and hb.get("proxy_enabled") is False,
+      str(hb)[:160])
 
 # Admin, not user: this is the difference between a ghost that runs
 # its tasks and one that carries arbitrary traffic into a client
@@ -4702,6 +4913,183 @@ _row = next((r for r in (call("/api/ghosts/tasks?project=PORTS",
 check("...so it is in progress on that ghost, not stuck claimed-and-unsent",
       _row.get("raw_status") == "claimed" and _row.get("agent_id") == PID,
       str(_row)[:160])
+
+
+print("== a scanner OOM-killed is requeued, not charged an attempt ==")
+# The ticket: four nuclei_dast in a 1.2 GB ghost, the kernel killing
+# them in turn, each failure charged as an attempt and retried on the
+# same kind of ghost until it failed for good -- reported as "exit -1"
+# with a templates diagnosis. The ghost now says `oom: true`; the
+# server requeues without an attempt, prefers another ghost, and stops
+# after MAX_OOM_KILLS with advice on what to change.
+call("/api/projects", "POST", {"code": "OOMT", "name": "OOM test"}, token=admin)
+
+
+def _oom_agent(name):
+    st, e = call("/api/ghosts?project=OOMT", "POST",
+                 {"name": name, "target_os": "linux"}, token=admin)
+    k = (e or {}).get("callback_key")
+    call("/api/ghosts/register", "POST",
+         {"platform": "linux", "arch": "amd64", "version": "test",
+          "hostname": name, "privileged": False,
+          "tools": {"nuclei": "3.4.0"}}, key=k)
+    return ((e or {}).get("agent") or {}).get("id"), k
+
+
+OA, OKA = _oom_agent("oom-a")
+OB, OKB = _oom_agent("oom-b")
+
+
+def _hb(k, running=()):
+    st, hb = call("/api/ghosts/heartbeat", "POST",
+                  {"ready": True, "running_tasks": list(running),
+                   "slots_free": 4, "capacity": 4}, key=k)
+    return [t["id"] for t in (hb or {}).get("tasks", [])]
+
+
+def _row(tid, project="OOMT"):
+    rows = call(f"/api/ghosts/tasks?project={project}", token=admin)[1] or []
+    return next((r for r in rows if r["id"] == tid), {})
+
+
+_OOM_ERR = ("nuclei_dast did not run (killed by signal 9 (SIGKILL — OOM "
+            "confirmed; container memory limit 1200 MB, memory.events "
+            "oom_kill=4, was 3 when it started)): ")
+
+
+def _oom(tid, k):
+    return call(f"/api/ghosts/tasks/{tid}/result", "POST",
+                {"status": "failed", "output": "", "stderr": "",
+                 "exit_code": -1, "error": _OOM_ERR,
+                 "killed_signal": 9, "oom": True}, key=k)
+
+
+_hb(OKB)   # both online before the task exists, so neither is alone
+_hb(OKA)
+st, ot = call("/api/ghosts/tasks?project=OOMT", "POST",
+              {"kind": "nuclei_dast",
+               "args": {"targets": ["https://a.acme.example/?q=1"]}},
+              token=admin)
+OT = (ot or {}).get("id")
+got = _hb(OKA)
+check("a ghost takes the nuclei_dast", OT in got, str(got))
+st, _ = _oom(OT, OKA)
+check("an OOM result is accepted", st == 200, f"status={st}")
+row = _row(OT)
+check("an OOM kill puts it back in the queue", row.get("state") == "awaiting",
+      str(row)[:160])
+check("WITHOUT spending an attempt", row.get("attempts") == 0,
+      str(row.get("attempts")))
+check("counted as an OOM kill instead", row.get("oom_kills") == 1,
+      str(row.get("oom_kills")))
+check("and the note says so, with the ghost's own evidence",
+      "killed for memory" in (row.get("notes") or "")
+      and "without spending an attempt" in (row.get("notes") or "")
+      and "OOM confirmed" in (row.get("notes") or ""),
+      str(row.get("notes"))[:200])
+got = _hb(OKA)
+check("the ghost it died on is passed over while another can take it",
+      OT not in got, str(got))
+got = _hb(OKB)
+check("...and the other ghost gets it", OT in got, str(got))
+
+_oom(OT, OKB)
+row = _row(OT)
+check("a second OOM kill requeues again", row.get("state") == "awaiting"
+      and row.get("oom_kills") == 2 and row.get("attempts") == 0, str(row)[:160])
+check("...and now it is the OTHER ghost that is passed over",
+      OT not in _hb(OKB), "")
+check("...so the first takes it back", OT in _hb(OKA), "")
+_oom(OT, OKA)
+row = _row(OT)
+check("the third OOM kill stops it", row.get("state") == "failed", str(row)[:160])
+check("...still without an attempt spent", row.get("attempts") == 0,
+      str(row.get("attempts")))
+check("...and says what to change: per-kind parallelism",
+      "set_ghost_kind_limit" in (row.get("notes") or "")
+      and "OOM-killed 3 times" in (row.get("notes") or ""),
+      str(row.get("notes"))[:240])
+st, back = call(f"/api/ghosts/tasks/{OT}/retry?project=OOMT", "POST", {},
+                token=admin)
+check("restarting it by hand resets the OOM count too",
+      st == 200 and _row(OT).get("oom_kills") == 0, str(_row(OT))[:160])
+call(f"/api/ghosts/tasks/{OT}?project=OOMT", "DELETE", token=admin)
+
+print("-- with no other ghost, the one it died on is better than none --")
+st, ot2 = call("/api/ghosts/tasks?project=OOMT", "POST",
+               {"kind": "nuclei_dast",
+                "args": {"targets": ["https://b.acme.example/?q=1"]}},
+               token=admin)
+OT2 = (ot2 or {}).get("id")
+check("taken", OT2 in _hb(OKA), "")
+_oom(OT2, OKA)
+call(f"/api/ghosts/{OB}/kill?project=OOMT", "POST", {}, token=admin)
+check("with the other ghost gone, it goes back to the same one",
+      OT2 in _hb(OKA), "")
+call(f"/api/ghosts/tasks/{OT2}/result", "POST",
+     {"status": "done", "output": "", "exit_code": 0}, key=OKA)
+
+print("-- a SIGKILL the ghost did not count as OOM is an ordinary failure --")
+st, ot3 = call("/api/ghosts/tasks?project=OOMT", "POST",
+               {"kind": "nuclei_dast",
+                "args": {"targets": ["https://c.acme.example/?q=1"]}},
+               token=admin)
+OT3 = (ot3 or {}).get("id")
+_hb(OKA)
+call(f"/api/ghosts/tasks/{OT3}/result", "POST",
+     {"status": "failed", "exit_code": -1, "killed_signal": 9, "oom": False,
+      "error": "nuclei_dast did not run (killed by signal 9 (SIGKILL — not "
+               "counted as an OOM kill by this container)): "}, key=OKA)
+row = _row(OT3)
+check("...and spends an attempt like any other",
+      row.get("attempts") == 1 and row.get("oom_kills") == 0, str(row)[:160])
+call(f"/api/ghosts/tasks/{OT3}?project=OOMT", "DELETE", token=admin)
+
+print("== a per-kind ceiling per ghost ==")
+OC, OKC = _oom_agent("oom-c")
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 1}}, token=admin)
+check("the routing takes a per-kind limit",
+      st == 200 and (r or {}).get("kind_limits") == {"nuclei_dast": 1}, str(r)[:160])
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"not_a_kind": 1}}, token=admin)
+check("...and refuses a kind that does not exist", st == 422, f"status={st}")
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 65}}, token=admin)
+check("...or a limit past 64", st == 422, f"status={st}")
+st, r = call("/api/ghosts/routing?project=OOMT", token=admin)
+check("...leaving what was set", (r or {}).get("kind_limits") == {"nuclei_dast": 1},
+      str(r)[:160])
+_dast = []
+for i in range(3):
+    st, t = call("/api/ghosts/tasks?project=OOMT", "POST",
+                 {"kind": "nuclei_dast",
+                  "args": {"targets": [f"https://d{i}.acme.example/?q=1"]}},
+                 token=admin)
+    _dast.append(t["id"])
+st, lt = call("/api/ghosts/tasks?project=OOMT", "POST",
+              {"kind": "nslookup", "args": {"targets": ["e.acme.example"]}},
+              token=admin)
+got = _hb(OKC)
+check("four free slots, three nuclei_dast waiting: one nuclei_dast handed out",
+      len([g for g in got if g in _dast]) == 1, str(got))
+check("...and the other kinds still fill the slots", lt["id"] in got, str(got))
+held_dast = [g for g in got if g in _dast]
+got2 = _hb(OKC, running=got)
+check("while it runs, no second nuclei_dast on that ghost",
+      not [g for g in got2 if g in _dast], str(got2))
+got3 = _hb(OKA)
+check("...but another ghost takes its own one",
+      len([g for g in got3 if g in _dast]) == 1, str(got3))
+for tid in held_dast:
+    call(f"/api/ghosts/tasks/{tid}/result", "POST",
+         {"status": "done", "output": "", "exit_code": 0}, key=OKC)
+got4 = _hb(OKC)
+check("once it finishes, the ghost may take the next",
+      len([g for g in got4 if g in _dast]) == 1, str(got4))
+st, r = call("/api/ghosts/routing?project=OOMT", "PUT",
+             {"kind_limits": {"nuclei_dast": 0}}, token=admin)
+check("0 removes the limit", (r or {}).get("kind_limits") == {}, str(r)[:160])
 
 
 print(f"\n{ok} passed, {fail} failed")

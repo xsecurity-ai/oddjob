@@ -1,0 +1,130 @@
+# Oddjob's own product fingerprints.
+#
+# Deterministic rules run over web exchanges Oddjob already stores (httpx,
+# katana, nuclei -irr, Burp history, the Ghost proxy). A match is written
+# onto the exchange as a technology label ("Product:version") with the
+# rule id and the matched text beside it, and reaches Known Software as an
+# observation -- evidence, never a verified version.
+#
+# Rule shape (validated by app/fingerprints/__init__.py at import; a bad
+# rule fails the server's start, not a scan):
+#
+#   - id: lowercase-with-dashes         # stable; evidence names it
+#     product: Display Name             # Known Software groups by this
+#     vendor: Optional Vendor
+#     tier: strong | weak               # weak = suggestive on its own
+#     description: one sentence on what the rule looks at and why
+#     all: [matcher, ...]               # every one must match
+#     any: [matcher, ...]               # at least one must match (if given)
+#     versions: [extractor, ...]        # optional
+#
+#   matcher:   {field: <f> | [<f>, ...], pattern: <regex>, name: <regex>}
+#              fields: title, body, header, cookie, path, asset
+#              `name` is the header-name regex (header only, full match,
+#              case-insensitive). `cookie` matches Set-Cookie NAMES.
+#              `path` is the exchange's own path+query; `asset` is each
+#              src/href URL the body references.
+#   extractor: {field, pattern, name, group: 1, fact: version | <name>,
+#               kind: exact | family, transform: none | epoch_to_date}
+#              The first extractor that yields a `version` wins. Any other
+#              `fact` (e.g. build_date) is recorded in the evidence detail
+#              and never becomes the version.
+#
+# Regexes are Python `re`, case-sensitive unless they start with (?i).
+# Only add a rule you can point at a real response for. A guessed
+# fingerprint is worse than none: it is a confident wrong answer.
+
+- id: webfocus-login-page
+  product: WebFOCUS
+  vendor: ibi (Cloud Software Group)
+  tier: strong
+  description: >-
+    The WebFOCUS sign-in page names the product in its title or body and
+    references the /ibi_apps/ context, the Spring Security form target
+    wf_security_check.jsp, or a versioned static bundle (S9_<epoch>).
+  all:
+    - {field: [title, body], pattern: 'WebFOCUS'}
+  any:
+    - {field: [title, body], pattern: 'Login Page'}
+    - {field: [body, asset, path], pattern: '/ibi_apps/'}
+    - {field: [body, asset], pattern: 'wf_security_check\.jsp'}
+    - {field: [body, asset, path], pattern: '\bS9_\d{10}'}
+  versions:
+    # The static-bundle token is the release series followed by a unix
+    # build timestamp: S9_17411160771F is series 9, built 2025-03-04.
+    # The series is a family, not a release; the timestamp is recorded
+    # as a build date beside it.
+    - {field: [body, asset, path], pattern: '\bS(9)_(\d{10})\w*', group: 1, kind: family}
+    - {field: [body, asset, path], pattern: '\bS9_(\d{10})\w*', group: 1,
+       fact: build_date, transform: epoch_to_date}
+
+- id: webfocus-paths
+  product: WebFOCUS
+  vendor: ibi (Cloud Software Group)
+  tier: weak
+  description: >-
+    A URL under /ibi_apps/ (WebFOCUS's default context root) or the
+    wf_security_check.jsp form target, without the product named on the
+    page. Suggestive on its own; a strong match on the same exchange
+    supersedes it.
+  any:
+    - {field: path, pattern: '^/ibi_apps/'}
+    - {field: path, pattern: 'wf_security_check\.jsp'}
+  versions:
+    - {field: [path, asset, body], pattern: '\bS(9)_(\d{10})\w*', group: 1, kind: family}
+    - {field: [path, asset, body], pattern: '\bS9_(\d{10})\w*', group: 1,
+       fact: build_date, transform: epoch_to_date}
+
+- id: apache-tomcat-banner
+  product: Apache Tomcat
+  vendor: Apache Software Foundation
+  tier: strong
+  description: >-
+    Tomcat's default error pages and landing page print "Apache
+    Tomcat/<version>" in the title or footer.
+  any:
+    - {field: [title, body], pattern: 'Apache Tomcat/\d+\.\d+'}
+  versions:
+    - {field: [title, body], pattern: 'Apache Tomcat/(\d+\.\d+\.\d+(?:-M\d+)?)'}
+
+- id: jenkins-header
+  product: Jenkins
+  vendor: Jenkins project
+  tier: strong
+  description: Jenkins answers every request with an X-Jenkins header carrying its version.
+  any:
+    - {field: header, name: 'X-Jenkins', pattern: '^\s*\d'}
+  versions:
+    - {field: header, name: 'X-Jenkins', pattern: '^\s*(\d+(?:\.\d+)+)'}
+
+- id: microsoft-exchange-owa-header
+  product: Microsoft Exchange
+  vendor: Microsoft
+  tier: strong
+  description: Outlook on the web sends X-OWA-Version with the Exchange build number.
+  any:
+    - {field: header, name: 'X-OWA-Version', pattern: '^\s*\d'}
+  versions:
+    - {field: header, name: 'X-OWA-Version', pattern: '^\s*(\d+(?:\.\d+){1,3})'}
+
+- id: f5-bigip-persistence-cookie
+  product: F5 BIG-IP
+  vendor: F5
+  tier: strong
+  description: >-
+    BIG-IP LTM's cookie persistence sets a cookie named BIGipServer<pool>.
+    It identifies the load balancer in the path, not the application
+    behind it.
+  any:
+    - {field: cookie, pattern: '^BIGipServer'}
+
+- id: spring-boot-whitelabel-error
+  product: Spring Boot
+  vendor: Spring (Broadcom)
+  tier: strong
+  description: >-
+    Spring Boot's default error view, served when an application defines
+    no /error mapping of its own.
+  all:
+    - {field: body, pattern: 'Whitelabel Error Page'}
+    - {field: body, pattern: 'This application has no explicit mapping for /error'}

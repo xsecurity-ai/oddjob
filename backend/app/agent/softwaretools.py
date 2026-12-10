@@ -44,6 +44,9 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
                           deployment_id=deployment_id, kind=kind, artifact_id=artifact_id,
                           user=user, session=session)
 
+    async def list_fingerprint_rules():
+        return await _via(api.list_fingerprint_rules, user=user)
+
     ids = {"software_id": {"type": "integer"}, "deployment_id": {"type": "string"}}
     reads = [
         Tool("software_guide", "Read the Known Software skill: how to register software, "
@@ -66,6 +69,11 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
                                   "enum": ["file", "template", "evidence", "run"]},
                    "artifact_id": {"type": "string"}}, [*ids, "kind", "artifact_id"]),
              read_software_artifact),
+        Tool("list_fingerprint_rules", "List Oddjob's own deterministic product fingerprints "
+             "(rule id, product, tier, matchers, version extractors) and the ruleset revision. "
+             "These run automatically over stored web exchanges; a match is evidence quoted in "
+             "Known Software, never a verified version.",
+             _obj({}), list_fingerprint_rules),
     ]
     if not allow_writes:
         return reads
@@ -90,6 +98,13 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
             return bad
         return await _via(api.import_inventory, pr=project, session=session)
 
+    async def run_fingerprints(dry_run=True, limit=2000):
+        if bad := need_write():
+            return bad
+        return await _via(api.run_fingerprint_rules, project=project.code,
+                          dry_run=bool(dry_run), limit=max(1, min(int(limit), 20000)),
+                          pr=project, user=user, session=session)
+
     async def update_software_intel(software_id, revision, deployment_id, change):
         if bad := need_write():
             return bad
@@ -111,6 +126,12 @@ def build_software_tools(session, project, user, allow_writes, scope_ids, role):
              "technology and asset observations in this engagement. No scans; preserves "
              "research and does not turn scanner confidence into agent confidence.",
              _obj({}), import_software_inventory, writes=True),
+        Tool("run_fingerprints", "Evaluate Oddjob's fingerprint rules over this engagement's "
+             "stored web exchanges. dry_run=true (default) previews matches without writing; "
+             "dry_run=false labels the exchanges, records rule evidence and refreshes Known "
+             "Software. No requests are sent to any target.",
+             _obj({"dry_run": {"type": "boolean"}, "limit": {"type": "integer"}}),
+             run_fingerprints, writes=True),
         Tool("update_software_intel", "Apply ONE change using get_software_intel's revision: "
              "kind=file upserts filename/content, link upserts a related link, template attaches "
              "a new revision, confidence records an independent assessment. On 409 reread and "

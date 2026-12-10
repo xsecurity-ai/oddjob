@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -430,18 +429,8 @@ func TestNucleiFailsWhenItCouldNotRun(t *testing.T) {
 	// A `nuclei` that exits non-zero and writes nothing, which is
 	// exactly what the real one does with no templates.
 	//
-	// `false` rather than a script written here: an executable stub
-	// would need a mode gosec refuses on both WriteFile (G306) and
-	// Chmod (G302), and suppressing a file-permission check to get a
-	// test to run is the wrong trade. `false` is already on the box
-	// and already does the one thing this needs.
-	falseBin, err := exec.LookPath("false")
-	if err != nil {
-		t.Skip("no `false` on this box to stand in for a broken nuclei")
-	}
-	if err := os.Symlink(falseBin, filepath.Join(dir, "nuclei")); err != nil {
-		t.Fatal(err)
-	}
+	// See brokenNuclei for why this is the test binary and not `false`.
+	brokenNuclei(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	res := Runners["nuclei"](t.Context(),
@@ -470,13 +459,7 @@ func TestNucleiFailsWhenItCouldNotRun(t *testing.T) {
 // directory exists and holds anything.
 func TestNucleiDiagnosisWhenTemplatesMissing(t *testing.T) {
 	dir := t.TempDir()
-	falseBin, err := exec.LookPath("false")
-	if err != nil {
-		t.Skip("no `false` on this box to stand in for a broken nuclei")
-	}
-	if err := os.Symlink(falseBin, filepath.Join(dir, "nuclei")); err != nil {
-		t.Fatal(err)
-	}
+	brokenNuclei(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Point the built-in path at something that is not there.
@@ -505,13 +488,7 @@ func TestNucleiDiagnosisWhenTemplatesMissing(t *testing.T) {
 // var somewhere).
 func TestNucleiDiagnosisWhenTemplateDirEmpty(t *testing.T) {
 	dir := t.TempDir()
-	falseBin, err := exec.LookPath("false")
-	if err != nil {
-		t.Skip("no `false` on this box to stand in for a broken nuclei")
-	}
-	if err := os.Symlink(falseBin, filepath.Join(dir, "nuclei")); err != nil {
-		t.Fatal(err)
-	}
+	brokenNuclei(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	empty := t.TempDir()
@@ -537,13 +514,7 @@ func TestNucleiDiagnosisWhenTemplateDirEmpty(t *testing.T) {
 // rather than sending the operator to re-fetch.
 func TestNucleiDiagnosisWhenTemplateDirPopulated(t *testing.T) {
 	dir := t.TempDir()
-	falseBin, err := exec.LookPath("false")
-	if err != nil {
-		t.Skip("no `false` on this box to stand in for a broken nuclei")
-	}
-	if err := os.Symlink(falseBin, filepath.Join(dir, "nuclei")); err != nil {
-		t.Fatal(err)
-	}
+	brokenNuclei(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	corpus := t.TempDir()
@@ -855,4 +826,39 @@ func TestNmapArgvExplicitScriptStillWinsWhenAggressive(t *testing.T) {
 	if n != 1 {
 		t.Errorf("-A appears %d times: %v", n, argv)
 	}
+}
+
+// stubExitEnv marks a run of this test binary that is standing in for a
+// broken scanner: TestMain sees it and exits 1 without a word.
+const stubExitEnv = "GHOST_TEST_STUB_EXIT1"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(stubExitEnv) == "1" {
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// brokenNuclei puts a `nuclei` on PATH (in dir) that exits 1 and writes
+// nothing -- exactly what the real one does with no templates.
+//
+// It is this test binary, symlinked under the name nuclei, told by the
+// environment to exit at once. Not `false`: the uutils coreutils on
+// newer Ubuntu runners is one multicall binary that refuses to run
+// under a name it does not know ("Requested utility `nuclei` does not
+// match executable name") and says so on stderr, so the stub was no
+// longer silent and the diagnosis these tests look for never fired.
+// Not a script written here either: an executable stub needs a file
+// mode gosec refuses (G306/G302), and suppressing that to get a test to
+// run is the wrong trade.
+func brokenNuclei(t *testing.T, dir string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Skipf("cannot find the test binary to stand in for nuclei: %v", err)
+	}
+	if err := os.Symlink(self, filepath.Join(dir, "nuclei")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(stubExitEnv, "1")
 }

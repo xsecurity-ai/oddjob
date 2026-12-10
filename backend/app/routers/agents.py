@@ -67,6 +67,7 @@ from .. import (
     pocscript,
     portargs,
     proxyauth,
+    proxycapture,
     proxyhub,
     proxytunnel,
     roe,
@@ -92,6 +93,7 @@ from ..models import (
     GhostBlock,
     Poc,
     Project,
+    ProxyConnection,
     ProxyGrant,
     Setting,
     Target,
@@ -445,6 +447,11 @@ class AgentOut(BaseModel):
     #: Whether its tunnel is up RIGHT NOW, in this process. Not
     #: stored anywhere -- a tunnel is only true while its socket is.
     proxy_connected: bool = False
+    #: The Ghost's own switch (`--proxy` / `GHOST_PROXY`), as it last
+    #: reported it. None: it has never said -- a build older than the
+    #: tunnel client, which will not dial whatever Oddjob says. This is
+    #: what explains a `proxy_connected` that stays false.
+    proxy_allowed: bool | None = None
     tools: dict = {}
     #: Reported by the agent about itself, not observed here.
     outbound_ip: str | None = None
@@ -504,6 +511,21 @@ class AgentOut(BaseModel):
     retired_reason: str | None = None
     #: {removed, kept, failed}. `failed` is cleanup still owed by hand.
     retired_cleanup: dict | None = None
+    #: Process starts, by the ghost's per-process boot id. A ghost in
+    #: an OOM crash loop re-registers within seconds and otherwise
+    #: looks merely online; a climbing count is what gives it away.
+    boot_count: int = 0
+    last_boot_at: datetime | None = None
+    #: Starts that followed an unclean stop, and the ghost's own account
+    #: of the latest one (memory, limit, what was in flight). None when
+    #: the last start followed a clean stop, or from a build too old to
+    #: say -- which is not "it is fine".
+    unclean_exits: int = 0
+    last_exit: str | None = None
+    #: Tasks it reported as interrupted by its own stop. Requeued
+    #: without spending an attempt; see MAX_INTERRUPTIONS.
+    interrupted_tasks: int = 0
+    last_interrupted_at: datetime | None = None
     capacity_reason: str | None = None
     #: Live pressure fractions in [0,1]. -1 means unmeasurable.
     cpu_idle: float | None = None
@@ -664,6 +686,13 @@ class RegisterIn(BaseModel):
     host_platform_source: str | None = None
     container: str | None = Field(None, max_length=32)
     call_in_url: str | None = None
+    #: A random id per ghost PROCESS. A change is a restart; the same id
+    #: again is the second registration of one start. None from a build
+    #: too old to send it, which counts nothing.
+    boot_id: str | None = Field(None, max_length=64)
+    #: How the previous process ended, in the ghost's words; empty when
+    #: it stopped cleanly.
+    last_exit: str | None = Field(None, max_length=2000)
 
 
 class AgentPatch(BaseModel):
@@ -705,6 +734,13 @@ class AgentPatch(BaseModel):
 
 class RoutingIn(BaseModel):
     mode: str | None = Field(None, description="mesh | primary | geo")
+    #: Per-kind ceilings, PER GHOST, merged into what is set: {kind: n}
+    #: sets one, {kind: 0} removes it, kinds not named are left alone.
+    #: Merged rather than replaced so that setting one kind's limit
+    #: does not need the others restated (and cannot race them away).
+    kind_limits: dict[str, int] | None = Field(
+        None, description="{kind: max running at once on one ghost}; "
+                          "0 removes that kind's limit")
     #: How many tasks one agent may run at once on this engagement.
     #: A ceiling: the agent's own assessment of its host still applies
     #: and the lower of the two wins.
@@ -745,6 +781,8 @@ class RoutingOut(BaseModel):
     completed_last_hour: int = 0
     #: The engagement's ceiling on simultaneous tasks per agent.
     max_parallel: int = 5
+    #: Per-kind ceilings per ghost, {kind: n}. Empty is none.
+    kind_limits: dict[str, int] = {}
 
 
 class TaskIn(BaseModel):
@@ -815,6 +853,14 @@ class ResultIn(BaseModel):
         default=None,
         description="How much of the ghost this run used: cpu_seconds, "
                     "mem_peak_bytes, net_bytes, duration_seconds")
+    #: A child scanner that ended on a signal rather than exiting: its
+    #: number, and whether the ghost's cgroup counted an OOM kill during
+    #: the run (or it was a SIGKILL with no counter to say otherwise).
+    #: Both optional and new; an older ghost sends neither and is
+    #: treated exactly as before. An `oom` failure is requeued without
+    #: spending an attempt -- see MAX_OOM_KILLS.
+    killed_signal: int | None = None
+    oom: bool | None = None
 
 
 def _tools(raw: str | None) -> dict:
@@ -878,9 +924,14 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         hostname=a.hostname, privileged=a.privileged, tools=_tools(a.tools),
         proxy_enabled=bool(a.proxy_enabled),
         proxy_connected=proxyhub.hub.get(a.id) is not None,
+        proxy_allowed=a.proxy_allowed,
         call_in_url=a.call_in_url, last_seen=a.last_seen, last_ip=a.last_ip,
         retired_at=a.retired_at, retired_reason=a.retired_reason,
         retired_cleanup=_json_or_none(a.retired_cleanup),
+        boot_count=a.boot_count or 0, last_boot_at=a.last_boot_at,
+        unclean_exits=a.unclean_exits or 0, last_exit=a.last_exit,
+        interrupted_tasks=a.interrupted_tasks or 0,
+        last_interrupted_at=a.last_interrupted_at,
         outbound_ip=a.outbound_ip, geo=_geo(a.outbound_ip),
         interfaces=_jlist(a.interfaces),
         outbound_ip_source=a.outbound_ip_source,
@@ -1748,6 +1799,81 @@ def _retryable(error: str) -> bool:
 #: second real request at a client.
 NO_REQUEUE_KINDS = ("replay",)
 
+#: How a ghost reports a task that was in flight when the ghost ITSELF
+#: stopped (ghost/internal/agent/runstate.go, `interruptedMark`). Every
+#: build in the field already opens the error with exactly this, which
+#: is why it is matched as text rather than added as a field.
+INTERRUPTED_MARK = "the agent stopped while this task was running"
+
+#: How many times a task may be interrupted by its agent dying before
+#: it is failed. Counted apart from attempts and set well above
+#: MAX_RETRIES: an OOM kill takes every task in the process, so most
+#: interruptions say nothing about the task -- but a task that is
+#: itself what kills the agent would otherwise be requeued, and kill
+#: the next agent, for ever. Five deaths with it in flight is enough
+#: to say it is the likely cause.
+MAX_INTERRUPTIONS = 5
+
+
+def _interrupted(status: str, error: str | None) -> bool:
+    """Is this result an agent reporting its own death under the task?"""
+    return (status != "done"
+            and (error or "").lstrip().lower().startswith(INTERRUPTED_MARK))
+
+
+#: How many times a task's scanner may be OOM-killed (the result's `oom`
+#: flag, the ghost's cgroup evidence) before the task is failed. Not
+#: counted as attempts: running out of memory is about the ghost and
+#: what else it was running, not the task, and the requeue prefers a
+#: different ghost. Bounded all the same, because a task too big for
+#: every ghost in the fleet would otherwise go round for ever.
+MAX_OOM_KILLS = 3
+
+
+def kind_limits(pr) -> dict[str, int]:
+    """The project's per-kind, per-ghost ceilings, {kind: n}. Anything
+    unreadable is no limit rather than an error: a bad value in this
+    column must not stop the queue."""
+    try:
+        raw = json.loads(getattr(pr, "ghost_kind_limits", None) or "{}")
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): int(v) for k, v in raw.items()
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+
+
+def _oom_result(t: AgentTask, a: Agent, body: ResultIn, now: datetime) -> bool:
+    """Handle a result whose scanner was OOM-killed. True if it requeued.
+
+    Requeued WITHOUT spending an attempt, to the pool, remembering which
+    ghost it died on so the next hand-out prefers another. After
+    MAX_OOM_KILLS it fails, and the error says what to change.
+    """
+    t.oom_kills = (t.oom_kills or 0) + 1
+    t.oom_agent_id = a.id
+    sig = f"signal {body.killed_signal}" if body.killed_signal else "a signal"
+    if t.oom_kills < MAX_OOM_KILLS:
+        t.status = "queued"
+        t.agent_id = None
+        t.claimed_at = t.started_at = t.finished_at = None
+        t.error = (f"{t.kind} was killed for memory on {a.name} ({sig}; OOM "
+                   f"kill {t.oom_kills} of {MAX_OOM_KILLS} allowed), "
+                   f"requeued without spending an attempt, preferring "
+                   f"another ghost: {body.error or ''}")[:4000]
+        return True
+    t.status = "failed"
+    t.finished_at = now
+    t.error = (f"{body.error or t.kind + ' was killed for memory'} [OOM-killed "
+               f"{t.oom_kills} times, last on {a.name}. The ghosts running "
+               f"it do not have the memory for it alongside their other "
+               f"work: lower how many run at once -- set_ghost_kind_limit "
+               f"({t.kind}, 1) for this kind, or set_ghost_parallel for the "
+               f"ghost -- or give the ghost more memory, then restart it "
+               f"by hand]")[:4000]
+    return False
+
 
 #: Task kinds whose output is a list of hostnames rather than a scan
 #: file. These do not go through the file importers — there is nothing
@@ -2036,8 +2162,8 @@ DISPATCH_BUSY = "busy"
 DISPATCH_ABSENT = "absent"
 
 
-async def pick_ghost(session: AsyncSession,
-                     project_id: int) -> tuple[Agent | None, str]:
+async def pick_ghost(session: AsyncSession, project_id: int,
+                     only: int | None = None) -> tuple[Agent | None, str]:
     """The ghost to put one piece of interactive work on.
 
     -> (agent, where it stands) or (None, DISPATCH_ABSENT).
@@ -2064,12 +2190,18 @@ async def pick_ghost(session: AsyncSession,
     `_eligible_agents` uses. Two callers disagreeing about which ghost
     is first is how the same engagement sends two packets from two
     egress addresses and reports one.
+
+    `only` narrows the choice to one named agent -- still required to
+    be an enabled ghost OF THIS PROJECT, so naming another engagement's
+    ghost answers None exactly as an empty fleet does.
     """
+    stmt = select(Agent).where(Agent.project_id == project_id,
+                               Agent.status != "disabled",
+                               Agent.retired_at.is_(None))
+    if only is not None:
+        stmt = stmt.where(Agent.id == only)
     rows = (await session.execute(
-        select(Agent).where(Agent.project_id == project_id,
-                            Agent.status != "disabled",
-                            Agent.retired_at.is_(None))
-        .order_by(Agent.priority, Agent.id))).scalars().all()
+        stmt.order_by(Agent.priority, Agent.id))).scalars().all()
     if not rows:
         return None, DISPATCH_ABSENT
     # Only a ghost whose build can run a replay. "Holding nothing" used
@@ -3024,7 +3156,8 @@ async def read_routing(pr: Project = Depends(require_project("readonly")),
         geoip_available=await geoip.enabled(session),
         current_primary=first.id if (mode == "primary" and first) else None,
         current_primary_name=first.name if (mode == "primary" and first) else None,
-        eligible=len(eligible), unassigned_tasks=pending)
+        eligible=len(eligible), unassigned_tasks=pending,
+        kind_limits=kind_limits(pr))
 
 
 @router.put("/routing", response_model=RoutingOut)
@@ -3052,6 +3185,22 @@ async def set_routing(body: RoutingIn,
             raise HTTPException(
                 422, f"not ISO 3166-1 alpha-2 country codes: {bad[:5]}")
         pr.scan_countries = countrygate.render(body.scan_countries)
+    if body.kind_limits is not None:
+        lim = kind_limits(pr)
+        for kind, n in body.kind_limits.items():
+            kind = (kind or "").strip()
+            if kind not in TASK_KINDS:
+                raise HTTPException(
+                    422, f"{kind!r} is not a task kind; one of "
+                         f"{', '.join(sorted(TASK_KINDS))}")
+            if not isinstance(n, int) or not 0 <= n <= 64:
+                raise HTTPException(
+                    422, f"the limit for {kind} is 0 (none) to 64, not {n!r}")
+            if n == 0:
+                lim.pop(kind, None)
+            else:
+                lim[kind] = n
+        pr.ghost_kind_limits = json.dumps(lim, sort_keys=True) if lim else None
     await session.commit()
     await broker.publish("agents", action="routing", project=pr.code)
     return await read_routing(pr=pr, _=_, session=session)
@@ -3650,6 +3799,8 @@ class TaskRow(BaseModel):
     agent_id: int | None = None
     agent_name: str | None = None
     attempts: int = 0
+    #: Times its scanner was OOM-killed. Not attempts: see MAX_OOM_KILLS.
+    oom_kills: int = 0
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -3745,7 +3896,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             state=_STATE.get(t.status, t.status), raw_status=t.status,
             agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
-            attempts=t.attempts or 0,
+            attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
             created_at=t.created_at, started_at=t.started_at,
             finished_at=t.finished_at, notes=t.error,
             requested_by=who.get(t.requested_by),
@@ -3841,7 +3992,7 @@ async def task_detail(task_id: int,
         id=t.id, kind=t.kind, subject=_subject(t.kind, args),
         state=_STATE.get(t.status, t.status), raw_status=t.status,
         agent_id=t.agent_id, agent_name=agent_name,
-        attempts=t.attempts or 0,
+        attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
         finished_at=t.finished_at, notes=t.error,
         requested_by=requested_by,
@@ -3876,17 +4027,7 @@ async def retry_task(task_id: int,
             409, f"task {task_id} is {_STATE.get(t.status, t.status)}, not "
                  f"failed. Only a failed task can be restarted — this one is "
                  f"either going to run or running now.")
-    was = t.error
-    t.status = "queued"
-    t.agent_id = None
-    # Back to the fair middle of its band in the POOL: a position it was
-    # given in some agent's queue means nothing in this one.
-    t.queue_pos = None
-    t.attempts = 0
-    t.claimed_at = t.started_at = t.finished_at = None
-    t.output = t.stderr = t.summary = None
-    t.exit_code = None
-    t.error = f"restarted by {user.username}; previously: {was or 'failed'}"[:4000]
+    _restart(t, user)
     await session.commit()
     await audit.record(session, "ui", "ghost.task.retry", user=user,
                        project_code=pr.code,
@@ -3923,6 +4064,105 @@ def _not_queued(t: AgentTask, doing: str) -> HTTPException:
              f"queued. Only a waiting task can be {doing} — an agent "
              f"already has this one, and its place in the queue no "
              f"longer means anything.")
+
+
+def _restart(t: AgentTask, user: User) -> None:
+    """Back to the pool with both counters reset: whoever restarts it
+    has made the judgement the counters were standing in for."""
+    was = t.error
+    t.status = "queued"
+    t.agent_id = None
+    # Back to the fair middle of its band in the POOL: a position it was
+    # given in some agent's queue means nothing in this one.
+    t.queue_pos = None
+    t.attempts = 0
+    t.interruptions = 0
+    t.oom_kills = 0
+    t.claimed_at = t.started_at = t.finished_at = None
+    t.output = t.stderr = t.summary = None
+    t.exit_code = None
+    t.error = f"restarted by {user.username}; previously: {was or 'failed'}"[:4000]
+
+
+class BulkRetryIn(BaseModel):
+    """Which failed tasks to restart: named, or chosen by filter.
+
+    At least one of `ids`, `kind`, `agent_id`, `error_contains` or
+    `all_failed` -- an empty body restarting every failure on the
+    engagement would be too easy to send by accident.
+    """
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    kind: str | None = None
+    #: The ghost the task last failed on.
+    agent_id: int | None = None
+    #: Case-insensitive substring of the failure, e.g. "the agent
+    #: stopped" for everything lost to agent crashes.
+    error_contains: str | None = Field(None, max_length=500)
+    all_failed: bool = False
+    limit: int = Field(1000, ge=1, le=5000)
+
+
+@router.post("/tasks/retry", response_model=dict)
+async def retry_tasks(body: BulkRetryIn,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Restart many failed tasks at once.
+
+    The one-at-a-time route was the only way back for a backlog lost to
+    an agent crash loop -- 213 tasks, one request each. Same rules as
+    that route: only FAILED tasks move (a named task in any other state
+    is reported, not touched), each returns to the pool, and both of
+    its counters reset.
+    """
+    if not (body.ids or body.kind or body.agent_id is not None
+            or body.error_contains or body.all_failed):
+        raise HTTPException(
+            422, "name tasks in `ids`, or filter by `kind`, `agent_id` or "
+                 "`error_contains`, or set `all_failed` to restart every "
+                 "failed task on the engagement")
+    q = select(AgentTask).where(AgentTask.project_id == pr.id,
+                                AgentTask.status == "failed")
+    if body.ids:
+        q = q.where(AgentTask.id.in_(body.ids))
+    if body.kind:
+        q = q.where(AgentTask.kind == body.kind)
+    if body.agent_id is not None:
+        q = q.where(AgentTask.agent_id == body.agent_id)
+    if body.error_contains:
+        q = q.where(func.lower(AgentTask.error).contains(
+            body.error_contains.lower(), autoescape=True))
+    rows = (await session.execute(
+        q.order_by(AgentTask.id).limit(body.limit))).scalars().all()
+    for t in rows:
+        _restart(t, user)
+    done = [t.id for t in rows]
+    # Named but not restarted, and why: a task that is already queued
+    # or running is fine where it is, and one on another engagement or
+    # gone is simply not there -- the caller asked about each by name.
+    skipped: dict[str, str] = {}
+    if body.ids:
+        rest = sorted(set(body.ids) - set(done))
+        if rest:
+            found = {t.id: t for t in (await session.execute(
+                select(AgentTask).where(AgentTask.project_id == pr.id,
+                                        AgentTask.id.in_(rest))))
+                .scalars().all()}
+            for i in rest:
+                t = found.get(i)
+                skipped[str(i)] = ("no such task" if t is None else
+                                   f"{_STATE.get(t.status, t.status)}, not "
+                                   f"failed" if t.status != "failed" else
+                                   "did not match the filter")
+    await session.commit()
+    if done:
+        await audit.record(session, "ui", "ghost.task.retry", user=user,
+                           project_code=pr.code,
+                           detail=f"restarted {len(done)} failed task(s) "
+                                  f"in bulk", commit=True)
+        await broker.publish("agents", action="task", project=pr.code)
+    return {"restarted": len(done), "ids": done, "skipped": skipped,
+            "limited": len(rows) >= body.limit}
 
 
 @router.post("/tasks/{task_id}/order")
@@ -4384,6 +4624,17 @@ async def register(body: RegisterIn, request: Request,
     a.container = body.container or None
     a.call_in_url = body.call_in_url
     a.last_seen = datetime.now(UTC)
+    # A new process. Counted on the id changing, not on registration:
+    # one start announces twice (before and after installing tools),
+    # and a ghost too old to send an id counts nothing rather than
+    # every reconnect.
+    if body.boot_id and body.boot_id != a.boot_id:
+        a.boot_id = body.boot_id
+        a.boot_count = (a.boot_count or 0) + 1
+        a.last_boot_at = a.last_seen
+        a.last_exit = (body.last_exit or "").strip()[:2000] or None
+        if a.last_exit:
+            a.unclean_exits = (a.unclean_exits or 0) + 1
     a.last_ip = request.client.host if request.client else None
     if a.status == "disabled":
         # A killed agent that comes back -- a restarted service, a
@@ -4497,6 +4748,11 @@ class HeartbeatIn(BaseModel):
     #: answering again, so lift the block. See `blockwatch` on the Ghost
     #: and `cloudblock` here.
     blocked: list[BlockReport] | None = None
+    #: Whether this Ghost was started willing to carry a proxy tunnel
+    #: (`--proxy` / `GHOST_PROXY`). Absent from a build that has no
+    #: tunnel client at all, and absent is kept as "never said" rather
+    #: than read as false -- see `Agent.proxy_allowed`.
+    proxy_allowed: bool | None = None
 
 
 class RetiredIn(BaseModel):
@@ -4812,6 +5068,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             a.mem_free = body.mem_free
         if body.disk_free is not None:
             a.disk_free = body.disk_free
+        # Assigned only when it differs, so a quiet beat stays a beat
+        # that writes nothing (see HEARTBEAT_WRITE_EVERY).
+        if (body.proxy_allowed is not None
+                and a.proxy_allowed != body.proxy_allowed):
+            a.proxy_allowed = body.proxy_allowed
         # Append to the history ring buffer (max 60 entries ≈ 15 min).
         if body.cpu_idle is not None or body.mem_free is not None:
             hist = []
@@ -4925,7 +5186,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             await session.commit()
             return {"ok": True, "task": None, "holding": live,
                     "slots_free": 0, "max_parallel": allowed,
-                    "listeners": want, "debug": bool(a.debug)}
+                    "listeners": want, "debug": bool(a.debug),
+                    "proxy_enabled": bool(a.proxy_enabled)}
         free = max(0, min(free, allowed - len(live)))
 
     # Express work waiting for this ghost? Asked only when the slots
@@ -4955,7 +5217,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         await session.commit()
         return {"ok": True, "task": None, "holding": sorted(doing),
                 "slots_free": 0, "max_parallel": allowed,
-                "listeners": want, "debug": bool(a.debug)}
+                "listeners": want, "debug": bool(a.debug),
+                "proxy_enabled": bool(a.proxy_enabled)}
 
     # Up to `free`, not one. Work addressed to this agent by name
     # comes first: the operator chose it, and a routing policy should
@@ -4979,6 +5242,31 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
 
     def slots_used() -> int:
         return len(chosen) - len(express_ids)
+
+    # The project's per-kind ceilings, per ghost: what this agent holds
+    # of a kind plus what this beat has handed it already.
+    per_kind = kind_limits(pr_obj)
+
+    def at_kind_limit(kind: str) -> bool:
+        cap = per_kind.get(kind)
+        if not cap:
+            return False
+        held_k = sum(1 for h in held if h.kind == kind
+                     and h.status in ("claimed", "running"))
+        return held_k + sum(1 for c in chosen if c.kind == kind) >= cap
+
+    # Ghosts other than this one that could take a task this one was
+    # OOM-killed on. Looked up once, and only if such a task comes up.
+    _others: list[Agent] | None = None
+
+    async def another_could_take(cand: AgentTask) -> bool:
+        nonlocal _others
+        if _others is None:
+            _others = [o for o in await _eligible_agents(session, a.project_id)
+                       if o.id != a.id]
+        return any(_has_tool(o, cand.kind)
+                   and (o.privileged or not _needs_privilege(cand))
+                   for o in _others)
 
     # One timestamp for every claim this beat makes. See `_claim`.
     claim_at = datetime.now(UTC)
@@ -5032,6 +5320,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # this agent will take it on a later beat. Slots are counted
             # in tasks and this one costs several.
             passed_over("heavy_cap")
+            continue
+        if at_kind_limit(cand.kind):
+            # The project's per-kind ceiling, which applies to addressed
+            # work too: it exists because of what the kind does to one
+            # ghost's memory, and that is the same whoever chose it.
             continue
         if cand.kind in unaffordable:
             # The host cannot hold one of these right now. Left
@@ -5102,6 +5395,14 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # Stays in the pool for an agent with room. This is
                 # what pooling is for.
                 passed_over("heavy_cap")
+                continue
+            if at_kind_limit(cand.kind):
+                continue
+            if (cand.oom_agent_id == a.id
+                    and await another_could_take(cand)):
+                # It was OOM-killed HERE last time. Another ghost that
+                # can run it is online, so leave it for that one; with
+                # none, this one is better than nothing.
                 continue
             if cand.kind in unaffordable:
                 # Same again, and this is the case that matters: a
@@ -5201,7 +5502,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # baselines its block watch so a block on the old address does
             # not follow it onto the new one.
             "outbound_ip": a.outbound_ip,
-            "listeners": want, "debug": bool(a.debug)}
+            "listeners": want, "debug": bool(a.debug),
+            "proxy_enabled": bool(a.proxy_enabled)}
 
 
 #: How many lines one agent keeps. Oldest are dropped past this.
@@ -5605,6 +5907,10 @@ async def submit_result(task_id: int, body: ResultIn,
     no_runner = (body.status != "done"
                  and NO_RUNNER_MARK in (body.error or "")
                  and t.kind not in NO_REQUEUE_KINDS)
+    interrupted = (_interrupted(body.status, body.error)
+                   and t.kind not in NO_REQUEUE_KINDS)
+    oom = (body.status != "done" and bool(body.oom)
+           and t.kind not in NO_REQUEUE_KINDS)
     if body.status == "done":
         t.status = "done"
         t.finished_at = now
@@ -5629,6 +5935,36 @@ async def submit_result(task_id: int, body: ResultIn,
         t.error = (f"{a.name} has no runner for {t.kind} (an older build); "
                    f"back in the pool for a ghost that has one")[:4000]
         requeued = True
+    elif interrupted:
+        # The agent died with this task in flight and is reporting it
+        # from its next start. Not an attempt: an OOM kill takes every
+        # task in the process, and charging each one is how a shared
+        # host failed 213 tasks in 35 minutes, almost none of which
+        # were the cause. Counted on its own and bounded more loosely,
+        # so a task that is itself what kills agents still stops.
+        t.interruptions = (t.interruptions or 0) + 1
+        a.interrupted_tasks = (a.interrupted_tasks or 0) + 1
+        a.last_interrupted_at = now
+        if t.interruptions <= MAX_INTERRUPTIONS:
+            t.status = "queued"
+            t.agent_id = None
+            t.claimed_at = t.started_at = t.finished_at = None
+            t.error = (f"interrupted on {a.name} (the agent stopped; "
+                       f"{t.interruptions} of {MAX_INTERRUPTIONS} allowed), "
+                       f"requeued without spending an attempt: "
+                       f"{body.error or ''}")[:4000]
+            requeued = True
+        else:
+            t.status = "failed"
+            t.finished_at = now
+            t.error = (f"{body.error or INTERRUPTED_MARK} [the agent running "
+                       f"it stopped {t.interruptions} times with this task in "
+                       f"flight -- it may be what is killing them; restart "
+                       f"it by hand to try again]")[:4000]
+    elif oom:
+        # The kernel killed the scanner for memory. Not an attempt --
+        # see _oom_result.
+        requeued = _oom_result(t, a, body, now)
     else:
         t.attempts = (t.attempts or 0) + 1
         if (t.attempts <= MAX_RETRIES and _retryable(body.error or "")
@@ -5659,7 +5995,11 @@ async def submit_result(task_id: int, body: ResultIn,
                        project_code=(await session.get(Project, t.project_id)).code
                        if t.project_id else None,
                        detail=f"task {t.id} {t.status}"
-                              + (f" (requeued, attempt {t.attempts})"
+                              + ((f" (requeued after interruption "
+                                  f"{t.interruptions})" if interrupted
+                                  else f" (requeued after OOM kill {t.oom_kills})"
+                                  if oom else
+                                  f" (requeued, attempt {t.attempts})")
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))
@@ -6117,7 +6457,50 @@ def _grant_out(g: ProxyGrant) -> GrantOut:
                     revoked_at=iso(g.revoked_at))
 
 
-@router.patch("/{agent_id}/proxy", response_model=AgentOut)
+class ProxyToggled(AgentOut):
+    """The Ghost, plus why it may not actually carry anything yet.
+
+    A subclass rather than a field on AgentOut: the warning is about
+    the act of switching it on, and the fleet list has no act.
+    """
+    #: Set when proxying was switched ON but something other than this
+    #: switch will keep the tunnel down. Advice, not a refusal -- the
+    #: setting is stored either way, so the Ghost picks it up the
+    #: moment whatever is missing is fixed.
+    warning: str | None = None
+
+
+def proxy_warning(a: Agent, site_enabled: bool) -> str | None:
+    """Why a Ghost just switched to proxy will not, or None.
+
+    The two-switch design is right and it is also exactly what made
+    this feature look broken: the server switch went on, nothing
+    happened, and `proxy_connected: false` read like a transient. So
+    the operator is told at the moment they throw the switch, in the
+    terms that send them to the right fix.
+    """
+    if not a.proxy_enabled:
+        return None
+    why: list[str] = []
+    if a.proxy_allowed is None:
+        why.append(
+            f"{a.name} has never reported proxy support"
+            + (f" (it runs {a.version})" if a.version else "")
+            + ". Ghost builds without the tunnel client never dial it, so "
+              "it will stay disconnected until the Ghost is upgraded and "
+              "started with --proxy (or GHOST_PROXY=1).")
+    elif a.proxy_allowed is False:
+        why.append(
+            f"{a.name} is running without --proxy / GHOST_PROXY=1, so it "
+            "will not dial the tunnel. Proxying needs both switches; "
+            "restart the Ghost with the flag set.")
+    if not site_enabled:
+        why.append("The proxy listener is off in Site Config (proxy.enabled), "
+                   "so there is nothing for a browser to connect to.")
+    return " ".join(why) or None
+
+
+@router.patch("/{agent_id}/proxy", response_model=ProxyToggled)
 async def set_proxy(agent_id: int, body: ProxyToggle,
                     pr: Project = Depends(require_project("admin")),
                     user: User = Depends(get_current_user),
@@ -6132,6 +6515,10 @@ async def set_proxy(agent_id: int, body: ProxyToggle,
     Switching it OFF drops the live tunnel immediately rather than
     waiting for the Ghost to notice. A revocation that takes effect
     at some unspecified later point is not a revocation.
+
+    Switching it ON is never refused for want of a Ghost that can
+    carry it -- the setting has to be in place for when it can -- but
+    the answer carries a `warning` saying why it will not connect.
     """
     a = (await session.execute(
         select(Agent).where(Agent.id == agent_id,
@@ -6147,7 +6534,11 @@ async def set_proxy(agent_id: int, body: ProxyToggle,
                               f"{'enabled' if a.proxy_enabled else 'disabled'}")
     await session.commit()
     await session.refresh(a)
-    return _agent_out(a, pr.code)
+    from ..routers.settings import load_all
+    cfg = await load_all(session)
+    return ProxyToggled(
+        **_agent_out(a, pr.code).model_dump(),
+        warning=proxy_warning(a, bool(cfg.get("proxy.enabled"))))
 
 
 @router.get("/proxy.pac", response_class=PlainTextResponse)
@@ -6196,6 +6587,177 @@ async def proxy_pac(request: Request,
         "function FindProxyForURL(url, host) {\n"
         f'  return "HTTPS {host}:{port}";\n'
         "}\n")
+
+
+# ------------------------------------------- proxy connections, read
+#: What the four refusal outcomes and the one success are called.
+#: Validated, so a typo is a 422 and not an empty page that reads as
+#: "nobody tried".
+PROXY_OUTCOMES = ("allowed", "refused_auth", "refused_agent",
+                  "refused_scope", "refused_command")
+PROXY_CONN_MAX = 500
+
+
+class ProxyConnOut(BaseModel):
+    id: int
+    at: str
+    closed_at: str | None = None
+    #: closed_at - at. NULL while open, and on a refusal.
+    duration_ms: int | None = None
+    agent_id: int | None = None
+    agent_name: str | None = None
+    grant_id: int | None = None
+    grant_username: str | None = None
+    grant_note: str | None = None
+    host: str
+    port: int
+    outcome: str
+    reason: str | None = None
+    bytes_up: int | None = None
+    bytes_down: int | None = None
+    tls_sni: str | None = None
+    #: The ClientHello named a different host than the CONNECT did.
+    #: The scope gate ruled on `host`; this is the name the TLS
+    #: server actually saw. Recorded, not acted on.
+    sni_mismatch: bool = False
+    #: Best knowledge of whether the contents were ciphertext: an SNI
+    #: was seen, or the port is a TLS one. Explains a missing capture
+    #: in the Web view; it does not decide anything.
+    encrypted: bool = False
+
+
+class ProxyConnPage(BaseModel):
+    rows: list[ProxyConnOut]
+    total: int
+    limit: int
+    offset: int
+    #: Said with every page so no reader has to discover it.
+    note: str
+
+
+def _proxy_conn_out(c: ProxyConnection, agent_name: str | None,
+                    username: str | None, note: str | None) -> ProxyConnOut:
+    def iso(d):
+        return d.isoformat() if d else None
+    dur = None
+    if c.closed_at is not None and c.at is not None:
+        dur = max(0, int((c.closed_at - c.at).total_seconds() * 1000))
+    sni = c.tls_sni
+    asked = (c.host or "").strip().lower().rstrip(".").strip("[]")
+    return ProxyConnOut(
+        id=c.id, at=iso(c.at), closed_at=iso(c.closed_at), duration_ms=dur,
+        agent_id=c.agent_id, agent_name=agent_name, grant_id=c.grant_id,
+        grant_username=username, grant_note=note, host=c.host, port=c.port,
+        outcome=c.outcome, reason=c.reason, bytes_up=c.bytes_up,
+        bytes_down=c.bytes_down, tls_sni=sni,
+        sni_mismatch=bool(sni) and sni != asked,
+        encrypted=bool(sni) or proxycapture.tls_opaque(c.port))
+
+
+async def _proxy_conn_page(session: AsyncSession, where: list, *,
+                           agent_id: int | None, grant_id: int | None,
+                           outcome: str | None, host: str | None,
+                           since: datetime | None, until: datetime | None,
+                           limit: int, offset: int) -> ProxyConnPage:
+    PC = ProxyConnection
+
+    if outcome is not None and outcome not in PROXY_OUTCOMES:
+        raise HTTPException(422, f"outcome must be one of {', '.join(PROXY_OUTCOMES)}")
+    w = list(where)
+    if agent_id is not None:
+        w.append(PC.agent_id == agent_id)
+    if grant_id is not None:
+        w.append(PC.grant_id == grant_id)
+    if outcome is not None:
+        w.append(PC.outcome == outcome)
+    if host:
+        # Either name: the one asked for, or the one the TLS hello
+        # carried. Somebody looking for a vhost does not care which
+        # field it turned up in.
+        pat = "%" + (host.strip().lower().replace("\\", "\\\\")
+                     .replace("%", "\\%").replace("_", "\\_")) + "%"
+        w.append(or_(PC.host.ilike(pat, escape="\\"),
+                     PC.tls_sni.ilike(pat, escape="\\")))
+    # A bare timestamp is read as UTC, which is what every `at` the
+    # UI shows is written in.
+    if since is not None:
+        w.append(PC.at >= (since if since.tzinfo else since.replace(tzinfo=UTC)))
+    if until is not None:
+        w.append(PC.at <= (until if until.tzinfo else until.replace(tzinfo=UTC)))
+    total = (await session.execute(
+        select(func.count()).select_from(PC).where(*w))).scalar_one()
+    rows = (await session.execute(
+        select(PC, Agent.name, ProxyGrant.username, ProxyGrant.note)
+        .outerjoin(Agent, Agent.id == PC.agent_id)
+        .outerjoin(ProxyGrant, ProxyGrant.id == PC.grant_id)
+        .where(*w)
+        .order_by(PC.at.desc(), PC.id.desc())
+        .limit(limit).offset(offset))).all()
+    return ProxyConnPage(
+        rows=[_proxy_conn_out(c, an, un, nt) for c, an, un, nt in rows],
+        total=int(total), limit=limit, offset=offset,
+        note=proxycapture.TLS_OPAQUE_NOTE)
+
+
+@router.get("/proxy/connections", response_model=ProxyConnPage)
+async def list_proxy_connections(
+        agent_id: int | None = None, grant_id: int | None = None,
+        outcome: str | None = None,
+        host: str | None = Query(None, max_length=253),
+        since: datetime | None = None, until: datetime | None = None,
+        limit: int = Query(100, ge=1, le=PROXY_CONN_MAX),
+        offset: int = Query(0, ge=0),
+        pr: Project = Depends(require_project("admin")),
+        _: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Every connection the proxy allowed or refused on this project.
+
+    Newest first. Each row is one CONNECT: who held the credential,
+    which Ghost, where to, the decision, and -- once the relay has
+    ended -- how long it lasted, how many bytes each way and the TLS
+    server name the client sent.
+
+    **Admin, like the grants.** This is the audit trail of a
+    capability only a project admin can switch on or hand out, and a
+    refused row carries the credential username that was tried. The
+    same people who can see and mint the credentials can see what
+    they were used for; a `user` who cannot see the grants does not
+    get to read their use back through here.
+
+    Rows with no project -- credentials that resolved to nothing --
+    are NOT here, by construction: they belong to no engagement, so
+    no project role can be the right to read them. A site admin reads
+    them at `/proxy/connections/unscoped`.
+    """
+    return await _proxy_conn_page(
+        session, [ProxyConnection.project_id == pr.id], agent_id=agent_id,
+        grant_id=grant_id, outcome=outcome, host=host, since=since,
+        until=until, limit=limit, offset=offset)
+
+
+@router.get("/proxy/connections/unscoped", response_model=ProxyConnPage)
+async def list_unscoped_proxy_connections(
+        outcome: str | None = None,
+        host: str | None = Query(None, max_length=253),
+        since: datetime | None = None, until: datetime | None = None,
+        limit: int = Query(100, ge=1, le=PROXY_CONN_MAX),
+        offset: int = Query(0, ge=0),
+        _: User = Depends(require_site_admin),
+        session: AsyncSession = Depends(get_session)):
+    """Proxy attempts that belong to no project. SITE ADMIN only.
+
+    A credential that did not resolve (unknown username, wrong
+    password) and a SOCKS command refused before any credential was
+    read have no engagement to be filed against, so `project_id` is
+    NULL. They are the brute-force and probing half of the record, and
+    they are installation-wide: showing them to a project's users
+    would show every engagement's operators one another's typos and
+    whoever is hammering the port.
+    """
+    return await _proxy_conn_page(
+        session, [ProxyConnection.project_id.is_(None)], agent_id=None, grant_id=None,
+        outcome=outcome, host=host, since=since, until=until,
+        limit=limit, offset=offset)
 
 
 @router.get("/{agent_id}/proxy/grants", response_model=list[GrantOut])

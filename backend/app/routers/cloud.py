@@ -121,6 +121,12 @@ class CloudTestIn(BaseModel):
 
 class ProvisionIn(BaseModel):
     count: int = Field(ge=1, le=50)
+    #: Where to launch. Omitted: the account's default region. Another
+    #: region must be enabled for the account (DescribeRegions), and gets
+    #: its default VPC -- the account's subnet, security group, key pair
+    #: and pinned AMI are ids in its default region only.
+    region: str | None = Field(default=None, pattern=cloudaws.REGION_RE,
+                               max_length=32)
 
 
 def effective_server_url(acct: CloudAccount, request: Request) -> tuple[str, bool]:
@@ -367,8 +373,44 @@ async def effective(request: Request, project: str = Query(...),
         and cloudcrypto.open_secret(acct.secret_key_sealed) is not None)
 
 
+async def _usable_account(session: AsyncSession, pr: Project
+                          ) -> tuple[CloudAccount, str]:
+    """The effective account and its opened secret, or 409 saying which
+    is missing."""
+    acct = await cloudaws.effective_account(session, pr.id)
+    secret = cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None
+    if acct is None or not acct.access_key_id or not secret:
+        raise HTTPException(409, cloudaws.NO_ACCOUNT if acct is None else
+                            "no usable access key and secret on the account")
+    return acct, secret
+
+
+@router.get("/regions", response_model=dict)
+async def regions(project: str = Query(...), fresh: bool = Query(False),
+                  pr: Project = Depends(require_project("admin")),
+                  session: AsyncSession = Depends(get_session)):
+    """Every region the EFFECTIVE account can launch in, each with its
+    Elastic IP headroom: {default_region, listed, note, cached, regions:
+    [{region, in_use, quota, quota_source, free, note[, error]}]}.
+
+    Admin, like provision: it reads the operator's account with the stored
+    key. Up to REGIONS_WORKERS regions are read at once, all within
+    REGIONS_TIMEOUT; one that fails or does not answer carries `error` and
+    the rest stand. Cached per account for REGIONS_TTL (dropped on any
+    provision, cycle or terminate; `fresh=true` skips it). If the key may
+    not DescribeRegions, `listed` is false, the list is just the default
+    region, and `note` says what the policy is missing."""
+    acct, _ = await _usable_account(session, pr)
+    try:
+        return await cloudaws.account_regions(acct, fresh=fresh)
+    except cloudaws.CloudError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @router.get("/eip-headroom", response_model=dict)
 async def eip_headroom(project: str = Query(...),
+                       region: str | None = Query(
+                           None, pattern=cloudaws.REGION_RE, max_length=32),
                        pr: Project = Depends(require_project("admin")),
                        session: AsyncSession = Depends(get_session)):
     """How many Elastic IPs the account's region has room for, read with the
@@ -376,14 +418,29 @@ async def eip_headroom(project: str = Query(...),
     call rather than part of the account GET because it goes to AWS, and the
     account is re-read on every fleet event. `quota_source` "assumed" means
     the quota could not be read and the AWS default stands in for it.
-    Read on the EFFECTIVE account: the one a provision would launch on."""
-    acct = await cloudaws.effective_account(session, pr.id)
-    secret = cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None
-    if acct is None or not acct.access_key_id or not secret:
-        raise HTTPException(409, cloudaws.NO_ACCOUNT if acct is None else
-                            "no usable access key and secret on the account")
+    Read on the EFFECTIVE account: the one a provision would launch on,
+    in `region` if given, else its default region."""
+    acct, secret = await _usable_account(session, pr)
     return await asyncio.to_thread(
-        cloudaws.eip_headroom, acct.access_key_id, secret, acct.region)
+        cloudaws.eip_headroom, acct.access_key_id, secret,
+        region or acct.region)
+
+
+async def _check_region(acct: CloudAccount, region: str) -> None:
+    """400 unless `region` is one the account can launch in. Its default
+    region always passes. If the key may not list regions, the pattern
+    the body already passed is all that can be checked; EC2 refuses a
+    region that is not enabled at launch, and the row says so."""
+    if region == acct.region:
+        return
+    try:
+        listing = await cloudaws.account_regions(acct)
+    except cloudaws.CloudError as e:
+        raise HTTPException(409, str(e)) from e
+    if listing["listed"] and region not in {
+            r["region"] for r in listing["regions"]}:
+        raise HTTPException(
+            400, f"{region} is not a region enabled for this AWS account")
 
 
 @router.post("/provision", response_model=dict, status_code=201)
@@ -403,11 +460,17 @@ async def provision(body: ProvisionIn, request: Request,
     refused -- the Ghosts' trust store is not this server's.
 
     Launches on the EFFECTIVE account: the project's own, else the site's.
-    With neither, 409 saying where to configure one."""
+    With neither, 409 saying where to configure one.
+
+    In `region` if given (else the account's default). Refused (409) when
+    that region has fewer free Elastic IPs than `count` -- checked again
+    by `cloudaws.provision` under the region's lock, whatever the dialog
+    showed."""
     acct = await cloudaws.effective_account(session, pr.id)
     if acct is None:
         raise HTTPException(409, cloudaws.NO_ACCOUNT)
     scope = "site" if acct.project_id is None else "project"
+    region = body.region or acct.region
     server_url, explicit = effective_server_url(acct, request)
     problem = server_url_problem(server_url, explicit)
     if problem:
@@ -418,31 +481,33 @@ async def provision(body: ProvisionIn, request: Request,
         await cloudaws.check_ceiling(session, acct, body.count)
     except cloudaws.CloudError as e:
         raise HTTPException(400, str(e)) from e
+    await _check_region(acct, region)
     problem, warning = await cloudaws.preflight_server(
         server_url, bool(acct.ghost_insecure))
     if problem:
         raise HTTPException(409, problem)
     try:
         agents = await cloudaws.provision(
-            session, pr, acct, body.count, server_url=server_url)
+            session, pr, acct, body.count, server_url=server_url,
+            region=region)
+    except cloudaws.CapacityError as e:
+        raise HTTPException(409, str(e)) from e
     except cloudaws.CloudError as e:
         raise HTTPException(400, str(e)) from e
     ok = [a for a in agents if a.cloud_state == "running"]
     bad = [a for a in agents if a.cloud_state != "running"]
-    no_eip = [a for a in ok if not a.cloud_eip_alloc_id]
     await audit.record(
         session, "ui", "cloud.provision", user=user, project_code=pr.code,
         detail=f"provisioned {len(ok)}/{len(agents)} ghost(s) "
-               f"({acct.instance_type} in {acct.region}, {scope} account) "
-               f"-> {server_url}"
-               + (" (TLS verification off)" if acct.ghost_insecure else "")
-               + (f"; {len(no_eip)} without an Elastic IP (quota full)"
-                  if no_eip else ""))
+               f"({acct.instance_type} in {region}, {scope} account"
+               + ("" if region == acct.region else ", default VPC")
+               + f") -> {server_url}"
+               + (" (TLS verification off)" if acct.ghost_insecure else ""))
     # The provision already committed; this audit row is its own commit.
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
     return {"ok": True, "launched": len(ok), "failed": len(bad),
-            "no_eip": len(no_eip), "scope": scope,
+            "region": region, "scope": scope,
             "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
             "warning": warning,
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,

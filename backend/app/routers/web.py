@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from typing import Literal
 
 # At module scope, not inside the handler: the URL below is built from
 # components before the request is made, so the import has to precede
@@ -469,6 +470,38 @@ class ReplayIn(BaseModel):
         description="Off by default: an engagement target routinely has a "
                     "certificate that does not validate, and refusing to "
                     "talk to it is not a useful default for a test tool.")
+    agent_id: int | None = Field(
+        None,
+        description="Send it from this ghost rather than the one the "
+                    "project would pick. Must be an enabled ghost of the "
+                    "engagement the target belongs to; the egress address "
+                    "is part of the test, so choosing it is legitimate.")
+    callback: Literal["tcp", "udp"] | None = Field(
+        None,
+        description="Hold an out-of-band listener open on the ghost while "
+                    "this runs. `{{callback}}`, `{{callback_host}}`, "
+                    "`{{callback_port}}` and `{{callback_url}}` anywhere in "
+                    "the request are replaced with it; the replay status "
+                    "carries what arrived.")
+    callback_wait_s: int | None = Field(
+        None, ge=1, le=900,
+        description="How long to keep listening after the response, for a "
+                    "callback that arrives late. The ghost's default "
+                    "(90 s) when omitted.")
+
+
+class ReplayUrlIn(ReplayIn):
+    """A replay addressed by URL instead of by a captured exchange.
+
+    `raw` may be left empty, in which case a plain GET for the URL is
+    sent. Either way the URL only names the target and the scheme; the
+    Host header of what is sent still decides the destination and is
+    held to exactly the gates the `/{web_id}/replay` route applies.
+    """
+    url: str = Field(max_length=8192,
+                     description="http(s) URL on a host the engagement "
+                                 "already has as a target")
+    raw: str = Field("", description="The full request. Empty: GET the URL.")
 
 
 class ReplayOut(BaseModel):
@@ -506,6 +539,13 @@ class ReplayOut(BaseModel):
     status_code: int | None = None
     elapsed_ms: int = 0
     error: str | None = None
+    #: The engagement the task runs under -- the target's own project,
+    #: which is whose scope, rules of engagement and ghosts applied.
+    project_code: str = ""
+    #: The ghost's out-of-band report when the replay asked for a
+    #: listener: state, why, and what arrived. Null when none was asked
+    #: for, or the ghost has not reported yet.
+    callback: dict | None = None
 
 
 def wire_form(raw: str) -> str:
@@ -639,7 +679,79 @@ async def replay(web_id: int, body: ReplayIn,
         raise HTTPException(404, "no such web address")
     orig, orig_host, _code = row[0], row[1], row[2]
     target = await session.get(Target, orig.target_id)
-    code = await assert_role_for_target(session, user, orig.target_id, "user")
+    return await _queue_replay(session, user, body, target=target,
+                               default_host=orig_host,
+                               scheme=orig.scheme or "http",
+                               store_port=orig.port)
+
+
+@router.post("/replay", response_model=ReplayOut)
+async def replay_url(body: ReplayUrlIn, project: str = Query(...),
+                     pr: Project = Depends(require_project("user")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Replay addressed by URL, for a caller that has no exchange id.
+
+    The URL is resolved to a target the engagement ALREADY HAS -- this
+    never creates one, because adding a host is a scope decision and
+    not a side effect of sending a request. Everything after that
+    resolution is `_queue_replay`, the same function the
+    `/{web_id}/replay` route calls, so the Host-header shape check, the
+    target lookup, the out-of-scope list, the rules of engagement and
+    the size cap are the same code rather than a second copy of it.
+
+    The row the answer is filed under is created when the ghost
+    reports, exactly as for an id-addressed replay; nothing is written
+    for a URL that was only asked about.
+    """
+    try:
+        u = parse_url(body.url)
+    except BadUrl as e:
+        raise HTTPException(422, str(e)) from e
+    try:
+        hostname = validate_host(u.host)
+    except InvalidHost as e:
+        raise HTTPException(400, str(e)) from e
+    # `first`, preferring the project's own row: a host can be both
+    # held here and shared in from another engagement (#262).
+    target = (await session.execute(
+        select(Target).where(in_project(pr.id), Target.host == hostname)
+        .order_by((Target.project_id != pr.id), Target.id))
+    ).scalars().first()
+    if target is None:
+        raise HTTPException(
+            400,
+            f"{hostname!r} is not a target in {pr.code}. Replay only sends "
+            f"to hosts the project already has — otherwise this is an open "
+            f"proxy for anyone with an account. Add the host first.")
+    default_port = 443 if u.scheme == "https" else 80
+    host_hdr = (f"[{hostname}]" if ":" in hostname else hostname) + (
+        "" if u.port == default_port else f":{u.port}")
+    raw = body.raw
+    if not raw.strip():
+        # The smallest honest request for the URL. `Connection: close`
+        # so the exchange ends when the answer does rather than when
+        # the timeout does.
+        raw = (f"GET {u.path.replace(' ', '%20')} HTTP/1.1\r\n"
+               f"Host: {host_hdr}\r\n"
+               f"Accept: */*\r\nConnection: close\r\n\r\n")
+    return await _queue_replay(
+        session, user, body.model_copy(update={"raw": raw}), target=target,
+        default_host=host_hdr, scheme=u.scheme, store_port=u.port)
+
+
+async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
+                        target: Target, default_host: str, scheme: str,
+                        store_port: int | None) -> ReplayOut:
+    """Check, then queue, one replay. Both replay routes end here.
+
+    `target` names the engagement (its own project's scope, rules and
+    ghosts apply); `default_host` is the Host to use when the request
+    carries none; `scheme` and `store_port` are where the answer is
+    filed. Nothing the caller typed reaches the dial address -- see the
+    notes below.
+    """
+    code = await assert_role_for_target(session, user, target.id, "user")
 
     # The body is parsed out and deliberately not used: the bytes that
     # go on the wire are the operator's text, not a reassembly of it.
@@ -672,7 +784,7 @@ async def replay(web_id: int, body: ReplayIn,
     # hostname goes through the same validator every other host in the
     # system does, and the URL is rebuilt from the validated parts
     # rather than from anything the caller typed.
-    raw_host = (headers.get("Host") or headers.get("host") or orig_host).strip()
+    raw_host = (headers.get("Host") or headers.get("host") or default_host).strip()
     m = _HOST_PORT.fullmatch(raw_host)
     if m is None:
         raise HTTPException(
@@ -714,7 +826,6 @@ async def replay(web_id: int, body: ReplayIn,
     await assert_allowed(session, target.project_id, hostname,
                          "replaying to", ip=known.ip_addresses)
 
-    scheme = orig.scheme or "http"
     if not path.startswith("/"):
         path = "/" + path
     # The destination is the target row's own host, read back out of
@@ -796,7 +907,14 @@ async def replay(web_id: int, body: ReplayIn,
         raise HTTPException(ROE_STATUS,
                             f"a replay on {code} was refused: {why}")
 
-    ghost, where = await pick_ghost(session, target.project_id)
+    ghost, where = await pick_ghost(session, target.project_id,
+                                    only=body.agent_id)
+    if ghost is None and body.agent_id is not None:
+        raise HTTPException(
+            409,
+            f"ghost {body.agent_id} is not an enabled ghost of {code}. A "
+            f"replay is sent only from the engagement's own agents; leave "
+            f"the ghost out to let the project choose.")
     if ghost is None:
         # A fact about the engagement, reported as one. Not a 500, and
         # NOT quietly sent from this server instead: "nothing is
@@ -855,8 +973,16 @@ async def replay(web_id: int, body: ReplayIn,
         "path": path,
         #: The port the row files under, which is the original's. See
         #: `dial_port` above for why it is not always the same number.
-        "store_port": orig.port,
+        "store_port": store_port,
     }
+    if body.callback:
+        # Read by the ghost's callback wrapper, which substitutes the
+        # placeholders inside `raw_b64` (decoded, replaced, re-encoded).
+        # Neither value looks like a host, so the dispatch-time scope
+        # gate has nothing new to read here.
+        args["callback"] = body.callback
+        if body.callback_wait_s:
+            args["callback_wait_s"] = int(body.callback_wait_s)
     t = AgentTask(agent_id=ghost.id, project_id=target.project_id,
                   requested_by=user.id, kind="replay",
                   args=json.dumps(args),
@@ -881,8 +1007,10 @@ async def replay(web_id: int, body: ReplayIn,
                  actor=user)
     await session.commit()
     await broker.publish("agents", action="task", project=code)
+    owner = await session.get(Project, target.project_id)
     return ReplayOut(task_id=t.id, agent=ghost.name, agent_id=ghost.id,
-                     dispatch=where, state="queued", note=note)
+                     dispatch=where, state="queued", note=note,
+                     project_code=owner.code if owner else code)
 
 
 @router.get("/replays/{task_id}", response_model=ReplayOut)
@@ -905,7 +1033,12 @@ async def replay_status(task_id: int,
     if t is None or t.kind != "replay":
         raise HTTPException(404, "no such replay")
     vis = await visible_project_ids(session, user)
-    if vis is not None and not await visible_to(session, t, vis):
+    # The task's project, compared directly. `visible_to` takes a
+    # TARGET and looks its shares up by id; handed a task it looked up
+    # a target whose id happened to equal the task's, and for any
+    # non-admin outside the project that lookup found nothing and the
+    # route answered 500 instead of 404.
+    if vis is not None and t.project_id not in set(vis):
         raise HTTPException(404, "no such replay")
     pr = await session.get(Project, t.project_id)
     ghost = await session.get(Agent, t.agent_id) if t.agent_id else None
@@ -922,6 +1055,17 @@ async def replay_status(task_id: int,
     # is a finding; neither being set while the state is still queued
     # is "nobody has tried yet", which is not an error at all.
     err = t.error or (res.get("error") if isinstance(res, dict) else None)
+    # The ghost folds its out-of-band report into the output document
+    # under `callback` (ghost/internal/tasks/callback.go). Read from
+    # the output rather than the filed result because `apply_replay`
+    # files the exchange, not the listener's account of it.
+    cb = None
+    try:
+        doc = json.loads(t.output) if t.output else None
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict) and isinstance(doc.get("callback"), dict):
+        cb = doc["callback"]
     return ReplayOut(
         task_id=t.id,
         agent=ghost.name if ghost else "(no agent)",
@@ -933,7 +1077,7 @@ async def replay_status(task_id: int,
         web=web,
         status_code=res.get("status_code") if isinstance(res, dict) else None,
         elapsed_ms=int(res.get("elapsed_ms") or 0) if isinstance(res, dict) else 0,
-        error=err)
+        error=err, project_code=pr.code if pr else "", callback=cb)
 
 
 def _replay_note(state: str, code: str, ghost: Agent | None) -> str:

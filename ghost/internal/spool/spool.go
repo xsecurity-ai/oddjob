@@ -73,6 +73,11 @@ type Entry struct {
 	// with the result for the same reason: a crash between finishing
 	// and reporting must not lose it either.
 	Resource *client.Resource `json:"resource,omitempty"`
+
+	// A child killed by a signal, as the result said. Kept so a result
+	// re-sent after a restart still tells the server it was an OOM kill.
+	KilledSignal int  `json:"killed_signal,omitempty"`
+	OOM          bool `json:"oom,omitempty"`
 }
 
 type Spool struct {
@@ -112,6 +117,23 @@ func (s *Spool) Finish(id int, status, output, stderr, summary string,
 	e.Status, e.Output, e.Stderr = status, output, stderr
 	e.Summary, e.ExitCode, e.Error = summary, exit, errText
 	e.Resource = resource
+	return s.write(e)
+}
+
+// NoteKill adds what killed a finished task's child to its stored
+// result. Separate from Finish so Finish's many callers are unchanged;
+// a missing entry is not an error -- the result is on the wire anyway.
+func (s *Spool) NoteKill(id, signal int, oom bool) error {
+	if signal == 0 && !oom {
+		return nil
+	}
+	s.mu.Lock()
+	e, err := s.read(id)
+	s.mu.Unlock()
+	if err != nil || e == nil {
+		return err
+	}
+	e.KilledSignal, e.OOM = signal, oom
 	return s.write(e)
 }
 

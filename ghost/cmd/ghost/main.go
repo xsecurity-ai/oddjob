@@ -15,6 +15,7 @@ import (
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/agent"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/callin"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/capacity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/retire"
@@ -37,6 +38,8 @@ is how to keep them out of the process list on a shared host:
   GHOST_SERVER  GHOST_KEY  GHOST_CALL_IN_KEY  GHOST_ADVERTISE
   GHOST_ENROLL_TOKEN  GHOST_WORKDIR  GHOST_PUBLIC_IP_URL
   GHOST_INSECURE=1 (same as --insecure)
+  GOMEMLIMIT  GHOST_MEM_SHARE (ghosts sharing a host with no cgroup limit; default 4)
+  GHOST_PROXY=1  (same as --proxy: consent to carry Oddjob's SOCKS proxy)
 `
 
 func main() {
@@ -91,12 +94,28 @@ func cmdRun(argv []string) int {
 	fs.StringVar(&cfg.WorkDir, "workdir", cfg.WorkDir, "where tool output is staged")
 	fs.IntVar(&cfg.Parallel, "parallel", cfg.Parallel,
 		"tasks to run at once (0 sizes from the host, or GHOST_PARALLEL)")
+	fs.BoolVar(&cfg.Proxy, "proxy", false,
+		"allow Oddjob to route SOCKS traffic through this agent when it is "+
+			"also switched on there (or GHOST_PROXY=1); off by default")
 	fs.StringVar(&cfg.PublicIPURL, "public-ip-url", cfg.PublicIPURL,
 		"service asked for our public address once at registration "+
 			"(empty, or GHOST_PUBLIC_IP_URL=off, to ask nobody)")
 	_ = fs.Parse(argv)
 
 	cfg.FromEnv()
+
+	// The Go runtime's soft memory limit, from the container's cgroup
+	// or the host's size, unless GOMEMLIMIT already says. First,
+	// before anything allocates in earnest: katana and httpx run IN
+	// this process, and without a limit the collector lets the heap
+	// double between cycles -- on a shared host the kernel's OOM
+	// killer got there first, every couple of minutes, taking every
+	// task in flight with it. See capacity/memlimit.go for the figures.
+	if lim, why := capacity.ApplyMemoryLimit(); lim > 0 {
+		log.Printf("memory limit: %d MB — %s", lim>>20, why)
+	} else {
+		log.Printf("memory limit: none — %s", why)
+	}
 
 	// Before the credential check, and before touching the network:
 	// has this Ghost already been retired?
@@ -142,6 +161,14 @@ func cmdRun(argv []string) int {
 	if cfg.AllowPlaintext {
 		log.Printf("WARNING: talking to a plaintext http:// server by " +
 			"request. The payload is sealed; the enrollment exchange is not")
+	}
+
+	if cfg.Proxy {
+		// Said at startup because it is a standing grant: from here on
+		// Oddjob can route browser traffic through this host by
+		// switching proxying on for it, without touching the host again.
+		log.Printf("proxy: this ghost WILL carry Oddjob's SOCKS proxy " +
+			"whenever it is switched on for it there (--proxy / GHOST_PROXY)")
 	}
 
 	priv, advice := tools.RawSocketCapable()

@@ -58,6 +58,12 @@ type Agent struct {
 	// until the first beat that asks for one: a Ghost nobody has
 	// given a listener should hold no socket and dial nothing.
 	shells *shell.Manager
+	// proxy is the SOCKS tunnel, nil until the first beat on which
+	// both switches are on -- see proxy.go. proxyDeclined records that
+	// Oddjob asked and this agent's own switch said no, so that is
+	// logged once rather than on every beat.
+	proxy         *proxyTunnel
+	proxyDeclined bool
 	// When this process came up. The dead-man switch falls back to it
 	// when there has never been a successful contact to measure from,
 	// so a Ghost that enrolled and immediately lost the server still
@@ -67,10 +73,12 @@ type Agent struct {
 	mu      sync.Mutex
 	busy    bool
 	current int
-	// running is every task in flight, not just one. `busy` and
-	// `current` are kept alongside it so the status endpoint and any
-	// server predating concurrency still read something true.
-	running map[int]bool
+	// running is every task in flight, not just one, and its kind.
+	// `busy` and `current` are kept alongside it so the status endpoint
+	// and any server predating concurrency still read something true.
+	// The kind is what lets the affordability check charge an
+	// in-process crawl to the agent's own heap -- see capacity.Load.
+	running map[int]string
 	// cap_ is what this host was assessed able to run at once, and the
 	// reasoning. Re-derived as load changes, which is what makes the
 	// tuning live rather than a decision taken once at install.
@@ -85,6 +93,18 @@ type Agent struct {
 	// both before the first check and when nothing is wrong, and
 	// those are not the same state.
 	pressureOn bool
+	// agentMemOn is the same for the agent's OWN memory against its
+	// soft limit (capacity.AgentPressure), kept apart so a host that
+	// recovers does not clear a heap that has not.
+	agentMemOn bool
+	// agentBaseMB is the agent's own memory the last time it was
+	// running nothing: the idle figure in-process growth is measured
+	// from. 0 until it has been seen idle.
+	agentBaseMB int
+	// bootID names this process to the server, and lastExit is how
+	// the previous one ended, "" if cleanly -- see runstate.go.
+	bootID   string
+	lastExit string
 	// missing is {tool: why} for everything this host could not get.
 	// The server reads it to avoid sending work that needs them.
 	missing map[string]string
@@ -124,7 +144,8 @@ func New(cfg *config.Config) *Agent {
 		started: time.Now(),
 		cfg:     cfg,
 		sp:      sp,
-		running: map[int]bool{},
+		running: map[int]string{},
+		bootID:  newBootID(),
 		// Created disabled. Nothing is kept until Oddjob says so on
 		// a heartbeat, so the ordinary case costs an atomic load.
 		dbg: debuglog.New(),
@@ -221,6 +242,8 @@ func (a *Agent) Status() map[string]any {
 		"busy":                a.busy,
 		"current_task":        a.current,
 		"owed_results":        a.owed(),
+		"proxy_allowed":       a.cfg.Proxy,
+		"proxy_tunnel_up":     a.proxy != nil && a.proxy.Connected(),
 		"server":              a.cfg.Server,
 	}
 }
@@ -289,6 +312,11 @@ func (a *Agent) Register(ctx context.Context) error {
 			HostPlatform:           hp.Host,
 			HostPlatformSource:     hp.HostWhy,
 			Container:              hp.Container,
+			// One per process: the server counts restarts by it
+			// (one start registers twice). LastExit is how the
+			// previous process ended, "" if it ended cleanly.
+			BootID:   a.bootID,
+			LastExit: a.lastExitNote(),
 		})
 		if err != nil {
 			return err
@@ -463,6 +491,35 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.logw = a.dbg.Tee(os.Stderr)
 		log.SetOutput(a.logw)
 	}
+	// How the last process ended, read before this one overwrites
+	// the evidence. Said to the server at registration and attached
+	// to every task the last process left open, so "this ghost is
+	// being OOM-killed" is visible from Oddjob rather than only from
+	// dmesg on the host.
+	prev, havePrev := readRunState(a.cfg.WorkDir)
+	var orphanKinds []string
+	if a.sp != nil {
+		if open, err := a.sp.Orphaned(); err == nil {
+			for _, e := range open {
+				orphanKinds = append(orphanKinds, e.Kind)
+			}
+		}
+	}
+	exit := lastExitNote(prev, havePrev, orphanKinds)
+	a.mu.Lock()
+	a.lastExit = exit
+	a.mu.Unlock()
+	if exit != "" {
+		log.Printf("last exit: %s", exit)
+	}
+	writeRunState(a.cfg.WorkDir, runState{BootID: a.bootID,
+		PID: os.Getpid(), Started: a.started, At: time.Now().UTC(),
+		MemFree: capacity.Unknown})
+	// Any return from Run is this process ending on its own terms:
+	// shutdown, retirement, a registration it gave up on. Only a kill
+	// leaves the file behind.
+	defer clearRunState(a.cfg.WorkDir)
+
 	if err := a.ensureIdentity(ctx); err != nil {
 		return err
 	}
@@ -568,7 +625,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		for i := range batch {
 			t := batch[i]
 			a.mu.Lock()
-			a.running[t.ID] = true
+			a.running[t.ID] = t.Kind
 			a.busy, a.current = true, t.ID
 			a.mu.Unlock()
 			go func() {
@@ -637,10 +694,13 @@ func (a *Agent) notePressure(key, reason string) {
 func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 	a.mu.Lock()
 	ids := make([]int, 0, len(a.running))
-	for id := range a.running {
+	kinds := make([]string, 0, len(a.running))
+	for id, kind := range a.running {
 		ids = append(ids, id)
+		kinds = append(kinds, kind)
 	}
 	sort.Ints(ids)
+	sort.Strings(kinds)
 	// Named `allowed`, not `capacity`: the package of that name is
 	// called just below, and a local would shadow it.
 	first, allowed, why := a.current, a.cap_, a.capWhy
@@ -664,16 +724,45 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 	// `slots_free` is skipped when one is set -- so the veto has to
 	// travel on `ready` to be a veto at all.
 	a.mu.Lock()
-	wasBlocked := a.pressureOn
+	wasBlocked, heapWasBlocked := a.pressureOn, a.agentMemOn
 	a.mu.Unlock()
 	pres := capacity.Check(ctx, wasBlocked, a.cfg.WorkDir)
-	if pres.Blocked {
+
+	// The agent's own memory, which the host figures cannot see
+	// coming: an in-process crawl grows this heap for minutes after
+	// it was claimed, and when the kernel kills the agent for it
+	// every task in flight goes too. Near the soft limit, take
+	// nothing more until the collector has brought it back down.
+	agentMB, limitMB := capacity.AgentMemoryMB()
+	heapBlocked, heapWhy := capacity.AgentPressure(agentMB, limitMB, heapWasBlocked)
+	a.mu.Lock()
+	a.agentMemOn = heapBlocked
+	if len(ids) == 0 && agentMB > 0 {
+		a.agentBaseMB = agentMB
+	}
+	base := a.agentBaseMB
+	a.mu.Unlock()
+
+	switch {
+	case pres.Blocked:
 		free = 0
 		why = pres.Reason
 		a.notePressure(pres.Key, pres.Reason)
-	} else {
+	case heapBlocked:
+		free = 0
+		why = heapWhy
+		a.notePressure("agent-memory", heapWhy)
+	default:
 		a.notePressure("", "")
 	}
+
+	// Left for the next process to find if this one is killed before
+	// it can say anything -- see runstate.go.
+	writeRunState(a.cfg.WorkDir, runState{
+		BootID: a.bootID, PID: os.Getpid(), Started: a.started,
+		At: time.Now().UTC(), AgentMB: agentMB, LimitMB: limitMB,
+		MemFree: pres.MemFree, Running: kinds,
+	})
 
 	return a.cli.Heartbeat(ctx, client.HeartbeatReq{
 		Ready:          free > 0,
@@ -688,7 +777,7 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		// hold it"; `tasks.Unsupported` answers "this host has not
 		// got what it needs" -- today, a browser. Sorted, so a
 		// heartbeat that says the same thing looks the same.
-		CannotRun: cannotRun(),
+		CannotRun: cannotRun(kinds, base),
 		// What became of the ports it was told to hold. Sent on the
 		// beat AFTER the one that asked, which is seconds -- the
 		// row says `pending` until then, and that is the honest
@@ -701,6 +790,9 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		// Baseline-gated inside the tracker, so a host that never
 		// answered is never in here.
 		Blocked: a.bw.Reports(),
+		// This host's own consent, so Oddjob can say why a tunnel it
+		// switched on is not coming up. See proxy.go.
+		ProxyAllowed: a.cfg.Proxy,
 	})
 }
 
@@ -708,10 +800,24 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 // both reasons it can be true of one. Deduplicated, because a host
 // that is both too small for a browser and has not got one would
 // otherwise say so twice.
-func cannotRun() []string {
+//
+// `running` is the kind of each task in flight and `agentBaseMB` the
+// agent's idle memory, so that what is already claimed -- above all an
+// in-process crawl still growing -- is charged before more is offered.
+func cannotRun(running []string, agentBaseMB int) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, k := range append(capacity.CannotRun(), tasks.Unsupported()...) {
+	for _, k := range append(capacity.CannotRunWith(running, agentBaseMB),
+		tasks.Unsupported()...) {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	// The heavy child scanners against the container's memory LIMIT,
+	// counting the full cost of the ones already running rather than
+	// what they hold so far -- see capacity.ChildOverBudget.
+	for _, k := range capacity.ChildOverBudget() {
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, k)
@@ -740,6 +846,7 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptServerParallel(resp.MaxParallel)
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
+	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
 }
 
@@ -760,6 +867,56 @@ func (a *Agent) adoptOutboundIP(ip string) {
 		log.Printf("outbound address is now %s — re-baselining %d blocked "+
 			"host(s)", ip, len(lifted))
 	}
+}
+
+// adoptProxy opens or closes the SOCKS tunnel to match both switches:
+// Oddjob's, from this beat, and this agent's own --proxy.
+//
+// Reconciled every beat, like the listeners, so an agent that was
+// offline while proxying was switched on or off is right within one
+// beat of coming back. Switching it off in Oddjob also drops the
+// tunnel from the server end at once; this is what stops the agent
+// redialling.
+func (a *Agent) adoptProxy(ctx context.Context, serverOn bool) {
+	want := serverOn && a.cfg.Proxy
+	if serverOn && !a.cfg.Proxy {
+		if !a.proxyDeclined {
+			a.proxyDeclined = true
+			log.Printf("proxy: Oddjob has proxying on for this ghost, but it " +
+				"was started without --proxy / GHOST_PROXY=1 — not dialling. " +
+				"Both switches are required")
+		}
+	} else {
+		a.proxyDeclined = false
+	}
+	a.mu.Lock()
+	p, id := a.proxy, a.id
+	a.mu.Unlock()
+	if p == nil {
+		if !want {
+			// Never asked for: allocate nothing, dial nothing.
+			return
+		}
+		if id == nil {
+			// Callback-key agents have no identity to sign the upgrade
+			// with, and the server will not accept one unsigned. Said
+			// once, through the same flag, rather than every beat.
+			if !a.proxyDeclined {
+				a.proxyDeclined = true
+				log.Printf("proxy: switched on in Oddjob, but this agent " +
+					"has no enrolled identity to sign the tunnel with — " +
+					"re-enroll it to proxy")
+			}
+			return
+		}
+		p = newProxyTunnel(func(dctx context.Context) (tunnelConn, error) {
+			return socksrelay.Dial(dctx, a.cfg.Server, id)
+		})
+		a.mu.Lock()
+		a.proxy = p
+		a.mu.Unlock()
+	}
+	p.Set(ctx, want)
 }
 
 // adoptListeners makes the ports this Ghost holds match what Oddjob
@@ -1085,6 +1242,9 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 		log.Printf("task %d: could not mark running: %v", t.ID, err)
 	}
 
+	// In flight for the child-process memory budget until it returns.
+	defer capacity.Track(t.Kind)()
+
 	start := time.Now()
 	// How much of this host the run costs. Measured around the task by
 	// sampling its own process tree, so the figure is the tool's and not
@@ -1132,12 +1292,15 @@ func (a *Agent) execute(ctx context.Context, t *client.Task) {
 			res.Summary, res.ExitCode, res.Error, resource); err != nil {
 			log.Printf("task %d: spool: %v", t.ID, err)
 		}
+		if err := a.sp.NoteKill(t.ID, res.KilledSignal, res.OOM); err != nil {
+			log.Printf("task %d: spool: %v", t.ID, err)
+		}
 	}
 
 	a.report(ctx, t.ID, client.Result{
 		Status: res.Status, Output: res.Output, Stderr: res.Stderr,
 		Summary: res.Summary, ExitCode: res.ExitCode, Error: res.Error,
-		Resource: resource,
+		Resource: resource, KilledSignal: res.KilledSignal, OOM: res.OOM,
 	})
 
 	// Per-task cleanup: remove any temp files this task left behind.
@@ -1341,6 +1504,9 @@ func (a *Agent) drain(ctx context.Context) {
 	}
 	a.mu.Unlock()
 
+	a.mu.Lock()
+	exit := a.lastExit
+	a.mu.Unlock()
 	orphans, _ := a.sp.Orphaned()
 	for _, e := range orphans {
 		if live[e.TaskID] {
@@ -1348,9 +1514,16 @@ func (a *Agent) drain(ctx context.Context) {
 		}
 		log.Printf("task %d: was running when this agent stopped — "+
 			"reporting it as interrupted", e.TaskID)
-		_ = a.sp.Finish(e.TaskID, "failed", "", "", "", -1,
-			"the agent stopped while this task was running; "+
-				"it did not complete and produced no output", nil)
+		// The opening words are what the server matches on
+		// (INTERRUPTED_MARK in routers/agents.py) to requeue the
+		// task WITHOUT spending one of its attempts: the agent
+		// dying is not evidence against a task that merely shared
+		// the process with whatever killed it. Do not reword them.
+		msg := interruptedMark + "; it did not complete and produced no output"
+		if exit != "" {
+			msg += " (" + exit + ")"
+		}
+		_ = a.sp.Finish(e.TaskID, "failed", "", "", "", -1, msg, nil)
 	}
 
 	pending, _ := a.sp.Pending()
@@ -1363,9 +1536,15 @@ func (a *Agent) drain(ctx context.Context) {
 		a.report(ctx, e.TaskID, client.Result{
 			Status: e.Status, Output: e.Output, Stderr: e.Stderr,
 			Summary: e.Summary, ExitCode: e.ExitCode, Error: e.Error,
-			Resource: e.Resource,
+			Resource: e.Resource, KilledSignal: e.KilledSignal, OOM: e.OOM,
 		})
 	}
+}
+
+func (a *Agent) lastExitNote() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastExit
 }
 
 // owed is how many results are waiting to be delivered, for the

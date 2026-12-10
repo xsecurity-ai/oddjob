@@ -987,6 +987,110 @@ if _ch is not None:
          {"status": "done", "output": json.dumps(_wire(_ch)), "stderr": "",
           "summary": "replay", "exit_code": 0}, key=GKEY)
 
+print("\n== replay addressed by URL ==")
+# POST /api/web/replay resolves a URL to a target the engagement already
+# has and then runs the same `_queue_replay` the id-addressed route does.
+# What is pinned here: it really sends (end to end, over a socket), it
+# never creates a target, and every gate the id route applies -- ACL,
+# target membership, the out-of-scope list, the ghost being the
+# engagement's own -- refuses here too.
+st, _u1 = call(f"/api/web/replay?project={_X}", "POST",
+               {"url": f"http://{_hostport}/api/auth/methods"}, token=admin)
+check("a URL replay with no request queues a GET", st == 200 and
+      _u1.get("project_code") == _X, f"{st} {str(_u1)[:120]}")
+_ut, _ud = _ghost_send((_u1 or {}).get("task_id"))
+_usent = _b64.b64decode(((_ut or {}).get("args") or {}).get("raw_b64", "")).decode()
+check("...built from the URL", _usent.startswith(
+      f"GET /api/auth/methods HTTP/1.1\r\nHost: {_hostport}\r\n"), repr(_usent[:80]))
+check("...and it went over the wire and was filed",
+      (_ud or {}).get("status_code") == 200
+      and ((_ud or {}).get("web") or {}).get("url")
+      == f"http://{_hostport}/api/auth/methods", str(_ud)[:160])
+
+st, _u2 = call(f"/api/web/replay?project={_X}", "POST",
+               {"url": f"http://{_hostport}/api/auth/methods",
+                "callback": "udp", "callback_wait_s": 3}, token=admin)
+_uc = _take((_u2 or {}).get("task_id"))
+check("a callback is carried to the ghost in the task's args",
+      ((_uc or {}).get("args") or {}).get("callback") == "udp"
+      and _uc["args"].get("callback_wait_s") == 3, str(_uc)[:160])
+_cbout = {**_wire(_uc), "callback": {"state": "received", "proto": "udp",
+                                    "hits": [{"from": "198.51.100.9"}]}}
+call(f"/api/ghosts/tasks/{_u2['task_id']}/result", "POST",
+     {"status": "done", "output": json.dumps(_cbout), "stderr": "",
+      "summary": "replay", "exit_code": 0}, key=GKEY)
+st, _u2s = call(f"/api/web/replays/{_u2['task_id']}", token=admin)
+check("and the replay status reads the ghost's callback report back",
+      ((_u2s or {}).get("callback") or {}).get("state") == "received",
+      str(_u2s)[:200])
+st, _bad = call(f"/api/web/replay?project={_X}", "POST",
+                {"url": "http://app.acme.example/", "callback": "smoke"},
+                token=admin)
+check("an unknown callback protocol is refused", st == 422, f"{st}")
+
+call("/api/projects", "POST", {"code": "RURL", "name": "Replay by URL",
+                               "scope": ["*.acme.example"]}, token=admin)
+for _hn in ("kept.acme.example", "dropped.acme.example"):
+    _st, _tc = call("/api/targets?project=RURL", "POST", {"host": _hn}, token=admin)
+    check(f"{_hn} is a target of RURL", _st == 201, f"{_st} {str(_tc)[:160]}")
+call("/api/projects/RURL/scope", "POST", {"lines": ["!dropped.acme.example"]},
+     token=admin)
+_ntargets = call("/api/targets?project=RURL&limit=50", token=admin)[1]["total"]
+
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/a"}, token=admin)
+check("an in-scope target passes every gate and stops at 'no ghost'",
+      st == 409 and "no ghost" in str(_r), f"{st} {str(_r)[:120]}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://dropped.acme.example/a"}, token=admin)
+check("a target the out-of-scope list now excludes is refused",
+      st in (403, 422) and "refused" in str(_r), f"{st} {str(_r)[:120]}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://stranger.acme.example/a"}, token=admin)
+check("an in-scope name the project does not hold is refused, not created",
+      st == 400 and "not a target" in str(_r), f"{st} {str(_r)[:120]}")
+check("...and the target count is unchanged",
+      call("/api/targets?project=RURL&limit=50", token=admin)[1]["total"]
+      == _ntargets)
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/",
+               "raw": "GET / HTTP/1.1\r\nHost: kept.acme.example@evil.example.net\r\n\r\n"},
+              token=admin)
+check("the Host-header smuggling check applies to the URL route",
+      st in (400, 422), f"{st} {str(_r)[:120]}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/a\tb"}, token=admin)
+check("a URL with a control character is refused", st == 422, f"{st}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "ftp://kept.acme.example/"}, token=admin)
+check("a non-http URL is refused", st == 422, f"{st}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/a", "agent_id": GID}, token=admin)
+check("another engagement's ghost cannot be named to send it",
+      st == 409 and "not an enabled ghost" in str(_r), f"{st} {str(_r)[:120]}")
+
+call("/api/users", "POST", {"username": "rurl-ro", "password": "rurl-password-1"},
+     token=admin)
+call("/api/users", "POST", {"username": "rurl-none", "password": "rurl-password-1"},
+     token=admin)
+call("/api/projects/RURL/acl", "POST", {"username": "rurl-ro", "role": "readonly"},
+     token=admin)
+_ro = (call("/api/auth/login", "POST", {"username": "rurl-ro",
+                                        "password": "rurl-password-1"})[1]
+       or {}).get("access_token")
+_none = (call("/api/auth/login", "POST", {"username": "rurl-none",
+                                          "password": "rurl-password-1"})[1]
+         or {}).get("access_token")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/a"}, token=_ro)
+check("readonly on the project cannot replay", st == 403, f"{st} {str(_r)[:100]}")
+st, _r = call("/api/web/replay?project=RURL", "POST",
+              {"url": "https://kept.acme.example/a"}, token=_none)
+check("no role on the project cannot replay, and is not told it exists",
+      st == 404, f"{st} {str(_r)[:100]}")
+st, _r = call(f"/api/web/replays/{_u2['task_id']}", token=_none)
+check("nor read another engagement's replay status", st == 404, f"{st}")
+
 print("\n== roots do not require targets ==")
 # A fresh engagement has scope and no targets, which is exactly when
 # somebody wants to enumerate. Reporting "no root domains" then is

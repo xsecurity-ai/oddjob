@@ -91,6 +91,11 @@ services:
       # smaller, so `mem_limit` is respected without being repeated
       # here. Set this only to override both.
       GHOST_PARALLEL: ${GHOST_PARALLEL:-0}
+      # Consent to carry Oddjob's SOCKS proxy. Off unless set to 1; the
+      # tunnel also needs proxying switched on for this Ghost in Oddjob.
+      # Both are required, so the server alone cannot make this host a
+      # proxy -- see "Carrying the SOCKS proxy" in the README.
+      GHOST_PROXY: ${GHOST_PROXY:-0}
 
     command:
       - run

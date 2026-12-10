@@ -2459,6 +2459,56 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(retry_task, task_id=int(task_id), pr=project,
                           user=user, session=session)
 
+    async def retry_ghost_tasks(ids: list[int] | None = None, kind: str = "",
+                                agent_id: int | None = None,
+                                error_contains: str = "",
+                                all_failed: bool = False,
+                                limit: int = 1000) -> dict:
+        from ..routers.agents import BulkRetryIn, retry_tasks
+        if (bad := _needs("user")):
+            return bad
+        try:
+            body = BulkRetryIn(
+                ids=[int(i) for i in (ids or [])], kind=kind or None,
+                agent_id=int(agent_id) if agent_id is not None else None,
+                error_contains=error_contains or None,
+                all_failed=bool(all_failed),
+                limit=max(1, min(int(limit), 5000)))
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(retry_tasks, body=body, pr=project, user=user,
+                          session=session)
+
+    async def set_ghost_parallel(agent_id: int, n: int) -> dict:
+        from ..routers.agents import AgentPatch, set_agent
+        # Admin, as the endpoint is: it changes what a ghost on
+        # somebody's network may run at once.
+        if (bad := _needs("admin")):
+            return bad
+        try:
+            body = AgentPatch(parallel_override=int(n))
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(set_agent, agent_id=int(agent_id), body=body,
+                          enabled=None, pr=project, _=user, session=session)
+
+    async def set_ghost_routing(max_parallel: int | None = None,
+                                mode: str = "") -> dict:
+        from ..routers.agents import RoutingIn, set_routing
+        if (bad := _needs("admin")):
+            return bad
+        if max_parallel is None and not mode:
+            return {"error": "nothing to change: give max_parallel and/or mode"}
+        try:
+            body = RoutingIn(
+                max_parallel=(int(max_parallel) if max_parallel is not None
+                              else None),
+                mode=mode or None)
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(set_routing, body=body, pr=project, _=user,
+                          session=session)
+
     async def import_ghost_task(agent_id: int, task_id: int,
                                 import_as: str = "") -> dict:
         from ..routers.agents import TaskImportBody, import_task_result
@@ -2469,6 +2519,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           body=TaskImportBody(
                               **({"import_as": import_as} if import_as else {})),
                           pr=project, _=user, session=session)
+
+    async def set_ghost_kind_limit(kind: str, max_per_ghost: int) -> dict:
+        from ..routers.agents import RoutingIn, set_routing
+        # Admin, as the routing endpoint is.
+        if (bad := _needs("admin")):
+            return bad
+        try:
+            body = RoutingIn(kind_limits={str(kind).strip(): int(max_per_ghost)})
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(set_routing, body=body, pr=project, _=user,
+                          session=session)
 
     async def import_report(content: str, fmt: str = "auto",
                             mode: str = "strict") -> dict:
@@ -2750,6 +2812,31 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                  "enum": ["top", "up", "down", "bottom"]}},
                   ["task_id", "direction"]),
              move_ghost_task, writes=True),
+        Tool("retry_ghost_tasks",
+             "Put many failed tasks back in the queue: name them in `ids`, "
+             "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "
+             "agent stopped'), or `all_failed`. At least one is required.",
+             _obj({"ids": {"type": "array", "items": {"type": "integer"}},
+                   "kind": {"type": "string"},
+                   "agent_id": {"type": "integer"},
+                   "error_contains": {"type": "string"},
+                   "all_failed": {"type": "boolean"},
+                   "limit": {"type": "integer"}}),
+             retry_ghost_tasks, writes=True),
+        Tool("set_ghost_parallel",
+             "Set how many tasks one ghost may run at once (0 hands the "
+             "decision back to the ghost). The project ceiling still "
+             "applies. Needs admin.",
+             _obj({"agent_id": {"type": "integer"}, "n": {"type": "integer"}},
+                  ["agent_id", "n"]),
+             set_ghost_parallel, writes=True),
+        Tool("set_ghost_routing",
+             "Set the engagement's ceiling on tasks per ghost (max_parallel, "
+             "0 = none) and/or routing mode (mesh, primary, geo). Needs "
+             "admin.",
+             _obj({"max_parallel": {"type": "integer"},
+                   "mode": {"type": "string"}}),
+             set_ghost_routing, writes=True),
         Tool("import_ghost_task",
              "Import a finished task's output by hand, for one that came "
              "back but was not filed — usually because the format had to "
@@ -2758,6 +2845,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "task_id": {"type": "integer"},
                    "import_as": {"type": "string"}},
                   ["agent_id", "task_id"]), import_ghost_task, writes=True),
+        Tool("set_ghost_kind_limit",
+             "Cap how many tasks of one kind any single ghost runs at once "
+             "on this engagement, e.g. nuclei_dast at 1 when ghosts are "
+             "being OOM-killed. 0 removes the cap. Needs admin.",
+             _obj({"kind": {"type": "string"},
+                   "max_per_ghost": {"type": "integer"}},
+                  ["kind", "max_per_ghost"]),
+             set_ghost_kind_limit, writes=True),
         Tool("import_report",
              "Import a scan report pasted as text — nmap XML, nuclei "
              "JSONL, gobuster and the rest; `fmt=auto` detects it. "
