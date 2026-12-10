@@ -15,6 +15,8 @@ import EditIcon from '@mui/icons-material/EditOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
 import TerminalIcon from '@mui/icons-material/Terminal'
+import FullscreenIcon from '@mui/icons-material/Fullscreen'
+import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import CloudIcon from '@mui/icons-material/CloudOutlined'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
@@ -39,7 +41,7 @@ const LiveTerminal = lazy(() => import('../components/LiveTerminal')
 import { GhostDebugView } from './GhostDebugView'
 import { CountryPicker } from '../components/CountryPicker'
 import { CloudProvisionDialog, effectiveKey } from '../components/CloudAccountPanel'
-import { push, useRouteParam, useTab } from '../lib/route'
+import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
 
 /** The tabs this view renders. Module-level for the same reason as
  *  every other tab list: the validated set and the rendered tabs are
@@ -1137,6 +1139,10 @@ function GhostShellDialog({ project, agent, onClose }: {
   const qc = useQueryClient()
   const [session, setSession] = useState<C2Session | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Full-screen is a view preference, not shared state: it stays local
+  // rather than in the URL, so a link you hand to someone opens the
+  // terminal on the same Ghost but lets them size it themselves.
+  const [full, setFull] = useState(false)
   const opened = useRef(false)
 
   // Open exactly once. StrictMode mounts effects twice in dev, and a
@@ -1185,7 +1191,9 @@ function GhostShellDialog({ project, agent, onClose }: {
 
   return (
     <Dialog open onClose={handleClose} maxWidth="lg" fullWidth
-      slotProps={{ paper: { sx: { height: '82vh', bgcolor: '#07070d',
+      fullScreen={full}
+      slotProps={{ paper: { sx: { height: full ? '100vh' : '82vh',
+                          bgcolor: '#07070d',
                           border: `1px solid ${alpha(neon.green, 0.3)}` } } }}>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1,
                          fontSize: 14, color: neon.cyan, py: 1.2 }}>
@@ -1201,6 +1209,13 @@ function GhostShellDialog({ project, agent, onClose }: {
         <Typography sx={{ fontSize: 10, color: neon.muted, mr: 1 }}>
           this ghost’s own box — commands are recorded
         </Typography>
+        <Tooltip title={full ? 'Exit full screen' : 'Full screen'}>
+          <IconButton size="small" onClick={() => setFull((v) => !v)}>
+            {full
+              ? <FullscreenExitIcon sx={{ fontSize: 18, color: neon.cyan }} />
+              : <FullscreenIcon sx={{ fontSize: 18, color: neon.cyan }} />}
+          </IconButton>
+        </Tooltip>
         <IconButton size="small" onClick={handleClose}>
           <CloseIcon sx={{ fontSize: 18 }} />
         </IconButton>
@@ -1259,7 +1274,6 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const [noAwsAlert, setNoAwsAlert] = useState(false)
   const [confirmKill, setConfirmKill] = useState<GhostAgent | null>(null)
   const [proxyFor, setProxyFor] = useState<GhostAgent | null>(null)
-  const [shellFor, setShellFor] = useState<GhostAgent | null>(null)
   const [editing, setEditing] = useState<GhostAgent | null>(null)
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
@@ -1281,6 +1295,25 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     enabled: !!project,
     refetchInterval: 15000,
   })
+
+  // The open terminal lives in the URL (`?shell=<agent id>`), so it is a
+  // link you can hand to someone: the page lands on the Ghosts view with
+  // the terminal already opening on that Ghost. Opening is a `push` so
+  // Back closes the terminal; closing is a `replace` so Back does not
+  // walk through every open-and-close. The agent is resolved from the
+  // live fleet, so a link to a Ghost that is gone simply opens nothing.
+  const routeShell = useRouteParam('shell')
+  const shellAgent = useMemo(
+    () => (routeShell
+      ? (data ?? []).find((a) => String(a.id) === routeShell) ?? null
+      : null),
+    [routeShell, data])
+  const openShell = (a: GhostAgent) =>
+    push({ ...parse(window.location.pathname, window.location.search),
+           shell: a.id })
+  const closeShell = () =>
+    replace({ ...parse(window.location.pathname, window.location.search),
+              shell: undefined })
   // Which AWS account Deploy with AWS would use, if any. `user` on the
   // project, no secrets: enough to say "site account, us-east-1" before
   // anybody clicks, and to know whether to open the dialog or the alert.
@@ -1428,7 +1461,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                   <IconButton size="small"
                     disabled={!(p.row.status === 'online'
                                 || p.row.status === 'busy')}
-                    onClick={() => setShellFor(p.row)}>
+                    onClick={() => openShell(p.row)}>
                     <TerminalIcon sx={{ fontSize: 17, color: neon.green }} />
                   </IconButton>
                 </span>
@@ -2142,9 +2175,9 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           onClose={() => setProxyFor(null)} />
       )}
 
-      {shellFor && project && (
-        <GhostShellDialog project={project} agent={shellFor}
-          onClose={() => setShellFor(null)} />
+      {shellAgent && project && (
+        <GhostShellDialog project={project} agent={shellAgent}
+          onClose={closeShell} />
       )}
 
       {editing && (

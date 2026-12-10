@@ -460,6 +460,20 @@ check('a tab on a scoped view under All projects survives the build',
       === '/vulns?tab=by-target')
 check('a global view round-trips its section through parse',
       parseRoute('/config', '?section=Slack').section === 'Slack')
+
+// `?shell=<agent id>` carries an open Ghost terminal, so a link to one is
+// shareable: it rides the query string with the same positive-integer
+// guard `finding` and `packet` get, and round-trips both ways.
+const gs = parseRoute('/projects/ACME/ghosts', '?shell=70')
+check('a ghost terminal parses from the query string',
+      gs.shell === 70 && gs.view === 'ghosts' && gs.project === 'ACME',
+      JSON.stringify(gs))
+check('and rebuilds to itself',
+      buildRoute(gs) === '/projects/ACME/ghosts?shell=70', buildRoute(gs))
+check('an empty shell id opens no terminal',
+      parseRoute('/projects/ACME/ghosts', '?shell=').shell === undefined)
+check('a non-numeric shell id opens no terminal',
+      parseRoute('/projects/ACME/ghosts', '?shell=nonsense').shell === undefined)
 check('an empty section name means none',
       parseRoute('/projects/ACME/settings', '?section=').section === undefined)
 

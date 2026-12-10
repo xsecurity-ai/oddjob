@@ -88,6 +88,13 @@ export interface Route {
    *  stale or hand-typed value lands on the first section rather than
    *  an empty pane. */
   section?: string
+  /** A Ghost whose own-box terminal is open, by agent id. The same shape
+   *  as `finding` — presence is the whole signal — and the same reason: a
+   *  terminal is something open ON TOP of the Ghosts view, not an asset
+   *  the path names. Carrying it here is what makes an open terminal a
+   *  URL you can hand to someone: the link lands on the Ghosts page with
+   *  the terminal already opening on that Ghost. */
+  shell?: number
 }
 
 /**
@@ -190,6 +197,10 @@ export function parse(pathname: string, search?: string): Route {
   if (q.get('orders') != null) r.orders = true
   const section = q.get('section')
   if (section) r.section = section
+  // An agent id, so the same positive-integer guard as `finding`:
+  // `?shell=` and `?shell=nonsense` both mean no terminal is open.
+  const shell = Number(q.get('shell'))
+  if (Number.isInteger(shell) && shell > 0) r.shell = shell
   return r
 }
 
@@ -288,6 +299,8 @@ function query(r: Route): string {
   else q.delete('orders')
   if (r.section) q.set('section', r.section)
   else q.delete('section')
+  if (r.shell) q.set('shell', String(r.shell))
+  else q.delete('shell')
   const out = q.toString()
   return out ? `?${out}` : ''
 }
@@ -463,7 +476,7 @@ export function useRouteFinding(): number | null {
  *  and wire the result into their own controls, so opening something
  *  by hand-editing the URL opens it exactly as clicking would. */
 export function useRouteParam(
-  key: 'tab' | 'expand' | 'packet' | 'replay' | 'section',
+  key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]
