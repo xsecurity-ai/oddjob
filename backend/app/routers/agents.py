@@ -3041,6 +3041,34 @@ async def kill_agent(agent_id: int,
     a = await session.get(Agent, agent_id)
     if a is None or a.project_id != pr.id:
         raise HTTPException(404, "no such agent")
+    r = await _kill_one(session, a)
+    # Not the per-target timeline: an Event hangs off a target and an
+    # agent is not one, so inventing a target_id to get a line would
+    # put a false entry on a real host. The audit trail is keyed on
+    # time rather than on an asset, which is the right shape for this.
+    await audit.record(session, "ui", "ghost.kill", user=user,
+                       project_code=pr.code,
+                       detail=f"killed {a.name}"
+                              + (f", cancelled {r['cancelled']} queued task(s)"
+                                 if r["cancelled"] else "")
+                              + (f", closed {r['running_closed']} in flight"
+                                 if r["running_closed"] else "")
+                              + (f"; {r['cloud']}" if r["cloud"] else ""),
+                       commit=True)
+    await broker.publish("agents", action="killed", project=pr.code)
+    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+async def _kill_one(session: AsyncSession, a: Agent) -> dict:
+    """Disable one agent, fail its queued and in-flight work, terminate it if
+    it is a cloud Ghost. Commits. Returns a per-agent summary line.
+
+    The shared core of `kill_agent` and the bulk `kill_agents`: one lockout
+    path, so a Ghost killed in a batch is disabled, has its work closed and its
+    cloud instance terminated by exactly the same code as one killed on its
+    own. Deliberately does NOT audit or publish -- the caller does, because a
+    batch wants one summary line and one broadcast, not one per Ghost.
+    """
     a.status = "disabled"
     # Queued work is pointless now. Work already RUNNING is closed out
     # too, which this deliberately did not do: the reasoning was that
@@ -3070,21 +3098,8 @@ async def kill_agent(agent_id: int,
     await session.commit()
     await session.refresh(a)
     cloud = await _terminate_on_kill(session, a)
-    # Not the per-target timeline: an Event hangs off a target and an
-    # agent is not one, so inventing a target_id to get a line would
-    # put a false entry on a real host. The audit trail is keyed on
-    # time rather than on an asset, which is the right shape for this.
-    await audit.record(session, "ui", "ghost.kill", user=user,
-                       project_code=pr.code,
-                       detail=f"killed {a.name}"
-                              + (f", cancelled {cancelled} queued task(s)"
-                                 if cancelled else "")
-                              + (f", closed {running_closed} in flight"
-                                 if running_closed else "")
-                              + (f"; {cloud}" if cloud else ""),
-                       commit=True)
-    await broker.publish("agents", action="killed", project=pr.code)
-    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+    return {"id": a.id, "name": a.name, "cancelled": cancelled,
+            "running_closed": running_closed, "cloud": cloud}
 
 
 async def _terminate_on_kill(session: AsyncSession, a: Agent) -> str | None:
@@ -3113,6 +3128,97 @@ async def _terminate_on_kill(session: AsyncSession, a: Agent) -> str | None:
             + (f" (Elastic IP not released: {cloudaws.leaked_of(a)}; the "
                "sweep will retry)" if cloudaws.leaked_of(a)
                else ", Elastic IP released"))
+
+
+class BulkKillIn(BaseModel):
+    """Which Ghosts to kill: named, or all of them by type.
+
+    At least one of `ids` or `all` -- an empty body killing every Ghost on the
+    engagement would be too easy to send by accident. `all` with `include_cloud`
+    false (the default) kills the hand-deployed and public-service fleet and
+    SPARES the Ghosts Oddjob provisioned in the cloud, because killing one of
+    those also TERMINATES its instance and releases its Elastic IP -- an
+    irreversible, billable act that should be asked for, not defaulted into. A
+    named cloud Ghost in `ids` is likewise skipped unless `include_cloud` is
+    set, so a copied list of ids can never terminate cloud infrastructure by
+    surprise. `dry_run` reports what would happen and changes nothing.
+    """
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    all: bool = False
+    include_cloud: bool = False
+    dry_run: bool = False
+
+
+#: `/kill-batch` is a literal single segment, declared before the `/{agent_id}`
+#: routes below so Starlette matches it in order rather than trying to read
+#: "kill-batch" as an agent id.
+@router.post("/kill-batch", response_model=dict)
+async def kill_agents(body: BulkKillIn,
+                      pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Kill many Ghosts at once -- the bulk form of `kill_agent`.
+
+    Each selected Ghost is disabled, its queued and in-flight work failed, and
+    a cloud Ghost is also terminated -- the same lockout as one at a time,
+    through `_kill_one`. A Ghost already disabled is reported in `skipped` and
+    left alone (its cloud instance, if any, is not re-terminated here; use the
+    single kill to retry that). The cloud fleet is spared by default -- see
+    `BulkKillIn` for why.
+    """
+    if not (body.ids or body.all):
+        raise HTTPException(
+            422, "name Ghosts in `ids`, or set `all` to kill every active "
+                 "Ghost on the engagement (cloud Ghosts are spared unless "
+                 "`include_cloud` is set)")
+    q = select(Agent).where(Agent.project_id == pr.id)
+    if body.ids:
+        q = q.where(Agent.id.in_(body.ids))
+    elif not body.include_cloud:
+        # A Ghost Oddjob provisioned in the cloud carries an instance id; a
+        # hand-deployed or public-service one does not. `all` spares the former
+        # so a wind-down of the throwaway fleet does not silently terminate the
+        # cloud infrastructure with it. (`_terminate_on_kill` keys on the same
+        # field, so this is the exact set that a kill would terminate.)
+        q = q.where(Agent.cloud_instance_id.is_(None))
+    cand = (await session.execute(q.order_by(Agent.name))).scalars().all()
+
+    skipped: dict[str, str] = {}
+    to_kill: list[Agent] = []
+    for a in cand:
+        if a.cloud_instance_id is not None and not body.include_cloud:
+            # Reached only via `ids` (the `all` query already excluded these):
+            # a named cloud Ghost, no opt-in to terminate. Refuse rather than
+            # surprise the caller with a destroyed instance.
+            skipped[str(a.id)] = ("a cloud Ghost; killing it terminates its "
+                                  "instance. Set include_cloud to do that.")
+        elif a.status == "disabled":
+            skipped[str(a.id)] = "already disabled"
+        else:
+            to_kill.append(a)
+    if body.ids:
+        found = {a.id for a in cand}
+        for i in body.ids:
+            if i not in found:
+                skipped[str(i)] = "no such agent"
+
+    if body.dry_run:
+        return {"dry_run": True,
+                "would_kill": [{"id": a.id, "name": a.name,
+                                "cloud": a.cloud_instance_id is not None}
+                               for a in to_kill],
+                "skipped": skipped}
+
+    killed = [await _kill_one(session, a) for a in to_kill]
+    if killed:
+        n_cloud = sum(1 for r in killed if r["cloud"])
+        await audit.record(session, "ui", "ghost.kill", user=user,
+                           project_code=pr.code,
+                           detail=f"bulk kill: {len(killed)} Ghost(s) disabled"
+                                  + (f", {n_cloud} cloud instance(s) terminated"
+                                     if n_cloud else ""), commit=True)
+        await broker.publish("agents", action="killed", project=pr.code)
+    return {"killed": killed, "skipped": skipped}
 
 
 #: `{int}` rather than a bare parameter: this route is declared before the

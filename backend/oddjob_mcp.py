@@ -2532,6 +2532,34 @@ async def kill_ghost(project: str, agent_id: int) -> Any:
                       params={"project": project})
 
 
+@tool(writes=True, destructive=True, agent_equivalent="kill_ghosts")
+async def kill_ghosts(project: str, ids: list[int] | None = None,
+                      all: bool = False, include_cloud: bool = False,
+                      dry_run: bool = False) -> Any:
+    """Disable many Ghosts at once -- the bulk form of kill_ghost. Admin.
+
+    Name Ghosts in `ids`, or set `all` to disable every ACTIVE Ghost on the
+    project. Each one killed is locked out and its work failed, exactly as
+    kill_ghost does; a Ghost already disabled comes back under `skipped`.
+
+    `all` SPARES the Ghosts Oddjob provisioned in the cloud (the `*-cloud-*`
+    fleet) unless `include_cloud` is set, and a cloud Ghost named in `ids` is
+    skipped the same way. This is deliberate: killing a cloud Ghost also
+    TERMINATES its EC2 instance and releases its Elastic IP -- irreversible and
+    billable -- so wiping the throwaway/public-service fleet never takes the
+    cloud infrastructure with it by default. A hand-deployed or public-service
+    Ghost has no instance to terminate; it is only locked out.
+
+    Set `dry_run` to get back exactly what would be killed and what would be
+    spared, changing nothing -- worth doing first before a bulk kill.
+    """
+    return await _req("POST", "/api/ghosts/kill-batch",
+                      params={"project": project},
+                      json={"ids": list(ids or []), "all": bool(all),
+                            "include_cloud": bool(include_cloud),
+                            "dry_run": bool(dry_run)})
+
+
 # ============================================================ the SOCKS proxy
 # Routing a caller's own HTTP out of a Ghost, so a request reaches the client
 # from inside the estate rather than from the operator's laptop. Three things
