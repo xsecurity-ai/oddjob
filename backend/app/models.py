@@ -185,6 +185,12 @@ class Project(Base, TimestampMixin):
     #: estate, chosen on purpose.
     ghost_max_parallel: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
+    #: Per-kind ceilings on top of that, PER GHOST: a JSON object
+    #: {kind: max running at once on one ghost}, e.g. {"nuclei_dast": 1}.
+    #: For the kind whose cost a slot does not describe -- a nuclei
+    #: -dast run grows to 600 MB, and four of them in a 1.2 GB container
+    #: were OOM-killed in turn. NULL or {} is no per-kind limits.
+    ghost_kind_limits: Mapped[str | None] = mapped_column(Text)
 
     #: What each target color means on THIS engagement: JSON object of
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
@@ -1673,6 +1679,20 @@ class WebAddress(Base, TimestampMixin):
     #: two favicons and two body hashes, and `Target.extra` could only
     #: keep whichever was imported last.
     extra: Mapped[str | None] = mapped_column(Text)
+    #: Which revision of Oddjob's own fingerprint rules
+    #: (`app.fingerprints.REVISION`) last read this exchange, and when.
+    #: NULL means "never evaluated" -- not "nothing matched", which is a
+    #: row with a revision and no `fingerprints` entry in `extra`.
+    #:
+    #: Two columns because there are two reasons to look again: the
+    #: rules changed (revision differs), or the exchange did
+    #: (`updated_at` is later than `fingerprinted_at`). The sweep that
+    #: writes these leaves `updated_at` alone -- a derived label is not a
+    #: new observation -- so its own write never looks like a change.
+    #: See app/softwarework.py.
+    fingerprint_rev: Mapped[str | None] = mapped_column(String(16))
+    fingerprinted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
     target: Mapped[Target] = relationship(back_populates="web_addresses")
 
@@ -3065,6 +3085,13 @@ class Agent(Base, TimestampMixin):
     #: while it is off even if the credential is otherwise good.
     proxy_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False)
+    #: The OTHER switch: whether the Ghost itself was started willing
+    #: to carry a tunnel (`--proxy` / `GHOST_PROXY`), as it last said on
+    #: a heartbeat. NULL is "never said", which is every build that
+    #: predates the tunnel client -- a different answer from False, and
+    #: a different fix (upgrade it, rather than restart it with the
+    #: flag). Reported, not controlled: nothing here can turn it on.
+    proxy_allowed: Mapped[bool | None] = mapped_column(Boolean)
 
     #: The agent's Ed25519 public key, base64 raw. The private half is
     #: made on the agent's own host at enrollment and never sent, so what
@@ -3174,6 +3201,30 @@ class Agent(Base, TimestampMixin):
     #: that host and somebody has to deal with it.
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_reason: Mapped[str | None] = mapped_column(String(300))
+    #: Restarts, counted by the random id each ghost PROCESS sends at
+    #: registration (one start registers twice, so registrations are
+    #: not the count). A ghost being OOM-killed every two minutes
+    #: re-registers within seconds and otherwise just looks online;
+    #: this is the number that says it is not.
+    boot_id: Mapped[str | None] = mapped_column(String(64))
+    boot_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_boot_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Starts that followed a process which did NOT exit cleanly, and
+    #: the ghost's own account of the latest one (its last snapshot:
+    #: memory, limit, what was in flight). NULL last_exit is "the
+    #: last start followed a clean stop, or a ghost too old to say".
+    unclean_exits: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_exit: Mapped[str | None] = mapped_column(Text)
+    #: Tasks this ghost reported as interrupted by its own stop, and
+    #: when the latest was. Each was requeued without spending an
+    #: attempt -- see `AgentTask.interruptions`.
+    interrupted_tasks: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    last_interrupted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
     #: JSON {removed: [], kept: [], failed: []}. `failed` is the list
     #: that matters: it is the cleanup still owed on someone's machine.
     retired_cleanup: Mapped[str | None] = mapped_column(Text)
@@ -3614,6 +3665,21 @@ class ProxyConnection(Base):
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False)
 
+    # Written once, when the relay ends (`proxyauth.finish`). All four
+    # stay NULL on a refusal -- there was no relay to measure -- and on
+    # a connection still open. NULL is "no answer", never zero.
+    #: When the relay ended.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Client -> target bytes, as relayed.
+    bytes_up: Mapped[int | None] = mapped_column(BigInteger)
+    #: Target -> client bytes, as relayed.
+    bytes_down: Mapped[int | None] = mapped_column(BigInteger)
+    #: The server_name in the client's TLS ClientHello, read from the
+    #: first record as it crosses the relay -- no decryption, the
+    #: hello is plaintext. It can differ from `host`, which is what
+    #: the scope gate ruled on; that difference is the point of it.
+    tls_sni: Mapped[str | None] = mapped_column(String(253))
+
 
 class AgentDebugLog(Base):
     """One line a ghost logged, kept only while debug is on.
@@ -3745,8 +3811,30 @@ class AgentTask(Base, TimestampMixin):
     #: and an unbounded retry would grind the queue on it forever.
     attempts: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0")
+    #: How many times the AGENT running this died under it -- reported
+    #: on its next start as "the agent stopped while this task was
+    #: running". Counted apart from `attempts` because it is usually
+    #: not about this task: an OOM kill takes every task in the
+    #: process, and charging each an attempt failed 213 tasks in 35
+    #: minutes for sharing a process with one heavy crawl. Bounded
+    #: separately and more loosely (MAX_INTERRUPTIONS), because a task
+    #: that is itself what kills the agent must still stop eventually.
+    interruptions: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued", index=True)
+
+    #: How many times a ghost reported this task's scanner killed by the
+    #: kernel's OOM killer (the result's `oom` flag). Counted apart from
+    #: `attempts`: it says the ghost ran short of memory, not that the
+    #: task is wrong, so it is requeued without spending one -- up to
+    #: MAX_OOM_KILLS, after which it fails with advice to lower the
+    #: kind's parallelism. `oom_agent_id` is the ghost it last died on,
+    #: which the next hand-out avoids if another can take it. Not a
+    #: foreign key: a hint, and a deleted ghost's id matches nothing.
+    oom_kills: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
+    oom_agent_id: Mapped[int | None] = mapped_column(Integer)
 
     #: What the agent sent back. `output` is the raw tool output and is
     #: what gets imported; `summary` is for the UI; `stderr` is kept

@@ -668,6 +668,16 @@ jobs:
       #
       # Asked of python for the same reason as the uid check below:
       # the runtime image is distroless and there is no shell in it.
+      # Shipped data the app reads at runtime, checked in the built
+      # image: `.dockerignore` drops `**/*.md`, and the Known Software
+      # guide route reads a SKILL.md. The image held the directory and
+      # not the file, so the route failed only once deployed.
+      - name: The image carries the shipped skills
+        run: |
+          set -euo pipefail
+          docker compose exec -T app /opt/venv/bin/python -c \
+            "import pathlib, sys; p = pathlib.Path('/app/backend/skills/oddjob-software/SKILL.md'); sys.exit(0 if p.is_file() and p.stat().st_size > 0 else 'missing: ' + str(p))"
+
       - name: The image reports a release version
         run: |
           set -euo pipefail

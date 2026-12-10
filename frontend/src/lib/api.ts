@@ -886,6 +886,50 @@ export interface ProxyGrant {
   revoked_at: string | null
 }
 
+export type ProxyOutcome =
+  'allowed' | 'refused_auth' | 'refused_agent' | 'refused_scope' | 'refused_command'
+
+/** One connection the ghost proxy allowed or refused. The volume,
+ *  duration and SNI fields are null on a refusal and while the relay
+ *  is still open: null is "no answer", never zero. */
+export interface ProxyConnection {
+  id: number
+  at: string
+  closed_at: string | null
+  duration_ms: number | null
+  agent_id: number | null
+  agent_name: string | null
+  grant_id: number | null
+  grant_username: string | null
+  grant_note: string | null
+  host: string
+  port: number
+  outcome: ProxyOutcome | string
+  reason: string | null
+  bytes_up: number | null
+  bytes_down: number | null
+  /** The server name in the client's TLS ClientHello, read in the clear. */
+  tls_sni: string | null
+  /** The TLS name differs from the host the scope gate ruled on. */
+  sni_mismatch: boolean
+  /** Ciphertext as far as anyone can tell: an SNI was seen, or a TLS port. */
+  encrypted: boolean
+}
+
+export interface ProxyConnectionPage {
+  rows: ProxyConnection[]
+  total: number
+  limit: number
+  offset: number
+  /** What is and is not captured. The server's words, shown as given. */
+  note: string
+}
+
+export interface ProxyConnectionFilter {
+  agent_id?: number; grant_id?: number; outcome?: string; host?: string
+  since?: string; until?: string; limit?: number; offset?: number
+}
+
 export interface WebAddress {
   id: number; target_id: number; service_id: number | null
   host: string; project_code: string
@@ -1144,6 +1188,10 @@ export interface GhostAgent {
    *  tunnel is only true while its socket is, so this is false
    *  after a server restart until the ghost redials. */
   proxy_connected: boolean
+  /** The ghost's OWN switch (`--proxy` / `GHOST_PROXY`), as it last
+   *  reported it. null: it has never said — a build older than the
+   *  tunnel client, which will not dial whatever Oddjob says. */
+  proxy_allowed: boolean | null
   tools: Record<string, string>
   call_in_url: string | null
   last_seen: string | null
@@ -1363,12 +1411,29 @@ export interface CloudEipHeadroom {
   free: number | null
   note: string | null
 }
+/** One entry of GET /api/ghosts/cloud/regions: a region's headroom, with
+ *  `error` set when its addresses could not be counted or it did not
+ *  answer in time (the headroom fields may then be absent). */
+export interface CloudRegionHeadroom extends Partial<CloudEipHeadroom> {
+  region: string
+  error?: string
+}
+/** GET /api/ghosts/cloud/regions: every region the effective account can
+ *  launch in. `listed` false means DescribeRegions was refused (or failed)
+ *  and only the default region is offered; `note` says why. */
+export interface CloudRegions {
+  default_region: string
+  listed: boolean
+  note: string | null
+  cached?: boolean
+  regions: CloudRegionHeadroom[]
+}
 export interface CloudProvisionResult {
   ok: boolean
   launched: number
   failed: number
-  /** Launched, but left on the auto-assigned public IP: the quota was full. */
-  no_eip?: number
+  /** The region the ghosts were launched in. */
+  region?: string
   /** What the launched ghosts were told to dial, and whether they verify. */
   server_url: string
   ghost_insecure: boolean
@@ -1412,6 +1477,10 @@ export interface GhostRouting {
   /** ISO 3166-1 alpha-2 codes this engagement may test. Empty means
    *  everywhere, which is the default. */
   scan_countries: string[]
+  /** Per-kind ceilings PER GHOST, {kind: n}: no ghost runs more than n
+   *  of that kind at once. For a kind whose memory a slot does not
+   *  describe -- nuclei_dast grows to 600 MB. Empty is none. */
+  kind_limits: Record<string, number>
   /** Whether the country gate can answer at all: false when
    *  geolocation is off or no GeoLite2 database is on disk. The
    *  controls are disabled rather than offered and silently ignored. */
@@ -2194,7 +2263,8 @@ export const api = {
   /** Turn SOCKS proxying on or off for one ghost. Admin only, and
    *  switching it off drops the live tunnel immediately. */
   setGhostProxy: (project: string, agentId: number, enabled: boolean) =>
-    req<GhostAgent>(`/api/ghosts/${agentId}/proxy` + qs({ project }),
+    req<GhostAgent & { warning?: string | null }>(
+      `/api/ghosts/${agentId}/proxy` + qs({ project }),
                { method: 'PATCH', body: JSON.stringify({ enabled }) }),
 
   /** Credentials issued for one ghost. Never the secrets. */
@@ -2207,6 +2277,16 @@ export const api = {
     req<{ grant: ProxyGrant; username: string; password: string }>(
       `/api/ghosts/${agentId}/proxy/grants` + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),
+
+  /** The proxy connection log for a project, newest first. Admin,
+   *  like the grants. */
+  proxyConnections: (project: string, f: ProxyConnectionFilter = {}) =>
+    req<ProxyConnectionPage>('/api/ghosts/proxy/connections' + qs({ project, ...f })),
+
+  /** Attempts that belong to no project -- credentials that resolved
+   *  to nothing. Site admin only. */
+  proxyConnectionsUnscoped: (f: Omit<ProxyConnectionFilter, 'agent_id' | 'grant_id'> = {}) =>
+    req<ProxyConnectionPage>('/api/ghosts/proxy/connections/unscoped' + qs({ ...f })),
 
   /** Revoke one. It stops working on the next connection. */
   revokeProxyGrant: (project: string, agentId: number, grantId: number) =>
@@ -2646,13 +2726,19 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) }),
   /** Elastic IP quota headroom in the EFFECTIVE account's region, read
    *  from AWS with its stored key. Admin. */
-  cloudEipHeadroom: (project: string) =>
-    req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom' + qs({ project })),
-  /** Launch `count` ghosts on the effective account and enrol them.
-   *  Admin. 409 when no account is configured anywhere. */
-  provisionCloud: (project: string, count: number) =>
+  cloudEipHeadroom: (project: string, region?: string) =>
+    req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom'
+      + qs({ project, ...(region ? { region } : {}) })),
+  /** Every region the effective account can launch in, each with its
+   *  Elastic IP headroom. Admin. Cached server-side for a minute. */
+  cloudRegions: (project: string) =>
+    req<CloudRegions>('/api/ghosts/cloud/regions' + qs({ project })),
+  /** Launch `count` ghosts on the effective account and enrol them, in
+   *  `region` (default: the account's). Admin. 409 when no account is
+   *  configured anywhere, or the region has fewer free Elastic IPs. */
+  provisionCloud: (project: string, count: number, region?: string) =>
     req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
-      { method: 'POST', body: JSON.stringify({ count }) }),
+      { method: 'POST', body: JSON.stringify({ count, ...(region ? { region } : {}) }) }),
   /** Bind a fresh public IP to a provisioned ghost. User role. */
   cycleCloudIp: (agentId: number) =>
     req<{ ok: boolean; ip: string }>(`/api/ghosts/cloud/${agentId}/cycle`,
@@ -2741,7 +2827,10 @@ export const api = {
    *  restating the routing mode. */
   setGhostRouting: (project: string,
                    body: { mode?: string; max_parallel?: number
-                           scan_countries?: string[] }) =>
+                           scan_countries?: string[]
+                           /** Merged: {kind: n} sets one, {kind: 0}
+                            *  removes it, others are left alone. */
+                           kind_limits?: Record<string, number> }) =>
     req<GhostRouting>('/api/ghosts/routing' + qs({ project }),
       { method: 'PUT', body: JSON.stringify(body) }),
   /** One task per subject, created server-side in one request.

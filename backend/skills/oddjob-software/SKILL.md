@@ -34,8 +34,11 @@ prove the endpoint uses that exact build. A CVE link is a lead, not a finding.
 
 ## Populate and write
 
-If a row is missing, `import_software_inventory(project)` imports already
-stored service, web technology, and asset observations without probing.
+Known Software refreshes itself after imports and task results, so a
+missing row usually means nothing stored names the product yet. If a row
+is missing, `import_software_inventory(project)` imports already stored
+service, web technology, fingerprint-rule, nuclei-detection and asset
+observations without probing.
 `register_software(project, name, endpoint)` registers an explicit observation
 without asserting a version; repeated registration reuses that row.
 
@@ -81,6 +84,47 @@ version, if present, is derived from the stored match assessment; examples
 marked `sample` are synthetic. Non-matches and errors do not erase earlier
 knowledge. Preserve uncertainty in the README when evidence conflicts.
 
+## Fingerprint rules
+
+Oddjob ships deterministic product fingerprints in
+`backend/app/fingerprints/rules.yaml`. They run over web exchanges already
+stored (httpx, katana, nuclei `-irr`, Burp history, the Ghost proxy) and
+send nothing to any target. A match becomes a `Product:version` technology
+label on the exchange and a Known Software observation whose evidence
+(`read_software_artifact(..., "evidence", id)`) names the rule id, its tier,
+the matched snippets, and derived facts such as a build date. A rule's
+version is what the response printed — a family when the rule says so —
+and is not a verified release; a build date is a separate fact, never the
+version. Nuclei technology-template matches are recorded the same way,
+marked as scanner observations, with a version only when the template
+extracted one.
+
+- `list_fingerprint_rules()` lists rules and the ruleset revision.
+- `run_fingerprints(project, dry_run=True)` previews matches; `dry_run=False`
+  applies them and refreshes Known Software (user access required).
+
+To add a rule, append to `rules.yaml`:
+
+```yaml
+- id: product-signal            # stable, never reused
+  product: Product Name         # no ":"; Known Software groups by it
+  vendor: Vendor
+  tier: strong                  # weak = suggestive alone
+  description: What the rule reads and why it identifies the product.
+  all:  [{field: title, pattern: 'Product'}]
+  any:  [{field: [body, asset], pattern: '/product-static/'},
+         {field: header, name: 'X-Product-Version', pattern: '^\d'}]
+  versions:
+    - {field: header, name: 'X-Product-Version', pattern: '^(\d+(?:\.\d+)+)'}
+    - {field: asset, pattern: 'build-(\d{10})', fact: build_date, transform: epoch_to_date}
+```
+
+Fields: `title`, `body`, `header` (with `name`), `cookie` (Set-Cookie
+names), `path` (the exchange's own path+query), `asset` (src/href/action
+URLs in the body). Add a positive and a near-miss test with placeholder
+hosts (`*.acme.example`) in `backend/tests/fingerprinttest.py`. Only add
+a rule you can point at a real response for; do not invent fingerprints.
+
 ## HTTP equivalents
 
 Use an existing Oddjob API key as `Authorization: Bearer ...`; permissions
@@ -94,6 +138,8 @@ are the same project ACL as the UI.
 | Read content | `GET /api/software/{software_id}/artifacts/{kind}/{artifact_id}?deployment_id={deployment_id}` (`kind`: file, template, evidence, run) |
 | Register | `POST /api/software/register?project=ACME` with name and endpoint |
 | Import observations | `POST /api/software/import-inventory?project=ACME` |
+| Fingerprint rules | `GET /api/software/fingerprints` |
+| Run fingerprints | `POST /api/software/fingerprints/run?project=ACME&dry_run=true&limit=2000` |
 | Focused edit | `PATCH /api/software/{software_id}/intel` with revision, deployment_id and change |
 
 On 403, report missing write permission; on 404, do not assume a record is

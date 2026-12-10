@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, Paper, Stack, TextField, Typography, alpha,
+  Alert, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Stack,
+  TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api, type CloudAccessTest, type CloudAccount, type CloudAccountIn,
-  type CloudEffective, type CloudEipHeadroom, type CloudProvisionResult,
-  type CloudScope,
+  type CloudEffective, type CloudProvisionResult, type CloudScope,
 } from '../lib/api'
+import { countFits, countHelper, regionChoice } from '../lib/cloudRegions'
 import { neon, glow } from '../theme'
 
 /**
@@ -190,11 +191,14 @@ export const CLOUD_IAM_POLICY = `{
         "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
         "ec2:DescribeAddresses", "ec2:AllocateAddress",
         "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress"] },
+        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRegions"] },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
       "Condition": { "StringEquals": {
         "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
+      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:DeleteNetworkInterface",
       "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
     { "Effect": "Allow", "Action": "ssm:GetParameter",
       "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
@@ -258,35 +262,16 @@ function ServerCheck({ r }: { r: CloudAccessTest }) {
   )
 }
 
-/** What provisioning `n` more ghosts does to the region's Elastic IPs.
- *  Rotation allocates the new address before releasing the old, which
- *  needs one free slot; with none it releases first (a brief IP gap). A
- *  ghost launched with no slot at all keeps its auto-assigned public IP. */
-export function headroomWarning(h: CloudEipHeadroom, n: number): string | null {
-  if (h.free === null) return null
-  const k = h.free
-  if (n < k) return null
-  const assumed = h.quota_source === 'assumed'
-    ? ` (quota assumed: the AWS default of ${h.quota}; it could not be read)` : ''
-  let msg = `${n} ghost${n === 1 ? '' : 's'} with ${k} free Elastic IP${k === 1 ? '' : 's'}`
-    + `${assumed}: rotation will release-then-allocate (brief IP gap).`
-  if (n > k) {
-    msg += ` ${n - k} will get no Elastic IP: they keep the instance's`
-      + ' auto-assigned public IP, are flagged, and rotation retries the allocation.'
-  }
-  return msg
-}
-
 function ProvisionResult({ r }: { r: CloudProvisionResult }) {
   return (
     <Alert severity={r.failed ? (r.launched ? 'warning' : 'error') : 'success'}
       sx={{ fontSize: 12 }}>
       <Box sx={{ mb: r.agents.length ? 0.6 : 0 }}>
-        Launched {r.launched}{r.failed ? `, ${r.failed} failed` : ''}, dialing{' '}
+        Launched {r.launched}{r.failed ? `, ${r.failed} failed` : ''}
+        {r.region ? ` in ${r.region}` : ''}, dialing{' '}
         <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace' }}>
           {r.server_url}</Box>
         {r.ghost_insecure ? ' with TLS verification off' : ''}.
-        {r.no_eip ? ` ${r.no_eip} without an Elastic IP (quota full).` : ''}
       </Box>
       {r.agents.map((a) => (
         <Box key={a.id} sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>
@@ -547,34 +532,45 @@ export function CloudAccountEditor({ scope, project }: {
  * The Ghosts page's "Deploy with AWS": launch on the EFFECTIVE account.
  * Only opened when one is configured; the caller alerts otherwise. Admin
  * on the project -- the server refuses anyone else.
+ *
+ * The region is chosen here from every region the account can launch in,
+ * each with its free Elastic IPs. That number is a hard cap: one ghost,
+ * one Elastic IP, and the server refuses (409) a count past it whatever
+ * this dialog shows.
  */
 export function CloudProvisionDialog({ project, effective, onClose }: {
   project: string; effective: CloudEffective; onClose: () => void
 }) {
   const qc = useQueryClient()
+  const home = effective.region ?? ''
   const [count, setCount] = useState('1')
+  const [region, setRegion] = useState(home)
   const provision = useMutation({
-    mutationFn: (n: number) => api.provisionCloud(project, n),
+    mutationFn: (n: number) => api.provisionCloud(
+      project, n, region && region !== home ? region : undefined),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
       void qc.invalidateQueries({ queryKey: effectiveKey(project) })
-      void qc.invalidateQueries({ queryKey: ['ghost-cloud-eip', project] })
+      void qc.invalidateQueries({ queryKey: ['ghost-cloud-regions', project] })
     },
   })
-  // Elastic IP room, read from AWS: not refetched on every fleet event
-  // (it is a provider call).
-  const headroom = useQuery({
-    queryKey: ['ghost-cloud-eip', project],
-    queryFn: () => api.cloudEipHeadroom(project),
+  // Every enabled region with its Elastic IP room, read from AWS (and
+  // cached on the server for a minute): not refetched on fleet events.
+  const regions = useQuery({
+    queryKey: ['ghost-cloud-regions', project],
+    queryFn: () => api.cloudRegions(project),
     enabled: effective.configured && effective.usable,
     staleTime: 60_000,
     retry: false,
   })
+  const choices = (regions.data?.regions ?? []).map(regionChoice)
+  const chosen = choices.find((c) => c.region === region)
+  const free = chosen?.free ?? null
   const n = Number(count)
-  const countOk = Number.isInteger(n) && n >= 1 && n <= 50
+  const countOk = countFits(n, free)
   const canProvision = effective.configured && effective.usable
-    && !effective.server_url_problem
-  const eipWarn = headroom.data && countOk ? headroomWarning(headroom.data, n) : null
+    && !effective.server_url_problem && !!chosen?.available
+  const away = !!region && region !== home
   const mono = { fontFamily: 'ui-monospace, monospace' }
 
   return (
@@ -586,12 +582,15 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
           <Box component="span" sx={{ color: neon.cyan }}>
             {effective.scope === 'project' ? "project's own" : 'site'}
           </Box>{' '}
-          AWS account: {effective.instance_type} in {effective.region}.
+          AWS account: {effective.instance_type}, default region{' '}
+          <Box component="span" sx={mono}>{home}</Box>.
           {' '}{effective.live_instances ?? 0} of {effective.max_instances} instance(s) live
           {effective.scope === 'site' ? ' across all projects using it' : ''}.
         </Typography>
         <Typography sx={{ fontSize: 12, color: neon.text, mb: 1.5 }}>
-          Ghosts will dial{' '}
+          Ghosts will launch in{' '}
+          <Box component="span" sx={{ ...mono, color: neon.cyan }}>{region || '?'}</Box>
+          {' '}and dial{' '}
           <Box component="span" sx={{ ...mono,
             color: effective.server_url_problem ? neon.yellow : neon.cyan }}>
             {effective.effective_server_url ?? '?'}</Box>
@@ -599,23 +598,75 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
           <Box component="span" sx={{ color: effective.ghost_insecure ? neon.yellow : neon.green }}>
             {effective.ghost_insecure ? 'off' : 'on'}</Box>
         </Typography>
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}
+          sx={{ alignItems: 'flex-start' }}>
+          <TextField select size="small" label="Region" value={region}
+            sx={{ minWidth: 280, flex: 1 }}
+            disabled={provision.isPending || regions.isLoading || !choices.length}
+            onChange={(e) => {
+              // Unavailable entries are shown (with why) but not taken.
+              const c = choices.find((x) => x.region === e.target.value)
+              if (c?.available) setRegion(c.region)
+            }}
+            slotProps={{
+              select: { renderValue: (v) => {
+                const c = choices.find((x) => x.region === v)
+                return `${String(v)}${v === home ? ' (default)' : ''}`
+                  + (c ? ` — ${c.label}` : '')
+              } },
+              input: regions.isLoading ? { endAdornment: (
+                <CircularProgress size={14} sx={{ mr: 3, color: neon.cyan }} />) } : undefined,
+            }}
+            helperText={regions.isLoading ? 'Reading regions and Elastic IPs…'
+              : regions.data?.note ?? ' '}>
+            {/* While loading, the default is the only entry, so the box can
+                show it rather than a value MUI cannot find. */}
+            {(choices.length ? choices : [{ region: home, available: true,
+              label: '', reason: null, free: null, assumed: false }]).map((c) => (
+              <MenuItem key={c.region} value={c.region}
+                aria-disabled={!c.available}
+                sx={c.available ? { fontSize: 12.5 }
+                  : { fontSize: 12.5, opacity: 0.5, cursor: 'not-allowed' }}>
+                <Tooltip title={c.reason ?? ''} placement="right">
+                  <Box sx={{ display: 'flex', width: '100%', gap: 1.5 }}>
+                    <Box component="span" sx={mono}>{c.region}</Box>
+                    {c.region === home && (
+                      <Box component="span" sx={{ color: neon.muted }}>default</Box>)}
+                    <Box component="span" sx={{ ml: 'auto', color: c.available
+                      ? neon.green : neon.yellow }}>{c.label}</Box>
+                  </Box>
+                </Tooltip>
+              </MenuItem>
+            ))}
+          </TextField>
           <TextField size="small" type="number" label="How many" value={count}
-            onChange={(e) => setCount(e.target.value)} sx={{ width: 130 }}
-            error={!countOk} helperText={countOk ? '1–50' : 'Between 1 and 50'}
-            disabled={provision.isPending} />
+            onChange={(e) => setCount(e.target.value)} sx={{ width: 150 }}
+            slotProps={{ htmlInput: { min: 1, max: Math.max(1, Math.min(50, free ?? 50)) } }}
+            error={!regions.isLoading && !!chosen && !countOk}
+            helperText={countHelper(region, chosen, regions.isLoading)}
+            disabled={provision.isPending || !chosen?.available} />
         </Stack>
-        {headroom.data && (
-          <Typography sx={{ fontSize: 11.5, color: neon.muted, mt: 0.5 }}>
-            Elastic IPs in {headroom.data.region}:{' '}
-            {headroom.data.in_use === null
-              ? `could not be counted${headroom.data.note ? ` (${headroom.data.note})` : ''}`
-              : `${headroom.data.in_use} of ${headroom.data.quota} in use, ${headroom.data.free} free`
-                + (headroom.data.quota_source === 'assumed'
-                  ? ' (quota assumed: AWS default)' : '')}
-          </Typography>
+        {regions.error ? <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>
+          Could not read the account's regions: {String(regions.error)}</Alert> : null}
+        {chosen && !chosen.available && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
+            Nothing can be launched in {region}: {chosen.reason}</Alert>
         )}
-        {eipWarn && <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{eipWarn}</Alert>}
+        {chosen?.available && free !== null && n > free && Number.isInteger(n) && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
+            Only {free} Elastic IP{free === 1 ? '' : 's'} available in {region}: each
+            ghost gets one, so request fewer or raise the quota.
+            {chosen.assumed ? ' (The quota could not be read; the AWS default of 5 is assumed.)' : ''}
+          </Alert>
+        )}
+        {away && (
+          <Alert severity="info" sx={{ mt: 1, fontSize: 12 }}>
+            {region} is not the account's default region ({home}). Ghosts there
+            launch in its default VPC with no security group, subnet or key pair
+            from the account (those are {home} ids), on {region}'s current
+            Amazon Linux image.
+          </Alert>
+        )}
         {effective.server_url_problem && (
           <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
             {effective.server_url_problem}</Alert>
@@ -647,7 +698,8 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
         <Button disabled={!canProvision || !countOk || provision.isPending}
           onClick={() => provision.mutate(n)} sx={{ color: neon.green }}>
           {provision.isPending ? 'Launching…'
-            : `Launch ${countOk ? n : ''} ghost${n === 1 ? '' : 's'}`}
+            : `Launch ${countOk ? n : ''} ghost${n === 1 ? '' : 's'}`
+              + (region ? ` in ${region}` : '')}
         </Button>
       </DialogActions>
     </Dialog>

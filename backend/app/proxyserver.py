@@ -54,7 +54,7 @@ import contextlib
 import logging
 import ssl
 
-from . import proxyauth, proxycapture, socks
+from . import proxyauth, proxycapture, socks, tlssni
 from .db import SessionLocal
 from .proxyhub import Stream, hub
 
@@ -64,6 +64,11 @@ log = logging.getLogger("oddjob.proxy")
 #: opens and says nothing is either a scanner or a mistake, and
 #: either way it should not hold a slot.
 HANDSHAKE_TIMEOUT = 15.0
+
+#: What an `allowed` row says when nothing was ever relayed. Without
+#: it, "allowed" with no reason reads as a connection that worked.
+NOTE_NO_TUNNEL = "not relayed: the ghost had no tunnel open"
+NOTE_NO_DIAL = "not relayed: the ghost could not reach it"
 
 #: One read from the client. Matches the relay's buffer on the far
 #: side so neither end is the one chopping stream bytes up.
@@ -113,7 +118,8 @@ async def _request(r: asyncio.StreamReader) -> socks.Request:
 
 
 async def _pump_client(r: asyncio.StreamReader, s: Stream,
-                       tap: Tap | None = None) -> None:
+                       tap: Tap | None = None,
+                       meter: Meter | None = None) -> None:
     """Client -> target."""
     while True:
         data = await r.read(CHUNK)
@@ -122,10 +128,16 @@ async def _pump_client(r: asyncio.StreamReader, s: Stream,
         if tap is not None:
             tap.client(data)
         await s.send(data)
+        if meter is not None:
+            # After the send, so the count is what was relayed and
+            # the SNI peek never sits in front of the bytes.
+            meter.up += len(data)
+            meter.sni.feed(data)
 
 
 async def _pump_stream(s: Stream, w: asyncio.StreamWriter,
-                       tap: Tap | None = None) -> None:
+                       tap: Tap | None = None,
+                       meter: Meter | None = None) -> None:
     """Target -> client."""
     while True:
         data = await s.recv()
@@ -135,6 +147,63 @@ async def _pump_stream(s: Stream, w: asyncio.StreamWriter,
             await tap.server(data)
         w.write(data)
         await w.drain()
+        if meter is not None:
+            meter.down += len(data)
+
+
+class Meter:
+    """How much one relayed connection carried, and its TLS name.
+
+    Plain counters, touched by the two pumps and read once when the
+    relay ends (`proxyauth.finish`). Nothing here talks to the
+    database: the row is written once, at close, in its own session.
+    """
+
+    __slots__ = ("down", "sni", "up")
+
+    def __init__(self) -> None:
+        self.up = 0
+        self.down = 0
+        self.sni = tlssni.Sniffer()
+
+
+async def relay(r: asyncio.StreamReader, w: asyncio.StreamWriter,
+                stream: Stream, project_id: int | None, host: str,
+                port: int, conn_id: int | None) -> None:
+    """Both directions at once, then the row's closing numbers.
+
+    Shared by the SOCKS and CONNECT front ends: they differ in how a
+    destination is asked for and in nothing after it, so the tap, the
+    byte counts and the SNI peek live in one place and both get them.
+
+    The first direction to finish ends the other. A proxied stream is
+    over when either end stops; waiting for both would hold the
+    socket on every request a browser abandons.
+    """
+    # The evidence. An operator browsing a client's application
+    # through a Ghost is doing the same work a scanner does, by hand,
+    # and it used to leave one row saying a connection had happened
+    # and nothing about what was in it.
+    tap = Tap(project_id, host, port) if project_id else None
+    meter = Meter()
+    a = asyncio.create_task(_pump_client(r, stream, tap, meter))
+    b = asyncio.create_task(_pump_stream(stream, w, tap, meter))
+    try:
+        _done, pending = await asyncio.wait(
+            {a, b}, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        if tap is not None:
+            tap.close()
+        await stream.close()
+        # After the relay, never during it: no session is held while
+        # bytes move. A connection cut by a revocation lands here too,
+        # so its volume is recorded up to the cut.
+        await proxyauth.finish(conn_id, bytes_up=meter.up,
+                               bytes_down=meter.down, sni=meter.sni.sni)
 
 
 class Tap:
@@ -249,7 +318,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         async with SessionLocal() as session:
             d = await proxyauth.decide(session, creds.username,
                                        creds.password, host, port)
-            await proxyauth.record(session, d, host, port)
+            conn_id = await proxyauth.record(session, d, host, port)
             await session.commit()
 
         if not d.allowed:
@@ -264,6 +333,9 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             # Authorised, but the Ghost is not connected. Its own
             # reply code, because "that ghost is not here" is a
             # different thing for an operator than "refused".
+            # Closed out first: the client may hang up on the reply.
+            await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
+                                   note=NOTE_NO_TUNNEL)
             w.write(socks.reply(socks.NET_UNREACHABLE))
             await w.drain()
             log.info("proxy has no tunnel for agent %s", d.agent_id)
@@ -271,6 +343,8 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         stream, why = await tunnel.open(host, port, grant_id=d.grant_id)
         if stream is None:
+            await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
+                                   note=f"{NOTE_NO_DIAL}: {why}")
             w.write(socks.reply(socks.HOST_UNREACHABLE))
             await w.drain()
             log.info("proxy could not reach %s:%s via agent %s — %s",
@@ -279,29 +353,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         w.write(socks.reply(socks.OK))
         await w.drain()
-
-        # Both directions at once, and the first to finish ends the
-        # other. A proxied stream is over when either end stops;
-        # waiting for both would hold the socket on every request a
-        # browser abandons.
-        # The evidence. An operator browsing a client's application
-        # through a Ghost is doing the same work a scanner does, by
-        # hand, and it used to leave one row saying a connection had
-        # happened and nothing about what was in it.
-        tap = Tap(d.project_id, host, port) if d.project_id else None
-        a = asyncio.create_task(_pump_client(r, stream, tap))
-        b = asyncio.create_task(_pump_stream(stream, w, tap))
-        try:
-            done, pending = await asyncio.wait(
-                {a, b}, return_when=asyncio.FIRST_COMPLETED)
-            for t in pending:
-                t.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.gather(*pending, return_exceptions=True)
-        finally:
-            if tap is not None:
-                tap.close()
-            await stream.close()
+        await relay(r, w, stream, d.project_id, host, port, conn_id)
 
     except (asyncio.IncompleteReadError, ConnectionResetError, TimeoutError):
         # A client that hung up or dawdled. Normal, and not worth a

@@ -36,6 +36,13 @@ type Result struct {
 	Summary  string
 	ExitCode int
 	Error    string
+	// Set when a child scanner was killed by a signal rather than
+	// exiting, on a failed result only. OOM is the cgroup's evidence
+	// that the kernel's OOM killer sent it (or SIGKILL with no counter
+	// to say otherwise) -- the server requeues those without spending
+	// an attempt. See childexit.go.
+	KilledSignal int
+	OOM          bool
 }
 
 func failed(format string, a ...any) Result {
@@ -336,6 +343,9 @@ type execResult struct {
 	stdout, stderr string
 	code           int
 	err            error
+	// killed is set when the child ended on a signal this agent did not
+	// send -- not the timeout below, not a cancelled task.
+	killed *childKill
 }
 
 func runCmd(ctx context.Context, limit time.Duration, name string,
@@ -373,6 +383,9 @@ func runCmd(ctx context.Context, limit time.Duration, name string,
 	cmd := exec.CommandContext(ctx, name, argv...) //nolint:gosec // G204: name is a literal, no shell; argv intentionally carries operator-supplied flags — see above
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	// Read before the run so a kill can be attributed: the counter is
+	// cumulative, and only a rise DURING this child says it was OOM.
+	oomBefore, beforeOK := capacity.OOMKills()
 	err := cmd.Run()
 
 	r := execResult{stdout: out.String(), stderr: errb.String(), err: err}
@@ -388,6 +401,20 @@ func runCmd(ctx context.Context, limit time.Duration, name string,
 		r.code = ee.ExitCode()
 	} else if err != nil {
 		r.code = -1
+	}
+	// A signal, and not one this agent sent. CommandContext SIGKILLs
+	// the child on a timeout or a cancelled task, and that is ours to
+	// explain as such -- only a kill with the context still live came
+	// from outside, which is where the kernel's OOM killer is.
+	if ee != nil && ctx.Err() == nil {
+		if sig, name, ok := signalOf(ee.ProcessState); ok {
+			after, afterOK := capacity.OOMKills()
+			r.killed = &childKill{Signal: sig, Name: name,
+				LimitMB: capacity.ContainerMemoryLimitMB(),
+				Before:  oomBefore, After: after, Counted: beforeOK && afterOK}
+			r.err = errors.New(r.killed.String())
+			noteKill(ctx, r.killed)
+		}
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		r.err = fmt.Errorf("timed out after %s", limit)
@@ -973,7 +1000,7 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	// mistake that makes a coverage report actively misleading.
 	if r.code != 0 || r.err != nil {
 		detail := firstLine(r.stderr)
-		if detail == "" && r.err != nil {
+		if r.killed != nil || (detail == "" && r.err != nil) {
 			detail = r.err.Error()
 		}
 		return Result{Status: "failed", Output: xml, Stderr: tail(r.stderr, 4000),
@@ -1113,7 +1140,7 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 	// that found nothing.
 	if r.code != 0 || r.err != nil {
 		detail := firstLine(r.stderr)
-		if detail == "" && r.err != nil {
+		if r.killed != nil || (detail == "" && r.err != nil) {
 			detail = r.err.Error()
 		}
 		return Result{Status: "failed", Output: xml, Stderr: tail(r.stderr, 4000),
@@ -1285,6 +1312,29 @@ func countYaml(dir string) int {
 	return n
 }
 
+// nucleiDiagnosis is the templates diagnosis when the failure could be
+// about templates, and nothing otherwise -- see wantsTemplateDiagnosis.
+func nucleiDiagnosis(r execResult) string {
+	if !wantsTemplateDiagnosis(r) {
+		return ""
+	}
+	return templateDiagnosis()
+}
+
+// killedPartWay is a scanner that was killed after it had already
+// written some findings. Failed, not done: "done" would say the whole
+// template set was run and the rest of the estate is clean, and the
+// templates it never reached say nothing of the kind. The output rides
+// along so what it did find is kept on the task (and can be imported
+// by hand), and the failure is retried like any other kill.
+func killedPartWay(kind string, r execResult, out string) Result {
+	return Result{Status: "failed", Output: out, Stderr: tail(r.stderr, 4000),
+		ExitCode: r.code,
+		Error: fmt.Sprintf("%s did not finish (%s) after writing %d finding(s); "+
+			"the partial output is kept on the task", kind, exitDesc(r),
+			countLines(out))}
+}
+
 func runNuclei(ctx context.Context, args map[string]any, workDir string) Result {
 	tg := targets(args)
 	if len(tg) == 0 {
@@ -1317,8 +1367,14 @@ func runNuclei(ctx context.Context, args map[string]any, workDir string) Result 
 	// operator gets "this did not run" instead, and the URL stays
 	// eligible to be tasked again.
 	if r.code != 0 && out == "" {
-		return failed("nuclei did not run (exit %d): %s%s",
-			r.code, tail(r.stderr, 400), templateDiagnosis())
+		return failed("nuclei did not run (%s): %s%s",
+			exitDesc(r), tail(r.stderr, 400), nucleiDiagnosis(r))
+	}
+	// Killed part-way: what it wrote is real, but the templates it never
+	// reached were not run, so this is not a finished scan -- see
+	// killedPartWay.
+	if r.killed != nil {
+		return killedPartWay("nuclei", r, out)
 	}
 	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
 		// The pacing rides in the summary rather than a log line.
@@ -1378,8 +1434,11 @@ func runNucleiDAST(ctx context.Context, args map[string]any, workDir string) Res
 	// non-zero code with no output means it did not run — not that the
 	// estate is clean. The URL stays eligible to be tasked again.
 	if r.code != 0 && out == "" {
-		return failed("nuclei_dast did not run (exit %d): %s%s",
-			r.code, tail(r.stderr, 400), templateDiagnosis())
+		return failed("nuclei_dast did not run (%s): %s%s",
+			exitDesc(r), tail(r.stderr, 400), nucleiDiagnosis(r))
+	}
+	if r.killed != nil {
+		return killedPartWay("nuclei_dast", r, out)
 	}
 	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
 		Summary: fmt.Sprintf("nuclei -dast over %d target(s), %d finding(s)%s",
@@ -1651,7 +1710,7 @@ func runSemgrep(ctx context.Context, args map[string]any, workDir string) Result
 	r := runCmd(ctx, timeout(args, 2*time.Hour), "semgrep", argv...)
 	out := readOut(outPath)
 	if r.code != 0 && out == "" {
-		return failed("semgrep did not run (exit %d): %s", r.code, tail(r.stderr, 400))
+		return failed("semgrep did not run (%s): %s", exitDesc(r), tail(r.stderr, 400))
 	}
 	n := countLines(out)
 	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
@@ -1700,7 +1759,7 @@ func runTrufflehog(ctx context.Context, args map[string]any, workDir string) Res
 		out = r.stdout
 	}
 	if r.code != 0 && out == "" {
-		return failed("trufflehog did not run (exit %d): %s", r.code, tail(r.stderr, 400))
+		return failed("trufflehog did not run (%s): %s", exitDesc(r), tail(r.stderr, 400))
 	}
 	n := countLines(out)
 	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),
@@ -1735,7 +1794,7 @@ func runOSV(ctx context.Context, args map[string]any, workDir string) Result {
 	r := runCmd(ctx, timeout(args, 2*time.Hour), "osv-scanner", argv...)
 	out := readOut(outPath)
 	if r.code != 0 && out == "" {
-		return failed("osv-scanner did not run (exit %d): %s", r.code, tail(r.stderr, 400))
+		return failed("osv-scanner did not run (%s): %s", exitDesc(r), tail(r.stderr, 400))
 	}
 	n := countLines(out)
 	return Result{Status: "done", Output: out, Stderr: tail(r.stderr, 4000),

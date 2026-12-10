@@ -125,10 +125,20 @@ SUITES = [
     "tests/assettest.py",
     "tests/c2test.py",
     "tests/softwaretest.py",
+    "tests/fingerprinttest.py",
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.
     "tests/cloudtest.py",
 ]
+
+
+#: Server environment a suite needs beyond the defaults below. Kept to
+#: the suites that test the thing being switched.
+SUITE_ENV = {
+    # One second of quiet, so the suite can watch an import reach Known
+    # Software on its own without waiting out the production default.
+    "tests/fingerprinttest.py": {"ODDJOB_SOFTWARE_REFRESH": "1"},
+}
 
 
 def free_port() -> int:
@@ -275,6 +285,11 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # (agents.REAP_EVERY). Suites beat twice in a row and expect
            # the second beat to sweep, so the throttle is off here.
            "ODDJOB_REAP_EVERY": "0",
+           # The Known Software refresh, off for the same reason as the
+           # digest: it rewrites dossiers a few seconds after any import,
+           # and a suite asserting "this import created one row" would
+           # race it. fingerprinttest turns it on; see SUITE_ENV.
+           "ODDJOB_SOFTWARE_REFRESH": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under
@@ -282,6 +297,7 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # Geolocation is off by default so most suites never touch
            # it; geoiptest uses this to prove the enabled path.
            "ODDJOB_GEOIP_DIR": str(TMP / f"ms-geoip-{port}")}
+    env.update(SUITE_ENV.get(suite, {}))
     # A fake Slack, so the suite can prove the events are WIRED rather
     # than just that the strings are formatted correctly.
     slack_port = free_port()

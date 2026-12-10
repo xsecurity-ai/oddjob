@@ -242,9 +242,10 @@ ENI_DESCRIPTION = "oddjob ghost"
 TERMINATED_WAIT = {"Delay": 5, "MaxAttempts": 12}
 
 #: What AllocateAddress answers when the region's Elastic IP quota is used
-#: up. The only error the release-first swap (and a provision that keeps
-#: its instance without an address) is a response to: anything else is a
-#: real failure and is treated as one.
+#: up. The only error the release-first swap is a response to: anything
+#: else is a real failure and is treated as one. (Provision no longer
+#: keeps an instance without an address: it checks the room before it
+#: launches and refuses past it -- `capacity_refusal`.)
 QUOTA_FULL = "AddressLimitExceeded"
 
 #: The AWS default "EC2-VPC Elastic IPs" quota per region, assumed when the
@@ -282,7 +283,7 @@ class AwsFleet:
 
     def __init__(self, access_key_id: str = "", secret_key: str = "",
                  region: str = "us-east-1", *, ec2=None, ssm=None,
-                 sleep=None):
+                 quotas=None, sleep=None):
         if ec2 is None:
             import boto3  # lazy: unit tests inject a fake and never import it
             ec2 = boto3.client(
@@ -293,13 +294,32 @@ class AwsFleet:
                 "ssm", region_name=region,
                 aws_access_key_id=access_key_id,
                 aws_secret_access_key=secret_key)
+            if quotas is None:
+                def quotas():
+                    return aws_client("service-quotas", access_key_id,
+                                      secret_key, region)
         self._ec2 = ec2
         self._ssm = ssm
+        #: A zero-arg callable -> Service Quotas client. None (a fake fleet
+        #: given none) reads as "not readable", so the default quota is
+        #: assumed -- and said to be.
+        self._quotas = quotas
         self._sleep = sleep or time.sleep
         self.region = region
 
     def resolve_ami(self) -> str:
+        """The current Amazon Linux AMI in THIS fleet's region: the SSM
+        public parameter is per region, and so is every AMI id."""
         return self._ssm.get_parameter(Name=AL2023_SSM)["Parameter"]["Value"]
+
+    def eip_headroom(self) -> dict:
+        """`eip_headroom` for this fleet's region, read through its own
+        clients. What provision re-checks under the region lock."""
+        def quotas():
+            if self._quotas is None:
+                raise CloudError("no Service Quotas client")
+            return self._quotas()
+        return _headroom(self.region, quotas, lambda: self._ec2)
 
     def launch(self, *, ami: str, instance_type: str, user_data: str,
                name: str, subnet_id: str | None, security_group_id: str | None,
@@ -735,6 +755,16 @@ def eip_headroom(access_key_id: str, secret_key: str, region: str) -> dict:
     DEFAULT_EIP_QUOTA stands in for it. `in_use` and `free` are None when
     the addresses could not be counted: unknown, not zero."""
     make = aws_client           # looked up per call so tests can swap it
+    return _headroom(
+        region,
+        lambda: make("service-quotas", access_key_id, secret_key, region),
+        lambda: make("ec2", access_key_id, secret_key, region))
+
+
+def _headroom(region: str, quotas, ec2) -> dict:
+    """The body of `eip_headroom`, over two zero-arg client factories (so
+    a client that cannot even be built is a note, like any other failure).
+    Shared by the read-only endpoint and the fleet's provision re-check."""
     out: dict = {"region": region, "in_use": None, "quota": DEFAULT_EIP_QUOTA,
                  "quota_source": "assumed", "free": None, "note": None}
 
@@ -743,7 +773,7 @@ def eip_headroom(access_key_id: str, secret_key: str, region: str) -> dict:
                 "ec2:DescribeAddresses)" if _denied(e)
                 else f"quota not readable: {_err_code(e)}")
     try:
-        sq = make("service-quotas", access_key_id, secret_key, region)
+        sq = quotas()
         try:
             q = sq.get_service_quota(ServiceCode="ec2",
                                      QuotaCode=EIP_QUOTA_CODE)
@@ -759,13 +789,124 @@ def eip_headroom(access_key_id: str, secret_key: str, region: str) -> dict:
     except Exception as e:      # noqa: BLE001
         out["note"] = why(e)
     try:
-        out["in_use"] = len(make("ec2", access_key_id, secret_key, region)
-                            .describe_addresses().get("Addresses") or [])
+        out["in_use"] = len(ec2().describe_addresses().get("Addresses") or [])
     except Exception as e:      # noqa: BLE001
         out["note"] = out["note"] or why(e)
     if out["in_use"] is not None:
         out["free"] = max(out["quota"] - out["in_use"], 0)
     return out
+
+
+#: An AWS region name: `us-east-1`, `ap-southeast-2`, `us-gov-west-1`.
+#: Checked before a region typed into a request reaches boto3 or a log.
+REGION_RE = r"^[a-z]{2}(-[a-z]+)+-\d$"
+
+#: Opt-in states in which a region can be launched into.
+_ENABLED = ("opt-in-not-required", "opted-in")
+
+#: Per-region headroom reads: at most this many at once, and this long for
+#: all of them together. An operator is waiting on a dialog; a region that
+#: has not answered by then is reported as not answering, not waited on.
+REGIONS_WORKERS = 8
+REGIONS_TIMEOUT = 10.0
+
+#: What the region list says when the key may not call DescribeRegions.
+NO_DESCRIBE_REGIONS = "can't list regions (needs ec2:DescribeRegions)"
+
+
+def enabled_regions(access_key_id: str, secret_key: str,
+                    region: str) -> tuple[list[str], str | None]:
+    """The regions this account can launch in (DescribeRegions, opted in or
+    needing no opt-in), asked of `region`. Synchronous.
+
+    -> (names, note). If they cannot be listed the answer is just `region`
+    (the account's default, which is known to be wanted) and a note saying
+    why -- a fact about the key, not a claim that no other region exists."""
+    make = aws_client
+    try:
+        r = make("ec2", access_key_id, secret_key, region).describe_regions(
+            AllRegions=False)
+    except Exception as e:      # noqa: BLE001
+        note = (NO_DESCRIBE_REGIONS if _denied(e)
+                else f"can't list regions: {_err_code(e)}")
+        return [region], note
+    names = sorted({x["RegionName"] for x in r.get("Regions") or []
+                    if x.get("RegionName")
+                    and x.get("OptInStatus", "opt-in-not-required") in _ENABLED})
+    if region not in names:
+        names = sorted([*names, region])
+    return names, None
+
+
+def regions_headroom(access_key_id: str, secret_key: str,
+                     region: str) -> dict:
+    """Every enabled region with its Elastic IP headroom. Synchronous.
+
+    -> {default_region, listed, note, regions: [...]}. Each entry is
+    `eip_headroom`'s shape; one whose addresses could not be counted, or
+    that did not answer within REGIONS_TIMEOUT, also carries `error` --
+    and only that region is marked, the rest stand."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    names, note = enabled_regions(access_key_id, secret_key, region)
+    ex = ThreadPoolExecutor(max_workers=REGIONS_WORKERS,
+                            thread_name_prefix="eip-headroom")
+    try:
+        futs = {n: ex.submit(eip_headroom, access_key_id, secret_key, n)
+                for n in names}
+        wait(futs.values(), timeout=REGIONS_TIMEOUT)
+    finally:
+        # Never wait on a straggler: its result is not going to be used.
+        ex.shutdown(wait=False, cancel_futures=True)
+    out = []
+    for n in names:
+        f = futs[n]
+        if not f.done() or f.cancelled():
+            out.append({"region": n, "error": f"no answer within "
+                                              f"{REGIONS_TIMEOUT:g}s"})
+            continue
+        try:
+            h = f.result()
+        except Exception as e:  # noqa: BLE001 -- eip_headroom should not raise
+            out.append({"region": n, "error": f"{_err_code(e)}"[:200]})
+            continue
+        if h.get("free") is None:
+            h = {**h, "error": h.get("note") or "Elastic IPs could not be counted"}
+        out.append(h)
+    return {"default_region": region, "listed": note is None, "note": note,
+            "regions": out}
+
+
+#: The region list per account, kept briefly: it is up to ~20 provider
+#: calls, and the dialog asks on every open. Keyed on what the answer
+#: depends on, so a changed key or default region is a miss, not stale.
+REGIONS_TTL = 60.0
+_regions_cache: dict[int, tuple[tuple, float, dict]] = {}
+
+
+def invalidate_regions(account_id: int) -> None:
+    """Drop an account's cached region list: its addresses just changed
+    (a provision, a cycle, a terminate)."""
+    _regions_cache.pop(account_id, None)
+
+
+async def account_regions(account: CloudAccount, *,
+                          fresh: bool = False) -> dict:
+    """`regions_headroom` for an account, cached REGIONS_TTL per account.
+    Adds `cached` (whether this came from the cache). Raises CloudError if
+    the account has no usable key."""
+    secret = cloudcrypto.open_secret(account.secret_key_sealed)
+    if not account.access_key_id or not secret:
+        raise CloudError("no usable access key and secret on the account")
+    sig = (account.access_key_id, account.region, account.secret_key_sealed)
+    hit = _regions_cache.get(account.id)
+    now = time.monotonic()
+    if not fresh and hit and hit[0] == sig and now - hit[1] < REGIONS_TTL:
+        return {**hit[2], "cached": True}
+    res = await asyncio.to_thread(regions_headroom, account.access_key_id,
+                                  secret, account.region)
+    _regions_cache[account.id] = (sig, time.monotonic(), res)
+    return {**res, "cached": False}
 
 
 def leaked_of(agent: Agent) -> list[str]:
@@ -947,10 +1088,69 @@ async def check_ceiling(session: AsyncSession, account: CloudAccount,
             f"provision fewer")
 
 
+class CapacityError(CloudError):
+    """The region has fewer free Elastic IPs than Ghosts asked for. Nothing
+    was launched. Its own class so the router can answer 409, not 400."""
+
+
+#: Elastic IPs a provision in flight has claimed but not yet allocated,
+#: per (account, region). Taken under `region_lock` together with the
+#: headroom read, so two provisions at once cannot both count the same
+#: free slots; given back one by one as each instance gets its address
+#: (or fails), at which point the address count itself carries it.
+_eip_reserved: dict[tuple[int, str], int] = {}
+
+
+def _unreserve(key: tuple[int, str], n: int) -> None:
+    left = _eip_reserved.get(key, 0) - n
+    if left > 0:
+        _eip_reserved[key] = left
+    else:
+        _eip_reserved.pop(key, None)
+
+
+def capacity_refusal(h: dict, count: int, reserved: int = 0) -> str | None:
+    """Why `count` Ghosts cannot be given an Elastic IP each in `h`'s
+    region, or None. The cap is hard: a Ghost launched with no address of
+    its own is outside rotation, which is the reason to launch it here.
+
+    An unreadable quota still caps, at the AWS default it assumes, and
+    says so. Addresses that could not be counted refuse outright: room
+    that cannot be confirmed is not room."""
+    region = h.get("region")
+    if h.get("free") is None:
+        return (f"could not count the Elastic IPs in {region}"
+                + (f" ({h['note']})" if h.get("note") else "")
+                + "; the room for new Ghosts cannot be confirmed")
+    k = max(h["free"] - reserved, 0)
+    if count <= k:
+        return None
+    msg = (f"only {k} Elastic IP{'' if k == 1 else 's'} available in "
+           f"{region}; request fewer or raise the quota")
+    extra = []
+    if h.get("quota_source") == "assumed":
+        extra.append(f"the quota could not be read, so the AWS default of "
+                     f"{h['quota']} is assumed"
+                     + (f": {h['note']}" if h.get("note") else ""))
+    if reserved:
+        extra.append(f"{reserved} held by a provision still in progress")
+    return msg + (f" ({'; '.join(extra)})" if extra else "")
+
+
 async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
-                    count: int, *, server_url: str,
+                    count: int, *, server_url: str, region: str | None = None,
                     fleet: AwsFleet | None = None) -> list[Agent]:
-    """Launch `count` Ghosts and record them. Returns the new agent rows.
+    """Launch `count` Ghosts in `region` (default: the account's) and record
+    them. Returns the new agent rows.
+
+    Refuses (CapacityError) before anything is launched when the region
+    has fewer free Elastic IPs than `count` -- read from AWS now, under the
+    region's lock, less what other provisions in flight have claimed.
+
+    The account's subnet, security group, key pair and pinned AMI all
+    belong to ITS region, and EC2 ids do not cross regions: elsewhere the
+    region's default VPC is used, with no security group or key pair, and
+    the AMI is that region's current Amazon Linux.
 
     Each instance gets its own agent row and enrolment token up front, so the
     Ghost that boots finds the row waiting and claims it. A launch that fails
@@ -962,93 +1162,107 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
 
     await check_ceiling(session, account, count)
 
-    fleet = fleet or await asyncio.to_thread(fleet_for, account)
-    ami = account.ami_id or await asyncio.to_thread(fleet.resolve_ami)
+    region = region or account.region
+    home = region == account.region
+    fleet = fleet or await asyncio.to_thread(fleet_for, account, region)
 
-    created: list[Agent] = []
-    for _ in range(count):
-        tok_raw, keys = _mint_token()
-        name = unique_agent_name(f"{pr.code.lower()}-cloud")
-        agent = Agent(
-            project_id=pr.id, name=name, connection_mode="callback",
-            target_os="linux", status="offline",
-            cloud_account_id=account.id, cloud_region=account.region,
-            cloud_state="provisioning", **keys)
-        session.add(agent)
-        await session.flush()        # for a stable name; id not needed by AWS
-
-        user_data = build_user_data(server_url, tok_raw, name,
-                                    account.ghost_image,
-                                    insecure=bool(account.ghost_insecure))
-        try:
-            iid = await asyncio.to_thread(
-                fleet.launch, ami=ami, instance_type=account.instance_type,
-                user_data=user_data, name=name, subnet_id=account.subnet_id,
-                security_group_id=account.security_group_id,
-                key_name=account.key_name)
-        except Exception as e:       # noqa: BLE001 — provider errors are opaque
-            agent.cloud_state = "error"
-            agent.cloud_note = f"launch failed: {e}"[:500]
-            created.append(agent)
-            continue
-        # Recorded the moment it exists: whatever happens next, the row
-        # names the instance, so it can be found and terminated.
-        agent.cloud_instance_id = iid
-        stage = "did not reach running"
-        try:
-            await asyncio.to_thread(fleet.wait_running, iid)
-            stage = "could not get an Elastic IP"
-            async with region_lock(account.id, account.region):
-                alloc, ip = await asyncio.to_thread(
-                    fleet.allocate_and_associate, iid,
-                    agent_id=agent.id, name=name)
-        except Exception as e:       # noqa: BLE001 — provider errors are opaque
-            if stage == "could not get an Elastic IP" and _err_code(e) == QUOTA_FULL:
-                # The instance is healthy; only the region's Elastic IP
-                # quota is full. Keep it on its auto-assigned public IP,
-                # say so, and let rotation allocate one when a slot frees.
-                # Terminating it would throw away a working Ghost for want
-                # of an address that only matters for rotation.
-                now = datetime.now(UTC)
-                agent.cloud_eip_alloc_id = None
-                agent.outbound_ip = await asyncio.to_thread(fleet.public_ip, iid)
-                agent.outbound_ip_source = "cloud-auto"
-                agent.cloud_state = "running"
-                agent.cloud_note = _stamp(NO_EIP_QUOTA, now)
-                agent.cloud_ip_cycled_at = now
-                created.append(agent)
-                continue
-            # Anything else after run_instances that leaves the instance
-            # without its address: terminate it. A half-provisioned instance is not
-            # usable -- the Ghost would come up on an ephemeral IP nobody
-            # chose, outside rotation -- and it bills by the hour whether
-            # anyone notices it or not. (This happened: five t3.mediums
-            # left running behind five `error` rows.)
-            try:
-                await asyncio.to_thread(fleet.terminate_instance, iid)
-                after = "instance terminated"
-            except Exception as te:  # noqa: BLE001
-                after = (f"terminate ALSO failed ({te}); the instance may "
-                         f"still be running, terminate it by hand")
-            agent.cloud_state = "error"
-            agent.cloud_note = f"instance {iid} {stage}: {e}; {after}"[:500]
-            created.append(agent)
-            continue
-        agent.cloud_eip_alloc_id = alloc
-        agent.outbound_ip = ip
-        agent.outbound_ip_source = "cloud-provision"
-        agent.cloud_state = "running"
-        agent.cloud_note = None
-        # Start the rotation clock at provision, so the first scheduled
-        # rotation is a full interval away rather than immediate on the
-        # next sweep.
-        agent.cloud_ip_cycled_at = datetime.now(UTC)
-        created.append(agent)
+    key = (account.id, region)
+    async with region_lock(account.id, region):
+        h = await asyncio.to_thread(fleet.eip_headroom)
+        why = capacity_refusal(h, count, _eip_reserved.get(key, 0))
+        if why:
+            raise CapacityError(why)
+        _eip_reserved[key] = _eip_reserved.get(key, 0) + count
+    held = count
+    invalidate_regions(account.id)
+    try:
+        ami = ((account.ami_id if home else None)
+               or await asyncio.to_thread(fleet.resolve_ami))
+        created: list[Agent] = []
+        for _ in range(count):
+            created.append(await _provision_one(
+                session, pr, account, fleet, region, home, ami, server_url,
+                unique_agent_name(f"{pr.code.lower()}-cloud")))
+            _unreserve(key, 1)
+            held -= 1
+    finally:
+        _unreserve(key, held)
+        invalidate_regions(account.id)   # whatever got allocated, or not
 
     await session.commit()
     for a in created:
         await session.refresh(a)
     return created
+
+
+async def _provision_one(session: AsyncSession, pr: Project,
+                         account: CloudAccount, fleet: AwsFleet, region: str,
+                         home: bool, ami: str, server_url: str,
+                         name: str) -> Agent:
+    """Launch, wait for, and address one Ghost. Never raises: what went
+    wrong is on the row."""
+    tok_raw, keys = _mint_token()
+    agent = Agent(
+        project_id=pr.id, name=name, connection_mode="callback",
+        target_os="linux", status="offline",
+        cloud_account_id=account.id, cloud_region=region,
+        cloud_state="provisioning", **keys)
+    session.add(agent)
+    await session.flush()        # for a stable name; id not needed by AWS
+
+    user_data = build_user_data(server_url, tok_raw, name,
+                                account.ghost_image,
+                                insecure=bool(account.ghost_insecure))
+    try:
+        iid = await asyncio.to_thread(
+            fleet.launch, ami=ami, instance_type=account.instance_type,
+            user_data=user_data, name=name,
+            subnet_id=account.subnet_id if home else None,
+            security_group_id=account.security_group_id if home else None,
+            key_name=account.key_name if home else None)
+    except Exception as e:       # noqa: BLE001 — provider errors are opaque
+        agent.cloud_state = "error"
+        agent.cloud_note = f"launch failed: {e}"[:500]
+        return agent
+    # Recorded the moment it exists: whatever happens next, the row
+    # names the instance, so it can be found and terminated.
+    agent.cloud_instance_id = iid
+    stage = "did not reach running"
+    try:
+        await asyncio.to_thread(fleet.wait_running, iid)
+        stage = "could not get an Elastic IP"
+        async with region_lock(account.id, region):
+            alloc, ip = await asyncio.to_thread(
+                fleet.allocate_and_associate, iid,
+                agent_id=agent.id, name=name)
+    except Exception as e:       # noqa: BLE001 — provider errors are opaque
+        # Anything after run_instances that leaves the instance without
+        # its address: terminate it. That includes a full quota -- the
+        # room was checked before launch, so this is someone outside
+        # Oddjob taking the slot, and a Ghost without an Elastic IP of its
+        # own is outside rotation, which is what it was launched for. A
+        # half-provisioned instance also bills by the hour whether anyone
+        # notices it or not. (This happened: five t3.mediums left running
+        # behind five `error` rows.)
+        try:
+            await asyncio.to_thread(fleet.terminate_instance, iid)
+            after = "instance terminated"
+        except Exception as te:  # noqa: BLE001
+            after = (f"terminate ALSO failed ({te}); the instance may "
+                     f"still be running, terminate it by hand")
+        agent.cloud_state = "error"
+        agent.cloud_note = f"instance {iid} {stage}: {e}; {after}"[:500]
+        return agent
+    agent.cloud_eip_alloc_id = alloc
+    agent.outbound_ip = ip
+    agent.outbound_ip_source = "cloud-provision"
+    agent.cloud_state = "running"
+    agent.cloud_note = None
+    # Start the rotation clock at provision, so the first scheduled
+    # rotation is a full interval away rather than immediate on the
+    # next sweep.
+    agent.cloud_ip_cycled_at = datetime.now(UTC)
+    return agent
 
 
 async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
@@ -1073,6 +1287,7 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "cycling"
     await session.commit()
+    invalidate_regions(account.id)
     async with region_lock(account.id, agent.cloud_region or account.region):
         await session.refresh(agent)
         try:
@@ -1138,6 +1353,7 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "terminating"
     await session.commit()
+    invalidate_regions(account.id)
     iid = agent.cloud_instance_id
     # Read before the terminate: once the instance is gone its interfaces
     # are no longer listed on it, and these ids are how the follow-up

@@ -110,6 +110,19 @@ type Config struct {
 	// because the operator saying 8 and getting 2 with no explanation
 	// is how people conclude the setting does nothing.
 	Parallel int
+
+	// Proxy is this agent's own consent to carry SOCKS traffic for
+	// Oddjob (`--proxy` / GHOST_PROXY). Off by default.
+	//
+	// Proxying is two switches, and this is the one on the host. The
+	// server's switch decides WHICH ghost an operator browses through;
+	// this one decides whether this ghost can be made into a proxy at
+	// all. Without it, a compromised or merely mistaken Oddjob could
+	// turn every agent in the fleet into a route into the networks they
+	// sit on with one PATCH -- see socksrelay.Dial. Same principle as
+	// --parallel: a limit set by whoever deployed the agent onto this
+	// machine is one a remote operator cannot undo.
+	Proxy bool
 }
 
 // hasSavedIdentity reports whether a previous run already enrolled.
@@ -272,6 +285,22 @@ func (c *Config) FromEnv() {
 		} else {
 			log.Printf("WARNING: GHOST_MAX_SILENCE=%q is not a duration "+
 				"(try 12h) — keeping %s", v, c.MaxSilence)
+		}
+	}
+	// The flag can only turn it ON; the environment can only turn it
+	// on as well. Neither can turn off what the other set, so there
+	// is no combination where an unexpected variable quietly removes
+	// a consent the operator gave on the command line -- or, the case
+	// that matters, adds one nobody gave. Unparseable is refused
+	// loudly and read as off.
+	if v := env("PROXY"); v != "" && !c.Proxy {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			c.Proxy = true
+		case "0", "false", "no", "off":
+		default:
+			log.Printf("WARNING: GHOST_PROXY=%q is not on/off — "+
+				"proxying stays OFF", v)
 		}
 	}
 	// Same rule: only when the flag was left alone. A bad value is

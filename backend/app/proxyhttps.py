@@ -33,9 +33,9 @@ from .proxyhub import hub
 from .proxyserver import (
     CHUNK,
     HANDSHAKE_TIMEOUT,
-    Tap,
-    _pump_client,
-    _pump_stream,
+    NOTE_NO_DIAL,
+    NOTE_NO_TUNNEL,
+    relay,
 )
 
 log = logging.getLogger("oddjob.proxy")
@@ -78,7 +78,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             d = await proxyauth.decide(session, req.username or "",
                                        req.password or "",
                                        req.host, req.port)
-            await proxyauth.record(session, d, req.host, req.port)
+            conn_id = await proxyauth.record(session, d, req.host, req.port)
             # Outside a request, so nothing commits for us. A
             # refusal nobody wrote down is the half of the record
             # somebody will come looking for.
@@ -103,6 +103,8 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         tunnel = hub.get(d.agent_id) if d.agent_id else None
         if tunnel is None:
+            await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
+                                   note=NOTE_NO_TUNNEL)
             w.write(connect.refused(
                 "that Ghost is authorised for this but has not dialled in, "
                 "so there is nothing to route through. Check it is online.",
@@ -112,6 +114,8 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         stream, why = await tunnel.open(req.host, req.port, grant_id=d.grant_id)
         if stream is None:
+            await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
+                                   note=f"{NOTE_NO_DIAL}: {why}")
             w.write(connect.refused(
                 f"the Ghost could not reach {req.host}:{req.port} — {why}",
                 code=502))
@@ -121,24 +125,10 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         w.write(connect.ok())
         await w.drain()
 
-        # From here it is the SOCKS listener's relay, and its tap:
-        # the two front ends differ in how a destination is asked
-        # for and in nothing after that, so the capture lives in one
-        # place and both get it.
-        tap = Tap(d.project_id, req.host, req.port) if d.project_id else None
-        a = asyncio.create_task(_pump_client(r, stream, tap))
-        b = asyncio.create_task(_pump_stream(stream, w, tap))
-        try:
-            _done, pending = await asyncio.wait(
-                {a, b}, return_when=asyncio.FIRST_COMPLETED)
-            for t in pending:
-                t.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.gather(*pending, return_exceptions=True)
-        finally:
-            if tap is not None:
-                tap.close()
-            await stream.close()
+        # From here it is the SOCKS listener's relay, its tap, its
+        # byte counts and its SNI peek: the two front ends differ in
+        # how a destination is asked for and in nothing after that.
+        await relay(r, w, stream, d.project_id, req.host, req.port, conn_id)
 
     except (asyncio.IncompleteReadError, ConnectionResetError, TimeoutError):
         pass

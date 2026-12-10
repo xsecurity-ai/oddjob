@@ -28,6 +28,7 @@ import { parse as parseRoute, build as buildRoute,
          SCOPED_VIEWS, GLOBAL_VIEWS } from '../src/lib/route'
 import { classifyScopeEntry, entryLabel } from '../src/lib/scopeEntry'
 import { normaliseCode } from '../src/components/CountryPicker'
+import { countFits, countHelper, regionChoice } from '../src/lib/cloudRegions'
 import { makeScopePills, scopePills } from '../src/components/scopePills'
 import { cap, windowSlice } from '../src/lib/pillLayout'
 import { countryCell, extraAddresses, splitVersion } from '../src/lib/cellFacts'
@@ -76,6 +77,35 @@ check('visibility for a removed column is dropped',
 check('pagination survives untouched', eq(p.pagination, { page: 2, pageSize: 100 }))
 check('empty stored state prunes to empty, not a crash',
       eq(prune({}, fields), {}))
+
+console.log('\n== AWS regions: the Elastic IP cap ==')
+{
+  const ok = regionChoice({ region: 'eu-west-1', in_use: 2, quota: 5,
+    quota_source: 'default', free: 3, note: null })
+  check('a region with free IPs is selectable and says how many',
+    ok.available && ok.free === 3 && ok.label === '3 free Elastic IPs' && ok.reason === null)
+  const full = regionChoice({ region: 'us-west-2', in_use: 5, quota: 5,
+    quota_source: 'applied', free: 0, note: null })
+  check('a full region is shown but not selectable, with why',
+    !full.available && full.label === '0 free Elastic IPs'
+    && (full.reason ?? '').includes('5 of 5 in use'))
+  const err = regionChoice({ region: 'ap-south-1', error: 'no answer within 10s' })
+  check('a region that errored is unavailable and carries the error',
+    !err.available && err.free === null && err.reason === 'no answer within 10s')
+  const assumed = regionChoice({ region: 'us-east-2', in_use: 1, quota: 5,
+    quota_source: 'assumed', free: 4, note: 'quota not readable' })
+  check('an assumed quota still caps, and says it is assumed',
+    assumed.available && assumed.free === 4 && assumed.label.includes('assumed'))
+  check('count within free fits', countFits(3, 3) && countFits(1, 1))
+  check('count past free does not', !countFits(4, 3) && !countFits(1, 0))
+  check('unknown room fits nothing', !countFits(1, null))
+  check('fractions and out-of-range counts do not fit',
+    !countFits(1.5, 10) && !countFits(0, 10) && !countFits(51, 100))
+  check('helper text names the room and the region',
+    countHelper('eu-west-1', ok, false) === '3 Elastic IPs available in eu-west-1'
+    && countHelper('us-east-2', assumed, false).endsWith('(quota assumed)')
+    && countHelper('x-y-1', undefined, true).startsWith('Reading'))
+}
 
 console.log('\n== what counts as worth warning about ==')
 const noFilter = { items: [] }

@@ -239,7 +239,7 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 		return scrub(Result{
 			Status: "done", ExitCode: PocUnknown,
 			Output: pocJSON(target, PocUnknown, nil,
-				"nuclei exited "+fmt.Sprint(r.code)+": "+
+				"nuclei failed ("+exitDesc(r)+"): "+
 					tail(r.stderr, 400)),
 			Summary: "poc: could not be tested",
 		}, secret)

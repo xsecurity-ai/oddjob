@@ -238,6 +238,25 @@ addresses. It also releases unassociated addresses tagged `oddjob=ghost`
 that no Ghost holds. It never touches an address tagged otherwise, or
 one with no tags.
 
+**Region.** The Deploy with AWS dialog lists every region the account
+can launch in (`ec2:DescribeRegions`, enabled or opted in), each with
+its free Elastic IPs, and launches in the one chosen; the default is the
+account's region. A Ghost records the region it was launched in, and its
+IP cycles and its terminate go there. The account's subnet, security
+group, key pair and pinned AMI are ids in its default region, so a Ghost
+launched anywhere else gets that region's default VPC, no security group
+or key pair, and that region's current Amazon Linux image. A key without
+`ec2:DescribeRegions` is offered only the default region, and the dialog
+says why.
+
+**One Ghost, one Elastic IP: the count is capped at the free addresses
+in the region.** Provision re-reads the quota and the addresses in use
+when it is asked, under the region's lock, and refuses (409) a count
+past the room ("only K Elastic IPs available in <region>; request fewer
+or raise the quota") before anything is launched. If the quota cannot be
+read, the AWS default of 5 is assumed and the refusal says so; if the
+addresses cannot be counted at all, it refuses rather than guess.
+
 Each instance is launched with an explicit primary network interface
 (`DeleteOnTermination`, tagged `oddjob=ghost`), so terminating it removes
 the interface too. After a terminate, Oddjob waits up to a minute for the
@@ -268,7 +287,8 @@ Give the key this policy and nothing more:
         "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
         "ec2:DescribeAddresses", "ec2:AllocateAddress",
         "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces"] },
+        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRegions"] },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
       "Condition": { "StringEquals": {
         "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
@@ -344,15 +364,24 @@ not evidence the proxy is there. Check it:
 ss -ltn | grep 8443
 ```
 
-### 2. Enable it for one Ghost
+### 2. Enable it for one Ghost — in Oddjob and on the Ghost
 
 **Ghosts → pick one → Proxy.** Per agent, and off by default. A Ghost
 that has not been told to proxy is refused *even with a valid
 credential*, so enabling it is a decision made in Oddjob rather than
 something an agent can arrange for itself.
 
-The Ghost then dials the tunnel out and holds it open. There is no
-inbound listener on the Ghost and no way to ask for one.
+**And the Ghost has to have been started with `--proxy` (or
+`GHOST_PROXY=1`).** That is the other half of the same rule: Oddjob
+alone cannot make an agent a proxy either, so a compromised server
+cannot turn the fleet into routes into the networks it sits on. If the
+flag is missing, switching proxying on answers with a `warning` saying
+so, and the Proxy dialog says which half is missing. See
+[Carrying the SOCKS proxy](ghost/README.md#carrying-the-socks-proxy).
+
+With both on, the Ghost dials the tunnel out on its next heartbeat and
+holds it open; `proxy_connected` turns true. There is no inbound
+listener on the Ghost and no way to ask for one.
 
 ### 3. Issue a credential
 
@@ -559,6 +588,43 @@ individual records, including the original observations and run output.
 observations. `update_software_intel` applies one typed change with a
 revision guard; a 409 means reread and merge the intended change.
 
+### Where inventory comes from, and keeping it current
+
+Known Software is filled from observations already in the database:
+service products (nmap, nuclei), web technology labels (httpx), web
+assets (JavaScript libraries), **Oddjob's own fingerprint rules**, and
+**nuclei technology-template matches**. Every one is recorded as an
+observation with its source; a version a scanner or rule reports is
+evidence, never a verified version.
+
+It refreshes itself. Imports, Ghost task results, bulk writes and proxy
+captures mark their project dirty; after `ODDJOB_SOFTWARE_REFRESH`
+seconds of quiet (default 20, `0` = off) the server evaluates the
+fingerprint rules over exchanges it has not read yet and then runs the
+same merge as **Import inventory**. A conflict with somebody's
+concurrent dossier edit is retried once and otherwise left for the next
+refresh; it never fails the import that triggered it.
+
+**Fingerprint rules** live in
+[`backend/app/fingerprints/rules.yaml`](backend/app/fingerprints/rules.yaml):
+product, vendor, a `strong`/`weak` tier, `all`/`any` regex matchers over
+the title, body, headers, Set-Cookie names, the exchange's own path and the
+asset URLs its body references, and optional version extractors (a
+derived fact such as a build date from an epoch is recorded beside the
+version, never as it). A match is written onto the exchange as a
+`Product:version` technology label with the rule id and matched snippets
+in its `extra`, which is what the Known Software observation quotes.
+
+To add a rule: append it to `rules.yaml` with an id that will never be
+reused, a one-sentence description of what it reads, and a test in
+`backend/tests/fingerprinttest.py` with a positive response and at least
+one near-miss (placeholders only: `*.acme.example`). Only add a rule
+you can point at a real response for. The file is validated when the
+server starts; a changed file changes the ruleset revision and every
+exchange is read again. `GET /api/software/fingerprints` lists the rules;
+`POST /api/software/fingerprints/run?project=ACME&dry_run=true` previews
+matches, `dry_run=false` applies them.
+
 The shipped [oddjob-software skill](backend/skills/oddjob-software/SKILL.md)
 contains the workflow and API examples. MCP exposes that same text through
 `software_guide`, so installed agents do not depend on finding a checkout.
@@ -602,19 +668,40 @@ project" may mean "not yours".
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
-| **Proof & record** | `list_pocs` `create_poc` `list_reports` `report_kinds` `list_actions` |
-| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` |
+| **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
+| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `ghost_task_kinds` `cloud_status` |
-| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` |
-| **Ghost — work** | `task_ghost` `replay_request` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `cancel_ghost_task` `import_ghost_task` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |
+| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Leads** | `list_leads` `propose_leads` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` |
 | **Deployment** | `site_health` |
+
+`replay_request` sends a hand-built request from a Ghost, addressed by a
+captured exchange's `web_id` (the `id` that `list_web_urls` and
+`list_web_addresses` return) or by a `url` on a host the project already
+has — never one it would have to create. Either way the Host header is
+held to the engagement's targets, its out-of-scope list and its rules of
+engagement, by the same server code the UI's replay uses. `callback`
+holds an out-of-band listener open on the Ghost and `{{callback_url}}` in
+the request is replaced with it. `replay_status` returns the status line,
+headers and the first 4,000 characters of the body (and says when there
+was more):
+
+```text
+replay_request("ACME", url="https://app.acme.example/login.do")
+replay_status("ACME", 4211)
+```
+
+`run_poc_template` records a nuclei-template proof and queues it on a
+Ghost in one call; `poc_status` reads the verdict and the newest run's
+matches. Nuclei only: a python or bash proof still waits for a person to
+approve its text in the UI.
 
 The exploit tools match against Oddjob's own copy of Exploit-DB and NVD,
 so a lookup tells nobody what the client runs — see
@@ -638,7 +725,10 @@ The proxy tools let a model route its own HTTP out of a Ghost:
 `set_ghost_proxy` (the per-Ghost switch), `create_proxy_grant` (a
 credential plus the exact `curl --proxy socks5h://…` / `httpx` proxy URL),
 `ghost_proxy_status` (site listener, Ghost switch, tunnel, grants — and
-what is still blocking) and `revoke_proxy_grant`. All four need **admin**
+what is still blocking), `revoke_proxy_grant`, and
+`list_proxy_connections` (every connection allowed or refused: who,
+which Ghost, where, bytes each way, duration and the TLS server name the
+client sent; HTTPS contents are never captured). All five need **admin**
 on the project, as the API does. The site listener (`proxy.enabled`) is
 reported but never switched: it lives under `/api/settings`, which this
 server does not call. The endpoint defaults to `127.0.0.1:8443`, an SSH
