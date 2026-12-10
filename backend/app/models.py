@@ -3551,6 +3551,17 @@ class CloudAccount(Base, TimestampMixin):
     #: the server has a real certificate.
     ghost_insecure: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False)
+    #: Run a scoped watchtower beside each provisioned Ghost so a newly
+    #: published `ghost_image` rolls out on its own. On by default, which it
+    #: can afford to be here and not in the hand-deploy overlay: these
+    #: instances are ours, launched in this account, so the docker-socket
+    #: grant watchtower needs is on infrastructure we own rather than a new
+    #: grant on a client's host. A Ghost keeps its identity and spool across
+    #: the recreate (both on a named volume), so the only cost is that an
+    #: in-flight scan is re-run -- see `build_user_data`. Off pins the Ghost
+    #: to the image it launched with until it is reprovisioned.
+    ghost_auto_update: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False)
 
     #: A ceiling on how many instances this account may have running at
     #: once, as a guard against a fat-fingered provision call billing the

@@ -1354,6 +1354,8 @@ export interface CloudAccount {
   server_url: string | null
   /** Provisioned ghosts skip TLS verification (self-signed Oddjob). */
   ghost_insecure: boolean
+  /** A scoped watchtower keeps each provisioned ghost on the newest image. */
+  ghost_auto_update: boolean
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
   rotate_minutes: number
@@ -1378,6 +1380,7 @@ export interface CloudAccountIn {
   ghost_image?: string
   server_url?: string | null
   ghost_insecure?: boolean
+  ghost_auto_update?: boolean
   max_instances?: number
   rotate_minutes?: number
 }

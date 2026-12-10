@@ -55,6 +55,10 @@ class CloudAccountIn(BaseModel):
     #: Provisioned Ghosts skip TLS verification of the server (`--insecure`),
     #: for an Oddjob on a self-signed certificate.
     ghost_insecure: bool = False
+    #: Run a scoped watchtower beside each provisioned Ghost so a newly
+    #: published `ghost_image` rolls out on its own. On by default; these are
+    #: our instances, so the docker-socket grant it needs is on our own box.
+    ghost_auto_update: bool = True
     max_instances: int = Field(default=10, ge=1, le=100)
     #: Minutes between automatic IP rotations of each running Ghost; 0
     #: turns scheduled rotation off (an on-demand cycle on a block still
@@ -79,6 +83,7 @@ class CloudAccountOut(BaseModel):
     ghost_image: str
     server_url: str | None
     ghost_insecure: bool
+    ghost_auto_update: bool
     max_instances: int
     rotate_minutes: int
     #: How many Ghosts this account currently has launched.
@@ -187,6 +192,7 @@ def _out(acct: CloudAccount, live: int,
         security_group_id=acct.security_group_id, key_name=acct.key_name,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
         ghost_insecure=bool(acct.ghost_insecure),
+        ghost_auto_update=bool(acct.ghost_auto_update),
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
         live_instances=live, effective_server_url=eff,
         server_url_problem=problem)
@@ -211,6 +217,7 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.ghost_image = body.ghost_image
     acct.server_url = (body.server_url or "").strip() or None
     acct.ghost_insecure = body.ghost_insecure
+    acct.ghost_auto_update = body.ghost_auto_update
     acct.max_instances = body.max_instances
     acct.rotate_minutes = body.rotate_minutes
 
