@@ -50,6 +50,7 @@ from ..models import (
 )
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import Page, PocCreate, PocOut, VulnCreate, VulnOut, norm_sev
+from ..scopegate import assert_allowed
 from ..security import (
     assert_role_for_target,
     effective_role,
@@ -58,6 +59,8 @@ from ..security import (
     visible_project_ids,
 )
 from ..targetshare import in_project, in_projects, is_member, visible_to
+from ..weburl import BadUrl
+from ..weburl import parse as parse_url
 from .projects import resolve_project
 
 router = APIRouter(prefix="/api", tags=["findings"])
@@ -2270,6 +2273,64 @@ class PocDetail(BaseModel):
     verdict: str | None
     validated_at: str | None
     updated_at: str | None
+    #: The newest Ghost task that ran (or is waiting to run) this proof:
+    #: its state, and once it reports, the matches it came back with.
+    #: Only `GET /pocs/{id}` fills it in; null when it was never run.
+    last_run: dict | None = None
+
+
+#: How many matches `last_run` carries. A template that matched every
+#: page of a crawl is still answered by the first few and the count.
+_RUN_HITS = 20
+
+
+async def _last_poc_run(session: AsyncSession, project_id: int,
+                        poc_id: int) -> dict | None:
+    """The newest `poc` task for this proof, as something to read.
+
+    Found by its `poc_id` argument. Both writers (`run_poc` below and
+    `pocworker`) serialise the args with `poc_id` first, so a prefix
+    match narrows it in SQL and the JSON is still checked here before a
+    row is believed -- a LIKE is a filter, not an identification.
+
+    What comes back is the ghost's own report, which already keeps only
+    the fields that identify a match (`pocHits` in ghost/internal/tasks/
+    poc.go) and has had any stored credential redacted on the agent.
+    """
+    rows = (await session.execute(
+        select(AgentTask).where(
+            AgentTask.project_id == project_id, AgentTask.kind == "poc",
+            AgentTask.args.like(f'{{"poc_id": {int(poc_id)},%'))
+        .order_by(AgentTask.id.desc()).limit(5))).scalars().all()
+    for t in rows:
+        try:
+            if int(json.loads(t.args or "{}").get("poc_id") or 0) != poc_id:
+                continue
+        except (ValueError, TypeError, AttributeError):
+            continue
+        out: dict = {
+            "task_id": t.id, "state": t.status, "error": t.error,
+            "summary": t.summary,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+            "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+        }
+        try:
+            body = (json.loads(t.output) or {}).get("poc") if t.output else None
+        except (ValueError, TypeError, AttributeError):
+            body = None
+        if isinstance(body, dict):
+            hits = [h for h in (body.get("hits") or []) if isinstance(h, dict)]
+            out.update({
+                "target": body.get("target"),
+                "exit_code": body.get("exit_code"),
+                "verdict": body.get("verdict"),
+                "why": body.get("why") or None,
+                "matches": len(hits),
+                "hits": hits[:_RUN_HITS],
+                "hits_truncated": len(hits) > _RUN_HITS,
+            })
+        return out
+    return None
 
 
 class PocEdit(BaseModel):
@@ -2335,7 +2396,9 @@ async def get_poc(poc_id: int, project: str = Query(...),
     editing -- see below.
     """
     poc, target = await _poc_for(session, poc_id, pr)
-    return await _poc_detail(session, poc, target, pr.code)
+    out = await _poc_detail(session, poc, target, pr.code)
+    out.last_run = await _last_poc_run(session, pr.id, poc.id)
+    return out
 
 
 @router.patch("/pocs/{poc_id}", response_model=PocDetail)
@@ -2452,16 +2515,33 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
 
     url = ((body.url if body and body.url else None)
            or poc.target_url or target.host)
+    # The scope list, at queue time. The heartbeat checks `url` again
+    # before handing the task over (it is one of `scopegate.TARGET_KEYS`),
+    # but a URL naming a host the engagement may not touch is better
+    # refused here, to the person who typed it, than left in the queue
+    # to be refused later where nobody is looking. A URL that does not
+    # parse is left to that later check rather than refused on a
+    # technicality: the runner also accepts a bare host.
+    try:
+        dest = parse_url(str(url))
+    except BadUrl:
+        dest = None
+    if dest is not None:
+        await assert_allowed(session, pr.id, dest.host,
+                             "running a proof against")
     poc.target_url = str(url)[:2000]
     # Queued, not run. Everything a Ghost does is a task, and a
     # synchronous run would hold the request open for however long
     # nuclei takes against a host that may not answer.
-    session.add(AgentTask(
+    task = AgentTask(
         agent_id=None, project_id=pr.id, requested_by=user.id,
         kind="poc", priority=PRIORITY, status="queued",
         args=json.dumps({"poc_id": poc.id, "url": poc.target_url,
                          "template": poc.template,
-                         "language": poc.language or "nuclei"})))
+                         "language": poc.language or "nuclei"}))
+    session.add(task)
+    await session.flush()
+    task_id = task.id
     await session.commit()
     await audit.record(session, "ui", "poc.run", user=user, commit=True,
                        project_code=pr.code,
@@ -2469,7 +2549,8 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                               f"{poc.target_url} (proof {poc_id})")
     await broker.publish("agents", action="task", project=pr.code)
     await broker.publish("pocs", action="run", project=pr.code, id=poc.id)
-    return {"ok": True, "id": poc.id, "target_url": poc.target_url,
+    return {"ok": True, "id": poc.id, "task_id": task_id,
+            "target_url": poc.target_url,
             "note": "queued at high priority. The verdict lands here when "
                     "a Ghost has run it."}
 

@@ -72,6 +72,8 @@ domain candidates, the task queue, site health. Those tools carry
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import collections
 import inspect
 import json
@@ -365,6 +367,80 @@ async def create_poc(project: str, host: str, title: str,
                             "template": template})
 
 
+@tool(writes=True, agent_equivalent=None)
+async def run_poc_template(project: str, host: str, url: str,
+                           template_yaml: str, title: str) -> Any:
+    """Record a nuclei-template proof against a host and run it from a Ghost.
+
+    Two server calls: the proof is created (POST /api/pocs -- the
+    template is checked there, and one that cannot run, or has no
+    matcher and so could only ever say "not reproduced", is refused
+    with the reason) and then queued (POST /api/pocs/{id}/run) against
+    `url`. `host` must already be a target of the project; `url` is
+    checked against the scope list before anything is queued and again
+    when a ghost picks it up. Needs a Ghost online on the project.
+
+    Nuclei only. A python or bash proof has to be approved by a person
+    in the UI before it runs, and there is no tool that approves one --
+    use create_poc to record it.
+
+    The proof is stored `unconfirmed`; a run that matches makes it
+    confirmed, which is the run's claim and not this tool's. Returns
+    `poc_id` and `task_id`; read the verdict with poc_status. Example:
+
+        run_poc_template("ACME", "app.acme.example",
+                         "https://app.acme.example/",
+                         "id: acme-banner\ninfo: {name: banner, severity: info}\n"
+                         "http:\n  - method: GET\n    path: ['{{BaseURL}}/']\n"
+                         "    matchers: [{type: status, status: [200]}]\n",
+                         "Banner check")
+    """
+    made = await _req("POST", "/api/pocs", params={"project": project},
+                      json={"host": host, "title": title,
+                            "status": "unconfirmed", "language": "nuclei",
+                            "template": template_yaml})
+    if _failed(made):
+        return {**made, "stage": "create", "note": "nothing was recorded or run"}
+    pid = made.get("id")
+    ran = await _req("POST", f"/api/pocs/{int(pid)}/run",
+                     params={"project": project}, json={"url": url})
+    if _failed(ran):
+        # The proof exists; only the run was refused. Said so, so the
+        # caller neither re-creates it nor believes it ran.
+        return {**ran, "stage": "run", "poc_id": pid,
+                "note": f"proof {pid} was recorded but NOT run; fix the "
+                        f"cause and run it again from the UI, or call "
+                        f"poc_status to see it"}
+    return {"ok": True, "poc_id": pid, "task_id": ran.get("task_id"),
+            "target_url": ran.get("target_url"), "state": "queued",
+            "note": ran.get("note")}
+
+
+@tool(agent_equivalent=None)
+async def poc_status(project: str, poc_id: int) -> Any:
+    """Where a proof stands, and what its newest run found.
+
+    `state` is Not Available / Available, Not Confirmed / Available,
+    Confirmed; `exit_code` 0 = reproduced, 1 = not reproduced, 2 = could
+    not test, null = never run; `verdict` is the server's sentence about
+    the last result. `last_run` is the newest Ghost task for it --
+    `state` (queued ... done/failed), and once it reports, `matches`,
+    and `hits` (template-id, matched-at, matcher-name per match, first
+    20; `hits_truncated` says if there were more) and `why`. Nuclei's
+    extracted values are not carried back by the Ghost; the matched-at
+    URL is the evidence, and the exchange is in the web tables.
+
+    Example: poc_status("ACME", 87)
+    """
+    r = await _req("GET", f"/api/pocs/{int(poc_id)}", params={"project": project})
+    if _failed(r):
+        return r
+    return {k: r.get(k) for k in (
+        "id", "host", "project_code", "title", "language", "state", "detail",
+        "approved", "target_url", "exit_code", "verdict", "validated_at",
+        "updated_at", "last_run")}
+
+
 # ================================================================== reports
 @tool(agent_equivalent="list_reports")
 async def list_reports(project: str | None = None, limit: int = 100) -> Any:
@@ -433,6 +509,26 @@ MCP_ONLY: dict[str, str] = {
         "run nothing, and a tool letting it write 'this was "
         "reproduced' would put a claim in a client's report that "
         "nobody made. It can already read them with `list_pocs`.",
+    "run_poc_template":
+        "Creates a proof AND sends it at the client in one call. The "
+        "in-product assistant may not record a PoC at all (see create_poc "
+        "above), and it already runs nuclei through task_ghost when an "
+        "operator asks it to probe something. A second, combined path for "
+        "it would put a 'reproduced' claim in the report from a template "
+        "the operator never saw, which is the thing create_poc's waiver "
+        "exists to stop.",
+    "poc_status":
+        "The read half of run_poc_template, and only useful to a caller "
+        "that can make one. The assistant reads proofs with `list_pocs`, "
+        "which carries the status and exit code, and the run's task with "
+        "ghost_task_status; it has no proof of its own to poll.",
+    "replay_status":
+        "The assistant reaches the same answer without it: its "
+        "replay_request tells it to read the result back from the web "
+        "packet, and get_web_packet plus ghost_task_status give the "
+        "exchange and the task state. A separate polling tool exists here "
+        "because an MCP caller drives the loop itself and needs one cheap "
+        "call that says 'not yet' or returns the trimmed response.",
     "report_kinds":
         "A capability lookup -- which report kinds this deployment can "
         "produce -- and only useful to something that is about to "
@@ -1195,13 +1291,17 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
     responses are usually the finding. Ask for `grouped=true` to collapse
     them back under the URL with the methods and statuses seen, which is
     what you want for an inventory and not what you want for evidence.
+
+    `id` is the exchange's own id: what get_web_packet reads and what
+    replay_request takes as `web_id`.
     """
     return _rows(await _req("GET", "/api/web",
                             params={"limit": 10000, "project": project,
                                     "host": host, "q": search,
                                     "status_code": status_code}),
-                 ("host", "url", "method", "status_code", "title", "webserver",
-                  "content_type", "sources", "project_code"), limit)
+                 ("id", "host", "url", "method", "status_code", "title",
+                  "webserver", "content_type", "sources", "project_code"),
+                 limit)
 
 
 @tool(agent_equivalent="list_web_urls")
@@ -1226,11 +1326,16 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
     `search` is a literal substring of the URL, title, server, notes or
     host -- `?`, `%` and `_` mean themselves.
 
-    `compact=true` returns host, url, methods and statuses only, which
-    keeps a few hundred rows inside the output limit.
+    `id` is the URL's first captured exchange -- pass it to
+    get_web_packet, or to replay_request as `web_id`.
+
+    `compact=true` returns id, host, url, methods and statuses only,
+    which keeps a few hundred rows inside the output limit.
+
+    Example: list_web_urls("ACME", host="app.acme.example", has_params=True)
     """
-    fields = (("host", "url", "methods", "statuses") if compact else
-              ("host", "url", "hits", "methods", "statuses", "title",
+    fields = (("id", "host", "url", "methods", "statuses") if compact else
+              ("id", "host", "url", "hits", "methods", "statuses", "title",
                "webserver", "project_code"))
     return _rows(await _req("GET", "/api/web/grouped",
                             params={"limit": 2000, "project": project,
@@ -1879,27 +1984,178 @@ async def task_ghost(project: str, kind: str, targets: str = "",
 
 
 @tool(agent_equivalent="replay_request", writes=True)
-async def replay_request(project: str, web_id: int, raw: str,
-                         timeout: float = 20.0, verify_tls: bool = False) -> Any:
-    """Send an edited HTTP request from inside the client's estate.
+async def replay_request(project: str, web_id: int | None = None, raw: str = "",
+                         url: str | None = None, raw_b64: str | None = None,
+                         timeout: float = 20.0, verify_tls: bool = False,
+                         ghost: int | str | None = None,
+                         callback: Literal["tcp", "udp"] | None = None,
+                         callback_wait_s: int | None = None) -> Any:
+    """Send a hand-built HTTP request from a ghost inside the client's estate.
 
-    The arbitrary-request primitive — SSRF, header tampering, auth
-    bypass. Give a captured exchange's id (from get_web_packet) and the
-    full raw request to send in its place; a ghost on the engagement
-    replays it at interactive priority and stores the answer as a new
-    exchange under the same URL. The payload may be anything: the host
-    dialled is read from the exchange's own in-scope target row, never
-    parsed out of the request text.
+    The arbitrary-request primitive -- SSRF, header tampering, auth
+    bypass. Address it ONE of two ways:
 
-    Read the result back with get_web_packet once the task finishes —
-    and check the response's BYTE LENGTH and content type, not just its
-    status code, since an engagement target may answer 200 with an error
-    page.
+    * `web_id` -- a captured exchange's id (list_web_urls and
+      list_web_addresses return it as `id`). The answer is stored as a
+      new exchange under the same URL.
+    * `url` -- an http(s) URL on a host the project ALREADY HAS as a
+      target. Resolved server-side; no target is ever created. Leave
+      `raw` empty to send a plain GET for it.
+
+    The request is `raw` (plain text, request-line + headers + blank
+    line + body; bare LF is fine) or `raw_b64` (the same, base64 --
+    it must decode to UTF-8 text). The Host header decides where it
+    goes and is held to the engagement's targets, its out-of-scope
+    list and its rules of engagement -- the same gates the UI's replay
+    applies. A host outside them is refused, not sent.
+
+    `ghost` picks the sending agent (id or name; default: the project
+    chooses). `callback="tcp"|"udp"` holds an out-of-band listener open
+    on that ghost: write `{{callback_url}}`, `{{callback}}`,
+    `{{callback_host}}` or `{{callback_port}}` anywhere in the request
+    and the ghost substitutes its own address. `callback_wait_s` keeps
+    listening that long after the response (default 90).
+
+    Returns `task_id`; read the answer with replay_status. Example:
+
+        replay_request("ACME", url="https://app.acme.example/login.do",
+                       raw="POST /login.do HTTP/1.1\nHost: app.acme.example\n"
+                           "Content-Type: application/x-www-form-urlencoded\n"
+                           "\nnext={{callback_url}}",
+                       callback="tcp")
     """
-    return await _req("POST", f"/api/web/{web_id}/replay",
-                      params={"project": project},
-                      json={"raw": raw, "timeout": timeout,
-                            "verify_tls": bool(verify_tls)})
+    if (web_id is None) == (not (url or "").strip()):
+        return {"error": "give exactly one of `web_id` (a captured exchange) "
+                         "or `url` (on a host the project already has)"}
+    if raw_b64:
+        if raw:
+            return {"error": "give `raw` or `raw_b64`, not both"}
+        try:
+            raw = base64.b64decode(raw_b64, validate=True).decode("utf-8")
+        except (binascii.Error, ValueError) as e:
+            return {"error": "raw_b64 must be base64 of UTF-8 text -- the "
+                             "replay route carries the request as text",
+                    "detail": str(e)[:200]}
+    if web_id is not None and not raw.strip():
+        return {"error": "a replay of a captured exchange needs the request "
+                         "to send: `raw` or `raw_b64`"}
+    agent_id = None
+    if ghost is not None and str(ghost).strip():
+        agent_id = await _ghost_id(project, ghost)
+        if isinstance(agent_id, dict):
+            return agent_id
+    body: dict[str, Any] = {"raw": raw, "timeout": timeout,
+                            "verify_tls": bool(verify_tls), "agent_id": agent_id,
+                            "callback": callback,
+                            "callback_wait_s": callback_wait_s}
+    if web_id is not None:
+        return await _req("POST", f"/api/web/{int(web_id)}/replay",
+                          params={"project": project}, json=body)
+    return await _req("POST", "/api/web/replay", params={"project": project},
+                      json={**body, "url": url.strip()})
+
+
+async def _ghost_id(project: str, ghost: int | str) -> int | dict:
+    """A ghost named by id or by name -> its id, or an error result."""
+    g = str(ghost).strip()
+    if g.isdigit():
+        return int(g)
+    rows = await _req("GET", "/api/ghosts", params={"project": project})
+    if _failed(rows):
+        return rows
+    hit = [a for a in rows if a.get("name") == g]
+    if len(hit) != 1:
+        return {"error": f"no ghost named {g!r} on {project}" if not hit
+                else f"{len(hit)} ghosts are named {g!r}; give the id",
+                "ghosts": [{"id": a.get("id"), "name": a.get("name")}
+                           for a in rows]}
+    return int(hit[0]["id"])
+
+
+#: How much of a replayed response replay_status puts in a model's
+#: context. The stored exchange keeps all of it (up to the 48 KB cap);
+#: get_web_packet reads that.
+REPLAY_BODY_CAP = 4000
+
+
+@tool(agent_equivalent=None)
+async def replay_status(project: str, task_id: int,
+                        max_body: int = REPLAY_BODY_CAP) -> Any:
+    """Whether a replay has been sent yet, and what came back.
+
+    `state` is queued, claimed, running, done, failed or cancelled.
+    Once done: `status_line`, `headers` (in order, as received), the
+    first `max_body` characters of the body (`body_truncated` and
+    `body_length` say whether there is more -- get_web_packet with
+    `web_id` reads the whole stored exchange), `elapsed_ms`, and
+    `error` when the host refused the connection. `callback` is the
+    ghost's out-of-band report (state, and what arrived) when the
+    replay asked for one. Judge a response by its length and content
+    type as well as its code: an error page is often a 200.
+
+    Example: replay_status("ACME", 4211)
+    """
+    r = await _req("GET", f"/api/web/replays/{int(task_id)}")
+    # Not `_failed`: a replay's own answer carries an `error` key (null,
+    # or the host refusing the connection), so "has an error key" does
+    # not mean "the call failed" here. A failed call has no task id.
+    if not isinstance(r, dict) or "task_id" not in r:
+        return r
+    if project and r.get("project_code") and \
+            r["project_code"].upper() != project.strip().upper():
+        return {"error": f"task {task_id} is not a replay on {project}",
+                "note": f"it belongs to {r['project_code']}"}
+    web = r.get("web") or {}
+    out: dict[str, Any] = {
+        "task_id": r.get("task_id"), "state": r.get("state"),
+        "note": r.get("note"), "agent": r.get("agent"),
+        "agent_id": r.get("agent_id"), "project_code": r.get("project_code"),
+        "status_code": r.get("status_code"), "elapsed_ms": r.get("elapsed_ms"),
+        "error": r.get("error"), "web_id": web.get("id"),
+        "url": web.get("url"), "callback": r.get("callback"),
+    }
+    if not web.get("id"):
+        return out
+    pkt = await _req("GET", f"/api/web/{int(web['id'])}/packet")
+    if _failed(pkt):
+        out["packet_error"] = pkt
+        return out
+    out.update(_split_response(pkt.get("response") or "",
+                               max(0, int(max_body))))
+    # The server's own flag: it capped the stored response at 48 KB,
+    # so even the full packet is not the whole answer.
+    out["stored_truncated"] = bool(pkt.get("truncated"))
+    return out
+
+
+def _split_response(text: str, cap: int) -> dict[str, Any]:
+    """A stored HTTP response -> status line, headers, capped body.
+
+    Split at the first blank line in whichever form it appears, and
+    only the head is line-split: the body is left byte-for-byte, so
+    `body_length` is the length that was received.
+    """
+    i_crlf, i_lf = text.find("\r\n\r\n"), text.find("\n\n")
+    if i_crlf != -1 and (i_lf == -1 or i_crlf <= i_lf):
+        head, body = text[:i_crlf], text[i_crlf + 4:]
+    elif i_lf != -1:
+        head, body = text[:i_lf], text[i_lf + 2:]
+    else:
+        head, body = text, ""
+    if not head.startswith("HTTP/"):
+        # Not a response at all -- whatever came back, as a body.
+        head, body = "", text
+    lines = head.replace("\r\n", "\n").split("\n") if head else []
+    headers = []
+    for ln in lines[1:]:
+        k, colon, v = ln.partition(":")
+        if colon:
+            headers.append([k.strip(), v.strip()])
+    return {"status_line": lines[0] if lines else None,
+            "headers": headers,
+            "body_length": len(body),
+            "body": body[:cap],
+            "body_truncated": len(body) > cap}
 
 
 @tool(agent_equivalent="enumerate_ghosts", writes=True)
