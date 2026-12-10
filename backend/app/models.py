@@ -190,13 +190,6 @@ class Project(Base, TimestampMixin):
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
     #: found"}. See app/targetcolors.py.
     target_color_legend: Mapped[str | None] = mapped_column(Text)
-    #: Leads an AGENT proposes are accepted without a person when this
-    #: is on. Off by default: an accepted lead makes the standing orders
-    #: send new traffic at the client, and a model's guess should not do
-    #: that unreviewed unless the operator said so. Operator-entered
-    #: leads are accepted either way. See app/leads.py.
-    leads_auto_accept: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false")
 
     #: Countries this ENGAGEMENT is authorised to test, as ISO 3166-1
     #: alpha-2 codes, comma-separated. Empty or NULL means everywhere,
@@ -2206,40 +2199,6 @@ class Tag(Base, TimestampMixin):
     tag: Mapped[str] = mapped_column(String(200), index=True)
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
-
-
-class Lead(Base, TimestampMixin):
-    """Something learned that earlier enumeration could use.
-
-    A word from a blog post worth asking a web server for, a name
-    label worth trying under a zone, a new apex. The standing orders
-    read ACCEPTED leads and re-run the stage that consumes them with
-    only what is new -- see app/leads.py for the rules and the why.
-    """
-    __tablename__ = "leads"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    #: path_word | name_label | root | term | tech. See leads.KINDS.
-    kind: Mapped[str] = mapped_column(String(16), index=True)
-    #: Normalised by leads.clean, so one word is one row.
-    value: Mapped[str] = mapped_column(String(255))
-    #: Narrows a lead to one host; None is the whole engagement.
-    target_id: Mapped[int | None] = mapped_column(
-        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
-    #: operator | agent | extractor
-    source: Mapped[str] = mapped_column(String(16), default="operator")
-    #: Where it was seen and why it is worth trying.
-    note: Mapped[str | None] = mapped_column(Text)
-    #: proposed | accepted | rejected
-    status: Mapped[str] = mapped_column(String(16), default="proposed",
-                                        index=True)
-    created_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"))
-    decided_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"))
-    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TargetOrigin(Base, TimestampMixin):

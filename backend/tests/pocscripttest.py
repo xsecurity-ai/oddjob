@@ -198,5 +198,12 @@ st, d = call(f"/api/pocs/{PID}?project=PSCR", token=admin)
 check("a reproduced script run confirms the proof, keeping its output",
       d.get("exit_code") == 0 and "Dashboard found" in (d.get("verdict") or ""), d)
 
+print("\n== Ghost versions ==")
+check("versions compare as numbers, not text",
+      pocscript.version_ok("0.4.100") and not pocscript.version_ok("0.3.99")
+      and pocscript.version_ok("v1.0.0"))
+check("a hand-built (dev) or unparseable version is trusted",
+      pocscript.version_ok("dev") and pocscript.version_ok(None))
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

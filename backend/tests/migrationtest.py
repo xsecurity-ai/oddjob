@@ -461,5 +461,81 @@ with scratch("taskbands") as (url, env):
     check("a finished task is normalised but given no place in a queue",
           got["done-topped"] == (0, None), str(got))
 
+# ================================================ the Leads feature, removed
+# `f5f5f988cb15` drops `leads` and `projects.leads_auto_accept` over a
+# project that had leads, and cancels any lead re-run still queued: a
+# Ghost without the lead code would run it as a FULL sweep. An ordinary
+# queued gobuster/amass task must be left alone. The downgrade restores
+# the schema only -- the rows are gone, and that is intended.
+with scratch("dropleads") as (url, env):
+    BEFORE, UNDER = "2d330316ee3b", "f5f5f988cb15"
+    print("\n== the Leads feature removed, over a project that used it ==")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", BEFORE],
+                   cwd=BACKEND, env=env, capture_output=True, text=True,
+                   timeout=300)
+    con = connect(url)
+    con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
+                "leads_auto_accept,created_at,updated_at) VALUES ('ACME',"
+                "'Acme','active','site',true,'2026-01-01','2026-01-01')")
+    pid = con.execute("SELECT id FROM projects").fetchone()[0]
+    con.execute("INSERT INTO leads (project_id,kind,value,source,status,"
+                "created_at,updated_at) VALUES (%s,'path_word','api/v2',"
+                "'operator','accepted','2026-01-01','2026-01-01')", (pid,))
+    tids = {}
+    for name, kind, status, args in (
+            ("lead-gobuster", "gobuster", "queued",
+             '{"targets": ["https://www.acme.example/"], '
+             '"lead_words": ["api/v2"], "lead_words_only": true}'),
+            ("lead-amass", "amass", "queued",
+             '{"domain": "acme.example", "brute_words": ["staging"], '
+             '"brute_only": true, "mode": "passive"}'),
+            ("plain-gobuster", "gobuster", "queued",
+             '{"targets": ["https://www.acme.example/"]}'),
+            ("plain-amass", "amass", "queued", '{"domain": "acme.example"}'),
+            ("lead-done", "gobuster", "done",
+             '{"targets": ["https://a.acme.example/"], '
+             '"lead_words": ["x"], "lead_words_only": true}'),
+            ("bad-json", "gobuster", "queued", "{not json")):
+        tids[name] = con.execute(
+            "INSERT INTO agent_tasks (project_id,kind,status,priority,"
+            "attempts,args,created_at,updated_at) VALUES (%s,%s,%s,0,0,%s,"
+            "'2026-01-01','2026-01-01') RETURNING id",
+            (pid, kind, status, args)).fetchone()[0]
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", UNDER],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("the upgrade completes over a project with leads",
+          r.returncode == 0, (r.stderr or "")[-300:] if r.returncode else "")
+    eng = create_engine(sa_url(url))
+    insp = inspect(eng)
+    check("the leads table is gone", "leads" not in insp.get_table_names())
+    check("...and so is projects.leads_auto_accept",
+          "leads_auto_accept" not in
+          {c["name"] for c in insp.get_columns("projects")})
+    eng.dispose()
+    con = connect(url)
+    got = {n: con.execute("SELECT status FROM agent_tasks WHERE id=%s",
+                          (i,)).fetchone()[0] for n, i in tids.items()}
+    check("queued lead re-runs are cancelled",
+          got["lead-gobuster"] == "cancelled"
+          and got["lead-amass"] == "cancelled", str(got))
+    check("ordinary queued tasks, a finished one and a malformed one are not",
+          got["plain-gobuster"] == got["plain-amass"] == "queued"
+          and got["lead-done"] == "done" and got["bad-json"] == "queued",
+          str(got))
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "downgrade", BEFORE],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("it downgrades cleanly", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+    con = connect(url)
+    check("...back to an empty leads table and the switch off",
+          con.execute("SELECT count(*) FROM leads").fetchone()[0] == 0
+          and con.execute("SELECT leads_auto_accept FROM projects"
+                          ).fetchall() == [(False,)])
+    con.close()
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)

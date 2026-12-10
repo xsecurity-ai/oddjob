@@ -142,22 +142,13 @@ TARGET_KEYS = ("targets", "target", "hosts", "host", "url", "urls")
 #: not addresses the agent resolves or dials. The host a poc task
 #: actually touches is in `url`, which IS in TARGET_KEYS above.
 #:
-#: `lead_words` and `brute_words` are lead re-run inputs (app/leads.py):
-#: path words gobuster appends to the URL in `targets`, and DNS labels
-#: the amass runner prefixes to the zone in `domain`. A label such as
-#: `api.dev` looks like a host to `targetish` and is not one -- what is
-#: resolved is `api.dev.<domain>`, under a zone the gate has already
-#: cleared, and every name that answers is gated again on import
-#: (`_import_names`) before it becomes a target.
-#:
 #: `scope` and `out_of_scope` are katana's URL regexes. A pattern such
 #: as `^https://www\.acme\.example/app/` has the shape of a URL and is
 #: not one: nothing dials it, and katana ANDs it with the host rule, so
 #: it can only narrow a crawl the subject already cleared. Tested as a
 #: host it is refused on every project, which made the feature
 #: unusable rather than safer.
-NON_TARGET_KEYS = frozenset({"template", "lead_words", "brute_words",
-                             "scope", "out_of_scope"})
+NON_TARGET_KEYS = frozenset({"template", "scope", "out_of_scope"})
 
 #: Everything else in the args dict is read too -- see `task_hosts`.
 #: This used to be an allowlist of six keys and nothing else, which
