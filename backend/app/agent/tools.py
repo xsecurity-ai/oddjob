@@ -2326,6 +2326,32 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(update_service, service_id=int(service_id),
                           body=ServiceUpdate(**patch), user=user, session=session)
 
+    async def add_service(host: str, port: int, product: str, proto: str = "tcp",
+                          version: str = "", name: str = "", cpe: str = "",
+                          evidence: str = "", source: str = "") -> dict:
+        """Record hand-fingerprinted software; upsert on (host, port, proto).
+
+        Routed through `PUT /api/services` so the agent and the API
+        agree on what a manual service looks like, which target it may
+        go on and what an existing row becomes.
+        """
+        from pydantic import ValidationError
+
+        from ..routers.services import record_service
+        from ..schemas import ServiceRecord
+        if (bad := _needs("user")):
+            return bad
+        try:
+            body = ServiceRecord(
+                host=host, port=int(port), protocol=proto or "tcp",
+                product=product, version=version or None, name=name or None,
+                cpe=[c for c in re.split(r"[\s,]+", cpe or "") if c],
+                evidence=evidence or None, source=source or None)
+        except ValidationError as e:
+            return {"error": "; ".join(x["msg"] for x in e.errors())}
+        return await _via(record_service, body=body, project=project.code,
+                          pr=project, user=user, session=session)
+
     async def add_scope(values: str, included: bool = True) -> dict:
         from ..routers.projects import add_scope as _add
         from ..schemas import ScopeAdd
@@ -2611,6 +2637,26 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "state": {"type": "string"},
                    "notes": {"type": "string"}}, ["service_id"]),
              edit_service, writes=True),
+        Tool("add_service",
+             "Record software you fingerprinted by hand (a banner, a login "
+             "build string, a TLS certificate, a SIP Server header) as a "
+             "structured service, so find_by_technology, the lead engines "
+             "and Known Software see it. Upserts on (host, port, proto): an "
+             "existing port is updated in place and `action` says which. "
+             "`evidence` is what the service said (kept as its banner); "
+             "`source` is how you learned it (kept in its notes); `cpe` is "
+             "one or more CPEs, comma-separated. The host must already be a "
+             "target.",
+             _obj({"host": {"type": "string"},
+                   "port": {"type": "integer"},
+                   "proto": {"type": "string", "enum": ["tcp", "udp", "sctp"]},
+                   "product": {"type": "string"},
+                   "version": {"type": "string"},
+                   "name": {"type": "string"},
+                   "cpe": {"type": "string"},
+                   "evidence": {"type": "string"},
+                   "source": {"type": "string"}}, ["host", "port", "product"]),
+             add_service, writes=True),
         Tool("add_scope",
              "Add entries to what this engagement is authorised against. "
              "`included=false` adds an EXCLUSION, which beats any "

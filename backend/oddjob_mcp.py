@@ -1002,6 +1002,47 @@ async def edit_service(service_id: int, name: str | None = None,
     return await _req("PATCH", f"/api/services/{int(service_id)}", json=body)
 
 
+@tool(agent_equivalent="add_service", writes=True)
+async def add_service(project: str, host: str, port: int, product: str,
+                      proto: str = "tcp", version: str | None = None,
+                      name: str | None = None,
+                      cpe: list[str] | str | None = None,
+                      evidence: str | None = None,
+                      source: str | None = None) -> Any:
+    """Record software you fingerprinted by hand as a structured service.
+
+    For a product + version learned from a banner, a login page's build
+    string, a TLS certificate, a SIP `Server:` header -- anything a scan
+    did not (or could not) name. Unlike add_target_note, this lands in
+    the services inventory that find_by_technology, service_leads,
+    exploit_leads and the Known Software intake all read.
+
+    Upsert on (host, port, proto): if the port is already recorded (an
+    nmap `UNKNOWN`, say) it is UPDATED in place and `action` says
+    "updated"; otherwise it is "created". Changing the product without
+    giving a version clears the old version rather than pairing it with
+    the wrong product.
+
+    `name` is the service name, nmap-style ("sip-tls", "https").
+    `cpe` is one CPE or a list. `evidence` is what the service SAID
+    (kept as its banner, e.g. "Server: TANDBERG/4145 (X15.5.21)");
+    `source` is how you learned it (appended to the service's notes,
+    e.g. "SIP OPTIONS over TLS from the operator node").
+
+    The host must already be a target -- add_target first, which is
+    where the scope list is applied. A host on the out-of-scope list is
+    refused. Needs `user` on the project. Run import_software_inventory
+    afterwards to fold it into Known Software.
+    """
+    body = {"host": host, "port": port, "protocol": proto, "product": product,
+            "version": version, "name": name, "evidence": evidence,
+            "source": source}
+    if cpe:
+        body["cpe"] = [cpe] if isinstance(cpe, str) else list(cpe)
+    return await _req("PUT", "/api/services", params={"project": project},
+                      json=body)
+
+
 @tool(agent_equivalent="add_secret_finding", writes=True)
 async def add_secret_finding(project: str, host: str, title: str, secret: str,
                              severity: str = "info", description: str | None = None,

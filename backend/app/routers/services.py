@@ -9,6 +9,8 @@ itself only stores target_id.
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +20,16 @@ from ..events import broker
 from ..hosts import normalise_host
 from ..models import Project, Service, Target, User
 from ..query import apply_search, apply_sort, paginate
-from ..schemas import Page, ServiceCreate, ServiceOut, ServiceUpdate
+from ..schemas import (
+    Page,
+    ServiceCreate,
+    ServiceOut,
+    ServiceRecord,
+    ServiceRecordOut,
+    ServiceUpdate,
+)
+from ..scope import BARRED
+from ..scopegate import BARRED_STATUS, index_for
 from ..security import (
     assert_role_for_target,
     get_current_user,
@@ -26,6 +37,7 @@ from ..security import (
     visible_project_ids,
 )
 from ..targetshare import in_project, in_projects
+from ..timeline import record
 from .projects import resolve_project
 
 # Taken from the schema so a new column cannot be forgotten here; `host` and
@@ -146,6 +158,118 @@ async def create_service(body: ServiceCreate, project: str = Query(...),
     await broker.publish("services", action="create", host=t.host, project=pr.code)
     row = (await session.execute(_base().where(Service.id == s.id))).first()
     return _out(row)
+
+
+#: What a hand-recorded service says it was detected by. nmap writes
+#: `table` or `probed` here; this is the third answer, and the Known
+#: Software inventory repeats it as "Detection method".
+MANUAL_METHOD = "manual"
+
+
+def _cpes(raw: str | None) -> list[str]:
+    try:
+        v = json.loads(raw) if raw else []
+    except (ValueError, TypeError):
+        return []
+    return [c for c in v if isinstance(c, str)] if isinstance(v, list) else []
+
+
+@router.put("/services", response_model=ServiceRecordOut)
+async def record_service(body: ServiceRecord, project: str = Query(...),
+                         pr: Project = Depends(require_project("user")),
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Record software fingerprinted by hand: create, or update in place.
+
+    Keyed by (host, port, protocol), the service's identity. A row that
+    exists is UPDATED rather than refused with a 409, because the usual
+    reason to call this is that a scan already recorded the port and
+    could not say what was behind it -- an open 5061 nmap called
+    `UNKNOWN` that a SIP OPTIONS over TLS then named.
+
+    The host must already be a target here, exactly as for a finding:
+    making a host and filing against it in one call would route around
+    the scope gate's decision on `POST /api/targets`. A target on the
+    out-of-scope list is refused even though it exists, for the reason
+    `importers/policy.py` gives -- adding services to a barred host is
+    scanning-by-proxy.
+
+    Feeds everything that reads `services`: find_by_technology, the
+    lead engines and the Known Software intake.
+    """
+    t = (await session.execute(
+        select(Target).where(in_project(pr.id),
+                             Target.host == body.host))).scalar_one_or_none()
+    if not t:
+        raise HTTPException(
+            404, f"no target {body.host!r} in {pr.code} — add it first "
+                 f"(add_target / POST /api/targets, which applies the scope "
+                 f"list), then record the service")
+    ruling = (await index_for(session, pr.id)).check(t.host)
+    if ruling.verdict == BARRED:
+        raise HTTPException(BARRED_STATUS,
+                            f"recording a service on {t.host!r} refused: "
+                            f"{ruling.reason}")
+
+    row = (await session.execute(
+        select(Service).where(Service.target_id == t.id, Service.port == body.port,
+                              Service.protocol == body.protocol))).scalar_one_or_none()
+    label = f"{body.port}/{body.protocol}"
+    what = " ".join(x for x in (body.product, body.version) if x)
+    note = f"source: {body.source}" if body.source else None
+
+    if row is None:
+        row = Service(
+            target_id=t.id, port=body.port, protocol=body.protocol, state="open",
+            name=body.name or "UNKNOWN", product=body.product, version=body.version,
+            cpe=json.dumps(body.cpe) if body.cpe else None, banner=body.evidence,
+            notes=note, method=MANUAL_METHOD)
+        session.add(row)
+        action, changed = "created", [f"{label}: {what}"]
+    else:
+        action, changed = "updated", []
+        want: dict = {"state": "open", "product": body.product,
+                      "method": MANUAL_METHOD}
+        # A version left over from a different product is worse than
+        # none: the lead engines would search the new product name with
+        # the old number. So a product change without a version clears it.
+        if body.version is not None or row.product != body.product:
+            want["version"] = body.version
+        if body.name:
+            want["name"] = body.name
+        if body.evidence:
+            want["banner"] = body.evidence
+        if body.cpe:
+            merged = list(dict.fromkeys(body.cpe + _cpes(row.cpe)))
+            want["cpe"] = json.dumps(merged)
+        if note and note not in (row.notes or "").splitlines():
+            want["notes"] = f"{row.notes}\n{note}" if row.notes else note
+        moved = {k: v for k, v in want.items() if getattr(row, k) != v}
+        if moved.keys() & {"product", "version"}:
+            # nmap's confidence was in ITS match; it says nothing about
+            # the one a person has just recorded over it.
+            moved["confidence"] = None
+        for k, v in moved.items():
+            if k in ("state", "name", "product", "version", "banner"):
+                changed.append(f"{label} {k}: {getattr(row, k) or 'none'} → {v or 'none'}")
+            elif k in ("cpe", "notes"):
+                changed.append(f"{label} {k} updated")
+            setattr(row, k, v)
+
+    if changed:
+        head = (f"service recorded by hand: {label} {what}" if action == "created"
+                else f"service updated by hand: {label} {what}")
+        await record(session, t.id, "service", head,
+                     detail="\n".join(changed + ([note] if note else [])),
+                     actor=user)
+    if t.alive is not True:
+        # Something answered on this port, or there would be no banner.
+        t.alive = True
+    await session.commit()
+    await broker.publish("services", action="create" if action == "created" else "update",
+                         host=t.host, project=pr.code)
+    row_out = _out((await session.execute(_base().where(Service.id == row.id))).first())
+    return ServiceRecordOut(action=action, changed=changed, service=row_out)
 
 
 @router.patch("/services/{service_id}", response_model=ServiceOut)
