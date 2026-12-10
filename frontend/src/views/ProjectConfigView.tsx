@@ -19,6 +19,7 @@ import { useAuth } from '../lib/auth'
 import { neon, glow } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
+import { CloudAccountEditor } from '../components/CloudAccountPanel'
 
 /**
  * Project configuration: what the engagement is called, and what it is
@@ -658,6 +659,10 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         )}
       </Paper>
         </>) },
+        // Project admins only: the override's GET is admin, and a
+        // section that answers 403 teaches people the page is broken.
+        ...(isAdmin(project) ? [{ key: 'aws', label: 'AWS account (overrides site)',
+          node: <CloudAccountEditor scope="project" project={data.project.code} /> }] : []),
         { key: 'delete', label: 'Delete this project', node: (<>
       <DeleteProjectCard project={data.project.code} />
         </>) },

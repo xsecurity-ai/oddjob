@@ -355,5 +355,57 @@ with scratch("ghostinsecure") as (url, env):
     check("and it downgrades cleanly with the row in place", r.returncode == 0,
           (r.stderr or "")[-300:] if r.returncode else "")
 
+# ================================ cloud_accounts: the site scope
+# project_id goes nullable over existing (project) rows, which stay
+# exactly what they were; one site row is allowed and a second refused;
+# the downgrade drops the site row rather than failing NOT NULL on it.
+with scratch("cloudsite") as (url, env):
+    print("\n== cloud_accounts site scope, over an existing account ==")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "c4e7a92d1b58"],
+                   cwd=BACKEND, env=env, capture_output=True, text=True,
+                   timeout=300)
+    con = connect(url)
+    con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
+                "created_at,updated_at) VALUES ('ACME','Acme','active',"
+                "'site','2026-01-01','2026-01-01')")
+    pid = con.execute("SELECT id FROM projects").fetchone()[0]
+    con.execute("INSERT INTO cloud_accounts (project_id,provider,region,"
+                "instance_type,ghost_image,max_instances,rotate_minutes,"
+                "created_at,updated_at) VALUES (%s,'aws','us-east-1','t3.small',"
+                "'example/ghost:test',10,10,'2026-01-01','2026-01-01')", (pid,))
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "d7a3e15c9b40"],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("the upgrade completes over an existing account", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+    con = connect(url)
+    check("...which stays a project account",
+          con.execute("SELECT project_id FROM cloud_accounts").fetchall() == [(pid,)])
+    site_sql = ("INSERT INTO cloud_accounts (project_id,provider,region,"
+                "instance_type,ghost_image,max_instances,rotate_minutes,"
+                "created_at,updated_at) VALUES (NULL,'aws','us-east-1','t3.small',"
+                "'example/ghost:test',10,10,'2026-01-01','2026-01-01')")
+    con.execute(site_sql)
+    check("a site account (no project) can be stored",
+          con.execute("SELECT count(*) FROM cloud_accounts WHERE project_id IS NULL"
+                      ).fetchone()[0] == 1)
+    try:
+        con.execute(site_sql)
+        dup = None
+    except Exception as e:  # noqa: BLE001
+        dup = e
+    check("...but only one", dup is not None, repr(dup)[:120])
+    con.close()
+    r = subprocess.run([sys.executable, "-m", "alembic", "downgrade", "c4e7a92d1b58"],
+                       cwd=BACKEND, env=env, capture_output=True, text=True,
+                       timeout=300)
+    check("it downgrades with a site row in place", r.returncode == 0,
+          (r.stderr or "")[-300:] if r.returncode else "")
+    con = connect(url)
+    check("...dropping the site row and keeping the project one",
+          con.execute("SELECT project_id FROM cloud_accounts").fetchall() == [(pid,)])
+    con.close()
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)

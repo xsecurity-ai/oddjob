@@ -239,7 +239,8 @@ print("\n--- the Ghost subsystem is reachable over MCP ---")
 for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
-          "cancel_ghost_task", "import_ghost_task", "kill_ghost"):
+          "cancel_ghost_task", "import_ghost_task", "kill_ghost",
+          "cloud_status"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
 print("\n--- the ghost SOCKS proxy is reachable over MCP ---")
@@ -638,6 +639,9 @@ check("...and which tool each needs", kinds["by_kind"]["nmap"] == "nmap")
 check("...and that some need none", kinds["by_kind"]["nslookup"] is None)
 rt = run(M.ghost_routing("MCPT"))
 check("ghost_routing reports the mode", rt["mode"] in ("mesh", "primary", "geo"), rt)
+cs = run(M.cloud_status("MCPT"))
+check("cloud_status with no AWS account anywhere: not configured",
+      cs.get("configured") is False and cs.get("scope") is None, cs)
 
 enr = run(M.enroll_ghost("MCPT", "probe", target_os="linux"))
 check("enroll_ghost creates an agent", enr.get("agent", {}).get("id"), enr)
@@ -1039,6 +1043,9 @@ NEVER_EXPOSED = {
     "/settings": "site configuration, including the Slack bot token and "
                  "SMTP credentials",
     "/users": "account administration",
+    "/site": "the site-wide AWS account -- credentials that launch billable "
+             "instances, site admin only; `cloud_status` reports what a "
+             "project would launch on without them",
     "/groups": "group membership, which is authorisation",
     "/secrets": "the secret VALUES themselves -- see get_finding_secret",
     "/agent": "the in-product assistant; an MCP client calling it would "

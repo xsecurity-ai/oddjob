@@ -1,22 +1,30 @@
 import { useEffect, useState } from 'react'
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
-  Divider, FormControlLabel, Stack, TextField, Typography, alpha,
+  FormControlLabel, Paper, Stack, TextField, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api, type CloudAccessTest, type CloudAccount, type CloudAccountIn,
-  type CloudEipHeadroom, type CloudProvisionResult,
+  type CloudEffective, type CloudEipHeadroom, type CloudProvisionResult,
+  type CloudScope,
 } from '../lib/api'
-import { neon } from '../theme'
+import { neon, glow } from '../theme'
 
 /**
- * The engagement's AWS account, for ghosts Oddjob launches itself.
+ * AWS accounts, for ghosts Oddjob launches itself.
  *
- * Shared by the Ghosts page (edit an existing account, provision) and the
- * New Engagement dialog (set one up with the project). The secret access
- * key is write-only: the server says only whether one is on file, so the
- * field is never prefilled and an empty box means "keep what is there".
+ * Two scopes. The SITE account (Site Config, site admins) is what every
+ * project provisions on unless it has its own; a PROJECT account (that
+ * project's settings, project admins) overrides it for one engagement.
+ * `CloudAccountEditor` edits either, by `scope`. Provisioning lives on
+ * the Ghosts page (`CloudProvisionDialog`) and uses whichever applies.
+ * The New Engagement dialog reuses the bare fields to set an override
+ * with the project.
+ *
+ * The secret access key is write-only: the server says only whether one
+ * is on file, so the field is never prefilled and an empty box means
+ * "keep what is there".
  */
 
 /** The form's own state. Strings throughout, because a number box being
@@ -290,20 +298,44 @@ function ProvisionResult({ r }: { r: CloudProvisionResult }) {
   )
 }
 
-/** The Ghosts page's dialog: edit, remove, provision. Admin only — the
- *  caller does not render it for anyone else, and the server refuses. */
-export function CloudAccountDialog({ project, onClose }: {
-  project: string; onClose: () => void
+/** The query key for one scope's stored account. */
+const accountKey = (scope: CloudScope, project?: string) =>
+  scope === 'site' ? ['site-cloud'] : ['ghost-cloud', project]
+
+/** The query key for a project's effective account (what a provision
+ *  would use). Invalidated whenever either scope changes. */
+export const effectiveKey = (project: string) => ['ghost-cloud-effective', project]
+
+/**
+ * Edit one account in place, for a settings page: the site account
+ * (`scope="site"`) or one project's override (`scope="project"`).
+ * Site admin for the first, project admin for the second -- the caller
+ * renders it only for them, and the server refuses everyone else.
+ */
+export function CloudAccountEditor({ scope, project }: {
+  scope: CloudScope; project?: string
 }) {
   const qc = useQueryClient()
-  const key = ['ghost-cloud', project]
+  const key = accountKey(scope, project)
+  const isSite = scope === 'site'
   const { data: acct, isLoading, error } = useQuery({
     queryKey: key,
-    queryFn: () => api.cloudAccount(project),
+    queryFn: () => (isSite ? api.siteCloudAccount() : api.cloudAccount(project as string)),
+    enabled: isSite || !!project,
+  })
+  // For a project: what it falls back to with no override, so the page
+  // can say "using the site account" rather than "nothing is set".
+  const eff = useQuery({
+    queryKey: effectiveKey(project ?? ''),
+    queryFn: () => api.cloudEffective(project as string),
+    enabled: !isSite && !!project,
   })
   const [draft, setDraft] = useState<CloudDraft | null>(null)
+  // A project with no override shows the site account it is using and an
+  // explicit "Set an override" rather than an empty form, which would
+  // read as "this project has no AWS account" when it does.
+  const [overriding, setOverriding] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const [count, setCount] = useState('1')
   const [showPolicy, setShowPolicy] = useState(false)
 
   // Seed the form once the account (or its absence) is known. Only
@@ -314,11 +346,18 @@ export function CloudAccountDialog({ project, onClose }: {
   }, [acct, isLoading, draft])
 
   const refresh = () => {
-    void qc.invalidateQueries({ queryKey: key })
-    void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    if (isSite) {
+      // Every project's effective account may have changed.
+      void qc.invalidateQueries({ queryKey: ['ghost-cloud-effective'] })
+    } else if (project) {
+      void qc.invalidateQueries({ queryKey: effectiveKey(project) })
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    }
   }
   const save = useMutation({
-    mutationFn: (d: CloudDraft) => api.setCloudAccount(project, draftToBody(d)),
+    mutationFn: (d: CloudDraft) => (isSite
+      ? api.setSiteCloudAccount(draftToBody(d))
+      : api.setCloudAccount(project as string, draftToBody(d))),
     onSuccess: (a) => {
       qc.setQueryData(key, a)
       setDraft(draftFromAccount(a))
@@ -326,130 +365,246 @@ export function CloudAccountDialog({ project, onClose }: {
     },
   })
   const remove = useMutation({
-    mutationFn: () => api.deleteCloudAccount(project),
+    mutationFn: () => (isSite ? api.deleteSiteCloudAccount()
+                              : api.deleteCloudAccount(project as string)),
     onSuccess: () => {
       qc.setQueryData(key, null)
       setDraft(blankCloudDraft())
       setConfirmRemove(false)
+      setOverriding(false)
       refresh()
     },
   })
   // Test what is in the form: typed values win, blanks fall back to what
   // the server has stored (the secret above all, which it never sends).
   const test = useMutation({
-    mutationFn: (d: CloudDraft) => api.testCloudAccess(project, {
-      ...(d.access_key_id.trim() ? { access_key_id: d.access_key_id.trim() } : {}),
-      ...(d.secret_key.trim() ? { secret_key: d.secret_key.trim() } : {}),
-      ...(d.region.trim() ? { region: d.region.trim() } : {}),
-    }),
-  })
-  const provision = useMutation({
-    mutationFn: (n: number) => api.provisionCloud(project, n),
-    onSettled: () => {
-      refresh()
-      void qc.invalidateQueries({ queryKey: ['ghost-cloud-eip', project] })
+    mutationFn: (d: CloudDraft) => {
+      const body = {
+        ...(d.access_key_id.trim() ? { access_key_id: d.access_key_id.trim() } : {}),
+        ...(d.secret_key.trim() ? { secret_key: d.secret_key.trim() } : {}),
+        ...(d.region.trim() ? { region: d.region.trim() } : {}),
+      }
+      return isSite ? api.testSiteCloudAccess(body)
+                    : api.testCloudAccess(project as string, body)
     },
-  })
-  // Elastic IP room, read from AWS: only once there is a key to read with,
-  // and not refetched on every fleet event (it is a provider call).
-  const headroom = useQuery({
-    queryKey: ['ghost-cloud-eip', project],
-    queryFn: () => api.cloudEipHeadroom(project),
-    enabled: !!acct && acct.secret_set && !!acct.access_key_id,
-    staleTime: 60_000,
-    retry: false,
   })
 
   const problem = draft ? draftProblem(draft) : null
-  const n = Number(count)
-  const countOk = Number.isInteger(n) && n >= 1 && n <= 50
-  const canProvision = !!acct && acct.secret_set && !!acct.access_key_id
-    && !acct.server_url_problem
-  const eipWarn = headroom.data && countOk ? headroomWarning(headroom.data, n) : null
-  // Provisioning uses what is SAVED; say so when the form says otherwise.
-  const unsavedTarget = !!acct && !!draft && (
-    draft.server_url.trim() !== (acct.server_url ?? '')
-    || draft.ghost_insecure !== acct.ghost_insecure)
+  const usingSite = !isSite && !acct && !isLoading
+  const showForm = isSite || !!acct || overriding
+  const siteEff = usingSite && eff.data?.configured && eff.data.scope === 'site'
+    ? eff.data : null
 
   return (
-    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle sx={{ color: neon.cyan }}>AWS account for {project}</DialogTitle>
-      <DialogContent>
-        <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
-          Ghosts launched here run on this account and bill to it. The
-          secret key is sealed on the server and never shown again. The key
-          needs EC2 instance and Elastic IP actions, nothing more{' '}
-          <Box component="span" onClick={() => setShowPolicy(!showPolicy)}
-            sx={{ color: neon.cyan, cursor: 'pointer', textDecoration: 'underline' }}>
-            {showPolicy ? '(hide IAM policy)' : '(show IAM policy)'}
-          </Box>.
-        </Typography>
-        {showPolicy && (
-          <Box component="pre" sx={{ fontSize: 11, color: neon.text, mb: 1.5, p: 1,
-            overflowX: 'auto', border: `1px solid ${alpha(neon.cyan, 0.2)}` }}>
-            {CLOUD_IAM_POLICY}
-          </Box>
-        )}
-        {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{String(error)}</Alert> : null}
-        {acct && (
-          <Typography sx={{ fontSize: 12, color: neon.text, mb: 1.5 }}>
-            {acct.live_instances} live instance(s) of at most {acct.max_instances}
-            {' · '}secret{' '}
-            <Box component="span" sx={{ color: acct.secret_set ? neon.green : neon.yellow }}>
-              {acct.secret_set ? 'set' : 'not set'}
-            </Box>
-            {' · '}IP rotation{' '}
-            {acct.rotate_minutes ? `every ${acct.rotate_minutes} min` : 'off'}
-          </Typography>
-        )}
-        {draft && (
-          <CloudAccountFields value={draft} onChange={setDraft}
-            secretSet={acct ? acct.secret_set : undefined}
-            disabled={save.isPending} />
-        )}
-        {problem && draft && <Alert severity="warning" sx={{ mt: 1.5, fontSize: 12 }}>{problem}</Alert>}
-        {save.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
-          {String(save.error)}</Alert> : null}
-        {save.isSuccess && !save.isPending && (
-          <Alert severity="success" sx={{ mt: 1.5, fontSize: 12 }}>Saved.</Alert>
-        )}
-        {remove.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
-          {String(remove.error)}</Alert> : null}
-        {test.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
-          {String(test.error)}</Alert> : null}
-        {test.data && !test.isPending && <AccessResult r={test.data} />}
+    <Paper elevation={0} sx={{
+      p: 2.5, backgroundColor: alpha(neon.paper, 0.75), backdropFilter: 'blur(6px)',
+      border: `1px solid ${alpha(neon.purple, 0.3)}`,
+    }}>
+      <Typography sx={{
+        fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.16em',
+        textTransform: 'uppercase', color: neon.cyan, textShadow: glow(neon.cyan, 0.5), mb: 1.5,
+      }}>
+        {isSite ? 'AWS account' : 'AWS account (overrides site)'}
+      </Typography>
+      <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
+        {isSite
+          ? 'Ghosts deployed with AWS run on this account and bill to it, for '
+            + 'every project that has no AWS account of its own. Its instance '
+            + 'ceiling is shared by all of them.'
+          : `Ghosts deployed with AWS for ${project} run on this account instead `
+            + 'of the site account. Remove the override to go back to the site account.'}
+        {' '}The secret key is sealed on the server and never shown again. The key
+        needs EC2 instance and Elastic IP actions, nothing more{' '}
+        <Box component="span" onClick={() => setShowPolicy(!showPolicy)}
+          sx={{ color: neon.cyan, cursor: 'pointer', textDecoration: 'underline' }}>
+          {showPolicy ? '(hide IAM policy)' : '(show IAM policy)'}
+        </Box>.
+      </Typography>
+      {showPolicy && (
+        <Box component="pre" sx={{ fontSize: 11, color: neon.text, mb: 1.5, p: 1,
+          overflowX: 'auto', border: `1px solid ${alpha(neon.cyan, 0.2)}` }}>
+          {CLOUD_IAM_POLICY}
+        </Box>
+      )}
+      {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{String(error)}</Alert> : null}
 
-        <Divider sx={{ my: 2, borderColor: alpha(neon.cyan, 0.15) }} />
-        <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 11,
-                          letterSpacing: '0.12em', textTransform: 'uppercase',
-                          color: neon.cyan, mb: 1 }}>
-          Provision ghosts
+      {usingSite && (
+        <Alert severity={siteEff ? 'info' : 'warning'} variant="outlined"
+          sx={{ mb: 1.5, fontSize: 12 }}
+          action={!overriding && (
+            <Button size="small" onClick={() => setOverriding(true)}
+              sx={{ color: neon.cyan, whiteSpace: 'nowrap' }}>
+              Set an override
+            </Button>
+          )}>
+          {siteEff
+            ? <>Using the site account: {siteEff.instance_type} in {siteEff.region},
+                dialing {siteEff.effective_server_url ?? '?'}
+                {siteEff.usable ? '' : ' (its secret needs re-entering in Site Config)'}.
+                {' '}{siteEff.live_instances ?? 0} of {siteEff.max_instances} instance(s)
+                live across all projects using it.</>
+            : 'No site account is configured and this project has none of its own, '
+              + 'so Deploy with AWS is unavailable. Set an override here, or ask a '
+              + 'site admin to configure Site Config → AWS account.'}
+        </Alert>
+      )}
+
+      {acct && (
+        <Typography sx={{ fontSize: 12, color: neon.text, mb: 1.5 }}>
+          {acct.live_instances} live instance(s) of at most {acct.max_instances}
+          {isSite ? ' (across all projects using it)' : ''}
+          {' · '}secret{' '}
+          <Box component="span" sx={{ color: acct.secret_set ? neon.green : neon.yellow }}>
+            {acct.secret_set ? 'set' : 'not set'}
+          </Box>
+          {' · '}IP rotation{' '}
+          {acct.rotate_minutes ? `every ${acct.rotate_minutes} min` : 'off'}
+          {acct.effective_server_url && (
+            <>{' · '}ghosts dial{' '}
+              <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace',
+                color: acct.server_url_problem ? neon.yellow : neon.cyan }}>
+                {acct.effective_server_url}</Box></>
+          )}
+        </Typography>
+      )}
+      {acct?.server_url_problem && (
+        <Alert severity="warning" sx={{ mb: 1.5, fontSize: 12 }}>{acct.server_url_problem}</Alert>
+      )}
+
+      {showForm && draft && (
+        <CloudAccountFields value={draft} onChange={setDraft}
+          secretSet={acct ? acct.secret_set : undefined}
+          disabled={save.isPending} />
+      )}
+      {showForm && problem && draft && (
+        <Alert severity="warning" sx={{ mt: 1.5, fontSize: 12 }}>{problem}</Alert>
+      )}
+      {save.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
+        {String(save.error)}</Alert> : null}
+      {save.isSuccess && !save.isPending && (
+        <Alert severity="success" sx={{ mt: 1.5, fontSize: 12 }}>Saved.</Alert>
+      )}
+      {remove.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
+        {String(remove.error)}</Alert> : null}
+      {test.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
+        {String(test.error)}</Alert> : null}
+      {test.data && !test.isPending && <AccessResult r={test.data} />}
+
+      {confirmRemove && acct && (
+        <Alert severity="warning" sx={{ mt: 2, fontSize: 12 }}
+          action={
+            <Stack direction="row" spacing={0.5}>
+              <Button size="small" onClick={() => setConfirmRemove(false)}
+                sx={{ color: neon.muted }}>Cancel</Button>
+              <Button size="small" disabled={remove.isPending}
+                onClick={() => remove.mutate()} sx={{ color: neon.red }}>
+                {remove.isPending ? 'Removing…' : 'Remove'}
+              </Button>
+            </Stack>
+          }>
+          {isSite ? 'Forget the site account? Projects without their own then have none.'
+                  : 'Remove this override? The project goes back to the site account.'}
+          {acct.live_instances > 0
+            ? ` ${acct.live_instances} instance(s) launched on it keep running and billing, `
+              + 'and Oddjob can no longer cycle or terminate them. Kill them first.'
+            : ' Nothing is running on it.'}
+        </Alert>
+      )}
+
+      {showForm && (
+        <Stack direction="row" spacing={1} sx={{ mt: 2, alignItems: 'center' }}>
+          {acct && (
+            <Button size="small" onClick={() => setConfirmRemove(true)}
+              disabled={remove.isPending} sx={{ color: neon.red, mr: 'auto' }}>
+              {isSite ? 'Remove site account' : 'Remove override'}
+            </Button>
+          )}
+          {!acct && overriding && (
+            <Button size="small" onClick={() => setOverriding(false)}
+              sx={{ color: neon.muted, mr: 'auto' }}>
+              Cancel
+            </Button>
+          )}
+          <Box sx={{ flex: 1 }} />
+          <Button size="small" variant="outlined" disabled={!draft || test.isPending}
+            onClick={() => draft && test.mutate(draft)}
+            sx={{ color: neon.cyan, borderColor: alpha(neon.cyan, 0.5) }}>
+            {test.isPending ? 'Testing…' : 'Test access'}
+          </Button>
+          <Button size="small" variant="outlined"
+            disabled={!draft || !!problem || save.isPending}
+            onClick={() => draft && save.mutate(draft)}
+            sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
+            {save.isPending ? 'Saving…' : 'Save AWS account'}
+          </Button>
+        </Stack>
+      )}
+    </Paper>
+  )
+}
+
+/**
+ * The Ghosts page's "Deploy with AWS": launch on the EFFECTIVE account.
+ * Only opened when one is configured; the caller alerts otherwise. Admin
+ * on the project -- the server refuses anyone else.
+ */
+export function CloudProvisionDialog({ project, effective, onClose }: {
+  project: string; effective: CloudEffective; onClose: () => void
+}) {
+  const qc = useQueryClient()
+  const [count, setCount] = useState('1')
+  const provision = useMutation({
+    mutationFn: (n: number) => api.provisionCloud(project, n),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+      void qc.invalidateQueries({ queryKey: effectiveKey(project) })
+      void qc.invalidateQueries({ queryKey: ['ghost-cloud-eip', project] })
+    },
+  })
+  // Elastic IP room, read from AWS: not refetched on every fleet event
+  // (it is a provider call).
+  const headroom = useQuery({
+    queryKey: ['ghost-cloud-eip', project],
+    queryFn: () => api.cloudEipHeadroom(project),
+    enabled: effective.configured && effective.usable,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const n = Number(count)
+  const countOk = Number.isInteger(n) && n >= 1 && n <= 50
+  const canProvision = effective.configured && effective.usable
+    && !effective.server_url_problem
+  const eipWarn = headroom.data && countOk ? headroomWarning(headroom.data, n) : null
+  const mono = { fontFamily: 'ui-monospace, monospace' }
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ color: neon.cyan }}>Deploy with AWS — {project}</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ fontSize: 12.5, color: neon.text, mb: 1 }}>
+          On the{' '}
+          <Box component="span" sx={{ color: neon.cyan }}>
+            {effective.scope === 'project' ? "project's own" : 'site'}
+          </Box>{' '}
+          AWS account: {effective.instance_type} in {effective.region}.
+          {' '}{effective.live_instances ?? 0} of {effective.max_instances} instance(s) live
+          {effective.scope === 'site' ? ' across all projects using it' : ''}.
+        </Typography>
+        <Typography sx={{ fontSize: 12, color: neon.text, mb: 1.5 }}>
+          Ghosts will dial{' '}
+          <Box component="span" sx={{ ...mono,
+            color: effective.server_url_problem ? neon.yellow : neon.cyan }}>
+            {effective.effective_server_url ?? '?'}</Box>
+          {' · '}TLS verification{' '}
+          <Box component="span" sx={{ color: effective.ghost_insecure ? neon.yellow : neon.green }}>
+            {effective.ghost_insecure ? 'off' : 'on'}</Box>
         </Typography>
         <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
           <TextField size="small" type="number" label="How many" value={count}
             onChange={(e) => setCount(e.target.value)} sx={{ width: 130 }}
             error={!countOk} helperText={countOk ? '1–50' : 'Between 1 and 50'}
             disabled={provision.isPending} />
-          <Button variant="outlined" size="small"
-            disabled={!canProvision || !countOk || provision.isPending}
-            onClick={() => provision.mutate(n)}
-            sx={{ mt: 0.4, color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
-            {provision.isPending ? 'Launching…' : `Provision ${countOk ? n : ''} ghost${n === 1 ? '' : 's'}`}
-          </Button>
         </Stack>
-        {acct?.effective_server_url && (
-          <Typography sx={{ fontSize: 11.5, color: neon.text, mt: 0.5 }}>
-            Ghosts will dial{' '}
-            <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace',
-              color: acct.server_url_problem ? neon.yellow : neon.cyan }}>
-              {acct.effective_server_url}</Box>
-            {acct.server_url ? '' : ' (Server URL not set; this address)'}
-            {' · '}TLS verification{' '}
-            <Box component="span" sx={{ color: acct.ghost_insecure ? neon.yellow : neon.green }}>
-              {acct.ghost_insecure ? 'off' : 'on'}</Box>
-            {unsavedTarget ? ' — unsaved changes above are not used until saved' : ''}
-          </Typography>
-        )}
         {headroom.data && (
           <Typography sx={{ fontSize: 11.5, color: neon.muted, mt: 0.5 }}>
             Elastic IPs in {headroom.data.region}:{' '}
@@ -460,64 +615,39 @@ export function CloudAccountDialog({ project, onClose }: {
                   ? ' (quota assumed: AWS default)' : '')}
           </Typography>
         )}
-        {eipWarn && (
-          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{eipWarn}</Alert>
+        {eipWarn && <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{eipWarn}</Alert>}
+        {effective.server_url_problem && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
+            {effective.server_url_problem}</Alert>
         )}
-        {acct?.server_url_problem && (
-          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{acct.server_url_problem}</Alert>
-        )}
-        {!canProvision && !isLoading && !acct?.server_url_problem && (
-          <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
-            {acct ? 'Set an access key and secret, then save, to provision.'
-                  : 'Save an account first.'}
-          </Typography>
+        {!effective.usable && (
+          <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
+            The {effective.scope} account has no usable secret key. An admin
+            must re-enter it in {effective.scope === 'site'
+              ? 'Site Config → AWS account' : "this project's settings → AWS account"}.
+          </Alert>
         )}
         {provision.isPending && (
-          <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
+          <Typography sx={{ fontSize: 11, color: neon.muted, mt: 1 }}>
             Launching instances and waiting for addresses — this can take a minute.
           </Typography>
         )}
         {provision.error ? <Alert severity="error" sx={{ mt: 1.5, fontSize: 12 }}>
           {String(provision.error)}</Alert> : null}
-        {provision.data && <Box sx={{ mt: 1.5 }}><ProvisionResult r={provision.data} /></Box>}
-
-        {confirmRemove && acct && (
-          <Alert severity="warning" sx={{ mt: 2, fontSize: 12 }}
-            action={
-              <Stack direction="row" spacing={0.5}>
-                <Button size="small" onClick={() => setConfirmRemove(false)}
-                  sx={{ color: neon.muted }}>Cancel</Button>
-                <Button size="small" disabled={remove.isPending}
-                  onClick={() => remove.mutate()} sx={{ color: neon.red }}>
-                  {remove.isPending ? 'Removing…' : 'Remove'}
-                </Button>
-              </Stack>
-            }>
-            Forget these credentials?
-            {acct.live_instances > 0
-              ? ` ${acct.live_instances} instance(s) keep running and billing, and Oddjob `
-                + 'can no longer cycle or terminate them. Terminate them first.'
-              : ' Nothing is running on it.'}
-          </Alert>
+        {provision.data?.warning && (
+          <Alert severity="warning" sx={{ mt: 1.5, fontSize: 12 }}>
+            {provision.data.warning}</Alert>
         )}
+        {provision.data && <Box sx={{ mt: 1.5 }}><ProvisionResult r={provision.data} /></Box>}
       </DialogContent>
       <DialogActions>
-        {acct && (
-          <Button onClick={() => setConfirmRemove(true)} disabled={remove.isPending}
-            sx={{ color: neon.red, mr: 'auto' }}>
-            Remove account
-          </Button>
-        )}
-        <Button onClick={onClose} sx={{ color: neon.muted }}>Close</Button>
-        <Button disabled={!draft || test.isPending}
-          onClick={() => draft && test.mutate(draft)}
-          sx={{ color: neon.cyan }}>
-          {test.isPending ? 'Testing…' : 'Test access'}
+        <Button onClick={onClose} sx={{ color: neon.muted }}>
+          {provision.data ? 'Done' : 'Cancel'}
         </Button>
-        <Button disabled={!draft || !!problem || save.isPending}
-          onClick={() => draft && save.mutate(draft)}
-          sx={{ color: neon.green }}>
-          {save.isPending ? 'Saving…' : 'Save'}
+        <Button disabled={!canProvision || !countOk || provision.isPending}
+          onClick={() => provision.mutate(n)} sx={{ color: neon.green }}>
+          {provision.isPending ? 'Launching…'
+            : `Launch ${countOk ? n : ''} ghost${n === 1 ? '' : 's'}`}
         </Button>
       </DialogActions>
     </Dialog>

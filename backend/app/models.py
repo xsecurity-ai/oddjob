@@ -3355,9 +3355,14 @@ class Agent(Base, TimestampMixin):
 class CloudAccount(Base, TimestampMixin):
     """Credentials and launch defaults for provisioning Ghosts in a cloud.
 
-    One per engagement, because a Ghost is tied to one project and the
-    account it is billed to is the operator's choice per engagement. Only
-    AWS today; `provider` exists so a second one does not need a new table.
+    Two scopes. A row with `project_id` is that engagement's own account,
+    an override; the one row with NO project is the SITE account, used by
+    every project that has none of its own (`cloudaws.effective_account`).
+    A Ghost records the row it was actually launched from
+    (`Agent.cloud_account_id`), so cycling and terminating it keep using
+    those credentials even after the project's effective account changes.
+    Only AWS today; `provider` exists so a second one does not need a new
+    table.
 
     The access key id is an identifier and is stored as given. The secret
     access key is sealed with `cloudcrypto` under the server's master
@@ -3367,10 +3372,15 @@ class CloudAccount(Base, TimestampMixin):
     """
     __tablename__ = "cloud_accounts"
     __table_args__ = (
-        UniqueConstraint("project_id", name="uq_cloud_account_project"),)
+        UniqueConstraint("project_id", name="uq_cloud_account_project"),
+        # One site account (project_id NULL) per provider. The constraint
+        # above cannot say it: Postgres treats NULLs as distinct.
+        Index("uq_cloud_account_site", "provider", unique=True,
+              postgresql_where=text("project_id IS NULL")),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int] = mapped_column(
+    #: The project this account belongs to, or NULL for the site account.
+    project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     provider: Mapped[str] = mapped_column(
         String(16), default="aws", server_default="aws", nullable=False)

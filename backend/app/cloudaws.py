@@ -894,18 +894,57 @@ def cloud_hint(agent: Agent, now: datetime | None = None) -> str | None:
     return NEVER_CONNECTED_HINT
 
 
+#: What a provision with no account says. The operator's next step is in it:
+#: there are two places an account can be set, and either will do.
+NO_ACCOUNT = ("No AWS account is configured. Configure one in Site settings "
+              "-> AWS account, or in this project's settings -> AWS account.")
+
+
+async def site_account(session: AsyncSession,
+                       provider: str = "aws") -> CloudAccount | None:
+    """The site-wide account (the row with no project), or None."""
+    from sqlalchemy import select
+    return (await session.execute(select(CloudAccount).where(
+        CloudAccount.project_id.is_(None),
+        CloudAccount.provider == provider))).scalar_one_or_none()
+
+
+async def project_account(session: AsyncSession,
+                          project_id: int) -> CloudAccount | None:
+    """This project's own account -- the override -- or None."""
+    from sqlalchemy import select
+    return (await session.execute(select(CloudAccount).where(
+        CloudAccount.project_id == project_id))).scalar_one_or_none()
+
+
+async def effective_account(session: AsyncSession,
+                            project_id: int) -> CloudAccount | None:
+    """The account a provision for this project uses NOW: its own if it has
+    one, else the site's, else None. Only for new launches -- a Ghost
+    already running keeps the row in `cloud_account_id`, so a later change
+    of override does not strand it on credentials that never launched it."""
+    return (await project_account(session, project_id)
+            or await site_account(session))
+
+
 async def check_ceiling(session: AsyncSession, account: CloudAccount,
                         count: int) -> None:
     """Raise CloudError if `count` more Ghosts is not allowed: fewer than
     one, or past the account's `max_instances`. Its own function so the
-    router can refuse on it before the (network) server preflight."""
+    router can refuse on it before the (network) server preflight.
+
+    Counted per account ROW, whichever project launched them: the site
+    account's ceiling is one budget shared by every project using it."""
     if count < 1:
         raise CloudError("count must be at least 1")
     running = await _running_count(session, account.id)
     if running + count > account.max_instances:
+        where = (" across all projects using the site account"
+                 if account.project_id is None else "")
         raise CloudError(
             f"would exceed the account's ceiling of {account.max_instances} "
-            f"instances ({running} already running); raise it or provision fewer")
+            f"instances ({running} already running{where}); raise it or "
+            f"provision fewer")
 
 
 async def provision(session: AsyncSession, pr: Project, account: CloudAccount,

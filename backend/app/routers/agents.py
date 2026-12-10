@@ -86,6 +86,7 @@ from ..models import (
     Agent,
     AgentDebugLog,
     AgentTask,
+    CloudAccount,
     FindingSecret,
     GhostBlock,
     Poc,
@@ -2788,6 +2789,15 @@ async def kill_agent(agent_id: int,
     see `remove_agent`, which will not throw it away by accident
     either. An agent that cannot reach the network any more still has a
     history worth keeping.
+
+    **A cloud Ghost is also terminated**: its EC2 instance destroyed and
+    its Elastic IP released, on the account it was launched from. One kill
+    path for every Ghost, from the UI, the API and MCP alike -- a cloud
+    Ghost locked out but still running is an instance billing for nothing
+    on an address a target may be watching. The lockout happens first and
+    stands even if AWS refuses the terminate; that failure is left on the
+    row (`cloud_state` "error", `cloud_note`) and in the audit line, and
+    killing it again retries the terminate.
     """
     a = await session.get(Agent, agent_id)
     if a is None or a.project_id != pr.id:
@@ -2820,6 +2830,7 @@ async def kill_agent(agent_id: int,
             running_closed += 1
     await session.commit()
     await session.refresh(a)
+    cloud = await _terminate_on_kill(session, a)
     # Not the per-target timeline: an Event hangs off a target and an
     # agent is not one, so inventing a target_id to get a line would
     # put a false entry on a real host. The audit trail is keyed on
@@ -2830,10 +2841,39 @@ async def kill_agent(agent_id: int,
                               + (f", cancelled {cancelled} queued task(s)"
                                  if cancelled else "")
                               + (f", closed {running_closed} in flight"
-                                 if running_closed else ""),
+                                 if running_closed else "")
+                              + (f"; {cloud}" if cloud else ""),
                        commit=True)
     await broker.publish("agents", action="killed", project=pr.code)
     return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+async def _terminate_on_kill(session: AsyncSession, a: Agent) -> str | None:
+    """Terminate a killed cloud Ghost's instance and release its address.
+    Returns a line for the audit log, or None for a hand-deployed Ghost (or
+    one whose instance is already gone). Never raises: the kill has already
+    happened, and a refusal from AWS is recorded on the row instead."""
+    if (a.cloud_account_id is None or not a.cloud_instance_id
+            or a.cloud_state == "terminated"):
+        return None
+    acct = await session.get(CloudAccount, a.cloud_account_id)
+    if acct is None:
+        return (f"instance {a.cloud_instance_id} NOT terminated: its cloud "
+                "account is gone")
+    iid = a.cloud_instance_id
+    try:
+        await cloudaws.terminate(session, a, acct)
+    except cloudaws.CloudError as e:
+        await session.refresh(a)
+        return f"instance {iid} NOT terminated: {e}"
+    a.retired_at = datetime.now(UTC)
+    a.retired_reason = "cloud instance terminated"
+    await session.commit()
+    await session.refresh(a)
+    return (f"terminated instance {iid}"
+            + (f" (Elastic IP not released: {cloudaws.leaked_of(a)}; the "
+               "sweep will retry)" if cloudaws.leaked_of(a)
+               else ", Elastic IP released"))
 
 
 #: `{int}` rather than a bare parameter: this route is declared before the
