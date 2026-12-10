@@ -285,6 +285,26 @@ async def import_software_inventory(project: str) -> Any:
     return await _req("POST", "/api/software/import-inventory", params={"project": project})
 
 
+@tool(agent_equivalent="list_fingerprint_rules")
+async def list_fingerprint_rules() -> Any:
+    """List Oddjob's own deterministic product fingerprint rules and the ruleset revision.
+    Each rule: id, product, vendor, tier (strong/weak), matchers and version extractors.
+    They run automatically over stored web exchanges; a match is evidence, not a verified version.
+    """
+    return await _req("GET", "/api/software/fingerprints")
+
+
+@tool(writes=True, agent_equivalent="run_fingerprints")
+async def run_fingerprints(project: str, dry_run: bool = True, limit: int = 2000) -> Any:
+    """Evaluate the fingerprint rules over a project's stored web exchanges; sends no traffic.
+    dry_run=True (default) returns matches with rule ids and snippets and writes nothing.
+    dry_run=False labels exchanges, stores rule evidence, refreshes Known Software; `more`
+    says rows remain for another call. Applying needs user access on the project.
+    """
+    return await _req("POST", "/api/software/fingerprints/run", params={
+        "project": project, "dry_run": str(bool(dry_run)).lower(), "limit": limit})
+
+
 @tool(writes=True, agent_equivalent="update_software_intel")
 async def update_software_intel(software_id: int, revision: int,
                                 deployment_id: str, change: IntelChange) -> Any:

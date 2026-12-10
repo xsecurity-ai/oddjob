@@ -759,9 +759,21 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
         if new is not None and getattr(row, key) != new:
             setattr(row, key, new)
             changed = True
-    if pw.tech and not row.tech:
-        row.tech = _j(pw.tech)
-        changed = True
+    if pw.tech:
+        # A union, not first-wins. Several tools label the same URL, and
+        # nuclei's technology templates arrive one import at a time;
+        # keeping only the first list dropped every later detection.
+        # Same rule as `extra` below: not reported this time is not gone.
+        try:
+            have_tech = json.loads(row.tech) if row.tech else []
+        except ValueError:
+            have_tech = []
+        if not isinstance(have_tech, list):
+            have_tech = []
+        merged_tech = have_tech + [t for t in pw.tech if t not in have_tech]
+        if merged_tech != have_tech:
+            row.tech = _j(merged_tech)
+            changed = True
     if pw.extra:
         # Key by key, newest wins: a later probe of the same exchange
         # re-measures, and a key it did not report is kept rather than
@@ -770,7 +782,13 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             have = json.loads(row.extra) if row.extra else {}
         except ValueError:
             have = {}
-        merged = {**(have if isinstance(have, dict) else {}), **pw.extra}
+        have = have if isinstance(have, dict) else {}
+        merged = {**have, **pw.extra}
+        # Nuclei detections are keyed by template inside one entry, and
+        # one import holds only the templates that matched in it -- so
+        # that entry merges by template rather than being replaced.
+        if isinstance(have.get("nuclei"), dict) and isinstance(pw.extra.get("nuclei"), dict):
+            merged["nuclei"] = {**have["nuclei"], **pw.extra["nuclei"]}
         if merged != have:
             row.extra = _j(merged)
             changed = True

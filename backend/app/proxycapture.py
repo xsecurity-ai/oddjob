@@ -392,7 +392,12 @@ async def store(project_id: int, ex: Exchange) -> bool:
             truncated=(ex.req_truncated or ex.resp_truncated or body_dropped),
             sources=SOURCE))
         await session.commit()
-        return True
+    # This writer publishes no change event (a page load is dozens of
+    # captures), so it tells the Known Software refresh directly. Cheap:
+    # it marks the project dirty and the refresh is debounced.
+    from .softwarework import worker as software_refresh
+    software_refresh.touch(project_id)
+    return True
 
 
 async def store_safely(project_id: int, ex: Exchange) -> None:
