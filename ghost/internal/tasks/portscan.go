@@ -38,6 +38,9 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 	if len(tg) == 0 {
 		return failed("portscan needs `targets`")
 	}
+	if err := checkPorts(str(args, "ports")); err != nil {
+		return failed("portscan: %v", err)
+	}
 	ports := str(args, "ports")
 	if ports == "" {
 		// The same four masscan defaults to here, so a task written
