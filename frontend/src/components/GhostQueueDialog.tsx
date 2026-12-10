@@ -7,6 +7,8 @@ import {
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { useAuth } from '../lib/auth'
+import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { neon, glow } from '../theme'
 
 /**
@@ -23,13 +25,18 @@ import { neon, glow } from '../theme'
  * is running on somebody's network; deleting the row would not stop it
  * and would lose the result when it reports. The server refuses that
  * and says so, and this does not offer it.
+ *
+ * Right-click a row to move it within its queue or change its
+ * priority — the same menu as the tasks table.
  */
 export function GhostQueueDialog({ project, onClose }: {
   project: string
   onClose: () => void
 }) {
   const qc = useQueryClient()
+  const { canWrite } = useAuth()
   const [err, setErr] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ id: number; anchor: MenuAnchor } | null>(null)
 
   const q = useQuery({
     queryKey: ['ghost-queue', project],
@@ -54,6 +61,9 @@ export function GhostQueueDialog({ project, onClose }: {
   })
 
   const rows = q.data ?? []
+  // Looked up afresh each render, so the menu reads the band position
+  // from the latest poll rather than from the moment it was opened.
+  const menuTask = menu ? rows.find((r) => r.id === menu.id) : undefined
 
   return (
     <Dialog open onClose={onClose} maxWidth="md" fullWidth
@@ -80,7 +90,9 @@ export function GhostQueueDialog({ project, onClose }: {
         <Typography sx={{ fontSize: 11.5, color: neon.muted, mb: 1.5 }}>
           Oddjob holds these until an agent reports it is ready for the next
           one, so nothing is handed to a scanner that is still working.
-          Oldest first — that is the order they will run in.
+          In the order they will go out: critical, then high, normal and
+          low, and within each the pool and every agent's own queue in turn.
+          Right-click a task to move it or change its priority.
         </Typography>
 
         {!rows.length ? (
@@ -93,7 +105,7 @@ export function GhostQueueDialog({ project, onClose }: {
           <Table size="small">
             <TableHead>
               <TableRow>
-                {['', 'Task', 'On', 'For', 'Asked by', ''].map((h, i) => (
+                {['', 'Task', 'Priority', 'On', 'For', 'Asked by', ''].map((h, i) => (
                   <TableCell key={i} sx={{ color: neon.muted, fontSize: 10.5,
                                            letterSpacing: '0.1em',
                                            textTransform: 'uppercase' }}>
@@ -103,16 +115,24 @@ export function GhostQueueDialog({ project, onClose }: {
               </TableRow>
             </TableHead>
             <TableBody>
-              {rows.map((t, i) => (
-                <TableRow key={t.id} hover>
+              {rows.map((t) => (
+                <TableRow key={t.id} hover
+                  onContextMenu={(e) => {
+                    if (!canWrite(project)) return
+                    e.preventDefault()
+                    setMenu({ id: t.id, anchor: { x: e.clientX, y: e.clientY } })
+                  }}>
+                  {/* Its place in ITS queue: the pool and each agent
+                      drain separately, so the numbers restart per queue. */}
                   <TableCell sx={{ color: neon.muted, fontSize: 11, width: 34 }}>
-                    {i + 1}
+                    {t.queue_rank ?? '—'}
                   </TableCell>
                   <TableCell>
                     <Chip size="small" label={t.kind} sx={{
                       height: 19, fontSize: 10.5, color: neon.cyan,
                       bgcolor: alpha(neon.cyan, 0.13) }} />
                   </TableCell>
+                  <TableCell><PriorityChip value={t.priority} /></TableCell>
                   <TableCell sx={{ fontFamily: `'Share Tech Mono', monospace`,
                                    fontSize: 12, color: neon.text,
                                    maxWidth: 300, overflow: 'hidden',
@@ -167,6 +187,13 @@ export function GhostQueueDialog({ project, onClose }: {
         </Stack>
         <Button onClick={onClose} sx={{ color: neon.cyan }}>Close</Button>
       </DialogActions>
+      <TaskQueueMenu project={project} allowLaunch={false}
+        task={menuTask ? { id: menuTask.id, queued: true,
+                           priority: menuTask.priority,
+                           band_rank: menuTask.band_rank,
+                           band_size: menuTask.band_size } : null}
+        anchor={menuTask && menu ? menu.anchor : null}
+        onClose={() => setMenu(null)} />
     </Dialog>
   );
 }

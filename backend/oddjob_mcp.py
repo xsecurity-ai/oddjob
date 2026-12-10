@@ -1630,12 +1630,16 @@ QUEUE_PAGE_MAX = 1000
 
 @tool(agent_equivalent="ghost_queue")
 async def ghost_queue(project: str, limit: int = 100) -> Any:
-    """Work waiting to start, oldest first.
+    """Work waiting to start, in the order it will go out.
 
-    `agent_id: null` means the task is in the project pool and no ghost
-    has claimed it. A queue that is not draining with ghosts online is
-    usually a routing mismatch — a geo project with tasks carrying no
-    region, or a kind no online ghost has the tool for.
+    By priority band (critical, high, normal, low) across the project;
+    within a band the pool first, then each ghost's own queue, each in
+    its dispatch order. `queue_rank` is the place in its own queue (1 =
+    next). Change the order with set_ghost_task_priority and
+    move_ghost_task. `agent_id: null` means the task is in the project
+    pool and no ghost has claimed it. A queue that is not draining with
+    ghosts online is usually a routing mismatch — a geo project with
+    tasks carrying no region, or a kind no online ghost has the tool for.
 
     `total` is the real queue depth and `by_kind` counts it per kind;
     pass limit=0 for just those counts, without rows. The API lists at
@@ -1655,8 +1659,9 @@ async def ghost_queue(project: str, limit: int = 100) -> Any:
     if applied:
         rows = await _req("GET", "/api/ghosts/queue",
                           params={"project": project, "limit": applied})
-    out = _bare(rows, ("id", "kind", "subject", "agent_id", "agent_name",
-                       "region", "requested_by", "created_at"), applied)
+    out = _bare(rows, ("id", "kind", "subject", "priority", "queue_rank",
+                       "agent_id", "agent_name", "region",
+                       "requested_by", "created_at"), applied)
     if _failed(out) or not isinstance(out, dict):
         return out
     out["total"] = max(int(summary.get("total", 0)), out["returned"])
@@ -1679,7 +1684,8 @@ async def list_ghost_tasks(project: str, limit: int = 100) -> Any:
     """
     return _bare(await _req("GET", "/api/ghosts/tasks",
                             params={"project": project, "limit": 5000}),
-                 ("id", "kind", "subject", "state", "raw_status", "agent_id",
+                 ("id", "kind", "subject", "state", "raw_status", "priority",
+                  "queue_rank", "agent_id",
                   "agent_name", "attempts", "created_at", "started_at",
                   "finished_at", "notes", "requested_by"), limit)
 
@@ -1752,7 +1758,8 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
 async def task_ghost(project: str, kind: str, targets: str = "",
                      agent_id: int | None = None, ports: str | None = None,
                      region: str | None = None,
-                     args: dict[str, Any] | None = None) -> Any:
+                     args: dict[str, Any] | None = None,
+                     priority: str = "high") -> Any:
     """Queue ANY task kind, on a named Ghost or on the project's pool.
 
     `kind` is one of ghost_task_kinds — nmap, masscan, portscan, amass,
@@ -1772,8 +1779,9 @@ async def task_ghost(project: str, kind: str, targets: str = "",
 
 
     Leave `agent_id` out to queue to the pool and let the project's
-    routing choose; a geo-routed project then needs a `region`. Queued at
-    interactive priority, so it overtakes the scan backlog. Results
+    routing choose; a geo-routed project then needs a `region`.
+    `priority` is critical | high | normal | low; the default, high, is
+    the interactive band, so it overtakes the scan backlog. Results
     import automatically when the ghost reports back.
 
     The project's scope gate is applied ALL-OR-NOTHING here: one target
@@ -1798,9 +1806,11 @@ async def task_ghost(project: str, kind: str, targets: str = "",
         return {"error": "nothing to task: give `targets`, or an `args` object "
                          "for a kind that is not about a host (install's "
                          "tools, a replay's request)"}
-    # PRIORITY_INTERACTIVE — a request someone is waiting on jumps the
-    # queue, the same band a replay gets. The server bounds it.
-    body = {"kind": k, "args": task_args, "priority": 100,
+    # High is PRIORITY_INTERACTIVE — a request someone is waiting on
+    # jumps the queue, the same band a replay gets. The server validates
+    # the name and answers 422 for anything else.
+    body = {"kind": k, "args": task_args,
+            "priority": (priority or "high").strip().lower(),
             "region": (region or "").strip().lower() or None}
     path = (f"/api/ghosts/{agent_id}/tasks" if agent_id is not None
             else "/api/ghosts/tasks")
@@ -1836,8 +1846,12 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
                            agent_id: int | None = None,
                            ports: str | None = None,
                            region: str | None = None,
-                           args: dict[str, Any] | None = None) -> Any:
+                           args: dict[str, Any] | None = None,
+                           priority: str = "normal") -> Any:
     """Queue a SWEEP — one task per host — across many hosts at once.
+
+    `priority` (critical | high | normal | low, default normal) applies
+    to every task in the sweep.
 
     One task per host, so the fleet shares the work, one failure stays
     one failure, and the queue depth means "how many hosts are left".
@@ -1887,7 +1901,41 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
                       params={"project": project},
                       json={"kind": k, "subjects": subjects, "args": task_args,
                             "agent_id": agent_id,
-                            "region": (region or "").strip().lower() or None})
+                            "region": (region or "").strip().lower() or None,
+                            "priority": (priority or "normal").strip().lower()})
+
+
+@tool(writes=True, agent_equivalent="set_ghost_task_priority")
+async def set_ghost_task_priority(project: str, task_ids: list[int],
+                                  priority: str) -> Any:
+    """Put QUEUED Ghost tasks in a priority band: critical, high, normal, low.
+
+    Every critical task is handed out before any high one, and so on
+    down; within a band, hand placement (move_ghost_task) and then
+    round-robin by kind decide. A task that changes band joins the new
+    one in its fair middle. All or nothing: if any id is no longer
+    queued the answer is a 409 and nothing changes.
+    """
+    return await _req("POST", "/api/ghosts/tasks/priority",
+                      params={"project": project},
+                      json={"ids": [int(i) for i in task_ids],
+                            "priority": (priority or "").strip().lower()})
+
+
+@tool(writes=True, agent_equivalent="move_ghost_task")
+async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
+    """Move a QUEUED Ghost task: top, up, down or bottom.
+
+    It moves among the tasks of the SAME priority in the SAME queue —
+    one ghost's addressed work, or the project pool — because those are
+    what it competes with. Top of the normal band is still behind every
+    high task; change the band with set_ghost_task_priority for that.
+    Already at the end answers `moved: false`; a task no longer queued
+    answers 409.
+    """
+    return await _req("POST", f"/api/ghosts/tasks/{int(task_id)}/order",
+                      params={"project": project,
+                              "direction": (direction or "").strip().lower()})
 
 
 @tool(writes=True, agent_equivalent="retry_ghost_task")

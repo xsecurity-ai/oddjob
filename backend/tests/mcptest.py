@@ -240,7 +240,7 @@ for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "ghost_task_status", "list_ghost_tasks", "ghost_queue",
           "ghost_routing", "ghost_task_kinds", "retry_ghost_task",
           "cancel_ghost_task", "import_ghost_task", "kill_ghost",
-          "cloud_status"):
+          "cloud_status", "set_ghost_task_priority", "move_ghost_task"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
 print("\n--- the ghost SOCKS proxy is reachable over MCP ---")
@@ -730,7 +730,11 @@ check("...and names what scope refused rather than failing the batch",
 
 q = run(M.ghost_queue("MCPT"))
 check("ghost_queue shows the waiting work", q["total"] == 3, q)
-check("...oldest first", q["items"][0]["id"] == tid, q["items"][0])
+check("...in dispatch order: the interactive (high) task ahead of the "
+      "normal sweep", q["items"][0]["id"] == tid, q["items"][0])
+check("...with its band named", q["items"][0].get("priority") == "high",
+      q["items"][0])
+
 q2 = run(M.ghost_queue("MCPT", limit=2))
 check("a short page reports the whole depth and says it was cut",
       q2.get("total") == 3 and q2.get("returned") == 2
@@ -772,6 +776,34 @@ check("...and it says rows are missing",
 check("...and counts them by kind",
       qd.get("by_kind") == {"nslookup": 1234} and qd.get("pooled") == 1234,
       {k: v for k, v in qd.items() if k != "items"})
+
+print("\n--- priority and hand order ---")
+lvl = run(M.task_ghost("MCPT", "nmap", "web.acme.example", priority="low"))
+check("task_ghost takes a priority", lvl.get("priority_level") == "low", lvl)
+check("...and refuses one that is not a band",
+      "error" in run(M.task_ghost("MCPT", "nmap", "web.acme.example",
+                                  priority="urgent")))
+pool = [i["id"] for i in run(M.ghost_queue("MCPT"))["items"]
+        if i["agent_id"] is None]
+check("the pool lists normal before low", pool[-1] == lvl.get("id"), pool)
+mv = run(M.move_ghost_task("MCPT", pool[1], "top"))
+check("move_ghost_task moves a task within its band",
+      mv.get("moved") is True, mv)
+pool2 = [i["id"] for i in run(M.ghost_queue("MCPT"))["items"]
+         if i["agent_id"] is None]
+check("...and the queue reads in the new order",
+      pool2 == [pool[1], pool[0], pool[2]], pool2)
+check("...moving past the end is a no-op, not an error",
+      run(M.move_ghost_task("MCPT", pool[1], "up")).get("moved") is False)
+sp = run(M.set_ghost_task_priority("MCPT", [lvl["id"]], "critical"))
+check("set_ghost_task_priority changes the band",
+      sp.get("changed") == [lvl["id"]], sp)
+check("...and a critical task leads the whole queue",
+      run(M.ghost_queue("MCPT"))["items"][0]["id"] == lvl["id"])
+check("a priority on a task that does not exist is a 404",
+      run(M.set_ghost_task_priority("MCPT", [999999], "low")).get("error")
+      == "HTTP 404")
+run(M.cancel_ghost_task("MCPT", lvl["id"]))
 lt = run(M.list_ghost_tasks("MCPT"))
 check("list_ghost_tasks shows them all", lt["total"] == 3, lt)
 check("...newest first", lt["items"][0]["id"] > lt["items"][-1]["id"])
