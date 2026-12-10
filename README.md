@@ -666,6 +666,7 @@ project" may mean "not yours".
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` |
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
@@ -702,6 +703,16 @@ replay_status("ACME", 4211)
 Ghost in one call; `poc_status` reads the verdict and the newest run's
 matches. Nuclei only: a python or bash proof still waits for a person to
 approve its text in the UI.
+
+**The log book** is what was tried against a target and how it went —
+success, failure, partial, inconclusive or info — written by people, the
+in-product assistant, MCP clients (labelled with the key's name), and
+automatically when a PoC run or a replay reports back. `get_target`
+carries a compact digest of it (`logbook`: counts and the most recent
+attempts, failures first) and `logbook_check` answers "have we tried
+this?" with a one-line verdict. Log failures too: a failed attempt is as
+valuable as a success, because it tells the next person not to repeat
+it.
 
 The exploit tools match against Oddjob's own copy of Exploit-DB and NVD,
 so a lookup tells nobody what the client runs — see

@@ -1534,6 +1534,18 @@ check("...and the run's matches",
       _lr.get("state") == "done" and _lr.get("matches") == 1
       and _lr["hits"][0].get("matched-at") == "https://app.acme.example/", _lr)
 check("...without the template body in the answer", "template" not in ps1)
+# A proof run from run_poc_template reports back through the same
+# pocwork.apply_result as any other, so the log book gets its entry
+# from there -- one per run, keyed on the task, written by the ghost.
+_lb = run(M.list_logbook("MCPR", host="app.acme.example", technique="poc"))
+_lbr = [i for i in (_lb.get("items") or []) if i.get("task_id") == pr_["task_id"]]
+check("run_poc_template's run writes a log book entry when it reports back",
+      len(_lbr) == 1 and _lbr[0].get("outcome") == "success"
+      and _lbr[0].get("source") == "ghost"
+      and _lbr[0].get("poc_id") == pr_["poc_id"], _lb)
+_d = " ".join(M.MANIFEST["run_poc_template"].description.split())
+check("run_poc_template tells the model to check and record the log book",
+      "logbook_check" in _d and "add_logbook_entry" in _d, _d[-240:])
 bad_ = run(M.run_poc_template("MCPR", "app.acme.example",
                               "https://app.acme.example/", "id: x\n", "Bad"))
 check("a template that cannot run is refused at create, nothing recorded",

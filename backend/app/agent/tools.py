@@ -37,7 +37,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, ranking
+from .. import assetsearch, dnsrecords, logbook, ranking
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..models import (
     ROLE_ORDER,
@@ -92,6 +92,14 @@ def _rows(items: list[dict], limit: int, total: int) -> dict:
 
 
 MAX_ROWS = 200
+
+#: Appended to every tool that acts on a host. The log book only earns
+#: its keep if the thing launching attacks reads it first and writes to
+#: it after, and a model reads tool descriptions more reliably than it
+#: remembers a system prompt.
+LOGBOOK_HINT = ("Check the target's log book (get_host's `logbook`, or "
+                "logbook_check) before repeating an attempt; record the "
+                "outcome with add_logbook_entry afterwards.")
 
 #: How many engagements one "what lookups are waiting" question will
 #: walk when none is in view. Each project costs a few queries, and a
@@ -399,6 +407,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                  "kind": e.kind, "summary": e.summary,
                                  "actor": e.actor} for e in events],
             "not_known": gaps,
+            # What has been TRIED here and how it went, failures first.
+            # Carried on every look at a host so the model cannot miss
+            # it: the failures are what stop it proposing the same
+            # attack twice. See app/logbook.py.
+            "logbook": await logbook.digest(session, t.id),
         }
 
     async def rank_targets(limit: int = 10, kind: str = "all") -> dict:
@@ -1382,7 +1395,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
              list_targets),
         Tool("get_host", "Everything known about one host: services, findings, "
-             "C2 implants and web addresses.",
+             "C2 implants, web addresses, and its log book digest -- what has "
+             "already been tried there and how it went, failures first. "
+             "Read `logbook` before proposing an attack so you do not repeat "
+             "one that already failed.",
              _obj({"host": {"type": "string"}}, ["host"]), get_host),
         Tool("get_finding_secret",
              "The actual credential value behind a secret finding, by "
@@ -1675,6 +1691,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    # The log book: reads always; `add_logbook_entry` only with writes
+    # on, which the builder decides from the same two inputs.
+    from .logbooktools import build_logbook_tools
+    _lb = build_logbook_tools(session, project, user, allow_writes, role,
+                              _target, tscoped)
+    reads += [t for t in _lb if not t.writes]
+    _lb_writes = [t for t in _lb if t.writes]
     if not allow_writes:
         return reads
 
@@ -2896,7 +2919,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "work to it, or leave it out to let the project's routing "
              "choose. The scope gate and the rules of engagement still "
              "apply — one out-of-scope target refuses the whole task. "
-             "Results import automatically when the agent reports back.",
+             "Results import automatically when the agent reports back. "
+             + LOGBOOK_HINT,
              _obj({"kind": {"type": "string",
                             "description": "nmap, masscan, portscan, amass, "
                                            "gobuster, vhost, katana, "
@@ -2930,7 +2954,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "send in its place; a ghost replays it at interactive priority. "
              "The payload may be anything: the host dialled comes from the "
              "exchange's own in-scope target row, never from the request "
-             "text.",
+             "text. " + LOGBOOK_HINT,
              _obj({"web_id": {"type": "integer",
                               "description": "the captured exchange to base "
                                              "it on"},
@@ -2946,7 +2970,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "hand: all, unscanned, web, hacked, technology, or an "
              "explicit host list. PREVIEWS by default; pass confirm=true "
              "to actually queue. Use this for a sweep, and task_ghost for "
-             "one specific scan.",
+             "one specific scan. " + LOGBOOK_HINT,
              _obj({"kind": {"type": "string",
                             "description": "nmap, masscan, amass, gobuster, "
                                            "gospider, nuclei, httpx, "
@@ -3017,7 +3041,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "candidates, to be offered rather than chosen. Scope is "
              "enforced on every name and address, exactly as in the UI.",
              _obj({}), apply_lookup_results, writes=True),
-    ]
+    ] + _lb_writes
 
 
 async def run(tool: Tool, args: dict) -> str:

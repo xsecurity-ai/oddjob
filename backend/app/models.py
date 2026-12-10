@@ -2228,6 +2228,80 @@ class Tag(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
+#: Who wrote a log book entry. `manual` is a person in the UI or the
+#: API with a session; `assistant` the in-product agent; `mcp` an API
+#: key (the operator's own MCP client, usually); `ghost` and `system`
+#: are the automatic entries `app/logbook.record_auto` writes.
+LOGBOOK_SOURCES = ("manual", "assistant", "mcp", "ghost", "system")
+#: What came of the attempt. `inconclusive` is "it ran and proved
+#: nothing" -- the could-not-test answer -- and must stay distinct from
+#: `failure`, which is "it ran and did not work". `info` is a record
+#: that something was done with no pass/fail to it (a replay sent).
+LOGBOOK_OUTCOMES = ("success", "failure", "partial", "inconclusive", "info")
+
+
+class LogbookEntry(Base, TimestampMixin):
+    """One thing somebody (or something) TRIED against a target, and how
+    it went.
+
+    Not the timeline. `events` is everything that happened to a target,
+    most of it written by importers; a scan finishing is an event. This
+    is narrower and deliberate: an attempt, with an outcome, written so
+    the next person -- or the next model -- going through the target
+    can see what has been tried and not try it again. A failed attempt
+    is the half nothing else records: a finding exists only when
+    something worked, and "SQLi on /login was tried with sqlmap level 5
+    and got nowhere" is otherwise lost the moment the tester's terminal
+    closes.
+
+    Hangs off the TARGET, like notes, so a shared target shows the same
+    log book in every engagement it belongs to (see `TargetShare`).
+    `project_id` is provenance -- the engagement it was written in --
+    not visibility.
+    """
+    __tablename__ = "target_logbook"
+    __table_args__ = (
+        Index("ix_target_logbook_target_created", "target_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    author_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: LOGBOOK_SOURCES
+    source: Mapped[str] = mapped_column(String(16), default="manual",
+                                        server_default="manual")
+    #: A username, "assistant(alice)", an API key's name, a ghost's name.
+    actor: Mapped[str | None] = mapped_column(String(128))
+    #: One line: "SQLi on /login username param".
+    action: Mapped[str] = mapped_column(String(200))
+    #: LOGBOOK_OUTCOMES
+    outcome: Mapped[str] = mapped_column(String(16), index=True)
+    #: Short category -- sqli, auth, recon -- lowercased. What
+    #: `logbook_check` matches exactly.
+    technique: Mapped[str | None] = mapped_column(String(64), index=True)
+    #: Markdown. Commands run, payloads, why it failed.
+    detail: Mapped[str | None] = mapped_column(Text)
+    # References. Plain integers rather than foreign keys: the thing an
+    # entry points at may be deleted (a web row pruned, a task purged)
+    # and the record that it was tried must outlive it.
+    port: Mapped[int | None] = mapped_column(Integer)
+    url: Mapped[str | None] = mapped_column(Text)
+    web_id: Mapped[int | None] = mapped_column(Integer)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    vuln_id: Mapped[int | None] = mapped_column(Integer)
+    poc_id: Mapped[int | None] = mapped_column(Integer)
+    #: JSON list of short strings.
+    tags: Mapped[str | None] = mapped_column(Text)
+    #: Set only on automatic entries: "poc-task:123", "replay-task:45".
+    #: Unique, so one PoC run or one replay is one entry however many
+    #: times its result is delivered.
+    auto_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+
+
 class Lead(Base, TimestampMixin):
     """Something learned that earlier enumeration could use.
 

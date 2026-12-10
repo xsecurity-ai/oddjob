@@ -31,6 +31,7 @@ from .routers import (
     google,
     health,
     leads,
+    logbook,
     magic,
     meta,
     projects,
@@ -584,6 +585,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           vulnfeeds.router,
           health.router,
           leads.router,
+          logbook.router,
           tags.router,
           timeline.router,
           meta.router):
