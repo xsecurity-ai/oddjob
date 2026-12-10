@@ -1363,12 +1363,29 @@ export interface CloudEipHeadroom {
   free: number | null
   note: string | null
 }
+/** One entry of GET /api/ghosts/cloud/regions: a region's headroom, with
+ *  `error` set when its addresses could not be counted or it did not
+ *  answer in time (the headroom fields may then be absent). */
+export interface CloudRegionHeadroom extends Partial<CloudEipHeadroom> {
+  region: string
+  error?: string
+}
+/** GET /api/ghosts/cloud/regions: every region the effective account can
+ *  launch in. `listed` false means DescribeRegions was refused (or failed)
+ *  and only the default region is offered; `note` says why. */
+export interface CloudRegions {
+  default_region: string
+  listed: boolean
+  note: string | null
+  cached?: boolean
+  regions: CloudRegionHeadroom[]
+}
 export interface CloudProvisionResult {
   ok: boolean
   launched: number
   failed: number
-  /** Launched, but left on the auto-assigned public IP: the quota was full. */
-  no_eip?: number
+  /** The region the ghosts were launched in. */
+  region?: string
   /** What the launched ghosts were told to dial, and whether they verify. */
   server_url: string
   ghost_insecure: boolean
@@ -2646,13 +2663,19 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) }),
   /** Elastic IP quota headroom in the EFFECTIVE account's region, read
    *  from AWS with its stored key. Admin. */
-  cloudEipHeadroom: (project: string) =>
-    req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom' + qs({ project })),
-  /** Launch `count` ghosts on the effective account and enrol them.
-   *  Admin. 409 when no account is configured anywhere. */
-  provisionCloud: (project: string, count: number) =>
+  cloudEipHeadroom: (project: string, region?: string) =>
+    req<CloudEipHeadroom>('/api/ghosts/cloud/eip-headroom'
+      + qs({ project, ...(region ? { region } : {}) })),
+  /** Every region the effective account can launch in, each with its
+   *  Elastic IP headroom. Admin. Cached server-side for a minute. */
+  cloudRegions: (project: string) =>
+    req<CloudRegions>('/api/ghosts/cloud/regions' + qs({ project })),
+  /** Launch `count` ghosts on the effective account and enrol them, in
+   *  `region` (default: the account's). Admin. 409 when no account is
+   *  configured anywhere, or the region has fewer free Elastic IPs. */
+  provisionCloud: (project: string, count: number, region?: string) =>
     req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
-      { method: 'POST', body: JSON.stringify({ count }) }),
+      { method: 'POST', body: JSON.stringify({ count, ...(region ? { region } : {}) }) }),
   /** Bind a fresh public IP to a provisioned ghost. User role. */
   cycleCloudIp: (agentId: number) =>
     req<{ ok: boolean; ip: string }>(`/api/ghosts/cloud/${agentId}/cycle`,

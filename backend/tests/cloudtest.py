@@ -367,7 +367,7 @@ check("unicode survives", cloudcrypto.open_secret(cloudcrypto.seal_secret("clé-
 
 # =====================================================================
 print("\n== provision / cycle / terminate against a fake fleet ==")
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
 from app.models import Agent, AgentTask, CloudAccount, GhostBlock, Project  # noqa: E402
@@ -689,13 +689,28 @@ class FakeSsm:
         return {"Parameter": {"Value": "ami-resolved0001"}}
 
 
-def FakeFleet(world=AWS):
+class WorldQuotas:
+    """Service Quotas for one fake region: its `quota` as the applied
+    value, or a roomy 1000 when the world sets none (so a test about
+    something else is never capped by accident)."""
+
+    def __init__(self, world):
+        self.w = world
+
+    def get_service_quota(self, ServiceCode, QuotaCode):
+        q = self.w.quota if self.w.quota is not None else 1000
+        return {"Quota": {"Value": float(q)}}
+
+
+def FakeFleet(world=AWS, region="us-east-1", quotas="world"):
     """A REAL AwsFleet over a fake EC2: the fleet's own logic (waiter,
-    disassociate, release retry, tags) is what is under test."""
+    disassociate, release retry, tags, the headroom re-check) is what is
+    under test. `quotas=None` leaves the quota unreadable (assumed)."""
     calls, sleeps = [], []
     ec2 = FakeEc2(world, calls)
-    f = cloudaws.AwsFleet(region="us-east-1", ec2=ec2, ssm=FakeSsm(calls),
-                          sleep=sleeps.append)
+    q = (lambda: WorldQuotas(world)) if quotas == "world" else quotas
+    f = cloudaws.AwsFleet(region=region, ec2=ec2, ssm=FakeSsm(calls),
+                          quotas=q, sleep=sleeps.append)
     f.ec2, f.calls, f.sleeps = ec2, calls, sleeps
     return f
 
@@ -1279,15 +1294,55 @@ async def quota_section():
         pr, acct = await _load(s, "CLOUD-Q")
         acct.ami_id = "ami-pinned0001"
         await s.commit()
-        # Four ghosts into a quota of three: the fourth keeps its instance.
+        # Four ghosts into a quota of three: refused, nothing launched.
+        n_rows = (await s.execute(select(func.count()).select_from(Agent))).scalar_one()
         f = FakeFleet(QW)
-        made = await cloudaws.provision(s, pr, acct, 4,
+        try:
+            await cloudaws.provision(s, pr, acct, 4,
+                                     server_url="https://oddjob.acme.example",
+                                     fleet=f)
+            out["over"] = None
+        except cloudaws.CapacityError as e:
+            out["over"] = str(e)
+        out["over_calls"] = names(f.calls)
+        out["over_rows"] = (await s.execute(
+            select(func.count()).select_from(Agent))).scalar_one() - n_rows
+        # Three fit exactly.
+        f = FakeFleet(QW)
+        made = await cloudaws.provision(s, pr, acct, 3,
                                         server_url="https://oddjob.acme.example",
                                         fleet=f)
         out["prov"] = [_snap(a) for a in made]
         out["prov_calls"] = names(f.calls)
         out["prov_addrs"] = len(QW.addresses)
-        ids = [a.id for a in made]
+        # ...and then not one more.
+        f = FakeFleet(QW)
+        try:
+            await cloudaws.provision(s, pr, acct, 1, server_url="x", fleet=f)
+            out["full"] = None
+        except cloudaws.CapacityError as e:
+            out["full"] = str(e)
+        out["full_calls"] = names(f.calls)
+
+        # A ghost with no Elastic IP of its own -- what a cycle that lost
+        # the slot after its release-first swap leaves (see "race" below).
+        # Provision no longer makes one, so it is stood up by hand.
+        f = FakeFleet(QW)
+        iid = f.launch(ami="ami-x", instance_type="t3.small", user_data="",
+                       name="cloud-q-d", subnet_id=None, security_group_id=None,
+                       key_name=None)
+        f.wait_running(iid)
+        now = datetime.now(UTC)
+        d = Agent(project_id=pr.id, name="cloud-q-d", connection_mode="callback",
+                  target_os="linux", status="offline", cloud_account_id=acct.id,
+                  cloud_region="us-east-1", cloud_state="running",
+                  cloud_instance_id=iid, outbound_ip=f.public_ip(iid),
+                  outbound_ip_source="cloud-auto", cloud_ip_cycled_at=now,
+                  cloud_note=cloudaws._stamp(cloudaws.NO_EIP_QUOTA, now),
+                  **cloudaws._mint_token()[1])
+        s.add(d)
+        await s.commit()
+        ids = [a.id for a in made] + [d.id]
         out["ids"] = ids
         A, B, C, D = ids
 
@@ -1356,18 +1411,24 @@ async def quota_section():
 
 
 r = asyncio.run(quota_section())
+check("provision past the free Elastic IPs is refused, naming the room and region",
+      r["over"] == "only 3 Elastic IPs available in us-east-1; request fewer "
+                   "or raise the quota", str(r["over"]))
+check("...before anything was launched or allocated",
+      not {"run_instances", "allocate_address", "get_parameter"} & set(r["over_calls"])
+      and r["over_rows"] == 0, f"{r['over_calls']} rows={r['over_rows']}")
+check("...having read the addresses in use",
+      "describe_addresses" in r["over_calls"], str(r["over_calls"]))
 pv = r["prov"]
-check("provision at quota: all four instances kept and running",
-      len(pv) == 4 and all(p["state"] == "running" and p["iid"] for p in pv), str(pv))
-check("...three have an Elastic IP", sum(1 for p in pv if p["alloc"]) == 3, str(pv))
-noeip = [p for p in pv if not p["alloc"]]
-check("...the fourth has none, on its auto-assigned public IP, and is flagged",
-      len(noeip) == 1 and noeip[0]["ip"] and noeip[0]["ip"].startswith("192.0.2.")
-      and noeip[0]["src"] == "cloud-auto"
-      and (noeip[0]["note"] or "").startswith(cloudaws.NO_EIP_QUOTA), str(noeip))
-check("...no instance was terminated over it",
-      "terminate_instances" not in r["prov_calls"], str(r["prov_calls"]))
+check("provision of exactly the room: all three running, each with an Elastic IP",
+      len(pv) == 3 and all(p["state"] == "running" and p["iid"] and p["alloc"]
+                           for p in pv), str(pv))
+check("...no instance was terminated", "terminate_instances" not in r["prov_calls"],
+      str(r["prov_calls"]))
 check("...and the quota is exactly full", r["prov_addrs"] == 3, str(r["prov_addrs"]))
+check("one more at a full quota is refused with 'only 0'",
+      (r["full"] or "").startswith("only 0 Elastic IPs available in us-east-1")
+      and "run_instances" not in r["full_calls"], str(r["full"]))
 sw = r["swap"]
 seq = [c[0] for c in sw["calls"] if c[0] in ("allocate_address", "release_address",
                                               "associate_address")]
@@ -1621,7 +1682,8 @@ async def access_section():
 
             # Elastic IP headroom, with the stored key.
             async def head():
-                return await cloud_router.eip_headroom(project=pr.code, pr=pr, session=s)
+                return await cloud_router.eip_headroom(project=pr.code, region=None,
+                                                       pr=pr, session=s)
             out["h_default"] = await head()
             out["h_count"] = len(AWS.addresses)
             QUOTA_APPLIED[0] = 20
@@ -1635,7 +1697,8 @@ async def access_section():
             EC2_DENY[0] = False
             pr2 = (await s.execute(select(Project).where(Project.code == "CLOUD-2"))).scalar_one()
             try:
-                await cloud_router.eip_headroom(project=pr2.code, pr=pr2, session=s)
+                await cloud_router.eip_headroom(project=pr2.code, region=None,
+                                                pr=pr2, session=s)
                 out["h_none"] = None
             except Exception as e:  # noqa: BLE001
                 out["h_none"] = getattr(e, "status_code", repr(e))
@@ -1717,6 +1780,267 @@ for who, tok in (("user", bob), ("readonly", carol)):
     check("...and the refusal carries no secret", SECRET2 not in json.dumps(rr, default=str))
 st, _ = call("/api/ghosts/cloud/test?project=CLOUD-1", "POST", {}, token=dave)
 check("a non-member cannot test it", st in (403, 404), f"status={st}")
+
+# =====================================================================
+print("\n== regions: every enabled region with its Elastic IP room ==")
+call("/api/projects", "POST", {
+    "code": "CLOUD-R", "name": "Regions",
+    "members": [{"username": "bob", "role": "user"},
+                {"username": "carol", "role": "viewer"}]}, token=admin)
+st, _ = call("/api/ghosts/cloud?project=CLOUD-R", "PUT", {
+    "access_key_id": AKID, "secret_key": SECRET, "region": "us-east-1",
+    "max_instances": 50, "ami_id": "ami-pinned0001", "subnet_id": "subnet-0acme",
+    "security_group_id": "sg-0acme", "key_name": "acme-key",
+    "ghost_image": "example/ghost:test",
+    "server_url": "https://oddjob.acme.example"}, token=admin)
+check("regions project account saved", st == 200, f"status={st}")
+
+# One fake world per region. us-west-2 is full; ap-south-1 cannot count its
+# addresses; sa-east-1 does not answer in time; me-south-1 is not opted in.
+RW = {"us-east-1": FakeAws(quota=5), "eu-west-1": FakeAws(quota=3),
+      "us-west-2": FakeAws(quota=2), "ap-south-1": FakeAws(quota=5),
+      "sa-east-1": FakeAws(quota=5)}
+for _ in range(2):
+    FakeEc2(RW["us-west-2"], []).allocate_address(TagSpecifications=[])
+DESCRIBE_REGIONS = []
+REGIONS_DENY = [False]
+OPT = {"us-east-1": "opt-in-not-required", "eu-west-1": "opted-in",
+       "us-west-2": "opt-in-not-required", "ap-south-1": "opt-in-not-required",
+       "sa-east-1": "opt-in-not-required", "me-south-1": "not-opted-in"}
+
+
+class RegionEc2(FakeEc2):
+    def __init__(self, region):
+        super().__init__(RW.get(region) or FakeAws(), [])
+        self.region = region
+
+    def describe_regions(self, AllRegions=False):
+        DESCRIBE_REGIONS.append((self.region, AllRegions))
+        if REGIONS_DENY[0]:
+            raise FakeClientError("UnauthorizedOperation",
+                                  "not authorized to perform ec2:DescribeRegions")
+        return {"Regions": [{"RegionName": n, "OptInStatus": o} for n, o in OPT.items()]}
+
+    def describe_addresses(self, AllocationIds=None, Filters=None):
+        if self.region == "ap-south-1":
+            raise FakeClientError("RequestLimitExceeded", "slow down (fake)")
+        if self.region == "sa-east-1":
+            time.sleep(1.5)
+        return super().describe_addresses(AllocationIds, Filters)
+
+
+def region_client(service, akid, secret, region):
+    if service == "ec2":
+        return RegionEc2(region)
+    if service == "service-quotas":
+        return WorldQuotas(RW.get(region) or FakeAws())
+    raise AssertionError(service)
+
+
+async def regions_section():
+    from fastapi import HTTPException
+    out = {}
+    real = (cloudaws.aws_client, cloudaws.probe_server, cloudaws.fleet_for,
+            cloudaws.REGIONS_TIMEOUT)
+    fleets = []
+
+    def fake_fleet_for(account, region=None):
+        f = FakeFleet(RW[region or account.region], region=region or account.region)
+        fleets.append(f)
+        return f
+
+    cloudaws.aws_client = region_client
+    cloudaws.probe_server = fake_probe
+    cloudaws.fleet_for = fake_fleet_for
+    cloudaws.REGIONS_TIMEOUT = 0.5
+    try:
+        async with SessionLocal() as s:
+            pr, acct = await _load(s, "CLOUD-R")
+            root = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
+            cloudaws.invalidate_regions(acct.id)
+
+            async def regions(fresh=False):
+                return await cloud_router.regions(project=pr.code, fresh=fresh,
+                                                  pr=pr, session=s)
+
+            async def prov(n, region=None):
+                try:
+                    r = await cloud_router.provision(
+                        cloud_router.ProvisionIn(count=n, region=region),
+                        fake_request(), project=pr.code, pr=pr, user=root, session=s)
+                    return 201, r
+                except HTTPException as e:
+                    return e.status_code, e.detail
+
+            t0 = time.monotonic()
+            out["first"] = await regions()
+            out["first_secs"] = time.monotonic() - t0
+            out["dr_1"] = len(DESCRIBE_REGIONS)
+            out["second"] = await regions()
+            out["dr_2"] = len(DESCRIBE_REGIONS)
+
+            out["head_eu"] = await cloud_router.eip_headroom(
+                project=pr.code, region="eu-west-1", pr=pr, session=s)
+
+            # Launch in a region that is not the account's default.
+            n0 = (await s.execute(select(func.count()).select_from(Agent))).scalar_one()
+            out["eu"] = await prov(1, "eu-west-1")
+            out["eu_fleets"] = [(f.region, list(f.calls)) for f in fleets]
+            ids = [a["id"] for a in (out["eu"][1] or {}).get("agents", [])] \
+                if out["eu"][0] == 201 else []
+            out["eu_rows"] = [(a.cloud_region, a.cloud_state, a.cloud_instance_id)
+                              for a in [await s.get(Agent, i) for i in ids]]
+            out["eu_instances"] = sorted(RW["eu-west-1"].instances)
+            out["after_prov"] = await regions()
+            out["dr_3"] = len(DESCRIBE_REGIONS)
+
+            # ...and one in the default region keeps the account's network.
+            del fleets[:]
+            out["home"] = await prov(1)
+            out["home_fleets"] = [(f.region, list(f.calls)) for f in fleets]
+
+            # Past the room: eu-west-1 has 3, one used -> 2 free; ask 3.
+            del fleets[:]
+            n1 = (await s.execute(select(func.count()).select_from(Agent))).scalar_one()
+            out["over"] = await prov(3, "eu-west-1")
+            out["over_calls"] = [names(f.calls) for f in fleets]
+            out["over_rows"] = (await s.execute(
+                select(func.count()).select_from(Agent))).scalar_one() - n1
+            out["full"] = await prov(1, "us-west-2")
+            out["not_enabled"] = await prov(1, "me-south-1")
+            out["rows_total"] = (await s.execute(
+                select(func.count()).select_from(Agent))).scalar_one() - n0
+
+            # DescribeRegions refused: just the default region, said why.
+            REGIONS_DENY[0] = True
+            out["denied"] = await regions(fresh=True)
+            REGIONS_DENY[0] = False
+
+            # The quota unreadable: the AWS default of 5 still caps.
+            try:
+                await cloudaws.provision(s, pr, acct, 6, server_url="x",
+                                         fleet=FakeFleet(FakeAws(), quotas=None))
+                out["assumed"] = None
+            except cloudaws.CapacityError as e:
+                out["assumed"] = str(e)
+            ok5 = await cloudaws.provision(s, pr, acct, 2, server_url="x",
+                                           fleet=FakeFleet(FakeAws(), quotas=None))
+            out["assumed_ok"] = [a.cloud_state for a in ok5]
+    finally:
+        (cloudaws.aws_client, cloudaws.probe_server, cloudaws.fleet_for,
+         cloudaws.REGIONS_TIMEOUT) = real
+    return out
+
+
+r = asyncio.run(regions_section())
+f1 = r["first"]
+by = {x["region"]: x for x in f1["regions"]}
+check("regions: enabled (and opted-in) regions are listed, not the opted-out one",
+      sorted(by) == ["ap-south-1", "eu-west-1", "sa-east-1", "us-east-1", "us-west-2"]
+      and f1["listed"] is True and f1["note"] is None
+      and f1["default_region"] == "us-east-1", str(sorted(by)))
+check("...asked with AllRegions=False, of the default region",
+      DESCRIBE_REGIONS[0] == ("us-east-1", False), str(DESCRIBE_REGIONS[:1]))
+check("...each with its headroom: eu-west-1 3 free of 3",
+      by.get("eu-west-1", {}).get("free") == 3 and by["eu-west-1"]["quota"] == 3
+      and by["eu-west-1"]["in_use"] == 0 and by["eu-west-1"]["quota_source"] == "applied"
+      and "error" not in by["eu-west-1"], str(by.get("eu-west-1")))
+check("...us-west-2 full: 0 free", by.get("us-west-2", {}).get("free") == 0
+      and by["us-west-2"]["in_use"] == 2 and "error" not in by["us-west-2"],
+      str(by.get("us-west-2")))
+check("a region that errors carries `error`, and only that one",
+      "RequestLimitExceeded" in (by.get("ap-south-1", {}).get("error") or "")
+      and by["ap-south-1"].get("free") is None, str(by.get("ap-south-1")))
+check("a region that does not answer in time is an error, not a wait",
+      "no answer" in (by.get("sa-east-1", {}).get("error") or "")
+      and r["first_secs"] < 1.4, f"{by.get('sa-east-1')} {r['first_secs']:.2f}s")
+check("...while the others stand",
+      all("error" not in by[x] for x in ("us-east-1", "eu-west-1", "us-west-2")))
+check("the first read is not cached; the second is, with no new AWS call",
+      f1["cached"] is False and r["second"]["cached"] is True
+      and r["dr_2"] == r["dr_1"], f"{r['dr_1']} {r['dr_2']}")
+check("eip-headroom takes ?region=",
+      r["head_eu"]["region"] == "eu-west-1" and r["head_eu"]["quota"] == 3, str(r["head_eu"]))
+st_, eu = r["eu"]
+check("provision in a non-default region launches", st_ == 201
+      and eu.get("launched") == 1 and eu.get("region") == "eu-west-1", f"{st_} {eu}")
+check("...the agent row records that region",
+      r["eu_rows"] and all(x[0] == "eu-west-1" and x[1] == "running" for x in r["eu_rows"]),
+      str(r["eu_rows"]))
+check("...and the instance is in that region's world",
+      r["eu_rows"] and r["eu_rows"][0][2] in r["eu_instances"], str(r["eu_instances"]))
+eu_calls = [c for reg, cs in r["eu_fleets"] for c in cs]
+eu_launch = [c[1] for c in eu_calls if c[0] == "run_instances"]
+check("...through a fleet for that region",
+      {reg for reg, _ in r["eu_fleets"]} == {"eu-west-1"}, str([x[0] for x in r["eu_fleets"]]))
+check("...in its default VPC: no subnet, security group or key pair from the account",
+      len(eu_launch) == 1 and "SubnetId" not in eu_launch[0]["NetworkInterfaces"][0]
+      and "Groups" not in eu_launch[0]["NetworkInterfaces"][0]
+      and "KeyName" not in eu_launch[0], str(eu_launch))
+check("...on that region's AMI (SSM), not the default region's pinned one",
+      "get_parameter" in names(eu_calls) and eu_launch
+      and eu_launch[0]["ImageId"] == "ami-resolved0001", str(eu_launch[:1]))
+check("a provision drops the cached region list",
+      r["after_prov"]["cached"] is False and r["dr_3"] == r["dr_2"] + 1
+      and {x["region"]: x for x in r["after_prov"]["regions"]}["eu-west-1"]["free"] == 2,
+      str(r["after_prov"])[:300])
+st_, hm = r["home"]
+home_launch = [c[1] for _, cs in r["home_fleets"] for c in cs if c[0] == "run_instances"]
+check("provision in the default region keeps the account's subnet, group, key and AMI",
+      st_ == 201 and hm.get("region") == "us-east-1" and len(home_launch) == 1
+      and home_launch[0]["NetworkInterfaces"][0].get("SubnetId") == "subnet-0acme"
+      and home_launch[0]["NetworkInterfaces"][0].get("Groups") == ["sg-0acme"]
+      and home_launch[0].get("KeyName") == "acme-key"
+      and home_launch[0]["ImageId"] == "ami-pinned0001", f"{st_} {home_launch}")
+st_, d_ = r["over"]
+check("count past the region's free Elastic IPs is 409, naming room and region",
+      st_ == 409 and d_ == "only 2 Elastic IPs available in eu-west-1; request "
+                           "fewer or raise the quota", f"{st_} {d_}")
+check("...nothing launched, no row made",
+      all("run_instances" not in c for c in r["over_calls"]) and r["over_rows"] == 0,
+      f"{r['over_calls']} {r['over_rows']}")
+st_, d_ = r["full"]
+check("a full region is 409 'only 0'", st_ == 409
+      and str(d_).startswith("only 0 Elastic IPs available in us-west-2"), f"{st_} {d_}")
+st_, d_ = r["not_enabled"]
+check("a region not enabled for the account is 400", st_ == 400
+      and "me-south-1" in str(d_) and "not a region enabled" in str(d_), f"{st_} {d_}")
+check("only the two successful provisions made rows", r["rows_total"] == 2,
+      str(r["rows_total"]))
+dn = r["denied"]
+check("DescribeRegions denied: just the default region, with the note",
+      dn["listed"] is False and dn["note"] == cloudaws.NO_DESCRIBE_REGIONS
+      and [x["region"] for x in dn["regions"]] == ["us-east-1"]
+      and dn["regions"][0].get("free") is not None, str(dn))
+check("an unreadable quota still caps, at the assumed 5, and says so",
+      (r["assumed"] or "").startswith("only 5 Elastic IPs available in us-east-1")
+      and "AWS default of 5 is assumed" in r["assumed"], str(r["assumed"]))
+check("...and within it a provision goes ahead", r["assumed_ok"] == ["running", "running"],
+      str(r["assumed_ok"]))
+check("capacity_refusal counts a provision in flight",
+      cloudaws.capacity_refusal({"region": "eu-west-1", "free": 3, "quota": 3,
+                                 "quota_source": "applied", "note": None}, 2, 2)
+      == "only 1 Elastic IP available in eu-west-1; request fewer or raise the "
+         "quota (2 held by a provision still in progress)")
+check("...and refuses room it could not count",
+      "cannot be confirmed" in (cloudaws.capacity_refusal(
+          {"region": "eu-west-1", "free": None, "quota": 5, "quota_source": "assumed",
+           "note": "quota not readable"}, 1) or ""))
+for who, tok in (("user", bob), ("readonly", carol)):
+    st, _ = call("/api/ghosts/cloud/regions?project=CLOUD-R", token=tok)
+    check(f"{who} cannot list regions", st == 403, f"status={st}")
+    st, _ = call("/api/ghosts/cloud/provision?project=CLOUD-R", "POST",
+                 {"count": 1, "region": "eu-west-1"}, token=tok)
+    check(f"{who} cannot provision in a region", st == 403, f"status={st}")
+st, _ = call("/api/ghosts/cloud/regions?project=CLOUD-R", token=dave)
+check("a non-member cannot list regions", st in (403, 404), f"status={st}")
+st, _ = call("/api/ghosts/cloud/provision?project=CLOUD-R", "POST",
+             {"count": 1, "region": "not a region"}, token=admin)
+check("a malformed region is 422", st == 422, f"status={st}")
+st, _ = call("/api/ghosts/cloud/eip-headroom?project=CLOUD-R&region=x;y", token=admin)
+check("...on eip-headroom too", st == 422, f"status={st}")
+st, _ = call("/api/ghosts/cloud/regions?project=CLOUD-2", token=admin)
+check("regions with no account anywhere is 409", st == 409, f"status={st}")
 
 
 print("\n== cloud ghost routes check the role on the GHOST's project ==")
@@ -2233,7 +2557,6 @@ check("a probe that hangs is cut off at the preflight timeout",
       and r["slow_s"] < cloudaws.PREFLIGHT_TIMEOUT + 1.5, f"{r['slow_s']:.1f}s {r['slow']}")
 
 
-from sqlalchemy import func  # noqa: E402
 
 
 async def preflight_route():
@@ -2243,7 +2566,8 @@ async def preflight_route():
     out = {"launched": []}
     real_probe, real_prov = cloudaws.probe_server, cloudaws.provision
 
-    async def fake_provision(session, pr, account, count, *, server_url, fleet=None):
+    async def fake_provision(session, pr, account, count, *, server_url, region=None,
+                             fleet=None):
         out["launched"].append((count, server_url, bool(account.ghost_insecure)))
         return []
 
