@@ -55,7 +55,7 @@ func TestDialSignsTheTunnelPath(t *testing.T) {
 	s := &fakeSigner{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws, err := Dial(ctx, srv.URL, s)
+	ws, err := Dial(ctx, srv.URL, s, false)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -80,13 +80,55 @@ func TestDialSignsTheTunnelPath(t *testing.T) {
 	}
 }
 
+// A tunnel to a server on a self-signed certificate connects only when
+// the agent was started with --insecure -- and that it connects AT ALL
+// under --insecure is the whole point: the regression this guards is a
+// dial that verified the certificate regardless, so an agent that
+// heartbeated fine (its heartbeat client already honoured --insecure)
+// still could not open a single tunnel, and every host shell on such a
+// server stayed "pending" with "no route".
+func TestDialHonoursInsecureAgainstSelfSignedTLS(t *testing.T) {
+	var got []*http.Request
+	srv := httptest.NewTLSServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			got = append(got, r.Clone(context.Background()))
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.CloseNow() }()
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			<-ctx.Done()
+		}))
+	defer srv.Close()
+
+	// Secure (the default): the self-signed certificate is not trusted,
+	// so the dial must fail rather than connect.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := Dial(ctx, srv.URL, &fakeSigner{}, false); err == nil {
+		t.Error("a verifying dial trusted a self-signed certificate")
+	}
+
+	// Insecure: the same server, now reached.
+	ws, err := Dial(ctx, srv.URL, &fakeSigner{}, true)
+	if err != nil {
+		t.Fatalf("insecure dial to a self-signed server: %v", err)
+	}
+	defer ws.Close()
+	if len(got) == 0 {
+		t.Fatal("the insecure dial never reached the server")
+	}
+}
+
 func TestDialRefusesAnUrlWithNoScheme(t *testing.T) {
 	// A bare host would otherwise be dialled as whatever the library
 	// guesses, and a tunnel downgraded to cleartext is the one
 	// failure mode worth refusing outright.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := Dial(ctx, "oddjob.example:8443", &fakeSigner{}); err == nil {
+	if _, err := Dial(ctx, "oddjob.example:8443", &fakeSigner{}, false); err == nil {
 		t.Error("dialled a url with no scheme")
 	}
 }
@@ -102,7 +144,7 @@ func TestTextFramesAreRefused(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws, err := Dial(ctx, srv.URL, &fakeSigner{})
+	ws, err := Dial(ctx, srv.URL, &fakeSigner{}, false)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -174,7 +216,7 @@ func TestEndToEndOverAWebSocket(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws, err := Dial(ctx, srv.URL, &fakeSigner{})
+	ws, err := Dial(ctx, srv.URL, &fakeSigner{}, false)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

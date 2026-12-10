@@ -87,7 +87,7 @@ func (ts *tunnelServer) holdOpen(c *websocket.Conn) {
 
 func testTunnel(ts *tunnelServer) *proxyTunnel {
 	p := newProxyTunnel(func(ctx context.Context) (tunnelConn, error) {
-		return socksrelay.DialPath(ctx, ts.URL, socksrelay.TunnelPath, nopSigner{})
+		return socksrelay.DialPath(ctx, ts.URL, socksrelay.TunnelPath, nopSigner{}, false)
 	})
 	// Fast, so the reconnect test does not take a minute. The real
 	// schedule is socksrelay.Backoff's and is tested there.

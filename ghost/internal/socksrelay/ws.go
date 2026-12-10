@@ -2,6 +2,7 @@ package socksrelay
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"strings"
@@ -94,8 +95,8 @@ const ShellPath = "/api/ghosts/shell/tunnel"
 // proxy on its own say-so. Switching this on is a decision made in
 // Oddjob AND carried by the agent's own flag (`--proxy` /
 // GHOST_PROXY); internal/agent/proxy.go is the caller that holds both.
-func Dial(ctx context.Context, base string, s Signer) (*WS, error) {
-	return DialPath(ctx, base, TunnelPath, s)
+func Dial(ctx context.Context, base string, s Signer, insecure bool) (*WS, error) {
+	return DialPath(ctx, base, TunnelPath, s, insecure)
 }
 
 // DialPath is Dial against a named endpoint.
@@ -104,7 +105,7 @@ func Dial(ctx context.Context, base string, s Signer) (*WS, error) {
 // string: a signature over one path and a connection to another
 // would be a signature that proves nothing about where the agent
 // meant to connect.
-func DialPath(ctx context.Context, base, path string, s Signer) (*WS, error) {
+func DialPath(ctx context.Context, base, path string, s Signer, insecure bool) (*WS, error) {
 	u := strings.TrimRight(base, "/") + path
 	// ws:// for http://, wss:// for https://. The scheme is taken
 	// from the server URL this agent already enrolled against rather
@@ -127,9 +128,23 @@ func DialPath(ctx context.Context, base, path string, s Signer) (*WS, error) {
 		h.Set(k, v)
 	}
 
-	c, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{
-		HTTPHeader: h,
-	})
+	opts := &websocket.DialOptions{HTTPHeader: h}
+	if insecure {
+		// Honour the agent's --insecure here too. Without this the dial
+		// used the library default (http.DefaultClient, full certificate
+		// verification) while the heartbeat used client.New's insecure
+		// transport -- so against a server on a self-signed certificate
+		// (an engagement Oddjob on a bare IP, say) the agent heartbeated
+		// fine and looked online, but EVERY tunnel dial -- SOCKS proxy and
+		// host shell alike -- failed verification and refused to connect.
+		// The operator saw a shell that stayed "pending" and a terminal
+		// that said "no route". Same opt-in, same reasoning as client.New:
+		// the stream is sealed end-to-end and the server is pinned by its
+		// Ed25519 identity, so skipping certificate verification costs the
+		// transport's opinion of the peer, not the agent's.
+		opts.HTTPClient = insecureClient()
+	}
+	c, resp, err := websocket.Dial(ctx, u, opts)
 	// Closed on BOTH paths. A failed dial happens inside a reconnect
 	// loop, so leaking the handshake response once per attempt runs
 	// this agent out of file descriptors over a long outage -- which
@@ -149,6 +164,26 @@ func DialPath(ctx context.Context, base, path string, s Signer) (*WS, error) {
 	}
 	c.SetReadLimit(MaxFrame)
 	return &WS{c: c}, nil
+}
+
+// insecureClient is the HTTP client the tunnel handshake uses when the
+// agent was started with --insecure. It mirrors client.New's heartbeat
+// transport exactly -- cloned from the default so HTTP_PROXY, pool sizes
+// and timeouts are inherited, with certificate verification turned off --
+// so the tunnel trusts precisely what the heartbeat trusts and the two
+// cannot disagree about the same server.
+func insecureClient() *http.Client {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		tr = tr.Clone()
+	} else {
+		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	tr.TLSClientConfig = &tls.Config{
+		InsecureSkipVerify: true, // #nosec G402 — opt-in, mirrors client.New
+		MinVersion:         tls.VersionTLS12,
+	}
+	return &http.Client{Transport: tr}
 }
 
 // Backoff is how long to wait before dialling again, given how many
