@@ -93,6 +93,12 @@ st, j = call("/api/leads?project=LEAD", "POST",
              token=admin)
 check("only path words can be narrowed to a host", st == 422, st)
 st, j = call("/api/leads?project=LEAD", "POST",
+             {"kind": "name_label", "values": ["15", "1990", "api.2024"]},
+             token=admin)
+check("a purely numeric name label is refused, not filed",
+      st == 200 and not j["created"]
+      and set(j["refused"]) == {"15", "1990", "api.2024"}, str(j)[:300])
+st, j = call("/api/leads?project=LEAD", "POST",
              {"kind": "path_word", "values": ["x"], "host": "nope.acme.example"},
              token=admin)
 check("a host the engagement does not have is refused", st == 404, st)
@@ -118,6 +124,34 @@ check("an origin not swept yet gets its base run, not a lead re-run",
 snap.auto_web = "crawl"
 check("with brute force off nothing reads path words",
       not [x for x in plan(snap) if x.policy == "leads"])
+
+print("\n--- name labels go under ZONES, never under every host ---")
+# The flood: Kitchen Sink enumerate hands every host to amass as well
+# as its apex, so `tasked`/`searched` are full of hostnames. Two
+# numeric labels read as "a naming scheme" then went under each one.
+flood = Snapshot(
+    auto_amass=True,
+    targets=[("apps.acme.example", True), ("rpr.acme.example", True),
+             ("api.alt.www4.acme.example", True)],
+    tasked={("amass", "acme.example"), ("amass", "apps.acme.example"),
+            ("amass", "rpr.acme.example"),
+            ("amass", "api.alt.www4.acme.example")},
+    searched={"www4.acme.example"},
+    leads={"name_label": {None: {"15", "1990", "staging"}}})
+c = [x for x in plan(flood) if x.policy == "leads"]
+check("one re-run, under the zone, not one per enumerated host",
+      [(x.subject, x.args.get("brute_words")) for x in c]
+      == [("acme.example", ["staging"])], [(x.subject, x.args) for x in c])
+check("a numeric label already accepted before the rule is never sent",
+      not any(w in ("15", "1990") for x in c
+              for w in x.args.get("brute_words") or []), c)
+flood.leads = {"name_label": {None: {"15", "1990"}}}
+check("with only numeric labels, nothing is re-run at all",
+      not [x for x in plan(flood) if x.policy == "leads"])
+check("usable_label: names yes, numbers no",
+      L.usable_label("staging") and L.usable_label("api2")
+      and L.usable_label("v2.dev") and not L.usable_label("15")
+      and not L.usable_label("api.1990") and not L.usable_label(""))
 
 print("\n--- end to end through the standing orders ---")
 
@@ -208,6 +242,39 @@ async def e2e():
     st, pr_out = call("/api/projects/LEAD", token=admin)
     check("the switch reads back", pr_out.get("leads_auto_accept") is True,
           pr_out.get("leads_auto_accept"))
+
+    # The backlog cap. A new zone is owed amass, and would be queued --
+    # unless the project is already holding AUTO_BACKLOG_CAP of them.
+    from app.automation import AUTO_BACKLOG_CAP
+    call("/api/leads?project=LEAD", "POST",
+         {"kind": "root", "values": ["capped.acme.example"]}, token=admin)
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "LEAD"))).scalar_one()
+        s.add_all([AgentTask(project_id=pr.id, kind="amass", status="queued",
+                             args=json.dumps({"domain": f"b{i}.acme.example"}))
+                   for i in range(AUTO_BACKLOG_CAP)])
+        await s.commit()
+        n = await run_once(s, pr)
+        fresh = (await s.execute(select(AgentTask.id).where(
+            AgentTask.project_id == pr.id, AgentTask.kind == "amass",
+            AgentTask.args.like('%capped.acme.example%')))).all()
+    check(f"no new amass while {AUTO_BACKLOG_CAP} are already queued",
+          not fresh and not n.get("auto_amass"), n)
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "LEAD"))).scalar_one()
+        one = (await s.execute(select(AgentTask).where(
+            AgentTask.project_id == pr.id, AgentTask.kind == "amass",
+            AgentTask.status == "queued").limit(1))).scalar_one()
+        one.status = "done"
+        await s.commit()
+        n = await run_once(s, pr)
+        fresh = (await s.execute(select(AgentTask.id).where(
+            AgentTask.project_id == pr.id, AgentTask.kind == "amass",
+            AgentTask.args.like('%capped.acme.example%')))).all()
+    check("...and it is topped back up as the backlog drains",
+          len(fresh) == 1 and n.get("auto_amass") == 1, n)
 
 
 asyncio.run(e2e())

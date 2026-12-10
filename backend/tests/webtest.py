@@ -800,6 +800,104 @@ if _was_busy is not None:
          {"status": "done", "output": json.dumps(_wire(_was_busy)),
           "stderr": "", "summary": "replay", "exit_code": 0}, key=GKEY)
 
+# A replay is created ready to go. It used to sit `awaiting` behind
+# full slots -- two twenty-minute amass runs on a `--parallel 2` ghost --
+# until somebody called /launch. Now it rides over the slot count.
+print("-- a replay does not wait for a slot, or for /launch --")
+for _i in range(2):
+    call(f"/api/ghosts/{GID}/tasks?project={_X}", "POST",
+         {"kind": "nslookup", "args": {"targets": [f"full{_i}.acme.example"]}},
+         token=admin)
+call("/api/ghosts/heartbeat", "POST",
+     {"ready": True, "slots_free": 2, "capacity": 2, "running_tasks": []},
+     key=GKEY)
+# Everything it holds, including anything an earlier beat in this suite
+# handed it and nobody finished: "full" is running as many as capacity.
+_full = [t["id"] for t in (call(f"/api/ghosts/tasks?project={_X}&limit=500",
+                                token=admin)[1] or [])
+         if t.get("agent_id") == GID
+         and t.get("raw_status") in ("claimed", "running")]
+check("the ghost is holding work in every slot it has", len(_full) >= 2,
+      str(_full))
+st, _fq = call(f"/api/web/{seed['id']}/replay", "POST",
+               {"raw": _raw.replace("application/json", "application/full")},
+               token=admin)
+check("the reply says no launch is needed, and that it is queued",
+      st == 200 and _fq.get("launch_needed") is False
+      and _fq.get("state") == "queued", f"{st} {str(_fq)[:160]}")
+# Full, not vetoing: `ready` false with as many running as its capacity.
+_fb = call("/api/ghosts/heartbeat", "POST",
+           {"ready": False, "slots_free": 0, "capacity": len(_full),
+            "running_tasks": _full}, key=GKEY)[1] or {}
+_got = _take(_fq["task_id"], _fb)
+check("a ghost with every slot busy is handed the replay on its next beat",
+      _got is not None, str(_fb)[:200])
+if _got is not None:
+    call(f"/api/ghosts/tasks/{_fq['task_id']}/result", "POST",
+         {"status": "done", "output": json.dumps(_wire(_got)), "stderr": "",
+          "summary": "replay", "exit_code": 0}, key=GKEY)
+# A ghost holding itself off on memory says `ready: false` with slots
+# to spare. That is a veto about the host, and the express lane obeys it.
+st, _vq = call(f"/api/web/{seed['id']}/replay", "POST",
+               {"raw": _raw.replace("application/json", "application/veto")},
+               token=admin)
+_vb = call("/api/ghosts/heartbeat", "POST",
+           {"ready": False, "slots_free": 0, "capacity": len(_full) + 2,
+            "running_tasks": _full}, key=GKEY)[1] or {}
+check("...but not while the ghost vetoes work on memory",
+      _take(_vq["task_id"], _vb) is None, str(_vb)[:200])
+for _tid in _full:
+    call(f"/api/ghosts/tasks/{_tid}/result", "POST",
+         {"status": "done", "output": "[]", "stderr": "", "summary": "done",
+          "exit_code": 0}, key=GKEY)
+_vt = _take(_vq["task_id"])
+check("and it goes as soon as the veto lifts", _vt is not None)
+if _vt is not None:
+    call(f"/api/ghosts/tasks/{_vq['task_id']}/result", "POST",
+         {"status": "done", "output": json.dumps(_wire(_vt)), "stderr": "",
+          "summary": "replay", "exit_code": 0}, key=GKEY)
+
+# The ghost that is idle because it cannot run anything is not where a
+# replay goes. One engagement pinned 35 replays to a ghost that had
+# completed nothing and failed nothing; "holding nothing" was the whole
+# test for idle, and a ghost that cannot do the work holds nothing.
+print("-- a replay goes to a ghost that can run it --")
+st, _en2 = call(f"/api/ghosts?project={_X}", "POST",
+                {"name": "aaa-no-replay"}, token=admin)
+_K2 = (_en2 or {}).get("callback_key")
+_A2 = ((_en2 or {}).get("agent") or {}).get("id")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "test",
+      "hostname": "ghost2", "privileged": False, "tools": {},
+      "runner_kinds": ["nslookup"]}, key=_K2)
+# Ahead of GID in the order pick_ghost walks, and idle.
+call(f"/api/ghosts/{_A2}?project={_X}", "PATCH", {"priority": 0}, token=admin)
+call("/api/ghosts/heartbeat", "POST", {"ready": True, "running_tasks": []},
+     key=_K2)
+# GID made busy, so the build-less ghost is the only "idle" one.
+call(f"/api/ghosts/{GID}/tasks?project={_X}", "POST",
+     {"kind": "nslookup", "args": {"targets": ["busy.acme.example"]}},
+     token=admin)
+_bh = [t["id"] for t in (_beat().get("tasks") or [])]
+st, _rq = call(f"/api/web/{seed['id']}/replay", "POST",
+               {"raw": _raw.replace("application/json", "application/able")},
+               token=admin)
+check("an idle ghost whose build has no replay runner is passed over",
+      st == 200 and _rq.get("agent_id") == GID and _rq.get("agent_id") != _A2,
+      f"{st} {str(_rq)[:160]}")
+for _tid in _bh:
+    call(f"/api/ghosts/tasks/{_tid}/result", "POST",
+         {"status": "done", "output": "[]", "stderr": "", "summary": "done",
+          "exit_code": 0}, key=GKEY)
+_rt = _take(_rq["task_id"]) if st == 200 else None
+if _rt is not None:
+    call(f"/api/ghosts/tasks/{_rq['task_id']}/result", "POST",
+         {"status": "done", "output": json.dumps(_wire(_rt)), "stderr": "",
+          "summary": "replay", "exit_code": 0}, key=GKEY)
+# Out of the way of everything after this: killed, so pick_ghost and
+# the rest of the suite see the one ghost they were written against.
+call(f"/api/ghosts/{_A2}?project={_X}", "DELETE", token=admin)
+
 # No ghost at all. A real answer about the engagement, not an error to
 # swallow and not a quiet fallback to sending it from this server --
 # which is the whole thing this change exists to stop.

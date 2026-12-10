@@ -4364,5 +4364,106 @@ check("...and it finishes with no attempt ever counted against it",
       str(row)[:200])
 
 
+# ======================================================================
+# A port list is a port list: tidied, and refused when it carries flags
+# ======================================================================
+print("\n--- ports: de-duplicated, and never a place for flags ---")
+call("/api/projects", "POST", {"code": "PORTS", "name": "Ports"}, token=admin)
+st, _pen = call("/api/ghosts?project=PORTS", "POST", {"name": "pt"}, token=admin)
+PKEY = (_pen or {}).get("callback_key")
+PID = ((_pen or {}).get("agent") or {}).get("id")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "test",
+      "hostname": "pt", "privileged": True, "tools": {"nmap": "7.94"}},
+     key=PKEY)
+
+# The task that failed on every Ghost: a hand-built union of several
+# hosts' open ports, repeating two of them, with flags typed on the end.
+st, j = call("/api/ghosts/tasks?project=PORTS", "POST",
+             {"kind": "nmap", "args": {
+                 "targets": ["www.acme.example"],
+                 "ports": "80,443,8080,8443,4202,4201,4200,4103,4102,4101,"
+                          "465,4000,4003,4002,4001,4000,465 -O -A"}},
+             token=admin)
+check("flags inside `ports` are refused with a 422, not queued",
+      st == 422 and "must be ports and ranges" in str(j), f"{st} {str(j)[:160]}")
+st, j = call(f"/api/ghosts/{PID}/tasks?project=PORTS", "POST",
+             {"kind": "nmap", "args": {"targets": ["www.acme.example"],
+                                       "ports": "80 443"}}, token=admin)
+check("...on the agent-addressed route too, whitespace and all",
+      st == 422, f"{st} {str(j)[:160]}")
+st, j = call("/api/ghosts/tasks/bulk?project=PORTS", "POST",
+             {"kind": "nmap", "subjects": ["a.acme.example", "b.acme.example"],
+              "args": {"ports": "22,80 --script=vuln"}}, token=admin)
+check("...and on the bulk route, before any task is made",
+      st == 422, f"{st} {str(j)[:160]}")
+st, j = call("/api/ghosts/tasks?project=PORTS", "POST",
+             {"kind": "nmap", "args": {
+                 "targets": ["www.acme.example"],
+                 "ports": "80,443,8080,8443,4203,4202,4201,4200,465, 4000,"
+                          "4003,4002,4001,4000,465"}},
+             token=admin)
+check("a list with repeats is queued de-duplicated, sorted and collapsed",
+      st == 201 and (j.get("args") or {}).get("ports")
+      == "80,443,465,4000-4003,4200-4203,8080,8443",
+      f"{st} {str(j)[:200]}")
+st, j = call("/api/ghosts/tasks?project=PORTS", "POST",
+             {"kind": "nmap", "args": {"targets": ["www.acme.example"],
+                                       "ports": "T:443,80,80,U:161,53,53"}},
+             token=admin)
+check("protocol prefixes survive, each group tidied on its own",
+      st == 201 and (j.get("args") or {}).get("ports") == "T:80,443,U:53,161",
+      f"{st} {str(j)[:200]}")
+
+from app import portargs as _ps  # noqa: E402
+
+for _bad in ("70000", "80,a", "1-2-3", "80 -O -A"):
+    try:
+        _ps.normalise(_bad)
+        check(f"{_bad!r} is refused", False)
+    except _ps.PortArgError:
+        check(f"{_bad!r} is refused", True)
+check("a kind that is not a port scanner is untouched",
+      _ps.prepare("httpx", {"ports": "80 -x"}) == {"ports": "80 -x"})
+
+# ======================================================================
+# Launch now: the task actually reaches the ghost
+# ======================================================================
+print("\n--- launch now hands the task over, slot or no slot ---")
+# Every slot busy.
+for _i in range(2):
+    call(f"/api/ghosts/{PID}/tasks?project=PORTS", "POST",
+         {"kind": "nslookup", "args": {"targets": [f"l{_i}.acme.example"]}},
+         token=admin)
+_lhold = [t["id"] for t in (call("/api/ghosts/heartbeat", "POST",
+                                 {"ready": True, "slots_free": 2,
+                                  "capacity": 2, "running_tasks": []},
+                                 key=PKEY)[1] or {}).get("tasks") or []]
+st, _lt = call("/api/ghosts/tasks?project=PORTS", "POST",
+               {"kind": "nslookup", "args": {"targets": ["now.acme.example"]}},
+               token=admin)
+LT = (_lt or {}).get("id")
+_full_beat = {"ready": False, "slots_free": 0, "capacity": 2,
+              "running_tasks": _lhold}
+_hb = call("/api/ghosts/heartbeat", "POST", _full_beat, key=PKEY)[1] or {}
+check("an ordinary pooled task waits while every slot is busy",
+      not any(t.get("id") == LT for t in _hb.get("tasks") or []),
+      str(_hb)[:160])
+st, _l = call(f"/api/ghosts/tasks/{LT}/launch?project=PORTS", "POST",
+              token=admin)
+check("launch addresses it and says it is still awaiting the beat",
+      st == 200 and _l.get("agent_id") == PID and _l.get("state") == "awaiting",
+      f"{st} {str(_l)[:160]}")
+_hb = call("/api/ghosts/heartbeat", "POST", _full_beat, key=PKEY)[1] or {}
+check("...and the next beat hands it over even with every slot busy",
+      any(t.get("id") == LT for t in _hb.get("tasks") or []),
+      str(_hb)[:200])
+_row = next((r for r in (call("/api/ghosts/tasks?project=PORTS",
+                              token=admin)[1] or []) if r["id"] == LT), {})
+check("...so it is in progress on that ghost, not stuck claimed-and-unsent",
+      _row.get("raw_status") == "claimed" and _row.get("agent_id") == PID,
+      str(_row)[:160])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

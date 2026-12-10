@@ -434,6 +434,8 @@ func readOut(path string) string {
 // needing nmap, a network or root.
 func nmapArgv(args map[string]any, outPath string, tg []string, rawSockets bool) []string {
 	argv := []string{"-oX", outPath}
+	// ONE argv element, never split: see checkPorts, which runNmap
+	// asks before it gets here.
 	ports := str(args, "ports")
 	if ports != "" {
 		argv = append(argv, "-p", ports)
@@ -844,6 +846,9 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	if len(tg) == 0 {
 		return failed("nmap needs `targets`")
 	}
+	if err := checkPorts(str(args, "ports")); err != nil {
+		return failed("nmap: %v", err)
+	}
 	if tools.Path("nmap") == "" {
 		return failed("nmap is not installed on this agent")
 	}
@@ -985,6 +990,9 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 	tg := targets(args)
 	if len(tg) == 0 {
 		return failed("masscan needs `targets`")
+	}
+	if err := checkPorts(str(args, "ports")); err != nil {
+		return failed("masscan: %v", err)
 	}
 	if tools.Path("masscan") == "" {
 		return failed("masscan is not installed on this agent")
