@@ -1211,6 +1211,10 @@ export interface GhostAgent {
   /** Scheduled IP cycles failed in a row; rotation backs off on them. */
   cloud_cycle_failures?: number
   cloud_cycle_failed_at?: string | null
+  /** Set on a cloud ghost still awaiting first contact ten minutes after
+   *  launch: it is almost certainly never going to connect. Says what to
+   *  check. Null otherwise. */
+  cloud_hint?: string | null
   /** Hosts refusing this ghost right now (open, within the cooldown) —
    *  what the dispatcher is steering work away from. */
   active_blocks?: GhostBlock[]

@@ -55,6 +55,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from .. import (
     agentcrypto,
     audit,
+    cloudaws,
     cloudblock,
     clouds,
     countrygate,
@@ -570,6 +571,10 @@ class AgentOut(BaseModel):
     #: and when the last one failed.
     cloud_cycle_failures: int = 0
     cloud_cycle_failed_at: datetime | None = None
+    #: Set on a cloud Ghost still awaiting first contact well after launch
+    #: (cloudaws.NEVER_CONNECTED_AFTER): it is almost certainly never going
+    #: to connect, and says what to check. Null otherwise.
+    cloud_hint: str | None = None
     #: Hosts currently refusing this Ghost (open, within the cooldown):
     #: [{host, waf, status, evidence, hits, first_seen, last_seen}].
     #: Only filled on the fleet list, which loads them in one query.
@@ -911,6 +916,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
                        if a.cloud_account_id is not None else None),
         cloud_cycle_failures=a.cloud_cycle_failures or 0,
         cloud_cycle_failed_at=a.cloud_cycle_failed_at,
+        cloud_hint=cloudaws.cloud_hint(a),
         active_blocks=blocks or [])
 
 

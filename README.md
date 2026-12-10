@@ -216,6 +216,20 @@ addresses. It also releases unassociated addresses tagged `oddjob=ghost`
 that no Ghost holds. It never touches an address tagged otherwise, or
 one with no tags.
 
+Each instance is launched with an explicit primary network interface
+(`DeleteOnTermination`, tagged `oddjob=ghost`), so terminating it removes
+the interface too. After a terminate, Oddjob waits up to a minute for the
+instance to reach `terminated` and deletes any interface of it still
+`available`. The sweep deletes `available` interfaces tagged
+`oddjob=ghost`, and never an untagged one or one in use.
+
+**Provision refuses (409) before launching anything** if this server
+cannot reach the Server URL the Ghosts would dial, or if that URL is
+https with a certificate that does not verify while "Ghosts skip TLS
+verification" is off. A Ghost that cannot connect cannot be fixed in
+place. One that has still not made first contact ten minutes after launch
+is flagged in the Ghost list ("never connected").
+
 **Test access** in the dialog runs `sts:GetCallerIdentity`, which needs no
 permission. If the policy also allows `servicequotas:GetServiceQuota`
 (and `GetAWSDefaultServiceQuota`), it shows how much Elastic IP quota is
@@ -232,11 +246,13 @@ Give the key this policy and nothing more:
         "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
         "ec2:DescribeAddresses", "ec2:AllocateAddress",
         "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress"] },
+        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces"] },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
       "Condition": { "StringEquals": {
         "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
     { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
+      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
+    { "Effect": "Allow", "Resource": "*", "Action": "ec2:DeleteNetworkInterface",
       "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
     { "Effect": "Allow", "Action": "ssm:GetParameter",
       "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
@@ -246,8 +262,11 @@ Give the key this policy and nothing more:
 
 `CreateTags` is limited to tags applied in the same call that creates the
 resource, so the key cannot retag anything that already exists.
-`TerminateInstances` only works on instances Oddjob tagged when it
-launched them.
+`TerminateInstances` and `DeleteNetworkInterface` only work on instances
+and interfaces Oddjob tagged when it launched them. A key on the older
+policy (without the two network-interface actions) still provisions and
+terminates; only the interface check and sweep are skipped, with a log
+line saying so.
 
 ---
 

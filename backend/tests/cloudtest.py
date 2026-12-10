@@ -389,6 +389,8 @@ class FakeAws:
     def __init__(self, quota=None):
         self.instances = {}   # iid -> {"state", "tags", "auto_ip"}
         self.addresses = {}   # alloc -> {"ip", "assoc", "iid", "tags"}
+        # eni -> {"status": in-use|available, "iid", "dot", "tags", "desc"}
+        self.enis = {}
         self.n = 0
         # The region's Elastic IP quota: AllocateAddress answers
         # AddressLimitExceeded once this many addresses exist. None = no limit.
@@ -423,6 +425,11 @@ class FakeEc2:
         self.release_busy = {}    # alloc -> releases still refused (lag)
         self.release_stuck = set()
         self.associate_fails = None   # an exception every associate raises
+        # The instance_terminated waiter gives up (the instance is slow to
+        # leave shutting-down): the post-terminate ENI check must not wait.
+        self.terminate_slow = False
+        # DescribeNetworkInterfaces refused (a key on the older policy).
+        self.eni_denied = False
         # Releases after which someone else (not Oddjob) allocates an
         # address at once -- the race the release-first swap can lose.
         self.steal_after_release = 0
@@ -434,9 +441,29 @@ class FakeEc2:
     def run_instances(self, **kw):
         self.calls.append(("run_instances", kw))
         self._f("run_instances")
+        nics = kw.get("NetworkInterfaces") or []
+        if nics and ("SubnetId" in kw or "SecurityGroupIds" in kw
+                     or "SecurityGroups" in kw):
+            # What EC2 answers when both forms are given.
+            raise FakeClientError(
+                "InvalidParameterCombination",
+                "Network interfaces and an instance-level subnet ID or "
+                "security groups may not be specified on the same request")
+        if nics and any(n.get("DeviceIndex") != 0 for n in nics[:1]):
+            raise FakeClientError("InvalidParameterValue", "DeviceIndex")
         iid = f"i-fake{self.w.next():04d}"
         self.w.instances[iid] = {"state": "pending", "auto_ip": self._auto_ip(),
                                  "tags": _tags(kw.get("TagSpecifications"), "instance")}
+        # The primary interface. Without an explicit spec EC2 makes one
+        # that is deleted on termination and carries no tags of ours.
+        nic = nics[0] if nics else {}
+        eni = f"eni-fake{self.w.next():04d}"
+        self.w.enis[eni] = {
+            "status": "in-use", "iid": iid,
+            "dot": nic.get("DeleteOnTermination", True) if nics else True,
+            "tags": _tags(kw.get("TagSpecifications"), "network-interface"),
+            "desc": nic.get("Description", ""),
+            "subnet": nic.get("SubnetId"), "groups": nic.get("Groups")}
         return {"Instances": [{"InstanceId": iid, "State": {"Name": "pending"}}]}
 
     def get_waiter(self, name):
@@ -445,12 +472,72 @@ class FakeEc2:
         class W:
             def wait(self, InstanceIds, WaiterConfig=None):
                 ec2.calls.append(("wait", name, tuple(InstanceIds), dict(WaiterConfig or {})))
+                if name == "instance_terminated":
+                    if ec2.terminate_slow:
+                        raise RuntimeError(
+                            "Waiter InstanceTerminated failed: Max attempts exceeded")
+                    for i in InstanceIds:
+                        ec2._finish_terminate(i)
+                    return
                 if ec2.waiter_timeout:
                     raise RuntimeError("Waiter InstanceRunning failed: Max attempts exceeded")
                 for i in InstanceIds:
                     if ec2.w.instances[i]["state"] == "pending":
                         ec2.w.instances[i]["state"] = "running"
         return W()
+
+    def _finish_terminate(self, iid):
+        """shutting-down -> terminated, as EC2 does in its own time: the
+        interfaces marked DeleteOnTermination go; any other is detached
+        and left `available`."""
+        inst = self.w.instances[iid]
+        if inst["state"] not in ("shutting-down", "terminated"):
+            raise RuntimeError(f"Waiter InstanceTerminated failed: {inst['state']}")
+        inst["state"] = "terminated"
+        for eni, n in list(self.w.enis.items()):
+            if n["iid"] == iid:
+                if n["dot"]:
+                    del self.w.enis[eni]
+                else:
+                    n["iid"], n["status"] = None, "available"
+
+    def describe_network_interfaces(self, NetworkInterfaceIds=None, Filters=None):
+        self.calls.append(("describe_network_interfaces",
+                           tuple((f["Name"], tuple(f["Values"])) for f in Filters or ())))
+        if self.eni_denied:
+            raise FakeClientError("UnauthorizedOperation", "not authorized (fake)")
+        items = list(self.w.enis.items())
+        for f in Filters or ():
+            v = f["Values"]
+            if f["Name"] == "network-interface-id":
+                items = [(x, n) for x, n in items if x in v]
+            elif f["Name"] == "status":
+                items = [(x, n) for x, n in items if n["status"] in v]
+            elif f["Name"].startswith("tag:"):
+                k = f["Name"][4:]
+                items = [(x, n) for x, n in items if n["tags"].get(k) in v]
+            else:
+                raise AssertionError(f["Name"])
+        out = []
+        for x, n in items:
+            d = {"NetworkInterfaceId": x, "Status": n["status"],
+                 "Description": n["desc"],
+                 "TagSet": [{"Key": k, "Value": v} for k, v in n["tags"].items()]}
+            if n["iid"]:
+                d["Attachment"] = {"InstanceId": n["iid"], "DeviceIndex": 0,
+                                   "DeleteOnTermination": n["dot"]}
+            out.append(d)
+        return {"NetworkInterfaces": out}
+
+    def delete_network_interface(self, NetworkInterfaceId):
+        self.calls.append(("delete_network_interface", NetworkInterfaceId))
+        n = self.w.enis.get(NetworkInterfaceId)
+        if n is None:
+            raise FakeClientError("InvalidNetworkInterfaceID.NotFound", NetworkInterfaceId)
+        if n["status"] != "available":
+            raise FakeClientError("InvalidNetworkInterface.InUse", NetworkInterfaceId)
+        del self.w.enis[NetworkInterfaceId]
+        return {}
 
     def _auto_ip(self):
         """A default-VPC auto-assigned public IP: a fresh one each time."""
@@ -536,7 +623,11 @@ class FakeEc2:
             inst = self.w.instances.get(i)
             if inst is None:
                 raise FakeClientError("InvalidInstanceID.NotFound", i)
-            d = {"InstanceId": i, "State": {"Name": inst["state"]}}
+            d = {"InstanceId": i, "State": {"Name": inst["state"]},
+                 "NetworkInterfaces": [
+                     {"NetworkInterfaceId": x,
+                      "Attachment": {"DeleteOnTermination": n["dot"]}}
+                     for x, n in self.w.enis.items() if n["iid"] == i]}
             bound = [a["ip"] for a in self.w.addresses.values() if a["iid"] == i]
             ip = bound[0] if bound else inst.get("auto_ip")
             if ip and inst["state"] not in ("terminated", "shutting-down"):
@@ -756,6 +847,21 @@ check("user-data never carries the AWS secret",
 check("instances are tagged oddjob=ghost (the IAM terminate condition needs it)",
       all(_tags(k["TagSpecifications"], "instance").get("oddjob") == "ghost" for k in launches))
 check("one launch per agent", len(launches) == 2)
+check("launch passes an explicit primary interface, deleted on termination",
+      all(len(k.get("NetworkInterfaces") or []) == 1
+          and k["NetworkInterfaces"][0].get("DeviceIndex") == 0
+          and k["NetworkInterfaces"][0].get("DeleteOnTermination") is True
+          and k["NetworkInterfaces"][0].get("AssociatePublicIpAddress") is True
+          for k in launches), str([k.get("NetworkInterfaces") for k in launches]))
+check("...and no top-level SubnetId/SecurityGroupIds beside it (EC2 refuses both)",
+      not any("SubnetId" in k or "SecurityGroupIds" in k for k in launches))
+check("ENIs are tagged oddjob=ghost at launch",
+      all(_tags(k["TagSpecifications"], "network-interface").get("oddjob") == "ghost"
+          for k in launches))
+check("the fake recorded each Ghost's ENI as DeleteOnTermination",
+      all(any(n["iid"] == m[3] and n["dot"] is True
+              and n["tags"].get("oddjob") == "ghost" for n in AWS.enis.values())
+          for m in made), str(AWS.enis)[:300])
 for m in made:
     iid = m[3]
     w = [i for i, c in enumerate(calls) if c[0] == "wait" and iid in c[2]]
@@ -973,11 +1079,16 @@ async def terminate_section():
             out["fail"] = (a.cloud_state, a.cloud_note, a.cloud_eip_alloc_id,
                            AWS.addresses.get(alloc, {}).get("iid"))
         f = FakeFleet()
+        enis = [x for x, n in AWS.enis.items() if n["iid"] == iid]
         await cloudaws.terminate(s, a, acct, fleet=f)
         await s.refresh(a)
         out["ok"] = (a.cloud_state, a.cloud_eip_alloc_id, list(f.calls), iid, alloc,
                      a.cloud_eip_leaked, AWS.instances[iid]["state"],
                      alloc in AWS.addresses)
+        # The ENI check runs after the request has its answer; wait for it.
+        await cloudaws.drain_followups()
+        out["eni"] = {"before": enis, "left": [x for x in enis if x in AWS.enis],
+                      "state": AWS.instances[iid]["state"], "calls": list(f.calls)}
 
         # A terminate whose address EC2 will not let go of.
         b = await s.get(Agent, FILL_IDS[0])
@@ -986,6 +1097,7 @@ async def terminate_section():
         balloc = b.cloud_eip_alloc_id
         await cloudaws.terminate(s, b, acct, fleet=f)
         await s.refresh(b)
+        await cloudaws.drain_followups()
         out["leak"] = {"alloc": balloc, "state": b.cloud_state, "leaked": b.cloud_eip_leaked,
                        "note": b.cloud_note, "cur": b.cloud_eip_alloc_id,
                        "sleeps": list(f.sleeps),
@@ -1011,7 +1123,17 @@ check("...terminates, THEN disassociates, THEN releases",
 check("...the association looked up by allocation id",
       ("describe_addresses", (alloc,), ()) in tcalls, str(tcalls))
 check("...the instance is shutting down and the address is gone",
-      istate == "shutting-down" and not still)
+      istate in ("shutting-down", "terminated") and not still, istate)
+en = r["eni"]
+check("terminate: the instance's ENI was read before terminating",
+      len(en["before"]) == 1, str(en))
+check("...the follow-up waited (bounded) for `terminated`",
+      any(c[0] == "wait" and c[1] == "instance_terminated"
+          and 0 < c[3]["Delay"] * c[3]["MaxAttempts"] <= 90 for c in en["calls"])
+      and en["state"] == "terminated", str([c for c in en["calls"] if c[0] == "wait"]))
+check("...then checked the ENI is gone (DeleteOnTermination took it)",
+      en["left"] == [] and "describe_network_interfaces" in names(en["calls"])
+      and "delete_network_interface" not in names(en["calls"]), str(en["calls"][-3:]))
 check("...nothing leaked", leaked is None)
 lk = r["leak"]
 check("a terminate whose release keeps failing still terminates",
@@ -1871,6 +1993,7 @@ async def insecure_provision_section():
             if a.cloud_instance_id:
                 await cloudaws.terminate(s, a, acct, fleet=fleet)
         await s.commit()
+        await cloudaws.drain_followups()
     return st, [c[1] for c in fleet.calls if c[0] == "run_instances"]
 
 
@@ -1895,6 +2018,344 @@ check("probe_server on a dead port: unreachable, with the error",
 check("probe_server on this server: reachable, any HTTP status counts",
       live.get("server_reachable") is True and isinstance(live.get("server_status"), int)
       and "cert_verifies" not in live, str(live))
+
+# =====================================================================
+print("\n== user-data never echoes the enrolment token ==")
+TOK = "ghost_enroll_token_not_real_0123456789"
+for ins in (False, True):
+    ud = cloudaws.build_user_data("https://oddjob.acme.example", TOK, "acme-cloud-1",
+                                  "example/ghost:test", insecure=ins)
+    sets = [ln.strip() for ln in ud.splitlines() if ln.strip().startswith("set ")]
+    flags = "".join(w.lstrip("-") for ln in sets for w in ln.split()[1:]
+                    if w.startswith("-") and not w.startswith("--"))
+    check(f"user-data (insecure={ins}): `set -euo pipefail`, no xtrace anywhere",
+          "set -euo pipefail" in sets and "x" not in flags
+          and "xtrace" not in ud and "set -x" not in ud, str(sets))
+    check(f"...the token is passed to docker, never echoed (insecure={ins})",
+          ud.count(TOK) == 1 and f"GHOST_ENROLL_TOKEN='{TOK}'" in ud
+          and not any(TOK in ln and ln.lstrip().startswith(("echo", "printf", "logger"))
+                      for ln in ud.splitlines()), ud)
+
+# =====================================================================
+print("\n== network interfaces: launch form, terminate check, sweep ==")
+ENIW = FakeAws()
+_e = FakeEc2(ENIW, [])
+try:
+    _e.run_instances(ImageId="ami-x", MinCount=1, MaxCount=1, SubnetId="subnet-0a",
+                     NetworkInterfaces=[{"DeviceIndex": 0}])
+    _rule = None
+except Exception as e:  # noqa: BLE001
+    _rule = e
+check("fake: NetworkInterfaces with a top-level SubnetId is refused, as by EC2",
+      _rule is not None and cloudaws._err_code(_rule) == "InvalidParameterCombination",
+      repr(_rule))
+try:
+    _e.run_instances(ImageId="ami-x", MinCount=1, MaxCount=1,
+                     SecurityGroupIds=["sg-0a"], NetworkInterfaces=[{"DeviceIndex": 0}])
+    _rule = None
+except Exception as e:  # noqa: BLE001
+    _rule = e
+check("...and so is one with top-level SecurityGroupIds",
+      _rule is not None and cloudaws._err_code(_rule) == "InvalidParameterCombination")
+
+fe = FakeFleet(ENIW)
+iid_sg = fe.launch(ami="ami-x", instance_type="t3.small", user_data="", name="eni-sg",
+                   subnet_id="subnet-0abc", security_group_id="sg-0abc", key_name=None)
+kw = [c[1] for c in fe.calls if c[0] == "run_instances"][-1]
+nic = kw["NetworkInterfaces"][0]
+check("a subnet and security group go inside the primary interface",
+      nic.get("SubnetId") == "subnet-0abc" and nic.get("Groups") == ["sg-0abc"]
+      and "SubnetId" not in kw and "SecurityGroupIds" not in kw, str(kw)[:300])
+check("...with an Oddjob description naming the Ghost",
+      nic.get("Description", "").startswith(cloudaws.ENI_DESCRIPTION)
+      and "eni-sg" in nic["Description"], str(nic))
+eni_sg = [x for x, n in ENIW.enis.items() if n["iid"] == iid_sg]
+check("...and the fake's ENI is in that subnet, deleted on termination",
+      len(eni_sg) == 1 and ENIW.enis[eni_sg[0]]["subnet"] == "subnet-0abc"
+      and ENIW.enis[eni_sg[0]]["dot"] is True, str(ENIW.enis))
+check("instance_enis reads the attached interface", fe.instance_enis(iid_sg) == eni_sg)
+
+# DeleteOnTermination took it: nothing to delete.
+fe.wait_running(iid_sg)
+fe.terminate_instance(iid_sg)
+res = fe.cleanup_enis(iid_sg, eni_sg)
+check("cleanup after a normal terminate: terminated, ENI already gone, nothing deleted",
+      res == {"terminated": True, "deleted": [], "remaining": []}
+      and eni_sg[0] not in ENIW.enis, str(res))
+
+# An interface that outlived its instance (DeleteOnTermination off).
+iid_k = fe.launch(ami="ami-x", instance_type="t3.small", user_data="", name="eni-keep",
+                  subnet_id=None, security_group_id=None, key_name=None)
+eni_k = fe.instance_enis(iid_k)
+ENIW.enis[eni_k[0]]["dot"] = False
+fe.terminate_instance(iid_k)
+res = fe.cleanup_enis(iid_k, eni_k)
+check("an ENI left `available` after termination is deleted",
+      res["terminated"] and res["deleted"] == eni_k and eni_k[0] not in ENIW.enis, str(res))
+
+# Slow to terminate: the check does not wait past its bound, touches nothing.
+fs = FakeFleet(ENIW)
+fs.ec2.terminate_slow = True
+iid_s = fs.launch(ami="ami-x", instance_type="t3.small", user_data="", name="eni-slow",
+                  subnet_id=None, security_group_id=None, key_name=None)
+eni_s = fs.instance_enis(iid_s)
+ENIW.enis[eni_s[0]]["dot"] = False
+fs.terminate_instance(iid_s)
+res = fs.cleanup_enis(iid_s, eni_s)
+check("not terminated within the wait: left to the sweep, nothing checked or deleted",
+      res == {"terminated": False, "deleted": [], "remaining": []}
+      and "describe_network_interfaces" not in names(fs.calls)
+      and eni_s[0] in ENIW.enis, str(res))
+fs.ec2._finish_terminate(iid_s)         # ...EC2 gets there later
+check("...where it then sits `available`", ENIW.enis[eni_s[0]]["status"] == "available")
+
+
+def _seed_eni(status, tags, iid=None):
+    n = ENIW.next()
+    eni = f"eni-seed{n:04d}"
+    ENIW.enis[eni] = {"status": status, "iid": iid, "dot": True, "tags": dict(tags),
+                      "desc": "", "subnet": None, "groups": None}
+    return eni
+
+
+eseed = {
+    "orphan": _seed_eni("available", {"oddjob": "ghost"}),
+    "in_use": _seed_eni("in-use", {"oddjob": "ghost"}, iid="i-somebody"),
+    "untagged": _seed_eni("available", {}),
+    "foreign": _seed_eni("available", {"oddjob": "other"}),
+    "described": _seed_eni("available", {"Name": "oddjob ghost lookalike"}),
+}
+ENIW.enis[eseed["described"]]["desc"] = cloudaws.ENI_DESCRIPTION + " lookalike"
+
+
+async def eni_sweep_section():
+    out = {}
+    async with SessionLocal() as s:
+        _, acct = await _load(s)
+        f = FakeFleet(ENIW)
+        out["ok"] = await cloudaws.sweep_addresses(s, acct, fleet_for_region=lambda r: f)
+        out["left"] = set(ENIW.enis)
+        out["calls"] = list(f.calls)
+        # A key on the older policy: the ENI half fails, the address half
+        # still reports.
+        fd = FakeFleet(ENIW)
+        fd.ec2.eni_denied = True
+        out["denied"] = await cloudaws.sweep_addresses(
+            s, acct, fleet_for_region=lambda r: fd)
+    return out
+
+
+r = asyncio.run(eni_sweep_section())
+dl = r["ok"]["enis_deleted"]
+check("sweep deletes an `available` ENI tagged oddjob=ghost",
+      eseed["orphan"] in dl and eseed["orphan"] not in r["left"], str(dl))
+check("...and the one left behind by the slow terminate", eni_s[0] in dl, str(dl))
+check("...but not one in use", eseed["in_use"] in r["left"])
+check("...nor an untagged one", eseed["untagged"] in r["left"])
+check("...nor one tagged oddjob=<something else>", eseed["foreign"] in r["left"])
+check("...nor an untagged one whose description looks like ours",
+      eseed["described"] in r["left"])
+check("...asking EC2 for tagged, available interfaces only",
+      ("describe_network_interfaces", (("tag:oddjob", ("ghost",)),
+                                       ("status", ("available",)))) in r["calls"],
+      str([c for c in r["calls"] if c[0] == "describe_network_interfaces"]))
+dn = r["denied"]
+check("a key that cannot describe ENIs: the sweep still answers, the error said",
+      dn["enis_deleted"] == [] and dn["eni_errors"]
+      and "UnauthorizedOperation" in dn["eni_errors"][0]
+      and "released" in dn and "still_leaked" in dn, str(dn))
+
+# =====================================================================
+print("\n== provision preflight: a server the Ghosts could not use is refused ==")
+
+
+def probe_says(**res):
+    async def probe(url, insecure):
+        PROBES.append((url, insecure))
+        return {"server_reachable": True, "server_error": None, **res}
+    return probe
+
+
+async def slow_probe(url, insecure):
+    await asyncio.sleep(30)
+    return {"server_reachable": True}
+
+
+async def preflight_unit():
+    out = {}
+    real = cloudaws.probe_server
+    try:
+        U = "https://oddjob.acme.example"
+        cloudaws.probe_server = probe_says(
+            server_reachable=False, cert_verifies=False,
+            server_error="ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] self-signed")
+        out["cert"] = await cloudaws.preflight_server(U, False)
+        cloudaws.probe_server = probe_says(server_status=401, cert_verifies=True)
+        out["fine"] = await cloudaws.preflight_server(U, False)
+        cloudaws.probe_server = probe_says(server_status=401, cert_verifies=False)
+        out["insecure"] = await cloudaws.preflight_server(U, True)
+        cloudaws.probe_server = probe_says(
+            server_reachable=False, server_error="ConnectError: connection refused",
+            cert_verifies=None)
+        out["down"] = await cloudaws.preflight_server(U, False)
+        out["down_insecure"] = await cloudaws.preflight_server(U, True)
+        out["down_http"] = await cloudaws.preflight_server("http://oddjob.acme.example", False)
+        cloudaws.probe_server = slow_probe
+        t0 = time.monotonic()
+        out["slow"] = await cloudaws.preflight_server(U, False)
+        out["slow_s"] = time.monotonic() - t0
+    finally:
+        cloudaws.probe_server = real
+    return out
+
+
+r = asyncio.run(preflight_unit())
+check("an https cert that does not verify (ghosts verify): refused with the fix",
+      (r["cert"] or "").startswith(cloudaws.CERT_REFUSAL)
+      and "Ghosts skip TLS verification" in r["cert"] and "trusted cert" in r["cert"],
+      str(r["cert"]))
+check("a verified, answering server passes", r["fine"] is None, str(r["fine"]))
+check("a bad cert with ghost_insecure on passes (the Ghosts will not check it)",
+      r["insecure"] is None, str(r["insecure"]))
+check("an unreachable URL is refused, naming it and the transport's reason",
+      "could not reach https://oddjob.acme.example" in (r["down"] or "")
+      and "connection refused" in r["down"] and "Server URL" in r["down"]
+      and "Test access" in r["down"], str(r["down"]))
+check("...whatever the TLS setting, and over http:// too",
+      r["down_insecure"] and r["down_http"], f"{r['down_insecure']} {r['down_http']}")
+check("a probe that hangs is cut off at the preflight timeout",
+      r["slow"] and "within" in r["slow"]
+      and r["slow_s"] < cloudaws.PREFLIGHT_TIMEOUT + 1.5, f"{r['slow_s']:.1f}s {r['slow']}")
+
+
+from sqlalchemy import func  # noqa: E402
+
+
+async def preflight_route():
+    """The provision route itself, in-process: the probe is faked, and so
+    is cloudaws.provision, so a pass is seen without any AWS call."""
+    from fastapi import HTTPException
+    out = {"launched": []}
+    real_probe, real_prov = cloudaws.probe_server, cloudaws.provision
+
+    async def fake_provision(session, pr, account, count, *, server_url, fleet=None):
+        out["launched"].append((count, server_url, bool(account.ghost_insecure)))
+        return []
+
+    cloudaws.provision = fake_provision
+    try:
+        async with SessionLocal() as s:
+            pr, acct = await _load(s)
+            root = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
+            acct.server_url = "https://oddjob.acme.example"
+            acct.max_instances = 10
+            await s.commit()
+            n_agents = (await s.execute(select(func.count()).select_from(Agent))).scalar_one()
+
+            async def go(n=1):
+                try:
+                    r = await cloud_router.provision(
+                        cloud_router.ProvisionIn(count=n), fake_request(),
+                        project=pr.code, pr=pr, user=root, session=s)
+                    return 201, r
+                except HTTPException as e:
+                    return e.status_code, e.detail
+
+            for label, probe, insecure in (
+                    ("cert", probe_says(server_reachable=False, cert_verifies=False,
+                                        server_error="CERTIFICATE_VERIFY_FAILED"), False),
+                    ("down", probe_says(server_reachable=False, cert_verifies=None,
+                                        server_error="ConnectError: timed out"), False),
+                    ("insecure_ok", probe_says(server_status=401, cert_verifies=False), True),
+                    ("ok", probe_says(server_status=401, cert_verifies=True), False)):
+                acct.ghost_insecure = insecure
+                await s.commit()
+                cloudaws.probe_server = probe
+                del PROBES[:]
+                out[label] = (*(await go()), list(PROBES), len(out["launched"]))
+            cloudaws.probe_server = probe_says(server_reachable=False, cert_verifies=None,
+                                               server_error="never asked")
+            del PROBES[:]
+            out["ceiling"] = (*(await go(50)), list(PROBES))
+            acct.ghost_insecure = False
+            acct.max_instances = 4
+            await s.commit()
+            out["agents_added"] = (await s.execute(
+                select(func.count()).select_from(Agent))).scalar_one() - n_agents
+    finally:
+        cloudaws.probe_server, cloudaws.provision = real_probe, real_prov
+    return out
+
+
+r = asyncio.run(preflight_route())
+st_, detail, probes, launched = r["cert"]
+check("provision with an unverifiable cert (ghost_insecure off) is 409",
+      st_ == 409 and str(detail).startswith(cloudaws.CERT_REFUSAL), f"{st_} {detail}")
+check("...the probe was made as the ghosts would (verified)",
+      probes == [("https://oddjob.acme.example", False)], str(probes))
+check("...and nothing was launched", launched == 0)
+st_, detail, probes, launched = r["down"]
+check("provision to an unreachable server URL is 409, nothing launched",
+      st_ == 409 and "could not reach" in str(detail) and launched == 0, f"{st_} {detail}")
+st_, detail, probes, launched = r["insecure_ok"]
+check("with ghost_insecure on, a self-signed but answering server is allowed",
+      st_ == 201 and launched == 1 and probes == [("https://oddjob.acme.example", True)],
+      f"{st_} {detail} {probes}")
+st_, detail, probes, launched = r["ok"]
+check("a verified server is allowed through to the launch",
+      st_ == 201 and launched == 2, f"{st_} {detail}")
+check("the launch got the probed URL",
+      r["launched"][-1] == (1, "https://oddjob.acme.example", False), str(r["launched"]))
+st_, detail, probes = r["ceiling"]
+check("over the ceiling is refused first, without a probe",
+      st_ == 400 and "ceiling" in str(detail) and probes == [], f"{st_} {detail} {probes}")
+check("no agent rows were created by any refused provision", r["agents_added"] == 0,
+      str(r["agents_added"]))
+
+# =====================================================================
+print("\n== a cloud ghost that never connects says so ==")
+_now = datetime.now(UTC)
+
+
+def _ag(**kw):
+    base = {"name": "h", "cloud_account_id": 1, "cloud_state": "running",
+            "created_at": _now - timedelta(minutes=11)}
+    base.update(kw)
+    return Agent(**base)
+
+
+check("cloud, running, no first contact after 11 min: hinted",
+      cloudaws.cloud_hint(_ag(), _now) == cloudaws.NEVER_CONNECTED_HINT)
+check("...the hint says what to check",
+      "Server URL" in cloudaws.NEVER_CONNECTED_HINT
+      and "TLS" in cloudaws.NEVER_CONNECTED_HINT
+      and "Test access" in cloudaws.NEVER_CONNECTED_HINT)
+check("not at 9 minutes (still booting)",
+      cloudaws.cloud_hint(_ag(created_at=_now - timedelta(minutes=9)), _now) is None)
+check("not once it has connected", cloudaws.cloud_hint(_ag(public_key="k" * 64), _now) is None)
+check("not on a hand-deployed ghost",
+      cloudaws.cloud_hint(_ag(cloud_account_id=None, cloud_state=None), _now) is None)
+check("not on a terminated or errored instance",
+      cloudaws.cloud_hint(_ag(cloud_state="terminated"), _now) is None
+      and cloudaws.cloud_hint(_ag(cloud_state="error"), _now) is None)
+check("a naive created_at is read as UTC",
+      cloudaws.cloud_hint(_ag(created_at=(_now - timedelta(minutes=30)).replace(tzinfo=None)),
+                          _now) == cloudaws.NEVER_CONNECTED_HINT)
+
+with connect() as _c:
+    _c.execute("UPDATE agents SET created_at = now() - interval '20 minutes' "
+               "WHERE id = %s", (CLOUD_AID,))
+st, gl = call("/api/ghosts?project=CLOUD-1", token=admin)
+_rows = gl if isinstance(gl, list) else (gl or {}).get("items") or (gl or {}).get("agents") or []
+_stuck = next((x for x in _rows if x.get("id") == CLOUD_AID), {})
+_fresh = [x for x in _rows if x.get("cloud_state") == "running" and x.get("id") != CLOUD_AID]
+check("the ghost list carries cloud_hint on a ghost stuck 20 minutes",
+      _stuck.get("cloud_hint") == cloudaws.NEVER_CONNECTED_HINT
+      and _stuck.get("enrolled_pending") is True, str({k: v for k, v in _stuck.items()
+                                                      if k.startswith(("cloud_", "enrolled"))}))
+check("...and none on one launched moments ago",
+      _fresh and all(x.get("cloud_hint") is None for x in _fresh),
+      str([(x.get("id"), x.get("cloud_hint")) for x in _fresh]))
 
 print(f"\n{ok} passed, {fail} failed")
 if fail:
