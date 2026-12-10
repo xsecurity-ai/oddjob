@@ -3071,6 +3071,13 @@ class Agent(Base, TimestampMixin):
     #: while it is off even if the credential is otherwise good.
     proxy_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False)
+    #: The OTHER switch: whether the Ghost itself was started willing
+    #: to carry a tunnel (`--proxy` / `GHOST_PROXY`), as it last said on
+    #: a heartbeat. NULL is "never said", which is every build that
+    #: predates the tunnel client -- a different answer from False, and
+    #: a different fix (upgrade it, rather than restart it with the
+    #: flag). Reported, not controlled: nothing here can turn it on.
+    proxy_allowed: Mapped[bool | None] = mapped_column(Boolean)
 
     #: The agent's Ed25519 public key, base64 raw. The private half is
     #: made on the agent's own host at enrollment and never sent, so what

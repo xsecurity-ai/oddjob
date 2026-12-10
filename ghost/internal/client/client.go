@@ -226,6 +226,10 @@ type HeartbeatResp struct {
 	//: open blocks were measured from the old address and may not hold
 	//: from the new one. Absent from an older server means "no change".
 	OutboundIP string `json:"outbound_ip,omitempty"`
+	//: Oddjob's half of the proxy switch. Absent from an older server
+	//: means false, which is the only safe reading: a tunnel into a
+	//: client's network is not something to open on a guess.
+	ProxyEnabled bool `json:"proxy_enabled"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.
@@ -491,6 +495,13 @@ type HeartbeatReq struct {
 	// a host that never answered is never in here -- so the server can
 	// trust it as "was working, now is not" without re-deriving it.
 	Blocked []blockwatch.Report `json:"blocked,omitempty"`
+	// ProxyAllowed is THIS agent's half of the proxy switch
+	// (`--proxy` / GHOST_PROXY), reported so that an operator turning
+	// proxying on in Oddjob is told when the Ghost will not follow,
+	// instead of watching a tunnel that never comes up. Always sent:
+	// false is an answer, and the server reads absence as "a build too
+	// old to say".
+	ProxyAllowed bool `json:"proxy_allowed"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

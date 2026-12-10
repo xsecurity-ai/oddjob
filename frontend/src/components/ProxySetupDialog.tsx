@@ -110,13 +110,36 @@ export function ProxySetupDialog({ project, agent, host, onClose }: {
           at the address the client already sees you at.
         </Typography>
 
-        {!agent.proxy_connected && (
+        {/* Three different reasons for one `proxy_connected: false`,
+            and they send the operator to three different fixes. Telling
+            them apart is the whole point: "usually appears within a
+            minute" on a Ghost that will never dial is how this feature
+            cost somebody an afternoon. */}
+        {!agent.proxy_connected && agent.proxy_allowed === true && (
           <Alert severity="warning" variant="outlined"
             sx={{ mb: 2, fontSize: 12 }}>
             This Ghost has not opened its tunnel yet. It dials out on its
             own and usually appears within a minute; until it does,
             connections are answered <b>network-unreachable</b> rather than
             refused — the credential is fine, the Ghost is simply not here.
+          </Alert>
+        )}
+        {!agent.proxy_connected && agent.proxy_allowed === false && (
+          <Alert severity="error" variant="outlined"
+            sx={{ mb: 2, fontSize: 12 }}>
+            This Ghost is running <b>without</b> <code>--proxy</code> /
+            {' '}<code>GHOST_PROXY=1</code>, so it will not dial the tunnel.
+            Proxying needs both switches — this one and the Ghost's own.
+            Restart it with the flag set.
+          </Alert>
+        )}
+        {!agent.proxy_connected && agent.proxy_allowed == null && (
+          <Alert severity="error" variant="outlined"
+            sx={{ mb: 2, fontSize: 12 }}>
+            This Ghost has never reported proxy support
+            {agent.version ? <> (it runs {agent.version})</> : null}. Builds
+            without the tunnel client never dial it: upgrade the Ghost and
+            start it with <code>--proxy</code> / <code>GHOST_PROXY=1</code>.
           </Alert>
         )}
 

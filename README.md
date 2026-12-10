@@ -364,15 +364,24 @@ not evidence the proxy is there. Check it:
 ss -ltn | grep 8443
 ```
 
-### 2. Enable it for one Ghost
+### 2. Enable it for one Ghost — in Oddjob and on the Ghost
 
 **Ghosts → pick one → Proxy.** Per agent, and off by default. A Ghost
 that has not been told to proxy is refused *even with a valid
 credential*, so enabling it is a decision made in Oddjob rather than
 something an agent can arrange for itself.
 
-The Ghost then dials the tunnel out and holds it open. There is no
-inbound listener on the Ghost and no way to ask for one.
+**And the Ghost has to have been started with `--proxy` (or
+`GHOST_PROXY=1`).** That is the other half of the same rule: Oddjob
+alone cannot make an agent a proxy either, so a compromised server
+cannot turn the fleet into routes into the networks it sits on. If the
+flag is missing, switching proxying on answers with a `warning` saying
+so, and the Proxy dialog says which half is missing. See
+[Carrying the SOCKS proxy](ghost/README.md#carrying-the-socks-proxy).
+
+With both on, the Ghost dials the tunnel out on its next heartbeat and
+holds it open; `proxy_connected` turns true. There is no inbound
+listener on the Ghost and no way to ask for one.
 
 ### 3. Issue a credential
 

@@ -58,6 +58,12 @@ type Agent struct {
 	// until the first beat that asks for one: a Ghost nobody has
 	// given a listener should hold no socket and dial nothing.
 	shells *shell.Manager
+	// proxy is the SOCKS tunnel, nil until the first beat on which
+	// both switches are on -- see proxy.go. proxyDeclined records that
+	// Oddjob asked and this agent's own switch said no, so that is
+	// logged once rather than on every beat.
+	proxy         *proxyTunnel
+	proxyDeclined bool
 	// When this process came up. The dead-man switch falls back to it
 	// when there has never been a successful contact to measure from,
 	// so a Ghost that enrolled and immediately lost the server still
@@ -236,6 +242,8 @@ func (a *Agent) Status() map[string]any {
 		"busy":                a.busy,
 		"current_task":        a.current,
 		"owed_results":        a.owed(),
+		"proxy_allowed":       a.cfg.Proxy,
+		"proxy_tunnel_up":     a.proxy != nil && a.proxy.Connected(),
 		"server":              a.cfg.Server,
 	}
 }
@@ -782,6 +790,9 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		// Baseline-gated inside the tracker, so a host that never
 		// answered is never in here.
 		Blocked: a.bw.Reports(),
+		// This host's own consent, so Oddjob can say why a tunnel it
+		// switched on is not coming up. See proxy.go.
+		ProxyAllowed: a.cfg.Proxy,
 	})
 }
 
@@ -835,6 +846,7 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptServerParallel(resp.MaxParallel)
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
+	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
 }
 
@@ -855,6 +867,56 @@ func (a *Agent) adoptOutboundIP(ip string) {
 		log.Printf("outbound address is now %s — re-baselining %d blocked "+
 			"host(s)", ip, len(lifted))
 	}
+}
+
+// adoptProxy opens or closes the SOCKS tunnel to match both switches:
+// Oddjob's, from this beat, and this agent's own --proxy.
+//
+// Reconciled every beat, like the listeners, so an agent that was
+// offline while proxying was switched on or off is right within one
+// beat of coming back. Switching it off in Oddjob also drops the
+// tunnel from the server end at once; this is what stops the agent
+// redialling.
+func (a *Agent) adoptProxy(ctx context.Context, serverOn bool) {
+	want := serverOn && a.cfg.Proxy
+	if serverOn && !a.cfg.Proxy {
+		if !a.proxyDeclined {
+			a.proxyDeclined = true
+			log.Printf("proxy: Oddjob has proxying on for this ghost, but it " +
+				"was started without --proxy / GHOST_PROXY=1 — not dialling. " +
+				"Both switches are required")
+		}
+	} else {
+		a.proxyDeclined = false
+	}
+	a.mu.Lock()
+	p, id := a.proxy, a.id
+	a.mu.Unlock()
+	if p == nil {
+		if !want {
+			// Never asked for: allocate nothing, dial nothing.
+			return
+		}
+		if id == nil {
+			// Callback-key agents have no identity to sign the upgrade
+			// with, and the server will not accept one unsigned. Said
+			// once, through the same flag, rather than every beat.
+			if !a.proxyDeclined {
+				a.proxyDeclined = true
+				log.Printf("proxy: switched on in Oddjob, but this agent " +
+					"has no enrolled identity to sign the tunnel with — " +
+					"re-enroll it to proxy")
+			}
+			return
+		}
+		p = newProxyTunnel(func(dctx context.Context) (tunnelConn, error) {
+			return socksrelay.Dial(dctx, a.cfg.Server, id)
+		})
+		a.mu.Lock()
+		a.proxy = p
+		a.mu.Unlock()
+	}
+	p.Set(ctx, want)
 }
 
 // adoptListeners makes the ports this Ghost holds match what Oddjob
