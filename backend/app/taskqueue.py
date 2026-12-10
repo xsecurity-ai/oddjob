@@ -37,6 +37,18 @@ PRIORITY_HIGH = 100
 PRIORITY_NORMAL = 0
 PRIORITY_LOW = -100
 
+#: "Launch now" (`POST /tasks/{id}/launch`): above every band, so the
+#: ranking below -- band first -- puts a launched task ahead of even a
+#: critical one, and `routers.agents._express` hands it over past a
+#: full set of slots. Not one of the LEVELS an operator picks from:
+#: it means "this ghost, next beat", which only the launch endpoint
+#: can promise (it also addresses the task to a live ghost). A caller
+#: that sends a number this high through the task API asks for the
+#: same thing, and `parse_priority` keeps it. 1000 rather than the
+#: next step up so rows launched before the bands had names still
+#: read as launched.
+PRIORITY_LAUNCH = 1000
+
 #: Name -> stored number, highest first. The order is the dispatch order.
 LEVELS: dict[str, int] = {
     "critical": PRIORITY_CRITICAL,
@@ -56,6 +68,8 @@ def level_name(p: int | None) -> str:
     reads as the band it behaves like.
     """
     p = p or 0
+    if p >= PRIORITY_LAUNCH:
+        return "launch"
     if p >= PRIORITY_CRITICAL:
         return "critical"
     if p >= PRIORITY_HIGH:
@@ -65,28 +79,35 @@ def level_name(p: int | None) -> str:
     return "low"
 
 
+def _snap(p: int) -> int:
+    """A raw number -> the band it falls in, launch kept as launch."""
+    return PRIORITY_LAUNCH if p >= PRIORITY_LAUNCH else LEVELS[level_name(p)]
+
+
 def parse_priority(v: str | int | None) -> int | None:
     """An API caller's priority -> the stored band number, or None.
 
     A level name is the interface. An integer is still accepted because
     the MCP server, the assistant and older scripts sent `priority: 100`
     for "interactive"; it is snapped to the band it falls in so the
-    column only ever holds the four values. Anything else is a
-    ValueError, which pydantic turns into a 422 naming the choices.
+    column only ever holds the four values -- or PRIORITY_LAUNCH, which
+    a number at or above it has meant since "launch now" existed and
+    still means. Anything else is a ValueError, which pydantic turns
+    into a 422 naming the choices.
     """
     if v is None:
         return None
     if isinstance(v, bool):
         raise ValueError("priority is one of critical, high, normal, low")
     if isinstance(v, int):
-        return LEVELS[level_name(v)]
+        return _snap(v)
     s = str(v).strip().lower()
     if not s:
         return None
     if s in LEVELS:
         return LEVELS[s]
     try:
-        return LEVELS[level_name(int(s))]
+        return _snap(int(s))
     except ValueError:
         raise ValueError(
             f"priority {v!r} is not one of critical, high, normal, low"

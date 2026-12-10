@@ -4443,6 +4443,27 @@ d = _same_order("the pool's listing is its dispatch order")
 check("critical first, then high, then normal, then low -- regardless of age",
       d == [C1, H1, N1, N2, N3, L1], d)
 
+# "Launch now" (#319) sits above every band: the express lane hands it
+# over past full slots, and the shared ranking has to put it first too,
+# or a launched task would be handed over only after every critical one.
+from app import taskqueue as _tq  # noqa: E402
+
+check("launch ranks above critical, and is not a band an operator picks",
+      _tq.PRIORITY_LAUNCH > _tq.PRIORITY_CRITICAL
+      and "launch" not in _tq.LEVELS, _tq.PRIORITY_LAUNCH)
+check("a number at or above launch is kept as launch, not snapped to critical",
+      _tq.parse_priority(_tq.PRIORITY_LAUNCH) == _tq.PRIORITY_LAUNCH
+      and _tq.parse_priority(5000) == _tq.PRIORITY_LAUNCH
+      and _tq.parse_priority(250) == _tq.PRIORITY_CRITICAL,
+      [_tq.parse_priority(x) for x in (1000, 5000, 250)])
+st, lx = _ptask("launched.acme.example", _tq.PRIORITY_LAUNCH)
+check("a task queued at the launch number reads as launch",
+      st == 201 and lx.get("priority") == _tq.PRIORITY_LAUNCH
+      and lx.get("priority_level") == "launch", lx)
+d = _same_order("...and the listing still matches dispatch with it queued")
+check("...ahead of every critical task", d[:2] == [lx.get("id"), C1], d)
+call(f"/api/ghosts/tasks/{lx.get('id')}?project=PRIO", "DELETE", token=admin)
+
 print("-- moving within a band --")
 st, r = _move(N3, "top")
 check("move to top answers", st == 200 and r.get("moved") is True, f"{st} {r}")

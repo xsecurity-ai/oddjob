@@ -14,20 +14,21 @@ distance it had been pushed becomes its `queue_pos`, so the order the
 operator arranged survives: 101 -> high, pinned one ahead; -1 ->
 normal, pinned one behind. Rows already on a band value (-100, 0, 100,
 200) are untouched, which on a fleet that never used the reorder menu
-is every row.
+is every row. So is a launched task (1000 and up, PRIORITY_LAUNCH):
+that sits above every band on purpose and must keep going out first.
 
 Downgrade drops the column. The normalised priorities stay normalised:
 they are valid values for the old code too.
 
 Revision ID: 2d330316ee3b
-Revises: e9b4c27a1f63
+Revises: c4f9a2d7e1b6
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "2d330316ee3b"
-down_revision = "e9b4c27a1f63"
+down_revision = "c4f9a2d7e1b6"
 branch_labels = None
 depends_on = None
 
@@ -42,11 +43,13 @@ def upgrade() -> None:
                  (CASE WHEN priority >= 100 THEN 100 ELSE 0 END) - priority, 0)
          WHERE status = 'queued'
            AND priority NOT IN (-100, 0, 100, 200)
+           AND priority < 1000
     """)
     op.execute("""
         UPDATE agent_tasks
            SET priority = CASE WHEN priority >= 100 THEN 100 ELSE 0 END
          WHERE priority NOT IN (-100, 0, 100, 200)
+           AND priority < 1000
     """)
 
 

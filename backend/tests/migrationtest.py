@@ -414,7 +414,7 @@ with scratch("cloudsite") as (url, env):
 # keeps the arranged order as `queue_pos`. Named, for the reason the
 # address section above names its revision.
 with scratch("taskbands") as (url, env):
-    BEFORE, UNDER = "e9b4c27a1f63", "2d330316ee3b"
+    BEFORE, UNDER = "c4f9a2d7e1b6", "2d330316ee3b"
     print("\n== priority bands, over a queue the old reorder had touched ==")
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", BEFORE],
                    cwd=BACKEND, env=env, capture_output=True, text=True,
@@ -430,6 +430,7 @@ with scratch("taskbands") as (url, env):
                                ("topped", 1, "queued"),
                                ("bottomed", -1, "queued"),
                                ("top-interactive", 101, "queued"),
+                               ("launched", 1000, "queued"),
                                ("done-topped", 3, "done")):
         ids[name] = con.execute(
             "INSERT INTO agent_tasks (project_id,kind,status,priority,"
@@ -455,6 +456,8 @@ with scratch("taskbands") as (url, env):
           str(got))
     check("an old 'bottom' becomes its band, pinned behind",
           got["bottomed"] == (0, 1), str(got))
+    check("a launched task keeps PRIORITY_LAUNCH, above every band",
+          got["launched"] == (1000, None), str(got))
     check("a finished task is normalised but given no place in a queue",
           got["done-topped"] == (0, None), str(got))
 

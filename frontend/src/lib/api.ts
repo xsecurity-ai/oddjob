@@ -1062,8 +1062,9 @@ export interface GhostTaskRow {
    *  importable scan file (a poc, a lookup, ...). */
   import_as: string | null
   /** critical | high | normal | low. Every critical task goes out
-   *  before any high one, and so on down. */
-  priority: TaskPriority
+   *  before any high one, and so on down. `launch` is a task someone
+   *  pressed "launch now" on: above every band, not one you can pick. */
+  priority: ShownPriority
   /** Place in its own queue (one agent's, or the pool), 1 = next. Null
    *  once it is no longer waiting. The server computes it with the
    *  dispatcher's own ordering. */
@@ -1082,6 +1083,10 @@ export interface GhostTaskRow {
 /** The four bands, highest first. The order is the dispatch order. */
 export const TASK_PRIORITIES = ['critical', 'high', 'normal', 'low'] as const
 export type TaskPriority = typeof TASK_PRIORITIES[number]
+/** Every level a task can be shown at, highest first: "launch now"
+ *  ranks above critical but is set by launching, not by picking it. */
+export const TASK_PRIORITY_DISPLAY = ['launch', ...TASK_PRIORITIES] as const
+export type ShownPriority = typeof TASK_PRIORITY_DISPLAY[number]
 export type QueueMove = 'top' | 'up' | 'down' | 'bottom'
 
 export interface GhostTaskDetail extends GhostTaskRow {

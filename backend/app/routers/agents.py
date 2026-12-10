@@ -111,6 +111,7 @@ from ..targetshare import in_project
 from ..tasking import outstanding_subjects, tasked_subjects
 from ..taskqueue import (
     PRIORITY_HIGH,
+    PRIORITY_LAUNCH,
     PRIORITY_NORMAL,
     level_name,
     parse_priority,
@@ -1216,10 +1217,8 @@ DISPATCH_WINDOW = 100
 PRIORITY_INTERACTIVE = PRIORITY_HIGH
 
 #: "Launch now" (`POST /tasks/{id}/launch`): the next thing that ghost
-#: is handed, slot or no slot. Above every interactive task. A caller
-#: that sets a priority this high through the task API is asking for
-#: the same thing, and gets it.
-PRIORITY_LAUNCH = 1000
+#: is handed, slot or no slot. Defined with the bands in
+#: `app/taskqueue.py` (above critical) and imported above.
 
 #: Kinds an operator sits and waits on. Addressed to a ghost at the
 #: interactive band, one of these is handed over even when every slot

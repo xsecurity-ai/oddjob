@@ -5,7 +5,7 @@ import MoreVertIcon from '@mui/icons-material/MoreVertOutlined'
 import type { ColumnDef } from '../lib/columns'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, TASK_PRIORITIES, type GhostTaskRow, type GhostTaskDetail, type TaskPriority,
+  api, TASK_PRIORITY_DISPLAY, type ShownPriority, type GhostTaskRow, type GhostTaskDetail,
 } from '../lib/api'
 import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { useAuth } from '../lib/auth'
@@ -291,11 +291,11 @@ export function GhostTasksTable({ project }: { project: string }) {
     },
     {
       field: 'priority', headerName: 'Priority', width: 92,
-      type: 'singleSelect', valueOptions: [...TASK_PRIORITIES],
+      type: 'singleSelect', valueOptions: [...TASK_PRIORITY_DISPLAY],
       // Band order, not alphabetical: alphabetical puts "critical"
       // between nothing and "high" and "low" before "normal".
       sortComparator: (a, b) =>
-        TASK_PRIORITIES.indexOf(a as TaskPriority) - TASK_PRIORITIES.indexOf(b as TaskPriority),
+        TASK_PRIORITY_DISPLAY.indexOf(a as ShownPriority) - TASK_PRIORITY_DISPLAY.indexOf(b as ShownPriority),
       renderCell: (p) => <PriorityChip value={String(p.value ?? 'normal')} />,
     },
     {

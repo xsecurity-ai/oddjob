@@ -25,6 +25,7 @@ import { neon } from '../theme'
  */
 export function priorityColor(p: string | null | undefined): string {
   switch (p) {
+    case 'launch':
     case 'critical': return neon.red
     case 'high': return neon.orange
     case 'low': return neon.muted
@@ -39,7 +40,7 @@ export function PriorityChip({ value }: { value: string | null | undefined }) {
   return (
     <Chip size="small" label={p} sx={{
       height: 18, fontSize: 10, color: c, bgcolor: alpha(c, 0.14),
-      fontWeight: p === 'critical' ? 700 : 500,
+      fontWeight: p === 'critical' || p === 'launch' ? 700 : 500,
     }} />
   )
 }
