@@ -34,7 +34,8 @@
  *     state only on release.
  */
 import {
-  useCallback, useEffect, useMemo, useRef, useState, type ReactNode,
+  useCallback, useEffect, useMemo, useRef, useState, type MouseEvent,
+  type ReactNode,
 } from 'react'
 import { Box, Checkbox, Tooltip, Typography, alpha } from '@mui/material'
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
@@ -115,7 +116,7 @@ export function TableGrid({
   selectable, rowSelection, onRowSelectionChange, empty,
   widths = {}, onWidth, renderDetail, expanded, onExpand,
   filterableFields, filterModel, onFilterChange,
-  onRowClick, activeRowId,
+  onRowClick, activeRowId, onRowContextMenu,
 }: {
   /** One page of rows. `any` for the same reason MUI's own row type was
    *  `any`: a row is whatever the view's query returned. */
@@ -164,6 +165,9 @@ export function TableGrid({
    *  clickable. */
   onRowClick?: (row: any) => void
   activeRowId?: string | null
+  /** Right-click on a row. The caller decides whether to open a menu;
+   *  the browser's own is suppressed only when this is given. */
+  onRowContextMenu?: (row: any, e: MouseEvent<HTMLElement>) => void
 }) {
   const byField = useMemo(
     () => new Map(columns.map((c) => [c.field, c])), [columns])
@@ -476,6 +480,8 @@ export function TableGrid({
                 <div role="row" className={ticked || activeRowId === row.id ? 'ticked' : undefined}
                   aria-selected={activeRowId == null ? undefined : activeRowId === row.id}
                   onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                  onContextMenu={onRowContextMenu
+                    ? (e) => onRowContextMenu(row.original, e) : undefined}
                   style={onRowClick ? { cursor: 'pointer' } : undefined}>
                   {expands && (
                     <div className="chev"

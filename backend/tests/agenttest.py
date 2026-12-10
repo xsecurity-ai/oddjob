@@ -4362,6 +4362,245 @@ row = _rk_row(RT)
 check("...and it finishes with no attempt ever counted against it",
       row.get("raw_status") == "done" and (row.get("attempts") or 0) == 0,
       str(row)[:200])
+# ------------------------------------------- priority bands and hand order
+# An operator asked for two things: a priority on every task (critical,
+# high, normal, low -- in that order) and a right-click to move a queued
+# task up, down, to the top or to the bottom. The property that matters
+# is that the order the UI shows IS the order the dispatcher hands work
+# out, in both kinds of queue: one agent's addressed work and the pool.
+# Asserted against `_next_up` itself, which is what a heartbeat reads.
+print("\n== priority bands and hand-placed order ==")
+call("/api/projects", "POST", {"code": "PRIO", "name": "Prio"}, token=admin)
+st, en = call("/api/ghosts?project=PRIO", "POST", {"name": "prio-agent"},
+              token=admin)
+PAID = ((en or {}).get("agent") or {}).get("id")
+
+
+def _ptask(subject, priority=None, agent=None, kind="nslookup"):
+    body = {"kind": kind, "args": {"targets": [subject]}}
+    if priority is not None:
+        body["priority"] = priority
+    path = f"/api/ghosts/{agent}/tasks" if agent else "/api/ghosts/tasks"
+    st, t = call(f"{path}?project=PRIO", "POST", body, token=admin)
+    return st, t or {}
+
+
+async def _dispatch_order(agent=None):
+    async with _Session() as db:
+        pid = (await db.execute(
+            _sel(_Pr.id).where(_Pr.code == "PRIO"))).scalar_one()
+        where = ([_Tk.agent_id == agent] if agent else
+                 [_Tk.project_id == pid, _Tk.agent_id.is_(None)])
+        rows = (await db.execute(_next_up(
+            *where, _Tk.status == "queued"))).scalars().all()
+    return [t.id for t in rows]
+
+
+def _listed(agent=None):
+    """The queue panel's order for one queue, and the tasks table's ranks."""
+    _, q = call("/api/ghosts/queue?project=PRIO", token=admin)
+    ids = [r["id"] for r in (q or []) if r["agent_id"] == agent]
+    _, rows = call("/api/ghosts/tasks?project=PRIO", token=admin)
+    ranked = sorted((r for r in (rows or []) if r.get("queue_rank")
+                     and r["agent_id"] == agent),
+                    key=lambda r: r["queue_rank"])
+    return ids, [r["id"] for r in ranked]
+
+
+def _same_order(label, agent=None):
+    disp = _aio.run(_dispatch_order(agent))
+    panel, table = _listed(agent)
+    check(label, disp == panel == table,
+          f"dispatch={disp} panel={panel} table={table}")
+    return disp
+
+
+def _move(tid, direction, token=admin):
+    return call(f"/api/ghosts/tasks/{tid}/order?project=PRIO&direction={direction}",
+                "POST", {}, token=token)
+
+
+st, l1 = _ptask("low-1.acme.example", "low")
+st, n1 = _ptask("normal-1.acme.example")
+check("a task queued without a priority is normal",
+      n1.get("priority_level") == "normal" and n1.get("priority") == 0, n1)
+_, n2 = _ptask("normal-2.acme.example", "normal")
+_, h1 = _ptask("high-1.acme.example", "high")
+_, n3 = _ptask("normal-3.acme.example")
+_, c1 = _ptask("critical-1.acme.example", "critical")
+L1, N1, N2, H1, N3, C1 = (t.get("id") for t in (l1, n1, n2, h1, n3, c1))
+check("each named band is stored as its number",
+      [t.get("priority") for t in (l1, h1, c1)] == [-100, 100, 200],
+      [t.get("priority") for t in (l1, h1, c1)])
+st, bad = _ptask("x.acme.example", "urgent")
+check("a priority that is not a band is refused", st == 422, f"{st} {bad}")
+st, legacy = _ptask("legacy.acme.example", 100)
+check("the old integer form still works, snapped to its band",
+      st == 201 and legacy.get("priority_level") == "high", legacy)
+call(f"/api/ghosts/tasks/{legacy.get('id')}?project=PRIO", "DELETE", token=admin)
+
+d = _same_order("the pool's listing is its dispatch order")
+check("critical first, then high, then normal, then low -- regardless of age",
+      d == [C1, H1, N1, N2, N3, L1], d)
+
+# "Launch now" (#319) sits above every band: the express lane hands it
+# over past full slots, and the shared ranking has to put it first too,
+# or a launched task would be handed over only after every critical one.
+from app import taskqueue as _tq  # noqa: E402
+
+check("launch ranks above critical, and is not a band an operator picks",
+      _tq.PRIORITY_LAUNCH > _tq.PRIORITY_CRITICAL
+      and "launch" not in _tq.LEVELS, _tq.PRIORITY_LAUNCH)
+check("a number at or above launch is kept as launch, not snapped to critical",
+      _tq.parse_priority(_tq.PRIORITY_LAUNCH) == _tq.PRIORITY_LAUNCH
+      and _tq.parse_priority(5000) == _tq.PRIORITY_LAUNCH
+      and _tq.parse_priority(250) == _tq.PRIORITY_CRITICAL,
+      [_tq.parse_priority(x) for x in (1000, 5000, 250)])
+st, lx = _ptask("launched.acme.example", _tq.PRIORITY_LAUNCH)
+check("a task queued at the launch number reads as launch",
+      st == 201 and lx.get("priority") == _tq.PRIORITY_LAUNCH
+      and lx.get("priority_level") == "launch", lx)
+d = _same_order("...and the listing still matches dispatch with it queued")
+check("...ahead of every critical task", d[:2] == [lx.get("id"), C1], d)
+call(f"/api/ghosts/tasks/{lx.get('id')}?project=PRIO", "DELETE", token=admin)
+
+print("-- moving within a band --")
+st, r = _move(N3, "top")
+check("move to top answers", st == 200 and r.get("moved") is True, f"{st} {r}")
+d = _same_order("...and the listing still matches dispatch")
+check("top of its band, not of the queue: high is still ahead of it",
+      d == [C1, H1, N3, N1, N2, L1], d)
+_move(N1, "bottom")
+d = _same_order("move to bottom lands behind the fair middle")
+check("...last of the normal band, still ahead of low",
+      d == [C1, H1, N3, N2, N1, L1], d)
+_move(N2, "up")
+d = _same_order("move up is one row on the screen")
+check("...swapped with the one above", d == [C1, H1, N2, N3, N1, L1], d)
+st, r = _move(N2, "up")
+check("moving the first of a band up is a no-op that says so",
+      st == 200 and r.get("moved") is False, f"{st} {r}")
+st, r = _move(N1, "down")
+check("...and the last down likewise", st == 200 and r.get("moved") is False,
+      f"{st} {r}")
+_move(N3, "down")
+d = _same_order("move down")
+check("...swapped with the one below", d == [C1, H1, N2, N1, N3, L1], d)
+st, _ = _move(N3, "sideways")
+check("an unknown direction is refused", st == 422, st)
+
+print("-- the band the tables report --")
+_, rows = call("/api/ghosts/tasks?project=PRIO", token=admin)
+byid = {r["id"]: r for r in rows or []}
+check("the tasks table carries the band and the place within it",
+      byid.get(N2, {}).get("priority") == "normal"
+      and byid[N2].get("band_rank") == 1 and byid[N2].get("band_size") == 3
+      and byid.get(N3, {}).get("band_rank") == 3,
+      {k: byid.get(N2, {}).get(k) for k in ("priority", "band_rank", "band_size")})
+
+print("-- an agent's own queue --")
+_, a1 = _ptask("a-1.acme.example", agent=PAID)
+_, a2 = _ptask("a-2.acme.example", agent=PAID)
+_, a3 = _ptask("a-3.acme.example", agent=PAID, kind="httpx")
+A1, A2, A3 = a1.get("id"), a2.get("id"), a3.get("id")
+_move(A3, "top")
+d = _same_order("an addressed queue's listing is its dispatch order too",
+                agent=PAID)
+check("...and a move there is respected", d == [A3, A1, A2], d)
+_move(A1, "bottom")
+d = _same_order("move to bottom in an addressed queue", agent=PAID)
+check("...respected", d == [A3, A2, A1], d)
+d = _same_order("the pool did not notice either move")
+check("...its order is unchanged", d == [C1, H1, N2, N1, N3, L1], d)
+
+print("-- changing priority --")
+st, r = call(f"/api/ghosts/tasks/{N1}/priority?project=PRIO", "POST",
+             {"priority": "critical"}, token=admin)
+check("one task's priority can be changed", st == 200
+      and r.get("changed") == [N1], f"{st} {r}")
+d = _same_order("a reprioritized task's new place is what dispatch sees")
+check("...ahead of every high task now", d.index(N1) < d.index(H1), d)
+st, r = call("/api/ghosts/tasks/priority?project=PRIO", "POST",
+             {"ids": [N2, N3], "priority": "low"}, token=admin)
+check("many at once", st == 200 and sorted(r.get("changed") or []) == sorted([N2, N3]),
+      f"{st} {r}")
+d = _same_order("bulk priority, listing still matches")
+check("...and they now go out with the low band, after nothing but low",
+      d[-3:] and set(d[-3:]) == {N2, N3, L1} and d.index(H1) < d.index(N2), d)
+
+print("-- only waiting work can be moved --")
+with _pgconnect() as _db:
+    _db.execute("UPDATE agent_tasks SET status='running' WHERE id=%s", (H1,))
+st, r = _move(H1, "top")
+check("moving a task an agent already has is a 409", st == 409, f"{st} {r}")
+st, r = call(f"/api/ghosts/tasks/{H1}/priority?project=PRIO", "POST",
+             {"priority": "low"}, token=admin)
+check("...and so is reprioritizing it", st == 409, f"{st} {r}")
+st, r = call("/api/ghosts/tasks/priority?project=PRIO", "POST",
+             {"ids": [C1, H1], "priority": "low"}, token=admin)
+_, rows = call("/api/ghosts/tasks?project=PRIO", token=admin)
+byid = {r["id"]: r for r in rows or []}
+check("a bulk change with one running task is refused whole",
+      st == 409 and byid.get(C1, {}).get("priority") == "critical",
+      f"{st} {byid.get(C1, {}).get('priority')}")
+st, _ = _move(999999, "top")
+check("a task that does not exist is a 404", st == 404, st)
+
+print("-- who may reorder --")
+call("/api/users", "POST",
+     {"username": "prio-reader", "password": "prio-reader-pw-1"}, token=admin)
+call("/api/users", "POST",
+     {"username": "prio-writer", "password": "prio-writer-pw-1"}, token=admin)
+rtok = (call("/api/auth/login", "POST", {"username": "prio-reader",
+             "password": "prio-reader-pw-1"})[1] or {}).get("access_token")
+wtok = (call("/api/auth/login", "POST", {"username": "prio-writer",
+             "password": "prio-writer-pw-1"})[1] or {}).get("access_token")
+call("/api/projects/PRIO/acl", "POST",
+     {"username": "prio-reader", "role": "readonly"}, token=admin)
+before = _aio.run(_dispatch_order())
+st, _ = _move(L1, "top", token=rtok)
+check("a readonly member cannot move a task", st == 403, st)
+st, _ = call(f"/api/ghosts/tasks/{L1}/priority?project=PRIO", "POST",
+             {"priority": "critical"}, token=rtok)
+check("...nor change its priority", st == 403, st)
+st, _ = _move(L1, "top", token=wtok)
+check("someone with no role on the project is told it does not exist",
+      st == 404, st)
+check("...and none of that changed the order",
+      _aio.run(_dispatch_order()) == before)
+call("/api/projects/PRIO/acl", "POST",
+     {"username": "prio-writer", "role": "user"}, token=admin)
+# L1 leads the low band by now (N2 and N3 joined it behind it), so the
+# move that can actually happen is down.
+st, r = _move(L1, "bottom", token=wtok)
+check("a `user` member can", st == 200 and r.get("moved") is True, f"{st} {r}")
+with _pgconnect() as _db:
+    _acts = {a for (a,) in _db.execute(
+        "SELECT action FROM audit_events WHERE project_code='PRIO'").fetchall()}
+check("moves and priority changes are audited",
+      {"ghost.task.reorder", "ghost.task.priority"} <= _acts, sorted(_acts))
+
+print("-- sweeps take a priority too --")
+st, b = call("/api/ghosts/tasks/bulk?project=PRIO", "POST",
+             {"kind": "nslookup", "subjects": ["sw-1.acme.example",
+                                               "sw-2.acme.example"],
+              "priority": "high"}, token=admin)
+_, rows = call("/api/ghosts/tasks?project=PRIO", token=admin)
+byid = {r["id"]: r for r in rows or []}
+check("a bulk sweep queues every task at the band it was given",
+      st == 201 and b.get("ids")
+      and all(byid.get(i, {}).get("priority") == "high" for i in b["ids"]),
+      f"{st} {b}")
+st, b = call("/api/ghosts/tasks/bulk?project=PRIO", "POST",
+             {"kind": "nslookup", "subjects": ["sw-3.acme.example"]},
+             token=admin)
+_, rows = call("/api/ghosts/tasks?project=PRIO", token=admin)
+byid = {r["id"]: r for r in rows or []}
+check("...and normal when it was given none",
+      st == 201 and b.get("ids")
+      and all(byid.get(i, {}).get("priority") == "normal" for i in b["ids"]),
+      f"{st} {b}")
+_same_order("and after all of it, the pool listing still matches dispatch")
 
 
 # ======================================================================
