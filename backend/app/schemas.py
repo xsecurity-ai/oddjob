@@ -689,6 +689,78 @@ class ServiceIn(_ServiceFields):
     host: str
 
 
+class ServiceRecord(BaseModel):
+    """Software somebody fingerprinted by hand, for `PUT /api/services`.
+
+    Not `ServiceCreate`: that is the shape of a scanner's row, with
+    nmap's own match detail and no CPE. This is what an operator knows
+    after reading a banner, a login page's build string or a SIP
+    `Server:` header -- the product, its version, and how they know.
+
+    `evidence` is what the service said about itself and lands in
+    `banner`; `source` is how it was learned and lands in `notes`. The
+    model keeps those two apart on purpose (see `Service.banner`).
+    """
+    host: str
+    port: int = Field(ge=0, le=65535)
+    protocol: str = "tcp"
+    product: str = Field(min_length=1, max_length=255)
+    version: str | None = Field(default=None, max_length=128)
+    #: The service name, nmap-style: "sip-tls", "https", "ssh".
+    name: str | None = Field(default=None, max_length=128)
+    cpe: list[str] = []
+    evidence: str | None = Field(default=None, max_length=8000)
+    source: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        return validate_host(v)
+
+    @field_validator("protocol")
+    @classmethod
+    def _proto(cls, v: str) -> str:
+        v = (v or "tcp").strip().lower()
+        if v not in ("tcp", "udp", "sctp"):
+            raise ValueError("protocol must be tcp, udp or sctp")
+        return v
+
+    @field_validator("cpe", mode="before")
+    @classmethod
+    def _cpe_in(cls, v):
+        # One CPE as a bare string is the common case from a person.
+        if v is None:
+            return []
+        if isinstance(v, str):
+            v = [v]
+        return v
+
+    @field_validator("cpe")
+    @classmethod
+    def _cpe_clean(cls, v: list[str]) -> list[str]:
+        out = []
+        for c in v:
+            c = (c or "").strip()
+            if not c:
+                continue
+            if not c.startswith("cpe:"):
+                raise ValueError(f"not a CPE: {c[:80]!r} (expected cpe:/... or cpe:2.3:...)")
+            if len(c) > 512:
+                raise ValueError("a CPE is longer than 512 characters")
+            out.append(c)
+        return list(dict.fromkeys(out))[:20]
+
+    @field_validator("product", "version", "name", "evidence", "source")
+    @classmethod
+    def _text(cls, v: str | None) -> str | None:
+        # A banner is attacker-supplied text, and Postgres refuses NUL.
+        if v is None:
+            return None
+        v = v.replace("\x00", "").strip()
+        return v or None
+
+
+
 class ServiceUpdate(BaseModel):
     state: str | None = None
     name: str | None = None
@@ -722,6 +794,14 @@ class ServiceOut(_ServiceFields):
         return _as(v, dict)
     created_at: datetime
     updated_at: datetime
+
+
+class ServiceRecordOut(BaseModel):
+    #: "created" or "updated" -- whether (host, port, protocol) existed.
+    action: Literal["created", "updated"]
+    #: The fields that actually moved, as "field: old → new".
+    changed: list[str] = []
+    service: ServiceOut
 
 
 # ----------------------------------------------------------------- vulns

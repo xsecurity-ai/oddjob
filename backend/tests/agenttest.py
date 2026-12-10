@@ -3713,6 +3713,49 @@ check("...and both stick",
       and (_one or {}).get("severity") == "low", str(_one)[:160])
 
 
+print("\n== recording hand-fingerprinted software from the assistant ==")
+# MCP grew add_service; this is the same write through the other door,
+# on the same endpoint, so the two cannot disagree about an upsert.
+call("/api/projects", "POST", {"code": "SVCA", "name": "SVCA"}, token=admin)
+call("/api/targets?project=SVCA", "POST", {"host": "sip.acme.example"}, token=admin)
+
+
+async def _svc(role, **kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "SVCA"))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role=role)}
+        return await tools["add_service"].fn(**kw)
+
+
+check("add_service is a write, not offered with writes off",
+      "add_service" not in _ro and getattr(_rw.get("add_service"), "writes", False))
+_a = _aio.run(_svc("user", host="sip.acme.example", port=5061,
+                   product="Cisco Expressway", version="X15.5.21", name="sip-tls",
+                   cpe="cpe:/a:cisco:expressway:x15.5.21",
+                   evidence="Server: TANDBERG/4145 (X15.5.21)",
+                   source="SIP OPTIONS over TLS"))
+check("the agent records a new service",
+      (_a or {}).get("action") == "created"
+      and _a["service"]["product"] == "Cisco Expressway"
+      and _a["service"]["cpe"] == ["cpe:/a:cisco:expressway:x15.5.21"], str(_a)[:200])
+_a = _aio.run(_svc("user", host="sip.acme.example", port=5061,
+                   product="Cisco Expressway", version="X15.5.22"))
+check("...and a second call updates it in place",
+      (_a or {}).get("action") == "updated"
+      and _a["service"]["version"] == "X15.5.22"
+      and _a["service"]["name"] == "sip-tls", str(_a)[:200])
+_a = _aio.run(_svc("user", host="ghost.acme.example", port=443, product="nginx"))
+check("...a host that is not a target is refused", "error" in (_a or {}), str(_a)[:160])
+_a = _aio.run(_svc("readonly", host="sip.acme.example", port=443, product="nginx"))
+check("...and a readonly operator cannot record one",
+      "needs user" in (_a or {}).get("error", ""), str(_a)[:160])
+_a = _aio.run(_svc("user", host="sip.acme.example", port=443, product="nginx",
+                   cpe="nope"))
+check("...a bad CPE comes back as a sentence, not a crash",
+      "CPE" in (_a or {}).get("error", ""), str(_a)[:160])
+
+
 print("\n== giving freed memory back to the OS ==")
 # CPython frees to glibc and glibc mostly does not free to the kernel,
 # so a burst of allocation becomes a permanent high-water mark. This
