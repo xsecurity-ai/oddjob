@@ -5389,5 +5389,96 @@ check("...one removed from the queue is not",
       ("nslookup", "q1.acme.example") not in _done_subj)
 
 
+print("\n== kill_ghosts: the bulk form ==")
+# A fresh project so these kills do not disturb the agents the sections
+# above are still asserting against.
+call("/api/projects", "POST", {"code": "KILLB", "name": "Bulk kill"}, token=admin)
+
+
+def _enroll_killb(name):
+    _st, en = call("/api/ghosts?project=KILLB", "POST", {"name": name}, token=admin)
+    return _st, ((en or {}).get("agent") or {}).get("id")
+
+
+_s1, KB1 = _enroll_killb("kb-one")
+_s2, KB2 = _enroll_killb("kb-two")
+_s3, KBC = _enroll_killb("kb-cloud")
+check("three test Ghosts enrolled",
+      all(s == 201 for s in (_s1, _s2, _s3)) and all((KB1, KB2, KBC)),
+      f"{_s1} {_s2} {_s3}")
+
+# Make one look like a Ghost Oddjob provisioned in the cloud by giving it the
+# one field the kill path keys on. No account is attached, so nothing here can
+# reach AWS -- which is the point: the SELECTION is under test, not the
+# terminate, and `all` must never even offer a cloud Ghost up to be destroyed.
+from app.models import Agent as _Ag  # noqa: E402
+
+
+async def _make_cloud(aid):
+    async with _SL() as s:
+        a = await s.get(_Ag, aid)
+        a.cloud_instance_id = "i-fake0000test"
+        await s.commit()
+
+_aio.run(_make_cloud(KBC))
+
+
+def _killb_status():
+    _st, rows = call("/api/ghosts?project=KILLB", token=admin)
+    return {r["id"]: r["status"] for r in (rows or [])}
+
+
+# An empty body is refused: `all` of nothing would be every Ghost, too easy
+# to send by accident.
+st, _ = call("/api/ghosts/kill-batch?project=KILLB", "POST", {}, token=admin)
+check("bulk kill with no selector is 422", st == 422, f"status={st}")
+
+# dry_run changes nothing and reports exactly the active non-cloud set.
+st, dr = call("/api/ghosts/kill-batch?project=KILLB", "POST",
+              {"all": True, "dry_run": True}, token=admin)
+_would = {w["id"] for w in (dr or {}).get("would_kill", [])}
+check("dry_run previews the two non-cloud Ghosts",
+      st == 200 and _would == {KB1, KB2}, str(dr)[:200])
+check("dry_run spares the cloud Ghost", KBC not in _would, str(dr)[:200])
+check("dry_run disabled nothing",
+      all(v != "disabled" for v in _killb_status().values()), str(_killb_status()))
+
+# A named cloud Ghost without the opt-in is skipped, never terminated.
+st, r = call("/api/ghosts/kill-batch?project=KILLB", "POST",
+             {"ids": [KBC]}, token=admin)
+check("a named cloud Ghost is skipped without include_cloud",
+      st == 200 and not r.get("killed") and str(KBC) in (r.get("skipped") or {}),
+      str(r)[:220])
+check("...and is still active after that", _killb_status().get(KBC) != "disabled")
+
+# The real bulk kill: every active non-cloud Ghost, the cloud one spared.
+st, r = call("/api/ghosts/kill-batch?project=KILLB", "POST",
+             {"all": True}, token=admin)
+_killed = {k["id"] for k in (r or {}).get("killed", [])}
+check("all=True kills both non-cloud Ghosts",
+      st == 200 and _killed == {KB1, KB2}, str(r)[:240])
+_ks = _killb_status()
+check("...they are disabled",
+      _ks.get(KB1) == "disabled" and _ks.get(KB2) == "disabled", str(_ks))
+check("...and the cloud Ghost is untouched", _ks.get(KBC) != "disabled", str(_ks))
+
+# Idempotent: a second run finds nothing active and says which were already
+# down rather than looking like it did something.
+st, r = call("/api/ghosts/kill-batch?project=KILLB", "POST",
+             {"all": True}, token=admin)
+check("re-running kills nothing and names the already-disabled ones",
+      st == 200 and not r.get("killed")
+      and set(r.get("skipped") or {}) == {str(KB1), str(KB2)}
+      and all(v == "already disabled" for v in (r.get("skipped") or {}).values()),
+      str(r)[:240])
+
+# A bogus id is reported, not silently dropped.
+st, r = call("/api/ghosts/kill-batch?project=KILLB", "POST",
+             {"ids": [999999]}, token=admin)
+check("an unknown id comes back under skipped",
+      st == 200 and (r.get("skipped") or {}).get("999999") == "no such agent",
+      str(r)[:200])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

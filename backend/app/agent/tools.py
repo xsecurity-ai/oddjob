@@ -2612,6 +2612,24 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await _via(kill_agent, agent_id=int(agent_id), pr=project,
                           user=user, session=session)
 
+    async def kill_ghosts(ids: list[int] | None = None, all: bool = False,
+                          include_cloud: bool = False,
+                          dry_run: bool = False) -> dict:
+        from ..routers.agents import BulkKillIn, kill_agents
+        # Admin, like the single kill. The cloud fleet is spared unless
+        # include_cloud is set, because killing a cloud Ghost also
+        # terminates its instance -- see BulkKillIn.
+        if (bad := _needs("admin")):
+            return bad
+        try:
+            body = BulkKillIn(ids=[int(i) for i in (ids or [])],
+                              all=bool(all), include_cloud=bool(include_cloud),
+                              dry_run=bool(dry_run))
+        except Exception as e:                   # noqa: BLE001
+            return {"error": f"bad arguments: {e}"}
+        return await _via(kill_agents, body=body, pr=project, user=user,
+                          session=session)
+
     async def _tag_call(remove: bool, type: str, tags: list[str],
                         ids: list[int] | None = None,
                         hosts: list[str] | None = None) -> dict:
@@ -2882,6 +2900,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "unstarted work, keeping everything it found. Needs admin.",
              _obj({"agent_id": {"type": "integer"}}, ["agent_id"]),
              kill_ghost, writes=True),
+        Tool("kill_ghosts",
+             "Stop many agents at once: name them in `ids`, or set `all` to "
+             "disable every active Ghost. Cloud Ghosts (whose kill also "
+             "terminates their instance) are spared unless `include_cloud`; "
+             "`dry_run` previews. Needs admin.",
+             _obj({"ids": {"type": "array", "items": {"type": "integer"}},
+                   "all": {"type": "boolean"},
+                   "include_cloud": {"type": "boolean"},
+                   "dry_run": {"type": "boolean"}}),
+             kill_ghosts, writes=True),
         Tool("task_ghost",
              "Queue any task on a Ghost agent, run at interactive priority "
              "so it overtakes the scan backlog. Name an agent to pin the "
