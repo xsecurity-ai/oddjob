@@ -41,6 +41,7 @@ const LiveTerminal = lazy(() => import('../components/LiveTerminal')
 import { GhostDebugView } from './GhostDebugView'
 import { CountryPicker } from '../components/CountryPicker'
 import { CloudProvisionDialog, effectiveKey } from '../components/CloudAccountPanel'
+import { AutoscalingPanel } from '../components/AutoscalingPanel'
 import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
 
 /** The tabs this view renders. Module-level for the same reason as
@@ -2061,6 +2062,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       {tab !== 'fleet' ? null : (
       <>
       <Routing project={project} routing={routing} />
+      <AutoscalingPanel project={project} effective={effective} />
       <Box sx={{ flex: 1, minHeight: 320,
                  display: 'flex', flexDirection: 'column' }}>
       <DataTable

@@ -955,6 +955,143 @@ async def account_regions(account: CloudAccount, *,
     return {**res, "cached": False}
 
 
+#: A short, scanner-suited shortlist the autoscaler recommends, each with
+#: vCPU and memory (GiB). Ghosts are CPU-bound scanners (nmap/masscan/
+#: nuclei), so the list leans compute; memory is carried because the agent
+#: lowers its own parallelism under memory pressure (128 MB a task). It is
+#: curated rather than the whole EC2 catalogue on purpose -- an operator
+#: wants "which of a handful" -- and is then filtered to what each region
+#: actually offers. x86_64 only, matching the ghost image's architecture.
+CURATED_INSTANCE_TYPES: tuple[dict, ...] = (
+    {"instance_type": "t3.small", "vcpu": 2, "mem_gib": 2.0},
+    {"instance_type": "t3.medium", "vcpu": 2, "mem_gib": 4.0},
+    {"instance_type": "t3a.medium", "vcpu": 2, "mem_gib": 4.0},
+    {"instance_type": "c6i.large", "vcpu": 2, "mem_gib": 4.0},
+    {"instance_type": "c6a.large", "vcpu": 2, "mem_gib": 4.0},
+    {"instance_type": "t3.large", "vcpu": 2, "mem_gib": 8.0},
+    {"instance_type": "m6i.large", "vcpu": 2, "mem_gib": 8.0},
+    {"instance_type": "c6i.xlarge", "vcpu": 4, "mem_gib": 8.0},
+    {"instance_type": "c7i.xlarge", "vcpu": 4, "mem_gib": 8.0},
+    {"instance_type": "c6i.2xlarge", "vcpu": 8, "mem_gib": 16.0},
+)
+CURATED_TYPE_NAMES: tuple[str, ...] = tuple(
+    t["instance_type"] for t in CURATED_INSTANCE_TYPES)
+
+#: A region's instance-type catalogue barely changes, so this is cached far
+#: longer than the EIP headroom (which moves on every provision).
+OFFERINGS_TTL = 3600.0
+_offerings_cache: dict[tuple[int, str], tuple[tuple, float, frozenset]] = {}
+
+
+def invalidate_offerings(account_id: int) -> None:
+    """Drop an account's cached instance-type offerings (key rotated)."""
+    for k in [k for k in _offerings_cache if k[0] == account_id]:
+        _offerings_cache.pop(k, None)
+
+
+def _offerings_one(ec2, region: str, want: set[str]) -> set[str]:
+    """The curated types EC2 offers in `region` (DescribeInstanceTypeOfferings,
+    paginated), intersected with `want`."""
+    got: set[str] = set()
+    token = None
+    while True:
+        kw: dict = {"LocationType": "region",
+                    "Filters": [{"Name": "instance-type",
+                                 "Values": sorted(want)}], "MaxResults": 100}
+        if token:
+            kw["NextToken"] = token
+        r = ec2.describe_instance_type_offerings(**kw)
+        for o in r.get("InstanceTypeOfferings") or []:
+            it = o.get("InstanceType")
+            if it in want:
+                got.add(it)
+        token = r.get("NextToken")
+        if not token:
+            break
+    return got
+
+
+async def instance_type_offerings(account: CloudAccount,
+                                  regions: list[str]) -> dict[str, set[str]]:
+    """Which of the curated instance types each of `regions` offers, cached
+    OFFERINGS_TTL per (account, region). Raises CloudError without a usable
+    key. A region whose catalogue cannot be read maps to the empty set --
+    unknown, not "offers everything": a type we cannot confirm is offered is
+    not offered, the same rule the region/EIP reads follow."""
+    secret = cloudcrypto.open_secret(account.secret_key_sealed)
+    if not account.access_key_id or not secret:
+        raise CloudError("no usable access key and secret on the account")
+    want = set(CURATED_TYPE_NAMES)
+    sig = (account.access_key_id, account.secret_key_sealed)
+    now = time.monotonic()
+    out: dict[str, set[str]] = {}
+    todo: list[str] = []
+    for region in regions:
+        hit = _offerings_cache.get((account.id, region))
+        if hit and hit[0] == sig and now - hit[1] < OFFERINGS_TTL:
+            out[region] = set(hit[2])
+        elif region not in out:
+            todo.append(region)
+
+    def read_all() -> dict[str, set[str]]:
+        make = aws_client           # looked up per call so tests can swap it
+        res: dict[str, set[str]] = {}
+        for region in todo:
+            try:
+                res[region] = _offerings_one(
+                    make("ec2", account.access_key_id, secret, region),
+                    region, want)
+            except Exception:       # noqa: BLE001 -- a region we cannot read offers nothing we can confirm
+                res[region] = set()
+        return res
+
+    if todo:
+        got = await asyncio.to_thread(read_all)
+        t = time.monotonic()
+        for region, types in got.items():
+            _offerings_cache[(account.id, region)] = (sig, t, frozenset(types))
+            out[region] = types
+    return out
+
+
+def fit_note(vcpu: int, stats: dict) -> str:
+    """A short, deterministic note on how a type's size sits against the
+    current fleet. Neutral when the fleet has reported nothing: zero and
+    "nothing has reported" are different answers and this says which."""
+    cores = stats.get("cores")
+    if not stats.get("n") or cores is None:
+        return "no fleet telemetry yet; a general-purpose default"
+    hot = stats.get("cpu_idle") is not None and stats["cpu_idle"] < 0.2
+    if vcpu > cores + 0.5:
+        return ("more CPU than the current fleet"
+                + (", which is running hot" if hot else ""))
+    if vcpu < cores - 0.5:
+        return "smaller than the current fleet"
+    return ("matches the current fleet"
+            + (" (running hot -- consider larger)" if hot else ""))
+
+
+def recommend_instance_types(offerings: dict[str, set[str]],
+                             regions: list[str], stats: dict) -> list[dict]:
+    """The curated types offered in the INTERSECTION of `regions` -- so one
+    the autoscaler could launch in every selected region -- each annotated
+    with vCPU, memory and a fit note from the current fleet. Pure.
+
+    Only regions whose catalogue was actually read (a non-empty offering)
+    count toward the intersection; one that could not be read is left out
+    rather than zeroing the whole result, and the caller says so."""
+    considered = [r for r in regions if offerings.get(r)]
+    if not considered:
+        return []
+    common: set[str] = set.intersection(*(offerings[r] for r in considered))
+    out = []
+    for t in CURATED_INSTANCE_TYPES:
+        if t["instance_type"] in common:
+            out.append({**t, "offered_regions": considered,
+                        "fit": fit_note(t["vcpu"], stats)})
+    return out
+
+
 def leaked_of(agent: Agent) -> list[str]:
     """The Elastic IP allocations recorded as leaked on this Ghost."""
     return [x for x in (agent.cloud_eip_leaked or "").split(",") if x]

@@ -77,18 +77,21 @@ class CloudAccountIn(BaseModel):
     #: The autoscaled fleet kept per project: at least this many (launched even
     #: with no work, never drained below), never fewer than 1.
     autoscale_min: int = Field(default=1, ge=1, le=100)
-    #: At most this many, or null for no limit of its own (max_instances is
-    #: still the hard account-wide ceiling). Must be >= autoscale_min.
-    autoscale_max: int | None = Field(default=None, ge=1, le=100)
+    #: At most this many, or null for no limit of its own (max_instances and
+    #: the account's Elastic-IP headroom are still the hard ceilings). Must be
+    #: strictly greater than autoscale_min -- a fixed-size fleet is "autoscaling
+    #: off", not min==max. The high cap is a typo guard, not a real limit; the
+    #: true limit is how many Elastic IPs the chosen regions have free.
+    autoscale_max: int | None = Field(default=None, ge=2, le=10000)
     #: Recycle an autoscaled Ghost once it is a minor release behind the
     #: server, replacing it with one on the current image. On by default.
     autoscale_recycle_stale: bool = True
 
     @model_validator(mode="after")
     def _autoscale_bounds(self) -> CloudAccountIn:
-        if self.autoscale_max is not None and self.autoscale_max < self.autoscale_min:
+        if self.autoscale_max is not None and self.autoscale_max <= self.autoscale_min:
             raise ValueError(
-                "autoscale_max must be at least autoscale_min")
+                "autoscale_max must be greater than autoscale_min")
         return self
 
 
@@ -146,6 +149,34 @@ class EffectiveOut(BaseModel):
     #: Whether a secret is on file and openable; false means a provision
     #: would fail until an admin re-enters it.
     usable: bool = False
+    #: Autoscaling as the effective account has it set -- so the Ghosts page
+    #: can show the panel (and its values) for anyone who can see the page,
+    #: without the admin-only account read. `autoscale_regions` empty means
+    #: "all regions the account can launch in".
+    autoscale_enabled: bool = False
+    autoscale_min: int = 1
+    autoscale_max: int | None = None
+    autoscale_regions: list[str] = Field(default_factory=list)
+
+
+class AutoscaleIn(BaseModel):
+    """The autoscaling controls from the Ghosts page -- a narrow slice of the
+    account, so an operator can turn autoscaling on and set its bounds without
+    the full credential form. `regions` empty means every region the account
+    can launch in. `max` null is no limit of the account's own (Elastic-IP
+    headroom and max_instances still cap it); when set it must exceed `min`."""
+    enabled: bool = False
+    min: int = Field(default=1, ge=1, le=100)
+    max: int | None = Field(default=None, ge=2, le=10000)
+    regions: list[str] = Field(default_factory=list)
+    #: Blank leaves the stored instance type as it is.
+    instance_type: str = ""
+
+    @model_validator(mode="after")
+    def _bounds(self) -> AutoscaleIn:
+        if self.max is not None and self.max <= self.min:
+            raise ValueError("autoscale max must be greater than min")
+        return self
 
 
 class CloudTestIn(BaseModel):
@@ -265,6 +296,48 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.autoscale_min = body.autoscale_min
     acct.autoscale_max = body.autoscale_max
     acct.autoscale_recycle_stale = body.autoscale_recycle_stale
+
+
+def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
+    """A project override seeded from `src` (the site account): the whole
+    config and the SEALED secret, so autoscaling can be turned on for one
+    project -- which needs an account of its own to carry the setting --
+    without re-entering credentials and without touching the site account that
+    other projects still share."""
+    return CloudAccount(
+        project_id=project_id, provider=src.provider,
+        access_key_id=src.access_key_id, secret_key_sealed=src.secret_key_sealed,
+        region=src.region, instance_type=src.instance_type,
+        ami_id=src.ami_id, subnet_id=src.subnet_id,
+        security_group_id=src.security_group_id, key_name=src.key_name,
+        ghost_image=src.ghost_image, server_url=src.server_url,
+        ghost_insecure=src.ghost_insecure,
+        ghost_auto_update=src.ghost_auto_update,
+        max_instances=src.max_instances, rotate_minutes=src.rotate_minutes,
+        autoscale_enabled=src.autoscale_enabled,
+        autoscale_hours=src.autoscale_hours,
+        autoscale_regions=src.autoscale_regions,
+        autoscale_min=src.autoscale_min, autoscale_max=src.autoscale_max,
+        autoscale_recycle_stale=src.autoscale_recycle_stale)
+
+
+async def _fleet_stats(session: AsyncSession, acct: CloudAccount) -> dict:
+    """The current fleet's shape for the instance-size fit note: how many live
+    Ghosts on this account, and their average cores and cpu-idle from what they
+    have reported. Null averages when nothing has reported (not zero)."""
+    rows = (await session.execute(
+        select(Agent.capacity, Agent.cpu_idle).where(
+            Agent.cloud_account_id == acct.id,
+            Agent.cloud_state.in_(("running", "cycling"))))).all()
+    caps = [int(c) for c, _ in rows if c and c > 0]
+    idles = [float(i) for _, i in rows if i is not None]
+    # capacity is cores x 4 (lowered under memory pressure), so /4 approximates
+    # cores -- enough for a "bigger/smaller than the fleet" hint.
+    cores = (sum(caps) / len(caps) / 4.0) if caps else None
+    cpu_idle = (sum(idles) / len(idles)) if idles else None
+    return {"n": len(rows),
+            "cores": round(cores, 1) if cores is not None else None,
+            "cpu_idle": round(cpu_idle, 3) if cpu_idle is not None else None}
 
 
 def _set_detail(acct: CloudAccount, scope: str) -> str:
@@ -411,6 +484,13 @@ async def effective(request: Request, project: str = Query(...),
     acct = await cloudaws.effective_account(session, pr.id)
     if acct is None:
         return EffectiveOut(configured=False)
+    return _effective_out(acct, request, await _live_count(session, acct.id))
+
+
+def _effective_out(acct: CloudAccount, request: Request,
+                   live: int) -> EffectiveOut:
+    """`EffectiveOut` for a resolved account -- shared by GET /effective and
+    the autoscale PUT, so the two cannot disagree about the shape."""
     url, explicit = effective_server_url(acct, request)
     return EffectiveOut(
         configured=True,
@@ -419,10 +499,13 @@ async def effective(request: Request, project: str = Query(...),
         effective_server_url=url,
         server_url_problem=server_url_problem(url, explicit),
         ghost_insecure=bool(acct.ghost_insecure),
-        max_instances=acct.max_instances,
-        live_instances=await _live_count(session, acct.id),
+        max_instances=acct.max_instances, live_instances=live,
         usable=bool(acct.access_key_id)
-        and cloudcrypto.open_secret(acct.secret_key_sealed) is not None)
+        and cloudcrypto.open_secret(acct.secret_key_sealed) is not None,
+        autoscale_enabled=bool(acct.autoscale_enabled),
+        autoscale_min=acct.autoscale_min, autoscale_max=acct.autoscale_max,
+        autoscale_regions=[r for r in (acct.autoscale_regions or "").split(",")
+                           if r])
 
 
 async def _usable_account(session: AsyncSession, pr: Project
@@ -457,6 +540,94 @@ async def regions(project: str = Query(...), fresh: bool = Query(False),
         return await cloudaws.account_regions(acct, fresh=fresh)
     except cloudaws.CloudError as e:
         raise HTTPException(409, str(e)) from e
+
+
+@router.put("/autoscale", response_model=EffectiveOut)
+async def set_autoscale(body: AutoscaleIn, request: Request,
+                        project: str = Query(...),
+                        pr: Project = Depends(require_project("admin")),
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """Turn autoscaling on or off for this project and set its bounds, from the
+    Ghosts page. Admin, like the account itself.
+
+    The stored `max` is the operator's target; the real ceiling is how many
+    Elastic IPs the chosen regions have free (the UI shows it, and
+    `cloudaws.provision` re-checks under the region lock). This endpoint only
+    records the target and holds the strict min<max rule.
+
+    If the project has no account of its own but inherits the SITE account, the
+    first change here CLONES the site account into a project override (the
+    sealed secret carried over, never re-typed) and edits that -- a project
+    needs an account of its own to carry an autoscaling setting, and one
+    project's autoscaling must not change another's."""
+    eff = await cloudaws.effective_account(session, pr.id)
+    if eff is None:
+        raise HTTPException(409, cloudaws.NO_ACCOUNT)
+    own = await _get_account(session, pr.id)
+    cloned = own is None
+    if own is None:
+        own = _clone_account(eff, pr.id)
+        session.add(own)
+    own.autoscale_enabled = body.enabled
+    own.autoscale_min = body.min
+    own.autoscale_max = body.max
+    regions = [r.strip() for r in body.regions if r.strip()]
+    own.autoscale_regions = ",".join(regions) or None
+    it = body.instance_type.strip()
+    if it:
+        own.instance_type = it
+    await audit.record(
+        session, "ui", "cloud.autoscale", user=user, project_code=pr.code,
+        detail=(f"autoscaling {'on' if body.enabled else 'off'} "
+                f"min={body.min} "
+                f"max={body.max if body.max is not None else 'account ceiling'} "
+                f"regions={','.join(regions) or 'all'} type={own.instance_type}"
+                + (" (created project override from the site account)"
+                   if cloned else "")))
+    await session.commit()
+    await session.refresh(own)
+    await broker.publish("agents", action="cloud", project=pr.code)
+    return _effective_out(own, request, await _live_count(session, own.id))
+
+
+@router.get("/instance-types", response_model=dict)
+async def instance_types(project: str = Query(...), regions: str = Query(""),
+                         pr: Project = Depends(require_project("admin")),
+                         session: AsyncSession = Depends(get_session)):
+    """The recommended instance types for this project's autoscaling, filtered
+    to what the selected regions actually offer (the intersection), each with
+    vCPU, memory and a fit note from the current fleet.
+
+    `regions` is a comma list; empty means every region the effective account
+    can launch in (All Regions). Admin, like /regions: it reads the operator's
+    account with the stored key. A selected region whose catalogue could not be
+    read is named in `note` and left out of the match, rather than hiding every
+    type."""
+    acct, secret = await _usable_account(session, pr)
+    want = [r.strip() for r in regions.split(",") if r.strip()]
+    if not want:
+        try:
+            want, _ = await asyncio.to_thread(
+                cloudaws.enabled_regions, acct.access_key_id, secret,
+                acct.region)
+        except Exception:                       # noqa: BLE001
+            want = [acct.region]
+    try:
+        offerings = await cloudaws.instance_type_offerings(acct, want)
+    except cloudaws.CloudError as e:
+        raise HTTPException(409, str(e)) from e
+    stats = await _fleet_stats(session, acct)
+    types = cloudaws.recommend_instance_types(offerings, want, stats)
+    unread = [r for r in want if not offerings.get(r)]
+    note = None
+    if unread:
+        note = ("instance types could not be read for "
+                + ", ".join(unread) + "; left out of the match")
+    elif not types:
+        note = ("none of the recommended types are offered in every selected "
+                "region")
+    return {"types": types, "regions": want, "fleet": stats, "note": note}
 
 
 @router.get("/eip-headroom", response_model=dict)
