@@ -502,6 +502,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.logw = a.dbg.Tee(os.Stderr)
 		log.SetOutput(a.logw)
 	}
+	// Clear any jailed-shell iptables chains a previous process left behind.
+	// A crash or hard kill skips the per-session teardown, and a stale REJECT
+	// chain would silently keep caging a uid this process may reuse. Only
+	// when host shells are on, so the feature touches iptables nowhere else.
+	if a.cfg.HostShell && shell.HostShellSupported() {
+		shell.SweepStaleJails()
+	}
 	// How the last process ended, read before this one overwrites
 	// the evidence. Said to the server at registration and attached
 	// to every task the last process left open, so "this ghost is
@@ -906,6 +913,7 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptDebug(ctx, resp.Debug)
 	a.adoptListeners(ctx, resp.Listeners)
 	a.adoptHostShells(ctx, resp.HostShells)
+	a.adoptJailShells(ctx, resp.JailShells)
 	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
 }
@@ -1094,6 +1102,39 @@ func (a *Agent) adoptHostShells(ctx context.Context, want []int) {
 		a.mu.Unlock()
 	}
 	m.ReconcileHostShells(ctx, want)
+}
+
+// adoptJailShells opens the JAILED terminals Oddjob has asked this Ghost to
+// put on its own box: a host shell whose egress the Ghost confines to one
+// target's addresses. Same reconcile model, manager and tunnel as
+// adoptHostShells -- a jailed shell is another stream on the same socket home
+// -- and the same OWN-switch gate: a Ghost its operator turned host shells off
+// on opens none, whatever a server asks. The leash itself travels in each
+// spec; the manager builds the cage before it spawns the PTY.
+func (a *Agent) adoptJailShells(ctx context.Context, want []client.JailShell) {
+	if !(a.cfg.HostShell && shell.HostShellSupported()) {
+		return
+	}
+	specs := make([]shell.JailSpec, 0, len(want))
+	for _, w := range want {
+		specs = append(specs, shell.JailSpec{ID: w.ID, Cidrs: w.Cidrs, Host: w.Host})
+	}
+	a.mu.Lock()
+	m := a.shells
+	a.mu.Unlock()
+	if m == nil {
+		if len(specs) == 0 {
+			return
+		}
+		m = shell.NewManager(func(dctx context.Context) (shell.Transport, error) {
+			return socksrelay.DialPath(dctx, a.cfg.Server,
+				socksrelay.ShellPath, a.id, a.cfg.Insecure)
+		})
+		a.mu.Lock()
+		a.shells = m
+		a.mu.Unlock()
+	}
+	m.ReconcileJailShells(ctx, specs)
 }
 
 // listenerReport is what to tell Oddjob about its listeners, or nil

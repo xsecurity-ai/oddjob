@@ -143,6 +143,7 @@ check("...and the row stays, so it can be switched back on",
 
 print("\n== what the ghost is told ==")
 import asyncio  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
 
 from sqlalchemy import select  # noqa: E402
 
@@ -938,6 +939,81 @@ check("the ghost's HOSTSHELL flips the row to open",
       asyncio.run(host_shell_opens(HSID, 777)) == "open")
 check("...and the hub now holds it, so keystrokes have a route home",
       hub.holds(HSID) is True)
+
+
+print("\n== a jailed terminal confined to one target ==")
+# A host shell with a leash: still our OWN box, never the target, but the
+# ghost confines its egress to the target's addresses and files the session
+# against the target. 198.51.100.7 is a literal-IP host, so its own address
+# is the whole allow-list.
+async def target_id_of(host):
+    async with SessionLocal() as s:
+        return (await s.execute(
+            select(Target).where(Target.host == host))).scalar_one().id
+
+
+# A jailed shell picks a RANDOM shell-capable ghost that has beaten recently,
+# so the ghost needs a fresh last_seen -- it has host_shell on from the host-
+# shell tests above, but those drive it by id and never needed it online.
+async def make_ghost_online():
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        a.host_shell = True
+        a.last_seen = datetime.now(UTC)
+        await s.commit()
+
+
+asyncio.run(make_ghost_online())
+TGID = asyncio.run(target_id_of("198.51.100.7"))
+st, r = call(f"/api/c2/targets/{TGID}/shell?project=C2T", "POST", {}, token=admin)
+JSID = (r or {}).get("id") if isinstance(r, dict) else None
+check("a jailed terminal to a target is pending and kind=jail",
+      st == 200 and r.get("state") == "pending" and r.get("kind") == "jail",
+      f"{st} {r}")
+check("...filed AGAINST the target, unlike a plain host shell",
+      r.get("target_id") == TGID and r.get("host") == "198.51.100.7", str(r))
+check("...and carries the egress leash of the target's addresses",
+      r.get("jail_cidrs") == ["198.51.100.7"], str(r.get("jail_cidrs")))
+
+# The leash rides a SEPARATE beat field, so a ghost too old to understand it
+# opens an unconfined shell to a target NEVER -- it just ignores the field.
+async def desired_jail():
+    async with SessionLocal() as s:
+        a = await s.get(Agent, GID)
+        return await _agents._desired_jail_shells(s, a.id)
+
+
+jail_want = asyncio.run(desired_jail())
+check("the pending jail shell is in the beat's jail set, with its leash",
+      any(d["id"] == JSID and d["cidrs"] == ["198.51.100.7"]
+          and d["host"] == "198.51.100.7" for d in jail_want), str(jail_want))
+check("...and NOT in the plain host-shell set an old ghost reads",
+      JSID not in asyncio.run(desired_shells()), str(asyncio.run(desired_shells())))
+
+# A target with no known address cannot be leashed -- iptables matches
+# addresses, not names -- so it is refused, never opened unconfined.
+# shell.acme.example is in scope, is a hostname, and resolves to nothing.
+call("/api/targets?project=C2T", "POST", {"host": "shell.acme.example"},
+     token=admin)
+NAID = asyncio.run(target_id_of("shell.acme.example"))
+st, r = call(f"/api/c2/targets/{NAID}/shell?project=C2T", "POST", {}, token=admin)
+check("a target with no resolved address is refused, not opened unconfined",
+      st == 409 and "no known IP" in (r.get("detail") or ""), f"{st} {r}")
+
+# A target id that is not in this project is a 404, not a shell.
+st, r = call("/api/c2/targets/999999/shell?project=C2T", "POST", {}, token=admin)
+check("a target that does not exist is a 404", st == 404, f"{st} {r}")
+
+
+# Close it so it does not count against the host-shell cap exercised below.
+async def close_sess(sid):
+    async with SessionLocal() as s:
+        row = await s.get(ShellSession, sid)
+        row.state = "closed"
+        await s.commit()
+
+
+asyncio.run(close_sess(JSID))
 
 
 # A ghost that cannot spawn one says why: a HOSTSHELL carrying a reason

@@ -5279,6 +5279,51 @@ async def _desired_host_shells(session: AsyncSession,
     return sorted(wanted)
 
 
+async def _desired_jail_shells(session: AsyncSession,
+                               agent_id: int) -> list[dict]:
+    """The jailed terminals this Ghost should open, each with its leash.
+
+    Like `_desired_host_shells`, but a jail session carries the egress
+    allow-list the Ghost needs to build the cage before it spawns the PTY:
+    `{"id", "cidrs": [...], "host": "<name>"}`. The host name is for the
+    Ghost to resolve inside the jail to the allowed address, so an operator
+    can use it; enforcement is by address. A SEPARATE heartbeat field from
+    `host_shells`, so a Ghost too old to know about jails simply never
+    opens one rather than opening an UNconfined shell to a target -- the
+    fail-safe that matters here.
+    """
+    from ..models import Target
+    now = datetime.now(UTC)
+    rows = (await session.execute(
+        select(ShellSession, Target.host)
+        .outerjoin(Target, Target.id == ShellSession.target_id)
+        .where(ShellSession.agent_id == agent_id,
+               ShellSession.kind == "jail",
+               ShellSession.state == "pending"))).all()
+    wanted: list[dict] = []
+    changed = False
+    for s, host in rows:
+        created = s.created_at
+        if created is not None and created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        cidrs = [c for c in (s.jail_cidrs or "").split(",") if c]
+        if (created is not None and (now - created) > HOST_SHELL_PENDING_TTL) \
+                or not cidrs:
+            # Never saw it, or it has no leash to enforce. A jail with no
+            # allow-list would be an UNconfined shell to a target, so it is
+            # closed, never opened.
+            s.state = "closed"
+            s.closed_at = now
+            s.probe_note = ("the ghost did not open this shell in time"
+                            if cidrs else "no egress leash to confine it to")
+            changed = True
+        else:
+            wanted.append({"id": s.id, "cidrs": cidrs, "host": host or ""})
+    if changed:
+        await session.commit()
+    return sorted(wanted, key=lambda d: d["id"])
+
+
 @router.post("/heartbeat", response_model=dict)
 async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     a: Agent = Depends(agent_even_if_killed),
@@ -5372,6 +5417,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # saw them) are retired first, so the list is only what is really
     # still wanted.
     host_shells = await _desired_host_shells(session, a.id)
+    jail_shells = await _desired_jail_shells(session, a.id)
 
     # Block reports: the Ghost telling us a host it was working is now
     # refusing it. Requeue that work for another ghost and cycle this
@@ -5700,6 +5746,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     "listeners": want, "debug": bool(a.debug),
                     "proxy_enabled": bool(a.proxy_enabled),
                     "host_shells": host_shells,
+                    "jail_shells": jail_shells,
                     "cancel": cancel_ids}
         free = max(0, min(free, allowed - len(live)))
 
@@ -5733,6 +5780,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 "listeners": want, "debug": bool(a.debug),
                 "proxy_enabled": bool(a.proxy_enabled),
                 "host_shells": host_shells,
+                "jail_shells": jail_shells,
                 "cancel": cancel_ids}
 
     # Up to `free`, not one. Work addressed to this agent by name
@@ -6020,6 +6068,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             "listeners": want, "debug": bool(a.debug),
             "proxy_enabled": bool(a.proxy_enabled),
             "host_shells": host_shells,
+            "jail_shells": jail_shells,
             # Running tasks an operator has asked this ghost to stop.
             # Resent every beat until acked (`cancel_acked`) or the
             # task's result arrives. A build that predates this ignores

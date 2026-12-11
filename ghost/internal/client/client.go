@@ -241,6 +241,24 @@ type HeartbeatResp struct {
 	//: server no longer wants opened. Absent from an older server means
 	//: "open none".
 	HostShells []int `json:"host_shells,omitempty"`
+	//: Jailed terminals the operator has asked this Ghost to open: a host
+	//: shell confined, by an iptables owner rule on a dedicated uid, to one
+	//: target's addresses (Cidrs) and nothing else. Same reconcile model as
+	//: HostShells, but each carries the leash the Ghost needs to build the
+	//: cage BEFORE it spawns the PTY. A SEPARATE field, so a Ghost too old
+	//: to understand it opens none rather than an unconfined shell to a
+	//: target. Absent from an older server means "open none".
+	JailShells []JailShell `json:"jail_shells,omitempty"`
+}
+
+// JailShell is one jailed terminal the server has asked this Ghost to open:
+// a host shell on the Ghost's own box whose egress is confined to Cidrs. Host
+// is the target's name, for the Ghost to map to the allowed address inside the
+// jail so an operator can use it; the enforcement is on the addresses.
+type JailShell struct {
+	ID    int      `json:"id"`
+	Cidrs []string `json:"cidrs"`
+	Host  string   `json:"host"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.

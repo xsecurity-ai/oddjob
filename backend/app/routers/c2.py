@@ -12,7 +12,9 @@ lives in one operator's scrollback and then it is gone.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import random
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
@@ -77,6 +79,10 @@ class SessionOut(BaseModel):
     listen_port: int | None
     state: str
     label: str | None
+    #: A `jail` session's egress leash: the target addresses the shell is
+    #: confined to. Null on every other kind. Shown so an operator can see
+    #: exactly what the terminal can reach before they type in it.
+    jail_cidrs: list[str] | None = None
     #: Whether THIS process can currently reach it. A session can be
     #: `open` in the database and unreachable here -- the tunnel went
     #: away and the shell may be perfectly alive -- and an operator
@@ -137,7 +143,10 @@ def _out(s: ShellSession, host: str | None, agent: str | None,
         encrypted=bool(s.encrypted),
         probe=s.probe, probe_note=s.probe_note,
         listen_port=s.listen_port,
-        state=s.state, label=s.label, connected=hub.holds(s.id),
+        state=s.state, label=s.label,
+        jail_cidrs=([c for c in s.jail_cidrs.split(",") if c]
+                    if s.jail_cidrs else None),
+        connected=hub.holds(s.id),
         exchanges=n,
         opened_at=s.created_at.isoformat() if s.created_at else None,
         last_seen_at=s.last_seen_at.isoformat() if s.last_seen_at else None)
@@ -465,6 +474,11 @@ async def relabel(sid: int, body: LabelIn, project: str = Query(...),
 #: reopening, and the operator closes one before opening another.
 MAX_HOST_SHELLS = 3
 
+#: How recently a Ghost must have beaten to be offered a jailed terminal.
+#: Matches the agents router's OFFLINE_AFTER; kept local so c2 does not
+#: import the router (and the cycle that would make).
+SHELL_ONLINE_WINDOW = timedelta(minutes=10)
+
 #: How long a host shell may sit `pending` before it is given up on.
 #: The Ghost opens one on its next beat -- seconds -- so a session
 #: still pending after this is one the Ghost never saw: offline,
@@ -549,6 +563,100 @@ async def open_host_shell(agent_id: int, project: str = Query(...),
     return _out(s, None, a.name, pr.code, 0)
 
 
+@router.post("/targets/{target_id}/shell", response_model=SessionOut)
+async def open_target_shell(target_id: int, project: str = Query(...),
+                            pr: Project = Depends(require_project("admin")),
+                            user: User = Depends(get_current_user),
+                            session: AsyncSession = Depends(get_session)):
+    """Open a jailed interactive terminal confined to ONE target.
+
+    A `host` shell with a leash: still a login shell on a Ghost's OWN box
+    -- our infrastructure, never the target -- but the Ghost confines its
+    egress, with an iptables owner rule on a dedicated uid, to the target's
+    known addresses and nothing else. A terminal opened "to this host"
+    reaches this host and no one else, and every byte is recorded against
+    the target, so "what did we do to this box" is answered beside "what
+    is open on it".
+
+    `admin`: it drives a Ghost by hand, the same bar as a host shell. A
+    RANDOM online, shell-capable Ghost on the project is chosen -- the
+    operator picks a host to work, not a piece of infrastructure to work
+    from. 409 if none is online, or the target has no address to leash to.
+    """
+    t = await session.get(Target, target_id)
+    if t is None or t.project_id != pr.id:
+        raise HTTPException(404, f"no target {target_id} in {pr.code}")
+
+    # The leash: the target's known addresses, plus its own host when that
+    # is itself a literal IP. iptables matches addresses, not names, so a
+    # host with none resolved yet cannot be confined -- say so rather than
+    # open a terminal that could reach anything.
+    cidrs: list[str] = []
+    seen: set[str] = set()
+    for addr in [*t.ip_addresses, t.host]:
+        a = (addr or "").strip()
+        if not a or a in seen:
+            continue
+        try:
+            ipaddress.ip_address(a)
+        except ValueError:
+            continue                        # a hostname, not an address
+        seen.add(a)
+        cidrs.append(a)
+    if not cidrs:
+        raise HTTPException(
+            409, f"{t.host} has no known IP address to confine a terminal to. "
+                 f"Resolve it first, then open a jailed shell.")
+
+    cutoff = datetime.now(UTC) - SHELL_ONLINE_WINDOW
+    ghosts = (await session.execute(
+        select(Agent).where(
+            Agent.project_id == pr.id,
+            Agent.status != "disabled",
+            Agent.host_shell.is_(True),
+            Agent.last_seen.is_not(None),
+            Agent.last_seen >= cutoff))).scalars().all()
+    if not ghosts:
+        raise HTTPException(
+            409, "no online, shell-capable ghost is available on this project. "
+                 "Deploy or update one (interactive shells need ghost 0.7.2+), "
+                 "then try again.")
+    agent = random.choice(ghosts)
+
+    await _expire_pending_host_shells(session, agent.id)
+    live = (await session.execute(
+        select(func.count(ShellSession.id)).where(
+            ShellSession.agent_id == agent.id,
+            ShellSession.kind.in_(("host", "jail")),
+            ShellSession.state.in_(("pending", "open"))))).scalar_one()
+    if live >= MAX_HOST_SHELLS:
+        raise HTTPException(
+            409, f"{agent.name} already has {live} shell(s) open or opening "
+                 f"(max {MAX_HOST_SHELLS}). Close one before opening another.")
+
+    s = ShellSession(
+        project_id=pr.id, agent_id=agent.id, kind="jail", target_id=t.id,
+        peer=None, listen_port=None, state="pending",
+        probe="shell", probe_note=f"jailed terminal to {t.host}",
+        jail_cidrs=",".join(cidrs), last_seen_at=datetime.now(UTC))
+    session.add(s)
+    await session.flush()
+    await audit.record(
+        session, "ui", "c2.jailshell.open", user=user, commit=False,
+        project_code=pr.code,
+        detail=f"opened a jailed terminal to {t.host} on {agent.name} "
+               f"(session {s.id}), confined to {', '.join(cidrs)}")
+    # File the open on the target's own timeline, where the transcript lands.
+    await record(session, t.id, "shell",
+                 f"jailed terminal opened on {agent.name}",
+                 detail=f"session {s.id}, confined to {', '.join(cidrs)}",
+                 actor=user)
+    await session.commit()
+    await broker.publish("c2", action="hostshell", project=pr.code,
+                         session=s.id, agent=agent.id)
+    return _out(s, t.host, agent.name, pr.code, 0)
+
+
 async def _expire_pending_host_shells(session: AsyncSession,
                                       agent_id: int) -> None:
     """Close host shells that have sat `pending` too long on this Ghost.
@@ -562,7 +670,7 @@ async def _expire_pending_host_shells(session: AsyncSession,
     stale = (await session.execute(
         select(ShellSession).where(
             ShellSession.agent_id == agent_id,
-            ShellSession.kind == "host",
+            ShellSession.kind.in_(("host", "jail")),
             ShellSession.state == "pending",
             ShellSession.created_at < cutoff))).scalars().all()
     for s in stale:

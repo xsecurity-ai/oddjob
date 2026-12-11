@@ -543,9 +543,11 @@ export interface C2Session {
   host: string | null
   target_id: number | null
   agent_name: string | null
-  /** `reverse` (a callback the ghost caught) or `host` (a terminal the
-   *  operator opened to the ghost's own box). Shown apart because they
-   *  are: a foothold on a client host vs a shell on our own box. */
+  /** `reverse` (a callback the ghost caught), `host` (a terminal the
+   *  operator opened to the ghost's own box), or `jail` (a host terminal
+   *  the ghost confined to one target's addresses). Shown apart because
+   *  they are: a foothold on a client host vs a shell on our own box vs a
+   *  shell on our box leashed to one host. */
   kind: string
   peer: string | null
   /** Whose address that is — country, city, ASN, organisation.
@@ -584,6 +586,10 @@ export interface C2Session {
   exchanges: number
   opened_at: string | null
   last_seen_at: string | null
+  /** For a `jail` session: the addresses the ghost confined this terminal
+   *  to. null for every other kind. The leash, shown so an operator can
+   *  see exactly what this shell could reach. */
+  jail_cidrs: string[] | null
 }
 
 export interface C2Exchange {
@@ -2156,6 +2162,13 @@ export const api = {
    *  the modal polls `c2SessionMeta` until it is `open`. */
   c2OpenHostShell: (project: string, agentId: number) =>
     req<C2Session>(`/api/c2/ghosts/${agentId}/shell` + qs({ project }),
+      { method: 'POST' }),
+  /** Open a JAILED login shell confined to one target. Admin only. The
+   *  server picks a random online, shell-capable Ghost and leashes the
+   *  terminal's egress to the target's addresses with an iptables rule.
+   *  Returns the (pending) session, filed against the target. */
+  c2OpenTargetShell: (project: string, targetId: number) =>
+    req<C2Session>(`/api/c2/targets/${targetId}/shell` + qs({ project }),
       { method: 'POST' }),
   c2Listeners: (project: string) =>
     req<C2Listener[]>('/api/c2/listeners' + qs({ project })),
