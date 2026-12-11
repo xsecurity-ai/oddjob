@@ -107,9 +107,12 @@ async def _host_shell_opened(session: AsyncSession, agent: Agent,
     await session.commit()
     hub.attach(agent.id, frame.stream, sid)
     log.info("host shell session %d open on %s", sid, agent.name)
+    # shell_kind rides the event so the C2 nav badge can tell a caught
+    # callback (worth blinking at — a foothold spoke) from an operator
+    # terminal opening (`host`/`jail` — our own shell, no alert).
     await broker.publish("c2", action="arrived",
                          project=await _code(session, s.project_id),
-                         session=sid, peer=None, host=None)
+                         session=sid, peer=None, host=None, shell_kind=s.kind)
 
 
 async def agent_close(agent: Agent, stream: int) -> None:
@@ -218,7 +221,8 @@ async def _arrived(session: AsyncSession, agent: Agent,
     code = await _code(session, agent.project_id)
     await broker.publish("c2", action="arrived", project=code,
                          session=s.id, peer=peer,
-                         host=target.host if target else None)
+                         host=target.host if target else None,
+                         shell_kind=s.kind)
     if target is not None:
         # The pill lives on the target, so the Targets grid and the
         # host modal have to be told too. Publishing `c2` alone left
@@ -368,7 +372,7 @@ async def flush(session: AsyncSession, session_id: int, live) -> None:
     await session.commit()
     await broker.publish("c2", action="output",
                          project=await _code(session, s.project_id),
-                         session=session_id)
+                         session=session_id, shell_kind=s.kind)
 
 
 async def _closed(session: AsyncSession, agent: Agent,

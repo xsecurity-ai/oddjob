@@ -72,12 +72,12 @@ export function TargetTerminal({ project, targetId, host, canWrite, onClose }: {
   // list, so a project reader sees the history even though only an operator
   // can open or end one. Polled, so a session someone else opens appears.
   const { data: sessions } = useQuery({
-    queryKey: ['c2', 'sessions', project, 'all'],
-    queryFn: () => api.c2Sessions(project, 'all'),
+    queryKey: ['c2', 'sessions', project, 'jail'],
+    queryFn: () => api.c2Sessions(project, 'all', false, 'jail'),
     refetchInterval: 4000,
   })
   const mine = (sessions ?? [])
-    .filter((s) => s.kind === 'jail' && s.target_id === targetId)
+    .filter((s) => s.target_id === targetId)
     .sort((a, b) => b.id - a.id)
 
   // What the URL asks to show. Driven entirely by `?session=`: picking one in
