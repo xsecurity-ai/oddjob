@@ -151,6 +151,65 @@ async def _feed(session: AsyncSession, source: str, label: str) -> dict:
 #: than stalled. Longer than any heartbeat gap, shorter than an hour.
 MOVING_WINDOW = timedelta(minutes=15)
 
+#: Why a project's old queued work is not running, worst first. The first
+#: three are faults with different remedies, and the point of naming them
+#: is that the remedy differs; `slots` is the fourth, NON-fault answer --
+#: able ghosts, all busy -- which a deep queue produces on a healthy
+#: fleet. One short phrase each, for the one-line note.
+STALL_REASON_PHRASE = {
+    "no_ghost": "no online ghost on their project",
+    "no_tool": "no online ghost can run the queued kind",
+    "geo": "no online ghost in the required region",
+    "slots": "ghosts present and able, with no free slot",
+}
+_STALL_ORDER = {"no_ghost": 0, "no_tool": 1, "geo": 2, "slots": 3}
+
+
+def _stall_reason(mode: str | None, eligible: list,
+                  tasks: list[tuple[str, str | None]]) -> tuple[str, str]:
+    """Why a project's old queued work is not running, as (reason, detail).
+
+    `tasks` is each stranded task's (kind, region). Mirrors the
+    dispatcher's own filters -- `_eligible_agents` decided `eligible`,
+    and `_has_runner`/`_has_tool`/`_regions_of` are the same predicates
+    `_can_take` uses -- so this page names the cause the scheduler acts
+    on rather than a second guess. Pure given the agent objects, so it is
+    tested without a database.
+
+    "queued" and "queued but un-runnable" are different states and only
+    one is fine; this is the function that tells them apart.
+    """
+    from .agents import _has_runner, _has_tool, _regions_of
+    if not eligible:
+        return ("no_ghost",
+                "every ghost on this project is offline or disabled")
+    # A kind no online ghost can run -- missing runner or missing tool is
+    # the same wait to the operator: the task sits until a build that has
+    # it comes online.
+    unrunnable = sorted(
+        {k for (k, _r) in tasks}
+        - {k for (k, _r) in tasks
+           if any(_has_runner(a, k) and _has_tool(a, k) for a in eligible)})
+    if unrunnable:
+        return ("no_tool", "no online ghost can run: " + ", ".join(unrunnable))
+    # geo-mode work whose region no online ghost advertises. A named
+    # region runs there or not at all (see `_can_take`), so an
+    # unadvertised region is a stall, not a fall-through.
+    if (mode or "mesh").lower() == "geo":
+        advertised: set[str] = set()
+        for a in eligible:
+            advertised |= _regions_of(a)
+        want = sorted({(r or "").strip().lower() for (_k, r) in tasks
+                       if (r or "").strip()} - advertised)
+        if want:
+            return ("geo",
+                    "no online ghost advertises region(s): " + ", ".join(want))
+    # Ghosts are present and able; the work is simply waiting for a free
+    # slot. Not a fault -- a deep queue drains slowly even on a healthy
+    # fleet, which is the false alarm MOVING_WINDOW already guards and
+    # this names so an operator is not sent hunting for a broken fleet.
+    return ("slots", "ghosts are present and able; none has a free slot")
+
 
 async def _ghosts(session: AsyncSession) -> dict:
     """The fleet, and the work it is or is not getting through."""
@@ -214,6 +273,53 @@ async def _ghosts(session: AsyncSession) -> dict:
     stuck = sum(old_by_project.values())
     stalled = sum(n for pid, n in old_by_project.items() if pid not in moving)
     backlog = stuck - stalled
+
+    # For each STALLED project, say WHY -- "queued" and "queued but
+    # un-runnable" are different states, and the remedy differs by reason
+    # (no online ghost / geo mismatch / no tool). Reuses the dispatcher's
+    # own eligibility so the page names the same cause the scheduler acts
+    # on. Only the non-moving projects: a moving one is a backlog that is
+    # already accounted for. Stalled projects are few, so a per-project
+    # eligibility read is affordable on this admin-only page.
+    stalled_projects: list[dict] = []
+    stalled_pids = [pid for pid in old_by_project if pid not in moving]
+    if stalled_pids:
+        from .agents import _eligible_agents
+        codes = dict((await session.execute(
+            select(Project.id, Project.code)
+            .where(Project.id.in_(stalled_pids)))).all())
+        modes = dict((await session.execute(
+            select(Project.id, Project.ghost_mode)
+            .where(Project.id.in_(stalled_pids)))).all())
+        by_pid: dict[int, list[tuple[str, str | None]]] = {}
+        oldest: dict[int, datetime] = {}
+        for pid, kind, region, created in (await session.execute(
+                select(AgentTask.project_id, AgentTask.kind,
+                       AgentTask.region, AgentTask.created_at)
+                .where(AgentTask.project_id.in_(stalled_pids),
+                       AgentTask.status == "queued",
+                       AgentTask.created_at < now - timedelta(hours=1)))).all():
+            by_pid.setdefault(pid, []).append((kind, region))
+            if pid not in oldest or created < oldest[pid]:
+                oldest[pid] = created
+        for pid in stalled_pids:
+            elig = await _eligible_agents(session, pid)
+            reason, detail = _stall_reason(
+                modes.get(pid), elig, by_pid.get(pid, []))
+            stalled_projects.append(
+                {"project": codes.get(pid), "pooled": old_by_project[pid],
+                 "oldest_seconds": _age(oldest.get(pid)),
+                 "eligible": len(elig), "reason": reason, "detail": detail})
+        stalled_projects.sort(key=lambda s: (_STALL_ORDER.get(s["reason"], 9),
+                                             -(s["oldest_seconds"] or 0)))
+    # The fault reasons (not `slots`) summarised for the one-line note.
+    stall_reasons = sorted({s["reason"] for s in stalled_projects
+                            if s["reason"] != "slots"},
+                           key=lambda r: _STALL_ORDER.get(r, 9))
+    reason_tail = (" — " + "; ".join(STALL_REASON_PHRASE[r]
+                                     for r in stall_reasons)
+                   if stall_reasons else "")
+
     done_1h = int((await session.execute(
         select(func.count()).select_from(AgentTask)
         .where(AgentTask.finished_at >= now - timedelta(hours=1)))
@@ -241,6 +347,10 @@ async def _ghosts(session: AsyncSession) -> dict:
             "queued_stalled": stalled,
             #: The rest: old, but the ghosts are working through them.
             "queued_backlog": backlog,
+            #: Each stalled project with WHY its old work is not running
+            #: -- no online ghost / no tool / geo mismatch / just busy --
+            #: so "queued" and "queued but un-runnable" are told apart.
+            "stalled_projects": stalled_projects,
             "completed_last_hour": done_1h,
             "offline_after_seconds": int(OFFLINE_AFTER.total_seconds()),
             "note": ("no ghosts are enrolled" if not agents
@@ -248,7 +358,7 @@ async def _ghosts(session: AsyncSession) -> dict:
                      else (f"{stalled} task(s) queued over an hour and "
                            f"nothing in their project has started or "
                            f"finished in {int(MOVING_WINDOW.total_seconds() // 60)} "
-                           f"minutes") if stalled
+                           f"minutes{reason_tail}") if stalled
                      else (f"{backlog} task(s) waiting over an hour for a "
                            f"free slot; ghosts are working through them "
                            f"({queue.get('running', 0)} running, {done_1h} "
