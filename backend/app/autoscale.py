@@ -29,6 +29,14 @@ account's fleet to the queue:
   otherwise sit on its boot image for the whole engagement. One recycle is in
   flight at a time, so the fleet rolls a Ghost at a time. See `_is_stale`.
 
+* **Reap a dead Ghost.** A Ghost that called home at least once and then went
+  silent for `DEAD_AFTER` (10 minutes) is treated as dead rather than slow and
+  is cycled: terminated outright — no cordon-and-wait, because there is nothing
+  live to drain from an unreachable box — and the floor/scale-up on the same
+  sweep brings up a replacement. Only the autoscaler's own Ghosts on an
+  autoscaling-enabled account, so it reaps the fleet it owns and never a
+  hand-deployed Ghost. See `_is_dead`.
+
 The ETA math is a pure function (`eta_seconds`) so it can be unit-tested without
 a database or AWS; everything with side effects wraps it.
 """
@@ -60,6 +68,15 @@ HISTORY_WINDOW = timedelta(days=7)
 #: A Ghost heard from within this counts as live capacity. Generous on purpose:
 #: under-counting capacity makes the ETA look worse and over-provisions.
 LIVE_WITHIN = timedelta(minutes=10)
+
+#: A Ghost that called home at least once and then went silent for longer than
+#: this is treated as DEAD -- not slow -- and cycled: terminated outright, with
+#: the floor/scale-up bringing up a replacement. The same 10 minutes as
+#: LIVE_WITHIN, and by design: the moment a Ghost stops counting as live
+#: capacity is the moment it stops counting as alive. Only ever applied to
+#: autoscaled Ghosts on an autoscaling-enabled account (`autoscale_sweep`
+#: gates on that), so the autoscaler only reaps the fleet it owns.
+DEAD_AFTER = timedelta(minutes=10)
 
 #: Task statuses that are still work: queued (waiting), claimed (handed out,
 #: not started), running. Matches the dispatcher's own "owes work" set.
@@ -160,6 +177,29 @@ def _recycle_victim(active: list[Agent], fleet: list[Agent],
     return min(stale, key=lambda a: _version_key(a.version))
 
 
+def _is_dead(agent: Agent, now: datetime, dead_after: timedelta = DEAD_AFTER
+             ) -> bool:
+    """Has this Ghost stopped calling home? True when it beat at least once and
+    then went silent past `dead_after`. A Ghost that has NEVER checked in
+    (`last_seen` None) is not dead here -- it is a launch still coming up, the
+    launch timeout's business, not a heartbeat that stopped. Pure and
+    naive-datetime-safe, so it is tested without a database or a clock."""
+    ls = agent.last_seen
+    if ls is None:
+        return False
+    if ls.tzinfo is None:
+        ls = ls.replace(tzinfo=UTC)
+    return (now - ls) > dead_after
+
+
+def _dead(fleet: list[Agent], now: datetime) -> list[Agent]:
+    """The Ghosts to reap this tick: every one gone dark past DEAD_AFTER,
+    whatever its drain state (a Ghost that was draining and then died is still
+    dead). Pure, so the decision is tested without a cloud; the termination
+    side effect stays in `_account_tick`."""
+    return [a for a in fleet if _is_dead(a, now)]
+
+
 # ----------------------------------------------------------- database readings
 async def _remaining_by_kind(session: AsyncSession, project_id: int
                              ) -> dict[str, int]:
@@ -199,8 +239,8 @@ async def _capacity(session: AsyncSession, project_id: int, now: datetime
             Agent.project_id == project_id,
             Agent.retired_at.is_(None),
             Agent.drain_requested_at.is_(None),
-            Agent.last_seen_at.is_not(None),
-            Agent.last_seen_at >= now - LIVE_WITHIN))
+            Agent.last_seen.is_not(None),
+            Agent.last_seen >= now - LIVE_WITHIN))
     return sum(int(c) if c and c > 0 else 1 for (c,) in rows)
 
 
@@ -346,6 +386,36 @@ async def _terminate_drained(session: AsyncSession, agent: Agent,
     return True
 
 
+async def _terminate_dead(session: AsyncSession, agent: Agent,
+                          account: CloudAccount) -> bool:
+    """Terminate a Ghost that has gone dark past DEAD_AFTER. Unlike a drain,
+    there is nothing live to wind down -- the box is unreachable, so its PTYs
+    are already gone -- so we do NOT cordon and wait: close any shell rows it
+    left open (housekeeping, so the UI does not show a terminal on a box that
+    no longer exists) and terminate now. The floor/scale-up on the same sweep
+    brings up a replacement, so the fleet is cycled. Returns True when the
+    instance was actually terminated; a cloud error leaves the row un-retired
+    so the next tick retries."""
+    shells = await _active_shells(session, agent.id)
+    if shells:
+        for s in shells:
+            s.state = "closed"
+        await session.commit()
+    try:
+        await cloudaws.terminate(session, agent, account)
+    except cloudaws.CloudError as e:
+        print(f"autoscale: terminate dead {agent.name} failed: {e}")
+        return False
+    agent.retired_at = datetime.now(UTC)
+    mins = int(DEAD_AFTER.total_seconds() // 60)
+    agent.retired_reason = f"dead: no heartbeat for {mins} minutes"
+    if agent.status != "disabled":
+        agent.status = "disabled"
+    await session.commit()
+    print(f"autoscale: terminated dead {agent.name} ({agent.retired_reason})")
+    return True
+
+
 async def _projects_for_account(session: AsyncSession, account: CloudAccount
                                ) -> list[Project]:
     if account.project_id is not None:
@@ -367,6 +437,19 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
         eta = await project_eta_seconds(session, pr.id, now)
         fleet = await _autoscaled_fleet(session, account, pr.id)
         active = [a for a in fleet if a.drain_requested_at is None]
+
+        # REAP DEAD GHOSTS first. A Ghost silent past DEAD_AFTER is gone, not
+        # slow: terminate it outright rather than cordon-and-wait, because there
+        # is nothing live to drain from an unreachable box and a zombie instance
+        # only burns money and holds a fleet slot. Done before the sizing
+        # decisions so this tick already counts the dead one as gone -- the
+        # floor and the SCALE UP below then bring up a replacement, cycling it.
+        for a in _dead(fleet, now):
+            if await _terminate_dead(session, a, account):
+                summary["terminated"] += 1
+                fleet.remove(a)
+                if a in active:
+                    active.remove(a)
 
         # SCALE DOWN. Only ever cordon an IDLE Ghost — one running a task is
         # never torn down — and never below the floor. Cordon when the whole

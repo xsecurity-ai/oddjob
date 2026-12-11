@@ -393,8 +393,8 @@ from app.models import Agent as _Agent  # noqa: E402
 _rnow = datetime.now(UTC)
 
 
-def _rag(ver, drain=False, retired=False):
-    return _Agent(name=f"g-{ver}", version=ver,
+def _rag(ver, drain=False, retired=False, seen=None):
+    return _Agent(name=f"g-{ver}", version=ver, last_seen=seen,
                   drain_requested_at=(_rnow if drain else None),
                   retired_at=(_rnow if retired else None))
 
@@ -414,6 +414,31 @@ check("_recycle_victim: a drained-AND-terminated Ghost no longer blocks",
       _autoscale._recycle_victim([_r_old],
                                  [_r_old, _rag("0.6.0", drain=True, retired=True)],
                                  True) is _r_old)
+
+# Dead-Ghost reaping: a Ghost that stopped calling home is cycled. Both the
+# predicate and the per-tick selector are pure, so the decision is checked
+# without a cloud; the terminate side effect lives in _account_tick.
+_fresh = _rag("0.8.6", seen=_rnow)
+_edge = _rag("0.8.6", seen=_rnow - timedelta(minutes=9))
+_silent = _rag("0.8.6", seen=_rnow - timedelta(minutes=11))
+_never = _rag("0.8.6", seen=None)
+check("_is_dead: silent past DEAD_AFTER (10m) is dead",
+      _autoscale._is_dead(_silent, _rnow) is True)
+check("_is_dead: a recent heartbeat, even at 9m, is alive",
+      _autoscale._is_dead(_fresh, _rnow) is False
+      and _autoscale._is_dead(_edge, _rnow) is False)
+check("_is_dead: a Ghost that never checked in is NOT dead (launch in progress)",
+      _autoscale._is_dead(_never, _rnow) is False)
+check("_is_dead: a naive last_seen is read as UTC, not crashed",
+      _autoscale._is_dead(
+          _rag("0.8.6", seen=(_rnow - timedelta(minutes=11)).replace(tzinfo=None)),
+          _rnow) is True)
+_drain_dead = _rag("0.8.6", seen=_rnow - timedelta(minutes=20), drain=True)
+check("_dead: selects every silent Ghost -- draining or not -- and no live one",
+      _autoscale._dead([_fresh, _silent, _never, _drain_dead], _rnow)
+      == [_silent, _drain_dead])
+check("_dead: an all-live fleet reaps nothing",
+      _autoscale._dead([_fresh, _edge, _never], _rnow) == [])
 
 # Explicit http:// is the operator's call: it gets past the URL check and
 # stops at the ceiling (max 1, asked for 2) -- before any fleet is built.
@@ -495,6 +520,40 @@ from sqlalchemy import func, select  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import Agent, AgentTask, CloudAccount, GhostBlock, Project  # noqa: E402
 from app.routers.agents import BlockReport  # noqa: E402
+
+# _capacity reads the fleet's live task slots, and it must not CRASH doing it.
+# It queried a column that does not exist (Agent.last_seen_at; the column is
+# last_seen), so every autoscale tick raised AttributeError before reaching any
+# sizing decision and the sweep -- which swallows exceptions per account --
+# turned into a silent no-op. No test touched this DB path, which is how it
+# shipped. Exercised against a real session now: a live Ghost and a Ghost with
+# no stated capacity both count (the latter as one slot), a Ghost silent past
+# LIVE_WITHIN does not, and a draining one does not.
+call("/api/projects", "POST", {"code": "CAPZ", "name": "CAPZ"}, token=admin)
+
+
+async def _capacity_probe():
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "CAPZ"))).scalar_one()
+        now = datetime.now(UTC)
+        tok = lambda: cloudaws._mint_token()[1]   # noqa: E731
+        s.add_all([
+            Agent(project_id=pr.id, name="cap-live", capacity=3, last_seen=now,
+                  **tok()),
+            Agent(project_id=pr.id, name="cap-nocap", capacity=None,
+                  last_seen=now, **tok()),
+            Agent(project_id=pr.id, name="cap-dead", capacity=5,
+                  last_seen=now - timedelta(minutes=20), **tok()),
+            Agent(project_id=pr.id, name="cap-drain", capacity=4, last_seen=now,
+                  drain_requested_at=now, **tok()),
+        ])
+        await s.commit()
+        return await _autoscale._capacity(s, pr.id, now)
+
+
+check("_capacity sums live, non-draining slots and does not crash (3 + 1 = 4)",
+      asyncio.run(_capacity_probe()) == 4, "see autoscale._capacity")
 
 
 class FakeClientError(Exception):
