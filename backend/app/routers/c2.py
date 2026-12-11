@@ -47,10 +47,14 @@ class SessionOut(BaseModel):
     host: str | None
     target_id: int | None
     agent_name: str | None
-    #: `reverse` (a callback the Ghost caught) or `host` (a terminal
-    #: the operator opened to the Ghost's own box). The UI shows them
-    #: apart because they are: one is a foothold on a client's host,
-    #: the other is a shell on our own attack infrastructure.
+    #: `reverse` (a callback the Ghost caught), `host` (a terminal the
+    #: operator opened to the Ghost's own box) or `jail` (a terminal
+    #: confined to one target). The UI shows them apart because they
+    #: are: `reverse` is a foothold on a client's host and belongs in
+    #: C2; `host` and `jail` are operator terminals on our own
+    #: infrastructure, reached from the Ghost or the target they were
+    #: opened from, and are filtered out of the C2 list (see the
+    #: `kind` query on GET /sessions).
     kind: str
     peer: str | None
     #: WHOSE address that is: country, city, ASN, organisation.
@@ -164,10 +168,26 @@ async def list_sessions(project: str = Query(...),
                                                "port scanners. They are kept "
                                                "either way; this only hides "
                                                "them."),
+                        kind: str | None = Query(
+                            None, pattern="^(reverse|host|jail)$",
+                            description="Restrict to one kind: `reverse` (a "
+                                        "callback the Ghost caught -- the C2 "
+                                        "view asks for these), `host` or "
+                                        "`jail` (operator terminals, reached "
+                                        "from the Ghosts and Targets pages). "
+                                        "Omit for every kind."),
                         pr: Project = Depends(require_project("readonly")),
                         _: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    """Every shell on this engagement, newest first.
+    """Shells on this engagement, newest first.
+
+    `kind` is how the C2 view and the per-target terminal ask for
+    DIFFERENT things from one endpoint: a caught callback is a foothold
+    on a client's host and belongs in C2; a `host` or `jail` session is
+    an operator terminal on our own infrastructure and belongs beside
+    the Ghost or the target it was opened from, not in the C2 list where
+    it reads as an implant. Omitting `kind` still returns every kind,
+    for anything that genuinely wants the lot.
 
     Live by default: a long engagement accumulates ended sessions
     and the question on opening this page is almost always "what can
@@ -185,6 +205,8 @@ async def list_sessions(project: str = Query(...),
          .where(ShellSession.project_id == pr.id)
          .group_by(ShellSession.id, Target.host, Agent.name)
          .order_by(ShellSession.id.desc()))
+    if kind is not None:
+        q = q.where(ShellSession.kind == kind)
     if state == "live":
         q = q.where(ShellSession.state == "open")
     elif state == "ended":

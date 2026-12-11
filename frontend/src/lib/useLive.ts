@@ -200,9 +200,16 @@ export function useLive(enabled: boolean): LiveState {
       try {
         const m = JSON.parse(e.data) as {
           kind?: string; action?: string; project?: string; session?: number
+          shell_kind?: string
         }
         if (m.kind !== 'c2' || !m.project || typeof m.session !== 'number') return
-        if (m.action === 'arrived' || m.action === 'output') {
+        // Only a caught callback blinks the C2 badge. An operator
+        // terminal (host/jail) speaking is our own shell and lives on
+        // another page; it must not light up C2. `shell_kind` is only
+        // on the arrived/output events, so a missing value here means
+        // one of those is not what this is.
+        if ((m.action === 'arrived' || m.action === 'output')
+            && m.shell_kind === 'reverse') {
           sessionSpoke(m.project, m.session)
         }
       } catch {

@@ -2151,8 +2151,8 @@ export const api = {
    *  identified as port scanners — they are kept either way, this
    *  only hides them. */
   c2Sessions: (project: string, state: 'live' | 'ended' | 'all' = 'live',
-               scans = false) =>
-    req<C2Session[]>('/api/c2/sessions' + qs({ project, state, scans })),
+               scans = false, kind?: 'reverse' | 'host' | 'jail') =>
+    req<C2Session[]>('/api/c2/sessions' + qs({ project, state, scans, kind })),
   /** One session's current state. What a just-opened terminal polls to
    *  watch its session flip from `pending` to `open`. */
   c2SessionMeta: (project: string, sid: number) =>

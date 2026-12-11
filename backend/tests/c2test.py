@@ -975,6 +975,33 @@ check("...filed AGAINST the target, unlike a plain host shell",
 check("...and carries the egress leash of the target's addresses",
       r.get("jail_cidrs") == ["198.51.100.7"], str(r.get("jail_cidrs")))
 
+# The `kind` filter is how one endpoint serves two pages that must not mix:
+# the C2 view asks for `reverse` (caught callbacks -- real footholds), the
+# Targets page for `jail` (operator terminals). A terminal is not an implant
+# and must never show in the C2 list.
+jail_all = call("/api/c2/sessions?project=C2T&state=all&kind=jail", token=admin)[1]
+check("kind=jail returns the jailed terminal, and only jail sessions",
+      any(x["id"] == JSID for x in jail_all)
+      and all(x["kind"] == "jail" for x in jail_all),
+      str([x["kind"] for x in jail_all]))
+rev_all = call("/api/c2/sessions?project=C2T&state=all&kind=reverse", token=admin)[1]
+check("kind=reverse is callbacks only and excludes the jail terminal",
+      len(rev_all) > 0 and all(x["id"] != JSID for x in rev_all)
+      and all(x["kind"] == "reverse" for x in rev_all),
+      str([(x["id"], x["kind"]) for x in rev_all][:6]))
+host_all = call("/api/c2/sessions?project=C2T&state=all&kind=host", token=admin)[1]
+check("kind=host is operator host shells only -- no callbacks, no jail",
+      all(x["kind"] == "host" for x in host_all),
+      str([x["kind"] for x in host_all]))
+everything = call("/api/c2/sessions?project=C2T&state=all", token=admin)[1]
+check("omitting kind still returns every kind -- nothing silently dropped",
+      any(x["id"] == JSID for x in everything)
+      and any(x["kind"] == "reverse" for x in everything),
+      str(sorted({x["kind"] for x in everything})))
+st_bad, _ = call("/api/c2/sessions?project=C2T&kind=bogus", token=admin)
+check("an unknown kind is refused (422), not read as all-kinds", st_bad == 422,
+      f"{st_bad}")
+
 # The leash rides a SEPARATE beat field, so a ghost too old to understand it
 # opens an unconfined shell to a target NEVER -- it just ignores the field.
 async def desired_jail():
