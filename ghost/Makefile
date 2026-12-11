@@ -27,6 +27,12 @@ VERSION ?= $(shell ../scripts/version.sh 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/xsecurity-ai/oddjob/ghost/internal/config.Version=$(VERSION)
 DIST    := dist
 
+# Which platforms `release` builds. Defaults to every target the agent is
+# expected to land on; CI overrides it to ONE target per matrix job so the
+# six cross-compiles run on six runners in parallel rather than contending
+# for one runner's cores. A local `make release` still builds the whole set.
+RELEASE_TARGETS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+
 .PHONY: build release test vet clean
 
 build:
@@ -56,7 +62,7 @@ test:
 release: clean
 	@mkdir -p $(DIST)
 	@pids=""; \
-	for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
+	for target in $(RELEASE_TARGETS); do \
 		os=$${target%/*}; arch=$${target#*/}; \
 		ext=""; [ "$$os" = "windows" ] && ext=".exe"; \
 		echo "  $$os/$$arch"; \

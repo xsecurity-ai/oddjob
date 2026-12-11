@@ -23,18 +23,21 @@ permissions:
 jobs:
   # What this push actually touched.
   #
-  # `ghost builds for every target` is thirteen minutes and most of
-  # it is cross-compiling the agent for six platforms. On a change
-  # that does not go near the agent that is thirteen minutes proving
-  # something nobody altered still compiles.
+  # Cross-compiling the agent for six platforms and building its image is
+  # the bulk of CI's wall time. On a change that does not go near the agent
+  # that is minutes spent proving something nobody altered still compiles,
+  # so the ghost jobs below carry `if: needs.changes.outputs.ghost` and run
+  # only when the agent tree moved.
   #
-  # **The job is never skipped, only its work.** `ghost builds for
-  # every target` and `image builds and the stack comes up` are
-  # REQUIRED status checks on main. A job removed by an `if:` reports
-  # `skipped`, and a required check that never reports success is a
-  # pull request that can never merge. So the job always runs and
-  # always reports; when the agent is untouched it finishes in
-  # seconds having said so out loud.
+  # **The GATE is never skipped, only its work.** `ghost builds for every
+  # target` (now the gate job that gathers ghost-check, ghost-crosscompile
+  # and ghost-image) and `image builds and the stack comes up` are REQUIRED
+  # status checks on main. A required job removed by an `if:` reports
+  # `skipped`, and a required check that never reports success is a pull
+  # request that can never merge. So the gate runs with `if: always()` and
+  # reports the verdict of the work jobs under the required name — and when
+  # the agent is untouched it passes in seconds, having said so out loud.
+  # The work jobs themselves are free to skip; only the gate must not.
   #
   # Plain `git diff` rather than a paths-filter action. Every action
   # here is pinned to a SHA because a tag is mutable, and the cheapest
@@ -234,105 +237,45 @@ jobs:
         working-directory: frontend
         run: node test/bundle.check.mjs
 
-  ghost:
-    name: ghost builds for every target
+  # The agent build, split across four jobs so the six cross-compiles and
+  # the image build run on their own runners in parallel rather than one
+  # after another on one. `ghost builds for every target` below is the GATE
+  # that gathers them and keeps the required-check name, so branch
+  # protection is unchanged; the three jobs above it do the work.
+  #
+  # Each work job carries `if: needs.changes.outputs.ghost == 'true'` at the
+  # JOB level now, not on every step — a change that does not touch the
+  # agent skips them outright, and the gate still reports (see its comment).
+  ghost-check:
+    name: ghost — vet, test, version mechanics
     runs-on: ubuntu-latest
-    # The comment above the job says thirteen minutes, and that is
-    # accurate on a healthy runner: six cross-compiles and one image
-    # build. Twenty left seven minutes of headroom, and a slow runner
-    # ate all of it twice in one afternoon -- 20m25s and 20m30s, both
-    # killed mid `Build the agent image`, with the tests and every
-    # cross-compile already green.
-    #
-    # A cap exists to stop a HUNG job holding a runner for six hours,
-    # not to enforce a build budget. It has to sit far enough above
-    # the real figure that a bad afternoon does not read as a broken
-    # agent -- which is what it read as, on a required check, twice.
-    timeout-minutes: 35
+    timeout-minutes: 15
     needs: changes
-    # NOT `if:` on the job. This is a required check on main, and a
-    # job that reports `skipped` is one a pull request waits on for
-    # ever. Each step below carries the condition instead, so the
-    # check always reports and costs seconds when there is nothing
-    # to build. See the `changes` job.
-    env:
-      RUN: ${{ needs.changes.outputs.ghost }}
+    if: needs.changes.outputs.ghost == 'true'
     steps:
-      - name: Nothing in the agent changed
-        if: needs.changes.outputs.ghost != 'true'
-        run: |
-          echo "No change under ghost/, Dockerfile or ci.yml."
-          echo "The agent is unchanged, so it is not rebuilt."
-          echo "This check passes without having compiled anything —"
-          echo "which is the point, and is said out loud so nobody"
-          echo "reads a green tick as 'the agent was tested'."
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.ghost == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: needs.changes.outputs.ghost == 'true'
         with:
           go-version: '1.26'
           cache-dependency-path: ghost/go.sum
-          # Off, and cached explicitly below instead. setup-go's own
-          # cache saved NOTHING here: after two full runs of this job
-          # the repository held forty caches, every one of them a
-          # buildkit layer blob, and not a single go-build entry. The
-          # symptom was the cross-compile step taking 396s cold and
-          # 415s warm -- no reuse at all, because there was nothing to
-          # reuse. Two mechanisms writing the same two directories is
-          # also how the one that works gets blamed for the one that
-          # does not, so this leaves exactly one.
+          # Off, cached by hand below. See the long note on the cross-compile
+          # job: setup-go's own cache saved nothing here and only fought the
+          # buildkit layer cache for space.
           cache: false
 
-      # The module cache and the build cache, kept by hand.
-      #
-      # This is the whole cost of the job. `make release` compiles six
-      # GOOS/GOARCH targets and each one builds the entire dependency
-      # graph for itself -- amass, katana and gobuster, 1412 lines of
-      # go.sum -- sharing none of that work with the other five. Cold
-      # that is 415 seconds, and without a cache every run is cold.
-      #
-      # Keyed on go.sum, so it is rewritten only when the dependencies
-      # actually move. A key carrying github.run_id would refresh on
-      # every run and would also write a new multi-hundred-megabyte
-      # entry every time, evicting the buildkit blobs that make the
-      # agent image build 17s instead of 503s -- paying for this cache
-      # with the one that already works.
-      #
-      # The key also carries the commit. A shared build cache that is
-      # keyed on go.sum alone replayed a STALE test result: an earlier
-      # run of an old function left its compiled package in the shared
-      # cache, and every later run -- including ones that checked out
-      # the fix -- ran the old binary. TestParseCPUAcctStatUsec failed
-      # four times on PR #211 this way, with the fix verified present
-      # in the merge ref each time. The commit in the key costs one
-      # cache entry per push (a few hundred MB) and makes a run's cache
-      # its own; restore-keys still falls back to the previous graph so
-      # an unchanged dependency set stays warm.
+      # Module and build cache, keyed on go.sum + the commit so a run's
+      # result is its own (a shared cache once replayed a stale test pass),
+      # with a restore-key fallback to the previous graph.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: needs.changes.outputs.ghost == 'true'
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-ghost-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
-          # A dependency bump should start from the previous graph
-          # rather than from nothing: most of it is unchanged, and a
-          # partial hit still saves the bulk of those 415 seconds.
+          key: go-${{ runner.os }}-ghost-check-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-ghost-
-
-      # The release version, from the one file that decides it. Used
-      # both as the agent image's build argument and as the value the
-      # built binaries are checked against.
-      - name: The version
-        if: env.RUN == 'true'
-        id: ver
-        run: echo "version=$(scripts/version.sh --release)" >> "$GITHUB_OUTPUT"
+            go-${{ runner.os }}-ghost-check-
 
       - name: Formatted
-        if: env.RUN == 'true'
         working-directory: ghost
         run: |
           unformatted=$(gofmt -l .)
@@ -341,171 +284,22 @@ jobs:
           fi
 
       - name: Vet
-        if: env.RUN == 'true'
         working-directory: ghost
         run: go vet ./...
 
       - name: Tests
-        if: env.RUN == 'true'
         working-directory: ghost
-        # -count=1: the build cache is shared across runs (it has to be —
-        # it is what makes the cross-compile cheap), and go test reuses a
-        # cached package result whenever its inputs hash the same. That
-        # replayed a stale TestParseCPUAcctStatUsec failure onto later PRs;
-        # -count=1 stops the RESULT from being trusted even when the build
-        # itself is cached.
+        # -race for the concurrent agent; -count=1 so a cached BUILD never
+        # replays a cached test RESULT (it did, onto later PRs — see the
+        # cross-compile cache note).
         run: go test -race -count=1 ./...
 
-      # The agent is only useful if it reaches the host it is needed
-      # on, and that host is whatever the client has. A target that
-      # stops compiling is found here rather than at the point someone
-      # needs a Windows binary.
-      - name: Cross-compile every release target
-        if: env.RUN == 'true'
-        working-directory: ghost
-        # ODDJOB_RELEASE=1 so these are built the way a release is
-        # built — bare version, no `-dev-` suffix. The step below
-        # proves it, and the one after that proves the suffix still
-        # appears when nobody asks for a release, so neither direction
-        # of the mechanism can rot unnoticed.
-        env:
-          ODDJOB_RELEASE: '1'
-        run: make release
-
-      # Layer cache for the image build below. Without it every PR
-      # recompiles amass, nuclei, httpx and gospider from source —
-      # four large Go programs, and the bulk of this job's four
-      # minutes.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
-        if: env.RUN == 'true'
-
-      # Through the action rather than `docker buildx build`, because
-      # `type=gha` needs ACTIONS_RUNTIME_TOKEN and GitHub exposes that
-      # to actions and not to `run:` steps. The CLI form builds fine
-      # and then caches nothing, which is the failure that looks like
-      # success.
-      - name: Build the agent image
-        if: env.RUN == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
-        with:
-          context: ./ghost
-          load: true
-          tags: ghost-agent
-          # The same build argument images.yml passes, from the same
-          # script and the same file. The agent image's context is
-          # `ghost/`, which has no VERSION in it — see the comment
-          # above the ARG in ghost/Dockerfile.
-          build-args: |
-            GHOST_VERSION=${{ steps.ver.outputs.version }}
-          cache-from: type=gha,scope=ci-ghost
-          cache-to: type=gha,scope=ci-ghost,mode=max
-
-      # The agent image is how most people will actually deploy this,
-      # and it has already hidden one bug the binaries could not: file
-      # capabilities that are present and not effective.
-      - name: The agent image can raw-socket
-        if: env.RUN == 'true'
-        working-directory: ghost
-        run: |
-          docker run --rm --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN \
-            ghost-agent check > /tmp/check.json || true
-          cat /tmp/check.json
-          python3 - <<'EOF'
-          import json
-          d = json.load(open("/tmp/check.json"))
-          missing = d.get("missing_baseline") or []
-          assert not missing, f"baseline tools missing from the image: {missing}"
-          assert d["privileged"], (
-              "the image reports no raw sockets with NET_RAW granted — "
-              "masscan would refuse and nmap would silently connect-scan")
-          EOF
-
-      - name: The proof-of-concept runner, against real nuclei
-        if: env.RUN == 'true'
-        working-directory: ghost
-        # In the IMAGE, not on the runner. These tests need nuclei and
-        # ubuntu-latest has none, so on the runner they skip -- and a
-        # skipped test is not a passing one. The image has it, which
-        # is the environment a Ghost actually runs in.
-        #
-        # They are worth this trouble: running them here is what
-        # caught `runPoc` reporting an unreachable host as "not
-        # reproduced". nuclei exits 0 when it cannot connect, so a
-        # target that was briefly down would have had its live
-        # finding closed.
-        run: |
-          GOOS=linux GOARCH=amd64 go test -c -o /tmp/tasks.test ./internal/tasks/
-          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
-            --entrypoint /tmp/tasks.test ghost-agent \
-            -test.run 'Poc|UnreachableIsNotFixed|BrokenTemplate' -test.v \
-            | tee /tmp/poc.log
-          # A skip here means the image lost nuclei, which would make
-          # every PoC untestable and this step silently green.
-          if grep -q '^--- SKIP' /tmp/poc.log; then
-            echo "::error::the PoC tests skipped — the image has no nuclei"
-            exit 1
-          fi
-
-      - name: The binaries are static
-        if: env.RUN == 'true'
-        working-directory: ghost
-        run: |
-          # A dynamically linked agent fails on the older glibc it will
-          # meet in the field, which is exactly where it cannot be
-          # debugged.
-          if file dist/ghost-linux-amd64 | grep -q 'dynamically linked'; then
-            file dist/ghost-linux-amd64; exit 1
-          fi
-          ./dist/ghost-linux-amd64 version
-
-      # The version a ghost reports is the one an operator uses to
-      # answer "which agent produced this scan", so it is checked out
-      # of the artefact rather than trusted from the Makefile.
-      #
-      # `ghost version` prints "ghost <ver> (os/arch, goVER)". The
-      # second field is the version; cut it out rather than regex the
-      # line, so a change to the surrounding text fails loudly here
-      # instead of quietly matching nothing.
-      - name: The release binaries carry a release version
-        if: env.RUN == 'true'
-        working-directory: ghost
-        env:
-          WANT: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          got=$(./dist/ghost-linux-amd64 version | awk '{print $2}')
-          ../scripts/check-version.sh "$got"
-          if [ "$got" != "$WANT" ]; then
-            echo "::error::the binary says $got and VERSION says $WANT." >&2
-            exit 1
-          fi
-
-      # And the image, which is what most deployments actually run.
-      # Built with the same argument, checked the same way: an image
-      # that reports a dev version must never be publishable, and
-      # images.yml and this job build it identically.
-      - name: The agent image carries a release version
-        if: env.RUN == 'true'
-        env:
-          WANT: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          got=$(docker run --rm --entrypoint /usr/local/bin/ghost \
-                  ghost-agent version | awk '{print $2}')
-          scripts/check-version.sh "$got"
-          if [ "$got" != "$WANT" ]; then
-            echo "::error::the image says $got and VERSION says $WANT." >&2
-            exit 1
-          fi
-
-      # The other direction, and it is not symmetry for its own sake.
-      # Every check above would still pass if the dev suffix had simply
-      # stopped being produced — and then a developer's build would
-      # wear a release number, which is the failure the whole
-      # arrangement exists to prevent. A guard that cannot fail is not
-      # a guard.
+      # The other direction of the version mechanism: a plain build must
+      # still wear a -dev- marker. Every release check would pass if the
+      # suffix had simply stopped being produced, and then a developer's
+      # build would wear a release number — the failure the whole thing
+      # exists to prevent. A guard that cannot fail is not a guard.
       - name: A plain build is still marked as a dev build
-        if: env.RUN == 'true'
         working-directory: ghost
         run: |
           set -euo pipefail
@@ -522,23 +316,12 @@ jobs:
           esac
           rm -f ghost
 
-      # The auto-update overlay, checked for the two ways it fails
-      # silently rather than loudly.
-      #
-      # Watchtower matches containers by label. A scope label that
-      # does not match WATCHTOWER_SCOPE — a typo, a rename, one of
-      # the two edited without the other — produces no error
-      # anywhere: watchtower starts, finds nothing in scope, polls
-      # happily forever, and the fleet simply never updates. The
-      # first sign is an agent discovered to be months behind.
-      #
-      # And the overlay must stay opt-in. If the label or the
-      # watchtower service ever leaked into the base compose, every
-      # Ghost deployed from it would acquire a container with the
-      # docker socket — on hosts that, for a Ghost, are often not
-      # ours to grant that on.
+      # The auto-update overlay, checked for the two ways it fails silently
+      # rather than loudly: a scope label that matches no container (the
+      # fleet never updates and nothing says so), and the overlay leaking
+      # into the base compose (every Ghost acquires a container with the
+      # docker socket, on hosts that are often not ours to grant that on).
       - name: The auto-update overlay is wired up and still opt-in
-        if: env.RUN == 'true'
         working-directory: ghost
         env:
           GHOST_SERVER: https://example.invalid
@@ -591,6 +374,256 @@ jobs:
           sys.exit(1 if fail else 0)
           PY
           echo "overlay: label matches scope, opt-in, Ghost unchanged"
+
+  # The agent is only useful if it reaches the host it is needed on, and
+  # that host is whatever the client has. A target that stops compiling is
+  # found here rather than at the point someone needs a Windows binary. One
+  # runner per target: each compiles the whole standard library for its own
+  # GOOS/GOARCH and shares none of that work with the others, so six on six
+  # runners finish in the time of the slowest one, not their sum.
+  ghost-crosscompile:
+    name: ghost cross-compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    strategy:
+      # Not fast: one target that stopped compiling must not cancel the
+      # other five, or the next push hides behind the one already known.
+      fail-fast: false
+      matrix:
+        target:
+          - linux/amd64
+          - linux/arm64
+          - darwin/amd64
+          - darwin/arm64
+          - windows/amd64
+          - windows/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+
+      # A cache per target: the build cache (~/.cache/go-build) is
+      # arch-specific — a darwin/arm64 package is not a windows/amd64 one —
+      # so one shared key would have the six legs overwrite each other's
+      # work every run. The module cache is arch-independent and simply
+      # duplicated across the six keys, which is cheap next to the compile.
+      - name: Cache slug
+        id: slug
+        run: echo "slug=$(echo '${{ matrix.target }}' | tr / -)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-${{ steps.slug.outputs.slug }}-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-${{ steps.slug.outputs.slug }}-
+
+      - name: The version
+        id: ver
+        run: echo "version=$(scripts/version.sh --release)" >> "$GITHUB_OUTPUT"
+
+      # ODDJOB_RELEASE=1 so this is built the way a release is — bare
+      # version, no -dev- suffix. RELEASE_TARGETS pins it to this one leg's
+      # target; the Makefile still builds all six for a local `make release`.
+      - name: Compile this target
+        working-directory: ghost
+        env:
+          ODDJOB_RELEASE: '1'
+        run: make release RELEASE_TARGETS=${{ matrix.target }}
+
+      # The static-link and version assertions can only run where the binary
+      # is native — this runner is linux/amd64, so only that leg executes it.
+      # The point of the other five legs is that they COMPILE at all.
+      - name: The linux binary is static and carries a release version
+        if: matrix.target == 'linux/amd64'
+        working-directory: ghost
+        env:
+          WANT: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # A dynamically linked agent fails on the older glibc it will meet
+          # in the field, which is exactly where it cannot be debugged.
+          if file dist/ghost-linux-amd64 | grep -q 'dynamically linked'; then
+            file dist/ghost-linux-amd64; exit 1
+          fi
+          # The version a ghost reports answers "which agent produced this
+          # scan", so it is read out of the artefact rather than trusted from
+          # the Makefile. `ghost version` prints "ghost <ver> (os/arch,goVER)".
+          got=$(./dist/ghost-linux-amd64 version | awk '{print $2}')
+          ../scripts/check-version.sh "$got"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the binary says $got and VERSION says $WANT." >&2
+            exit 1
+          fi
+
+  # The agent image is how most people actually deploy this, and it has
+  # already hidden bugs the binaries could not. The image build — which
+  # compiles amass, nuclei, httpx and gospider from source — is the bulk of
+  # the wall time now, so it gets its own runner in parallel with the
+  # cross-compiles. The buildkit layer cache makes it 17s warm, 503s cold.
+  ghost-image:
+    name: ghost agent image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For the PoC test binary, which is cross-compiled on the runner and
+      # then run inside the image.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-image-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-image-
+
+      - name: The version
+        id: ver
+        run: echo "version=$(scripts/version.sh --release)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+
+      # Through the action rather than `docker buildx build`, because
+      # `type=gha` needs ACTIONS_RUNTIME_TOKEN and GitHub exposes that to
+      # actions and not to `run:` steps. The CLI form builds fine and then
+      # caches nothing, which is the failure that looks like success.
+      - name: Build the agent image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: ./ghost
+          load: true
+          tags: ghost-agent
+          # The same build argument images.yml passes, from the same script
+          # and the same file. The agent image's context is `ghost/`, which
+          # has no VERSION in it — see the comment above the ARG in the
+          # Dockerfile.
+          build-args: |
+            GHOST_VERSION=${{ steps.ver.outputs.version }}
+          cache-from: type=gha,scope=ci-ghost
+          cache-to: type=gha,scope=ci-ghost,mode=max
+
+      - name: The agent image can raw-socket
+        working-directory: ghost
+        run: |
+          docker run --rm --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN \
+            ghost-agent check > /tmp/check.json || true
+          cat /tmp/check.json
+          python3 - <<'EOF'
+          import json
+          d = json.load(open("/tmp/check.json"))
+          missing = d.get("missing_baseline") or []
+          assert not missing, f"baseline tools missing from the image: {missing}"
+          assert d["privileged"], (
+              "the image reports no raw sockets with NET_RAW granted — "
+              "masscan would refuse and nmap would silently connect-scan")
+          EOF
+
+      # In the IMAGE, not on the runner. These tests need nuclei and
+      # ubuntu-latest has none, so on the runner they skip — and a skipped
+      # test is not a passing one. Running them here caught `runPoc`
+      # reporting an unreachable host as "not reproduced": nuclei exits 0
+      # when it cannot connect, so a briefly-down target would have had its
+      # live finding closed.
+      - name: The proof-of-concept runner, against real nuclei
+        working-directory: ghost
+        run: |
+          GOOS=linux GOARCH=amd64 go test -c -o /tmp/tasks.test ./internal/tasks/
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'Poc|UnreachableIsNotFixed|BrokenTemplate' -test.v \
+            | tee /tmp/poc.log
+          # A skip here means the image lost nuclei, which would make every
+          # PoC untestable and this step silently green.
+          if grep -q '^--- SKIP' /tmp/poc.log; then
+            echo "::error::the PoC tests skipped — the image has no nuclei"
+            exit 1
+          fi
+
+      # The image is what most deployments run, so its version is checked
+      # the same way the binary's is: an image that reports a dev version
+      # must never be publishable, and images.yml builds it identically.
+      - name: The agent image carries a release version
+        env:
+          WANT: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          got=$(docker run --rm --entrypoint /usr/local/bin/ghost \
+                  ghost-agent version | awk '{print $2}')
+          scripts/check-version.sh "$got"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the image says $got and VERSION says $WANT." >&2
+            exit 1
+          fi
+
+  # The gate, and the REQUIRED check on main. It compiles nothing itself; it
+  # gathers the three jobs above and reports their verdict under the name
+  # branch protection already knows, so splitting the work changed no
+  # protection rule.
+  #
+  # `if: always()` so a skipped dependency — the agent was untouched, so the
+  # work jobs did not run — still lets this report rather than being skipped
+  # with them. A required check that never reports success is a pull request
+  # that can never merge. When there was nothing to build it passes in
+  # seconds, having said so out loud, exactly as the old single job did.
+  ghost:
+    name: ghost builds for every target
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, ghost-check, ghost-crosscompile, ghost-image]
+    if: always()
+    steps:
+      - name: Every ghost job passed, or there was nothing to build
+        env:
+          CHANGED: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.ghost }}
+          CHECK: ${{ needs.ghost-check.result }}
+          CROSS: ${{ needs.ghost-crosscompile.result }}
+          IMAGE: ${{ needs.ghost-image.result }}
+        run: |
+          set -eu
+          # The change detector itself must have succeeded, or we do not
+          # know whether the agent was touched and cannot pass blind.
+          if [ "$CHANGED" != "success" ]; then
+            echo "::error::the 'what changed' job did not succeed ($CHANGED)"
+            exit 1
+          fi
+          if [ "$RUN" != "true" ]; then
+            echo "No change under ghost/, Dockerfile or ci.yml — nothing rebuilt."
+            echo "This check passes without having compiled anything, which is"
+            echo "the point, and is said out loud so nobody reads a green tick"
+            echo "as 'the agent was tested'."
+            exit 0
+          fi
+          echo "results: check=$CHECK cross-compile=$CROSS image=$IMAGE"
+          fail=0
+          for r in "$CHECK" "$CROSS" "$IMAGE"; do
+            case "$r" in
+              success) ;;
+              # skipped should not happen when RUN==true, but a skipped
+              # dependency is not a failure; a failed or cancelled one is.
+              skipped) ;;
+              *) fail=1 ;;
+            esac
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::a ghost build job failed — open the jobs above for which"
+            exit 1
+          fi
+          echo "all ghost build jobs passed"
 
   docker:
     name: image builds and the stack comes up
