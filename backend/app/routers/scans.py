@@ -49,6 +49,7 @@ from ..importers.model import (
     ParsedWebAddress,
 )
 from ..importers.policy import Decision, Policy, survey
+from ..loginforms import looks_like_login
 from ..models import (
     Credential,
     FindingSecret,
@@ -734,6 +735,7 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             row.request = pw.request
             row.response = pw.response
             row.exchange_hash = xk
+            row.has_login = looks_like_login(pw.response)
 
     if row is None:
         session.add(WebAddress(
@@ -745,6 +747,7 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             webserver=pw.webserver, tech=_j(pw.tech),
             sources=scan.tool, crawled=pw.crawled, notes=pw.notes,
             request=pw.request, response=pw.response,
+            has_login=looks_like_login(pw.response),
             truncated=bool(pw.truncated), extra=_j(pw.extra)))
         res.urls_created += 1
         return u.url
@@ -759,6 +762,12 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
         if new is not None and getattr(row, key) != new:
             setattr(row, key, new)
             changed = True
+            # A later import that fills in or replaces the body re-decides
+            # whether this is a login page. (The fingerprint sweep also
+            # re-derives it, so this is the immediate update, not the only
+            # one.)
+            if key == "response":
+                row.has_login = looks_like_login(new)
     if pw.tech:
         # A union, not first-wins. Several tools label the same URL, and
         # nuclei's technology templates arrive one import at a time;

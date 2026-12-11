@@ -661,7 +661,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                        "state": s.state, "service": s.name, "banner": s.banner}
                       for s, h in rows], MAX_ROWS, total)
 
-    async def list_web(search: str = "", status_code: int = 0, limit: int = 50) -> dict:
+    async def list_web(search: str = "", status_code: int = 0, limit: int = 50,
+                       login: bool | None = None) -> dict:
         stmt = (select(WebAddress, Target.host)
                 .join(Target, Target.id == WebAddress.target_id)
                 .where(tscoped()))
@@ -670,12 +671,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
             stmt = stmt.where(or_(WebAddress.url.ilike(like), WebAddress.title.ilike(like)))
         if status_code:
             stmt = stmt.where(WebAddress.status_code == int(status_code))
+        if login is not None:
+            # The login-form slice — the same flag the "Login Forms" view
+            # filters on, set at ingest and by the fingerprint sweep.
+            stmt = stmt.where(WebAddress.has_login.is_(bool(login)))
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.order_by(WebAddress.url).limit(n))).all()
         return _rows([{"host": h, "url": w.url, "status": w.status_code,
-                       "title": w.title, "sources": w.sources} for w, h in rows],
+                       "title": w.title, "sources": w.sources,
+                       "has_login": w.has_login} for w, h in rows],
                      MAX_ROWS, total)
 
     # ---------------------------------------------------- static assets
@@ -976,7 +982,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def list_web_urls(search: str = "", limit: int = 100,
                             has_params: bool | None = None,
-                            param: str = "") -> dict:
+                            param: str = "", login: bool | None = None) -> dict:
         """One row per URL rather than per captured exchange."""
         from ..routers.web import list_web_grouped
         if (bad := _confined()):
@@ -989,8 +995,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           host=None, q=search or None, status_code=None,
                           status_in=None, scheme=None, crawled=None,
                           found_by=None, has_params=has_params,
-                          param=param or None, filters=None, logic="and",
-                          sort="url", order="asc",
+                          param=param or None, login=login, filters=None,
+                          logic="and", sort="url", order="asc",
                           limit=max(1, min(int(limit), 500)), offset=0,
                           user=user, session=session)
 
@@ -1445,8 +1451,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "those gives a wrong answer for the project.",
              _obj({"top": {"type": "integer"},
                    "protocol": {"type": "string"}}), port_summary),
-        Tool("list_web_addresses", "Search URLs found on http(s) services.",
+        Tool("list_web_addresses", "Search URLs found on http(s) services. "
+             "`login=true` keeps only pages that show a login form — the "
+             "credential entry points.",
              _obj({"search": {"type": "string"}, "status_code": {"type": "integer"},
+                   "login": {"type": "boolean",
+                             "description": "only pages with a login form"},
                    "limit": {"type": "integer"}}), list_web),
         # The files the pages LOAD. `list_web_addresses` holds URLs
         # and titles and no file content at all, so without these a
@@ -1532,10 +1542,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "exchange, which is what you want for evidence and not for "
              "counting. `has_params=true` keeps only URLs with a query "
              "string -- the DAST candidates -- and `param` narrows to one "
-             "parameter name.",
+             "parameter name. `login=true` keeps only pages that show a "
+             "login form.",
              _obj({"search": {"type": "string"}, "limit": {"type": "integer"},
                    "has_params": {"type": "boolean"},
-                   "param": {"type": "string"}}),
+                   "param": {"type": "string"},
+                   "login": {"type": "boolean",
+                             "description": "only pages with a login form"}}),
              list_web_urls),
         Tool("explore",
              "Every host answering on one port, or running one service, "
@@ -1686,6 +1699,36 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return reads
 
     # ----------------------------------------------------------- writes
+    async def mark_login_page(url: str, is_login: bool = True) -> dict:
+        """Flag (or unflag) a URL as a login page, for the Login Forms view.
+
+        For when the agent recognises a credential entry point the
+        detector missed — a login rendered entirely by JavaScript, say —
+        or wants to clear a false positive. Sets `has_login` on every
+        stored exchange for that exact URL within scope.
+        """
+        u = (url or "").strip()
+        if not u:
+            return {"error": "url is required"}
+        # `.where(tscoped())` before the join, not after it: the scope
+        # predicate is the same either way, but slackchattest's source
+        # check only recognises the bound when it sits immediately after
+        # select(WebAddress) -- a .join() in between reads to it as an
+        # unbounded select on a project-scoped table.
+        rows = (await session.execute(
+            select(WebAddress).where(tscoped(), WebAddress.url == u)
+            .join(Target, Target.id == WebAddress.target_id))).scalars().all()
+        if not rows:
+            return {"error": f"no web address matching {u!r} in scope"}
+        changed = 0
+        for w in rows:
+            if w.has_login != bool(is_login):
+                w.has_login = bool(is_login)
+                changed += 1
+        await session.commit()
+        return {"ok": True, "url": u, "matched": len(rows),
+                "changed": changed, "has_login": bool(is_login)}
+
     async def add_note(host: str, note: str) -> dict:
         t = await _target(host)
         if t is None:
@@ -2704,6 +2747,21 @@ def build(session: AsyncSession, project: Project | None, user: User,
                              "a palette key (red, green, blue, ...); the "
                              "green/red/blue the Targets page shows"}}, ["host"]),
              set_target_flags, writes=True),
+        Tool("mark_login_page",
+             "Flag a URL as a login page so it shows in the Login Forms "
+             "view, or clear the flag with `is_login=false`. Use it when "
+             "you recognise a credential entry point the detector missed "
+             "(a login rendered only in JavaScript, for instance) or to "
+             "drop a false positive. Captures and imports set the flag "
+             "automatically; this is the manual override. Sets it on every "
+             "stored exchange for that exact URL in scope.",
+             _obj({"url": {"type": "string",
+                           "description": "the exact URL, as list_web_urls "
+                                          "shows it"},
+                   "is_login": {"type": "boolean",
+                                "description": "default true; false clears "
+                                               "the flag"}},
+                  ["url"]), mark_login_page, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
              "status or external_id. `finding_id` is the `id` from "

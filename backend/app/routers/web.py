@@ -38,6 +38,7 @@ from ..hosts import InvalidHost, validate_host
 #: same terms as a captured one.
 from ..importers.burphistory import REQ_CAP, RESP_CAP
 from ..importers.model import scrub
+from ..loginforms import looks_like_login
 from ..models import (
     Agent,
     AgentTask,
@@ -169,6 +170,8 @@ async def list_web(
                     "discovery found it and no crawler did"),
     has_params: bool | None = Query(None, description=_HAS_PARAMS_DOC),
     param: str | None = Query(None, max_length=200, description=_PARAM_DOC),
+    login: bool | None = Query(
+        None, description="only pages that show a login form"),
     filters: str | None = Query(
         None,
         description='chained column filters, as JSON: '
@@ -186,7 +189,8 @@ async def list_web(
     """
     stmt = await _scoped(session, user, project, host, q, status_code,
                          status_in, scheme, crawled, filters, logic,
-                         found_by, has_params=has_params, param=param)
+                         found_by, has_params=has_params, param=param,
+                         login=login)
     if stmt is None:
         return Page[WebAddressOut](items=[], total=0, limit=limit, offset=offset)
 
@@ -201,7 +205,7 @@ async def list_web(
 
 async def _scoped(session, user, project, host, q, status_code, status_in,
                   scheme, crawled, filters, logic, found_by=None, *,
-                  has_params=None, param=None):
+                  has_params=None, param=None, login=None):
     """The filtered query both listings share, or None if out of scope.
 
     Extracted so the flat listing and the grouped one cannot drift: a
@@ -240,6 +244,14 @@ async def _scoped(session, user, project, host, q, status_code, status_in,
         stmt = stmt.where(WebAddress.scheme == scheme.lower())
     if crawled is not None:
         stmt = stmt.where(WebAddress.crawled.is_(crawled))
+    # The "Login Forms" view. `login=True` keeps only exchanges whose
+    # response showed a login form; the flag is set at ingest and
+    # re-derived by the fingerprint sweep (app/loginforms). In the
+    # grouped listing a URL qualifies when any one of its exchanges does,
+    # which this per-exchange filter gives for free: the group survives
+    # if at least one of its rows passes.
+    if login is not None:
+        stmt = stmt.where(WebAddress.has_login.is_(login))
     # Who FOUND it, as opposed to `crawled`, which is whether we
     # fetched it. A URL gobuster guessed and we then fetched is
     # `crawled=True` and `found_by=discovery`; the two answer
@@ -308,6 +320,8 @@ async def list_web_grouped(
     found_by: str | None = Query(None, pattern="^(crawl|discovery)$"),
     has_params: bool | None = Query(None, description=_HAS_PARAMS_DOC),
     param: str | None = Query(None, max_length=200, description=_PARAM_DOC),
+    login: bool | None = Query(
+        None, description="only pages that show a login form"),
     filters: str | None = Query(None),
     logic: str = Query("and", pattern="^(and|or)$"),
     sort: str = Query("url"), order: str = Query("asc"),
@@ -318,7 +332,8 @@ async def list_web_grouped(
     """The same listing, one row per URL instead of per exchange."""
     scoped = await _scoped(session, user, project, host, q, status_code,
                            status_in, scheme, crawled, filters, logic,
-                           found_by, has_params=has_params, param=param)
+                           found_by, has_params=has_params, param=param,
+                           login=login)
     if scoped is None:
         return Page[WebGroupOut](items=[], total=0, limit=limit, offset=offset)
 
@@ -393,6 +408,8 @@ async def web_source_counts(
     status_in: str | None = Query(None),
     scheme: str | None = Query(None),
     crawled: bool | None = Query(None),
+    login: bool | None = Query(
+        None, description="only pages that show a login form"),
     filters: str | None = Query(None),
     logic: str = Query("and", pattern="^(and|or)$"),
     user: User = Depends(get_current_user),
@@ -413,7 +430,8 @@ async def web_source_counts(
     others, so a gap between them is visible instead of hidden.
     """
     stmt = await _scoped(session, user, project, host, q, status_code,
-                         status_in, scheme, crawled, filters, logic)
+                         status_in, scheme, crawled, filters, logic,
+                         login=login)
     if stmt is None:
         return {"all": 0, "crawl": 0, "discovery": 0}
     sub = stmt.subquery()
@@ -424,6 +442,43 @@ async def web_source_counts(
     ).select_from(sub))).one()
     return {"all": int(row[0]), "crawl": int(row[1]),
             "discovery": int(row[2])}
+
+
+class MarkLoginIn(BaseModel):
+    url: str
+    is_login: bool = True
+
+
+@router.post("/mark-login")
+async def mark_login(body: MarkLoginIn, project: str = Query(...),
+                     pr: Project = Depends(require_project("user")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Flag (or unflag) a URL as a login page for the Login Forms view.
+
+    The manual override on top of the automatic detection: captures and
+    imports set `has_login` from the response body, and this lets an
+    operator (or the agent, through its own tool) mark a login the
+    detector missed — one drawn entirely in JavaScript, say — or clear a
+    false positive. Sets the flag on every stored exchange for that exact
+    URL in the project.
+    """
+    u = (body.url or "").strip()
+    if not u:
+        raise HTTPException(422, "url is required")
+    rows = (await session.execute(
+        select(WebAddress).join(Target, Target.id == WebAddress.target_id)
+        .where(in_project(pr.id), WebAddress.url == u))).scalars().all()
+    if not rows:
+        raise HTTPException(404, f"no web address matching {u!r} in {pr.code}")
+    changed = 0
+    for w in rows:
+        if w.has_login != body.is_login:
+            w.has_login = body.is_login
+            changed += 1
+    await session.commit()
+    return {"ok": True, "url": u, "matched": len(rows),
+            "changed": changed, "has_login": body.is_login}
 
 
 @router.get("/by-url", response_model=Page[WebAddressOut])
@@ -1207,6 +1262,7 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
         scheme=scheme, port=store_port, path=path.split("?")[0][:1024],
         method=method[:12], status_code=status,
         request=sent, response=resp_text or None,
+        has_login=looks_like_login(resp_text or None),
         crawled=status is not None,
         sources=f"replay:{who}",
         # Which ghost sent it belongs on the row, not only in the task.

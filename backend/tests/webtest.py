@@ -2198,4 +2198,90 @@ check("search for `_` is literal, not a wildcard",
       us == ["https://api.acme.example/file_name"], us)
 
 
+print("\n== login-form detection ==")
+from app.loginforms import looks_like_login  # noqa: E402
+
+check("a password input is a login form",
+      looks_like_login("<html><form><input type='password'></form></html>") is True)
+check("a login-intent form action is a login form",
+      looks_like_login('<form action="/account/signin" method="post">'
+                       '<input name="u"></form>') is True)
+check("a username + password-named pair is a login form",
+      looks_like_login('<input name="username"><input id="passwd" type="text">')
+      is True)
+check("an SSO sign-in button is a login form",
+      looks_like_login("<a class='btn'>Sign in with Google</a>"
+                       "<form><input></form>") is True)
+check("a password-reset LINK is not a login form",
+      looks_like_login("<html><body><a href='/reset'>Forgot your "
+                       "password?</a></body></html>") is False)
+check("plain content with no form is not a login form",
+      looks_like_login("<html><h1>Welcome</h1><p>About us</p></html>") is False)
+check("None is not a login form", looks_like_login(None) is False)
+check("empty is not a login form", looks_like_login("") is False)
+
+_L = "LOGINF"
+call("/api/projects", "POST", {"code": _L, "name": _L}, token=admin)
+call(f"/api/targets?project={_L}", "POST", {"host": "app.loginf.example"},
+     token=admin)
+
+_LOGIN_BODY = ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+               "<html><form action='/login' method='post'>"
+               "<input name='user'><input type='password' name='pw'>"
+               "</form></html>")
+_PLAIN_BODY = ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+               "<html><h1>About</h1><p>Nothing to log into here.</p></html>")
+st, r = imp(_hist([
+    ("GET", "/login", "GET /login HTTP/1.1\r\n\r\n", _LOGIN_BODY),
+    ("GET", "/about", "GET /about HTTP/1.1\r\n\r\n", _PLAIN_BODY),
+], host="app.loginf.example"), fmt="burphistory", project=_L)
+check("both pages imported", (r or {}).get("urls_created") == 2,
+      str((r or {}).get("urls_created")))
+
+st, page = call(f"/api/web?project={_L}&limit=50", token=admin)
+_byu = {w["url"]: w for w in (page or {}).get("items", [])}
+check("the login page is flagged at ingest",
+      _byu.get("https://app.loginf.example/login", {}).get("has_login") is True,
+      str(_byu.get("https://app.loginf.example/login", {}).get("has_login")))
+check("the plain page is not flagged",
+      _byu.get("https://app.loginf.example/about", {}).get("has_login") is False)
+
+st, only = call(f"/api/web?project={_L}&login=true", token=admin)
+_us = sorted(w["url"] for w in (only or {}).get("items", []))
+check("login=true returns only the login page",
+      _us == ["https://app.loginf.example/login"], str(_us))
+
+st, grp = call(f"/api/web/grouped?project={_L}&login=true", token=admin)
+_gus = sorted(w["url"] for w in (grp or {}).get("items", []))
+check("the grouped listing takes the login filter too",
+      _gus == ["https://app.loginf.example/login"], str(_gus))
+
+st, sc = call(f"/api/web/source-counts?project={_L}&login=true", token=admin)
+check("source-counts honours the login filter",
+      (sc or {}).get("all") == 1, str(sc))
+
+print("\n== mark_login_page: the manual override ==")
+st, m = call(f"/api/web/mark-login?project={_L}", "POST",
+             {"url": "https://app.loginf.example/about", "is_login": True},
+             token=admin)
+check("marking a page as login succeeds", st == 200 and m.get("changed") == 1,
+      str((st, m)))
+st, only = call(f"/api/web?project={_L}&login=true", token=admin)
+check("the newly marked page now shows in the login view",
+      len((only or {}).get("items", [])) == 2, str((only or {}).get("total")))
+st, m = call(f"/api/web/mark-login?project={_L}", "POST",
+             {"url": "https://app.loginf.example/login", "is_login": False},
+             token=admin)
+check("clearing the flag succeeds", st == 200 and m.get("changed") == 1,
+      str((st, m)))
+st, only = call(f"/api/web?project={_L}&login=true", token=admin)
+_us = sorted(w["url"] for w in (only or {}).get("items", []))
+check("the cleared page drops out of the login view",
+      _us == ["https://app.loginf.example/about"], str(_us))
+st, m = call(f"/api/web/mark-login?project={_L}", "POST",
+             {"url": "https://app.loginf.example/nope", "is_login": True},
+             token=admin)
+check("marking a URL the project does not have is a 404", st == 404, str(st))
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

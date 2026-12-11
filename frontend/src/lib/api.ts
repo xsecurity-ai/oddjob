@@ -1672,6 +1672,11 @@ export interface WebQuery {
    *  is for and which no amount of crawling would turn up. */
   found_by?: 'crawl' | 'discovery'
   status_code?: number; status_in?: string; scheme?: string
+  /** Only pages that carry a login form, as the server's login
+   *  detector marks them (an `<input type=password>`, a login-intent
+   *  form, an SSO button). True filters to those; left out, every page
+   *  is in play. Drives the Web page's "Login Forms" tab. */
+  login?: boolean
   sort?: string; order?: 'asc' | 'desc'
   filters?: string; logic?: 'and' | 'or'
   limit?: number; offset?: number
