@@ -398,6 +398,11 @@ async def lifespan(app: FastAPI):
 
     cloud_rotate_task = asyncio.create_task(_cloud_ip_rotation())
 
+    # Reap jailed terminals left idle past their window, so a caged shell
+    # to a client's host is never left open and unattended.
+    from .shellwork import reap_idle_loop
+    shell_reaper_task = asyncio.create_task(reap_idle_loop())
+
     # A restart is the explanation for a lot of things an operator will
     # otherwise spend an hour on — a gap in the log, an agent that went
     # quiet, a setting that reverted. One line costs nothing.
@@ -464,6 +469,7 @@ async def lifespan(app: FastAPI):
     vulnfeed_task.cancel()
     nse_task.cancel()
     cloud_rotate_task.cancel()
+    shell_reaper_task.cancel()
     await software_refresh.stop()
     await worker.stop()
     await slack_worker.stop()

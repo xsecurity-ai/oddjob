@@ -25,6 +25,7 @@ import {
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import CloseIcon from '@mui/icons-material/Close'
+import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import FullscreenIcon from '@mui/icons-material/Fullscreen'
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import TerminalIcon from '@mui/icons-material/Terminal'
@@ -209,6 +210,37 @@ export function TargetTerminal({ project, targetId, host, canWrite, onClose }: {
           {error && (
             <Alert severity="error" variant="outlined"
               sx={{ m: 2, fontSize: 12 }}>{error}</Alert>
+          )}
+          {/* An ended session keeps its transcript below, but is not a live
+              shell. When it ended on the idle timeout we do NOT reopen on our
+              own -- a caged terminal to a client's host is reopened
+              deliberately, by the operator clicking Continue, which opens a
+              fresh one on this same host. */}
+          {session && session.state === 'closed' && (
+            <Stack direction="row" spacing={1.5}
+              sx={{ alignItems: 'center', px: 2, py: 1,
+                    bgcolor: alpha(neon.yellow, 0.08),
+                    borderBottom: `1px solid ${alpha(neon.yellow, 0.3)}` }}>
+              <Typography sx={{ fontSize: 12, color: neon.yellow, flex: 1 }}>
+                {session.probe_note?.startsWith('idle')
+                  ? 'This terminal closed after 5 minutes idle.'
+                  : 'This session has ended.'}{' '}
+                <Box component="span" sx={{ color: neon.muted }}>
+                  The transcript below is the record.
+                </Box>
+              </Typography>
+              {canWrite && (
+                <Button size="small" variant="outlined" disabled={opening}
+                  startIcon={<PlayArrowIcon sx={{ fontSize: 15 }} />}
+                  onClick={openFresh}
+                  sx={{ fontSize: 11, color: neon.green,
+                        borderColor: alpha(neon.green, 0.5),
+                        '&:hover': { borderColor: neon.green,
+                          bgcolor: alpha(neon.green, 0.08) } }}>
+                  Continue
+                </Button>
+              )}
+            </Stack>
           )}
           {!session && !error && (
             <Stack sx={{ flex: 1, alignItems: 'center',

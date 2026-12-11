@@ -246,12 +246,15 @@ func (m *Manager) ReconcileHostShells(ctx context.Context, want []int) {
 }
 
 // JailSpec is one jailed terminal to open: a host shell confined to Cidrs.
-// Host is the target's name, mapped to the allowed address inside the jail so
-// an operator can use it; enforcement is on the addresses.
+// Hosts are the target's DNS names, each resolved (its addresses join the
+// cage) and mapped inside the jail so an operator can use any of them; Host
+// is the primary name, a fallback when Hosts is empty. Enforcement is on the
+// addresses.
 type JailSpec struct {
 	ID    int
 	Cidrs []string
 	Host  string
+	Hosts []string
 }
 
 // ReconcileJailShells opens the jailed terminals the operator has asked for.
