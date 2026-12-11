@@ -1,0 +1,240 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Box, Button, Chip, FormControlLabel, MenuItem, Stack, Switch, TextField,
+  Tooltip, Typography, alpha,
+} from '@mui/material'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, type CloudEffective } from '../lib/api'
+import { useAuth } from '../lib/auth'
+import { effectiveKey } from './CloudAccountPanel'
+import { neon } from '../theme'
+
+/** The sentinel the regions multiselect uses for "every enabled region".
+ *  Stored as an EMPTY list; this value only ever appears in the picker. */
+const ALL = '__all__'
+
+/** Autoscaling for the project's effective AWS account, on the Ghosts page
+ *  below Routing.
+ *
+ *  Greyed out when the project has no AWS account anywhere
+ *  (`effective.configured === false`) -- an SSM- or hand-deployed fleet has
+ *  nothing to autoscale. When the project only inherits the SITE account,
+ *  enabling here clones it into a project override server-side, so the
+ *  operator never has to re-enter a credential they cannot see.
+ *
+ *  The Max ceiling is not a number the operator invents: it is the live
+ *  total of FREE Elastic IPs across the selected regions, because a ghost
+ *  cannot launch without one. That headroom IS the max, and the field is
+ *  held to it.
+ */
+export function AutoscalingPanel({ project, effective }:
+  { project: string; effective: CloudEffective | undefined }) {
+  const qc = useQueryClient()
+  const { canWrite } = useAuth()
+  const admin = canWrite(project)
+  const configured = !!effective?.configured
+
+  const [enabled, setEnabled] = useState(false)
+  const [min, setMin] = useState('1')
+  const [max, setMax] = useState('10')
+  // Empty list = All Regions. The picker shows that as its first option.
+  const [regions, setRegions] = useState<string[]>([])
+  const [instanceType, setInstanceType] = useState('')
+  const [dirty, setDirty] = useState(false)
+
+  // Seed the form from the server's view whenever it changes (and after a
+  // save, which returns the fresh effective). Resets the dirty flag so the
+  // Save button reflects only the operator's own edits.
+  useEffect(() => {
+    if (!effective) return
+    setEnabled(effective.autoscale_enabled)
+    setMin(String(effective.autoscale_min ?? 1))
+    setMax(effective.autoscale_max == null ? '10' : String(effective.autoscale_max))
+    setRegions(effective.autoscale_regions ?? [])
+    setInstanceType(effective.instance_type ?? '')
+    setDirty(false)
+  }, [effective])
+
+  // Per-region Elastic-IP headroom: admin-only, and only worth reading once
+  // there is an account to read it from. The free IPs are the true ceiling.
+  const { data: regionsData } = useQuery({
+    queryKey: ['ghost-cloud-regions', project],
+    queryFn: () => api.cloudRegions(project),
+    enabled: admin && configured,
+    staleTime: 60_000,
+  })
+
+  // Recommended sizes that every selected region can actually launch.
+  // Refetches when the region selection changes (the key carries it).
+  const { data: typesData } = useQuery({
+    queryKey: ['ghost-cloud-instance-types', project, regions.join(',')],
+    queryFn: () => api.cloudInstanceTypes(project, regions),
+    enabled: admin && configured && enabled,
+    staleTime: 60_000,
+  })
+
+  // The Max ceiling: free Elastic IPs summed across the selected regions,
+  // or across all of them when "All Regions" is chosen.
+  const { headroom, headroomRegions } = useMemo(() => {
+    const rows = regionsData?.regions ?? []
+    const picked = regions.length
+      ? rows.filter((r) => regions.includes(r.region)) : rows
+    const free = picked.reduce((s, r) => s + (r.free ?? 0), 0)
+    return { headroom: rows.length ? free : null, headroomRegions: picked.length }
+  }, [regionsData, regions])
+
+  const mn = Number(min)
+  const mx = Number(max)
+  const minErr = min.trim() === '' || !(Number.isInteger(mn) && mn >= 1 && mn <= 100)
+    ? 'Whole number 1–100.' : ''
+  let maxErr = ''
+  if (max.trim() === '' || !(Number.isInteger(mx) && mx >= 2)) {
+    maxErr = 'Whole number, at least 2.'
+  } else if (!minErr && mx <= mn) {
+    maxErr = 'Must be greater than the minimum.'
+  } else if (headroom != null && mx > headroom) {
+    maxErr = `Only ${headroom} free Elastic IP(s) across the selected region(s).`
+  }
+  const valid = !minErr && !maxErr && !!instanceType.trim()
+
+  const save = useMutation({
+    mutationFn: () => api.setAutoscale(project, {
+      enabled, min: mn, max: mx, regions, instance_type: instanceType,
+    }),
+    onSuccess: (eff) => {
+      qc.setQueryData(effectiveKey(project), eff)
+      qc.invalidateQueries({ queryKey: effectiveKey(project) })
+      qc.invalidateQueries({ queryKey: ['ghost-cloud-regions', project] })
+      setDirty(false)
+    },
+  })
+
+  const regionNames = (regionsData?.regions ?? []).map((r) => r.region)
+  const types = typesData?.types ?? []
+  const touch = () => setDirty(true)
+
+  // MUI multiple-select toggles a value in/out of the array. Translate that
+  // into our "empty = all" model: picking All Regions clears the list;
+  // picking a real region drops All Regions; clearing the last one is All.
+  const onRegions = (next: string[]) => {
+    const hadAll = regions.length === 0
+    const picked = next.includes(ALL) && !hadAll ? [] : next.filter((x) => x !== ALL)
+    setRegions(picked)
+    touch()
+  }
+
+  const canEdit = admin && configured
+  const headroomNote = headroom == null ? ''
+    : `Up to ${headroom} available now across ${headroomRegions} region(s) ` +
+      '— free Elastic IPs are the real ceiling.'
+
+  return (
+    <Box sx={{
+      border: `1px solid ${alpha(configured ? neon.cyan : neon.muted, 0.25)}`,
+      borderRadius: 1, p: 1.5, mb: 1.5,
+      opacity: configured ? 1 : 0.6,
+    }}>
+      <Stack direction="row" spacing={1.5} useFlexGap
+        sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Tooltip title={configured
+          ? 'Grow and shrink this engagement’s AWS fleet to fit the queued work.'
+          : 'This engagement was not deployed through AWS, so there is no fleet to autoscale.'}>
+          <FormControlLabel
+            sx={{ m: 0 }}
+            control={<Switch size="small" checked={enabled} disabled={!canEdit}
+              onChange={(e) => { setEnabled(e.target.checked); touch() }} />}
+            label={<Typography sx={{ fontSize: 13, fontWeight: 600 }}>
+              Autoscaling
+            </Typography>} />
+        </Tooltip>
+        <Chip size="small" label={enabled ? 'Enabled' : 'Disabled'}
+          sx={{ height: 21, fontSize: 11,
+            color: enabled ? neon.green : neon.muted,
+            borderColor: alpha(enabled ? neon.green : neon.muted, 0.5) }}
+          variant="outlined" />
+        {!configured && (
+          <Typography sx={{ fontSize: 11, color: neon.muted }}>
+            Deploy through AWS to enable autoscaling.
+          </Typography>
+        )}
+        {effective?.scope === 'site' && configured && (
+          <Tooltip title="This engagement inherits the site-wide AWS account. Enabling autoscaling here creates a project override and edits that — the site account is left alone.">
+            <Chip size="small" label="inherits site account" variant="outlined"
+              sx={{ height: 21, fontSize: 11, color: neon.muted,
+                borderColor: alpha(neon.muted, 0.5) }} />
+          </Tooltip>
+        )}
+
+        {configured && enabled && (
+          <>
+            <TextField label="Min" type="number" size="small" value={min}
+              disabled={!canEdit}
+              onChange={(e) => { setMin(e.target.value); touch() }}
+              error={!!minErr} helperText={minErr || 'At least 1, below Max.'}
+              sx={{ width: 110 }} />
+            <TextField label="Max" type="number" size="small" value={max}
+              disabled={!canEdit}
+              onChange={(e) => { setMax(e.target.value); touch() }}
+              error={!!maxErr}
+              helperText={maxErr || headroomNote || 'At least 2, above Min.'}
+              sx={{ width: 240 }} />
+            <TextField select label="Regions" size="small"
+              disabled={!canEdit}
+              value={regions.length ? regions : [ALL]}
+              onChange={(e) => onRegions(e.target.value as unknown as string[])}
+              slotProps={{ select: {
+                multiple: true,
+                renderValue: (v: unknown) => {
+                  const arr = v as string[]
+                  return (arr.length === 0 || arr.includes(ALL))
+                    ? 'All Regions' : arr.join(', ')
+                },
+              } }}
+              helperText="First option is All Regions."
+              sx={{ width: 220 }}>
+              <MenuItem value={ALL}>All Regions</MenuItem>
+              {regionNames.map((r) => (
+                <MenuItem key={r} value={r}>{r}</MenuItem>
+              ))}
+            </TextField>
+            <TextField select label="Instance size" size="small"
+              disabled={!canEdit}
+              value={instanceType}
+              onChange={(e) => { setInstanceType(e.target.value); touch() }}
+              helperText={typesData?.note
+                || 'Recommended sizes every selected region offers.'}
+              sx={{ minWidth: 260 }}>
+              {/* Keep the stored type selectable even if the recommender
+                  no longer lists it, so a save does not silently change it. */}
+              {instanceType && !types.some((t) => t.instance_type === instanceType) && (
+                <MenuItem value={instanceType}>{instanceType}</MenuItem>
+              )}
+              {types.map((t) => (
+                <MenuItem key={t.instance_type} value={t.instance_type}>
+                  <Tooltip title={t.fit} placement="right" enterDelay={200}>
+                    <Box sx={{ width: '100%' }}>
+                      {t.instance_type} · {t.vcpu} vCPU / {t.mem_gib} GiB
+                    </Box>
+                  </Tooltip>
+                </MenuItem>
+              ))}
+            </TextField>
+          </>
+        )}
+
+        {canEdit && (
+          <Button size="small" variant="outlined"
+            disabled={!dirty || (enabled && !valid) || save.isPending}
+            onClick={() => save.mutate()}>
+            {save.isPending ? 'Saving…' : 'Save'}
+          </Button>
+        )}
+      </Stack>
+      {save.isError && (
+        <Typography sx={{ fontSize: 11, color: neon.red, mt: 0.5 }}>
+          {(save.error as Error)?.message || 'Could not save autoscaling.'}
+        </Typography>
+      )}
+    </Box>
+  )
+}

@@ -340,13 +340,21 @@ check("...stored as a comma list",
       q("SELECT autoscale_regions FROM cloud_accounts c JOIN projects p "
         "ON p.id = c.project_id WHERE p.code = 'CLOUD-1'")[0][0] == "us-east-1,us-west-2")
 check("...and read back", call(ACCT, token=admin)[1].get("autoscale_min") == 2)
-# min below 1 is refused; max below min is refused.
+# min below 1 is refused; max at or below min is refused (strict: min==max is
+# a fixed-size fleet, which is "autoscaling off", not a scaling range).
 st, _ = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
                            "autoscale_min": 0}, token=admin)
 check("autoscale_min 0 refused", st == 422, f"status={st}")
 st, _ = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
                            "autoscale_min": 5, "autoscale_max": 3}, token=admin)
 check("autoscale_max below min refused", st == 422, f"status={st}")
+st, _ = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "autoscale_min": 5, "autoscale_max": 5}, token=admin)
+check("autoscale_max equal to min refused (strict min<max)", st == 422, f"status={st}")
+st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
+                           "autoscale_min": 2, "autoscale_max": 200}, token=admin)
+check("autoscale_max above the old 100 cap is now accepted (IP headroom is the real limit)",
+      st == 200 and (a or {}).get("autoscale_max") == 200, f"status={st} {str(a)[:200]}")
 # Reset to defaults for the rest of the suite.
 call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"}, token=admin)
 
@@ -3172,6 +3180,182 @@ check("...and CLOUD-S3 has no account again", e.get("configured") is False, str(
 check("the removal is audited",
       q("SELECT count(*) FROM audit_events WHERE action = 'cloud.site_account.delete'")[0][0]
       == 1)
+
+# ======================================================================
+print("\n== instance-size recommender (pure) ==")
+# Keep only curated types offered in the INTERSECTION of the selected regions,
+# annotated with vcpu/mem and a fleet-fit note.
+_off = {"us-east-1": {"t3.small", "t3.medium", "c6i.large", "c6i.2xlarge"},
+        "us-west-2": {"t3.small", "t3.medium", "c6i.2xlarge"}}
+_rec = cloudaws.recommend_instance_types(
+    _off, ["us-east-1", "us-west-2"], {"n": 0, "cores": None, "cpu_idle": None})
+_names = [t["instance_type"] for t in _rec]
+check("recommend: only types offered in EVERY selected region (intersection)",
+      set(_names) == {"t3.small", "t3.medium", "c6i.2xlarge"}, str(_names))
+check("recommend: c6i.large dropped - not offered in us-west-2", "c6i.large" not in _names)
+check("recommend: curated order, annotated vcpu/mem/offered_regions/fit",
+      _rec[0]["instance_type"] == "t3.small" and _rec[0]["vcpu"] == 2
+      and _rec[0]["mem_gib"] == 2.0
+      and _rec[0]["offered_regions"] == ["us-east-1", "us-west-2"]
+      and isinstance(_rec[0]["fit"], str), str(_rec[:1]))
+check("recommend: no telemetry -> a neutral fit note",
+      "no fleet telemetry" in _rec[0]["fit"], _rec[0]["fit"])
+check("recommend: an unreadable region (empty set) is left out, not zeroing all",
+      {t["instance_type"] for t in cloudaws.recommend_instance_types(
+          {"us-east-1": {"t3.small", "c6i.2xlarge"}, "eu-west-1": set()},
+          ["us-east-1", "eu-west-1"], {"n": 0, "cores": None})}
+      == {"t3.small", "c6i.2xlarge"})
+check("recommend: nothing readable -> empty",
+      cloudaws.recommend_instance_types({"x": set()}, ["x"], {"n": 0}) == [])
+check("fit_note: bigger than a small fleet reads as more CPU",
+      "more CPU" in cloudaws.fit_note(8, {"n": 3, "cores": 2.0, "cpu_idle": 0.5}))
+check("fit_note: a hot fleet is flagged",
+      "hot" in cloudaws.fit_note(8, {"n": 3, "cores": 2.0, "cpu_idle": 0.05}))
+check("fit_note: matching the fleet",
+      "matches" in cloudaws.fit_note(2, {"n": 2, "cores": 2.0, "cpu_idle": 0.5}))
+
+# ======================================================================
+print("\n== autoscaling panel: effective fields, recommended sizes, override ==")
+
+OFFERED = {
+    "us-east-1": {"t3.small", "t3.medium", "c6i.large", "c6i.xlarge", "c6i.2xlarge"},
+    "us-west-2": {"t3.small", "t3.medium", "c6i.2xlarge"},
+    "eu-west-1": {"t3.small", "t3.medium", "t3a.medium", "c6a.large", "c6i.large",
+                  "c6i.xlarge", "c7i.xlarge", "m6i.large", "t3.large", "c6i.2xlarge"},
+}
+
+
+class OfferEc2(FakeEc2):
+    def __init__(self, region):
+        super().__init__(FakeAws(), [])
+        self.region = region
+
+    def describe_regions(self, AllRegions=False):
+        return {"Regions": [{"RegionName": n, "OptInStatus": "opt-in-not-required"}
+                            for n in OFFERED]}
+
+    def describe_instance_type_offerings(self, LocationType="region", Filters=None,
+                                         MaxResults=None, NextToken=None):
+        want: set = set()
+        for f in Filters or []:
+            if f.get("Name") == "instance-type":
+                want = set(f.get("Values") or [])
+        have = OFFERED.get(self.region, set())
+        got = sorted((want & have) if want else have)
+        return {"InstanceTypeOfferings": [
+            {"InstanceType": t, "LocationType": "region", "Location": self.region}
+            for t in got]}
+
+
+def offer_client(service, akid, secret, region):
+    if service == "ec2":
+        return OfferEc2(region)
+    if service == "service-quotas":
+        return FakeQuotas(False, 20)
+    if service == "sts":
+        return FakeSts(akid, secret)
+    raise AssertionError(service)
+
+
+async def autoscale_panel_section():
+    out = {}
+    real = cloudaws.aws_client
+    cloudaws.aws_client = offer_client
+    try:
+        async with SessionLocal() as s:
+            pr, acct = await _load(s)
+            cloudaws.invalidate_offerings(acct.id)
+            root = (await s.execute(
+                select(User).where(User.username == "root"))).scalar_one()
+
+            out["all"] = await cloud_router.instance_types(
+                project=pr.code, regions="", pr=pr, session=s)
+            out["sel"] = await cloud_router.instance_types(
+                project=pr.code, regions="us-east-1,eu-west-1", pr=pr, session=s)
+
+            out["put"] = await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=2, max=12,
+                                         regions=["us-east-1", "us-west-2"],
+                                         instance_type="c6i.xlarge"),
+                fake_request(), project=pr.code, pr=pr, user=root, session=s)
+            out["eff"] = await cloud_router.effective(
+                fake_request(), project=pr.code, pr=pr, session=s)
+
+            # Clone-from-site: a site account and a project with no override.
+            prx = (await s.execute(
+                select(Project).where(Project.code == "CLOUD-2"))).scalar_one()
+            existing = await cloud_router._get_account(s, prx.id)
+            if existing is not None:
+                await s.delete(existing)
+            for old in (await s.execute(select(CloudAccount).where(
+                    CloudAccount.project_id.is_(None)))).scalars():
+                await s.delete(old)
+            await s.flush()
+            site = CloudAccount(
+                project_id=None, provider="aws", access_key_id="AKID-SITE-0001",
+                secret_key_sealed=cloudcrypto.seal_secret("site-secret-not-real-0001"),
+                region="us-east-1", instance_type="t3.small")
+            s.add(site)
+            await s.commit()
+            out["before"] = await cloud_router._get_account(s, prx.id)
+            out["clone_eff"] = await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=1, max=6, regions=[],
+                                         instance_type=""),
+                fake_request(), project=prx.code, pr=prx, user=root, session=s)
+            own = await cloud_router._get_account(s, prx.id)
+            out["own"] = None if own is None else {
+                "scope_project": own.project_id == prx.id,
+                "akid": own.access_key_id,
+                "secret_ok": cloudcrypto.open_secret(own.secret_key_sealed)
+                == "site-secret-not-real-0001",
+                "autoscale": (own.autoscale_enabled, own.autoscale_min,
+                              own.autoscale_max)}
+            site2 = await cloudaws.site_account(s)
+            out["site_untouched"] = (site2 is not None
+                                     and site2.autoscale_enabled is False
+                                     and site2.id == site.id)
+            if own is not None:
+                await s.delete(own)
+            if site2 is not None:
+                await s.delete(site2)
+            await s.commit()
+    finally:
+        cloudaws.aws_client = real
+    return out
+
+
+r = asyncio.run(autoscale_panel_section())
+_allnames = {t["instance_type"] for t in r["all"]["types"]}
+check("instance-types: All Regions = intersection across every enabled region",
+      _allnames == {"t3.small", "t3.medium", "c6i.2xlarge"}, str(_allnames))
+check("instance-types: each carries vcpu, mem_gib, offered_regions and a fit note",
+      bool(r["all"]["types"]) and all(
+          {"vcpu", "mem_gib", "offered_regions", "fit"} <= set(t)
+          for t in r["all"]["types"]), str(r["all"]["types"])[:300])
+_sel = {t["instance_type"] for t in r["sel"]["types"]}
+check("instance-types: a two-region pick intersects only those two",
+      _sel == {"t3.small", "t3.medium", "c6i.large", "c6i.xlarge", "c6i.2xlarge"},
+      str(_sel))
+put = r["put"]
+check("autoscale PUT: effective comes back with the new settings",
+      put.configured is True and put.scope == "project"
+      and put.autoscale_enabled is True and put.autoscale_min == 2
+      and put.autoscale_max == 12 and put.instance_type == "c6i.xlarge"
+      and put.autoscale_regions == ["us-east-1", "us-west-2"], str(put))
+check("autoscale PUT: /effective reads the same back",
+      r["eff"].autoscale_enabled is True and r["eff"].autoscale_min == 2
+      and r["eff"].autoscale_max == 12, str(r["eff"]))
+check("clone: the project had no override before", r["before"] is None)
+_own = r["own"]
+check("clone: enabling on a site-only project creates a project override",
+      _own is not None and _own["scope_project"] is True, str(_own))
+check("clone: the sealed secret is carried over (openable), creds not re-typed",
+      bool(_own) and _own["akid"] == "AKID-SITE-0001" and _own["secret_ok"] is True,
+      str(_own))
+check("clone: the autoscale settings are applied to the override",
+      bool(_own) and _own["autoscale"] == (True, 1, 6), str(_own))
+check("clone: the shared site account is left untouched", r["site_untouched"] is True)
+
 
 print(f"\n{ok} passed, {fail} failed")
 if fail:

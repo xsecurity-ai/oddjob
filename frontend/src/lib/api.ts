@@ -1339,6 +1339,46 @@ export interface CloudEffective {
   live_instances: number | null
   /** False: a secret must be re-entered before anything can launch. */
   usable: boolean
+  /** Autoscaling: grow and shrink the effective account's fleet to the
+   *  work. These mirror the fields on the account the provision would use
+   *  (project override, else site), so the Ghosts page can show and edit
+   *  autoscaling without reading the credential-bearing account. */
+  autoscale_enabled: boolean
+  autoscale_min: number
+  /** null = no limit of its own (the Elastic-IP headroom still caps it). */
+  autoscale_max: number | null
+  /** Regions autoscaling may launch into; empty = every enabled region. */
+  autoscale_regions: string[]
+}
+
+/** One recommended instance size, filtered to regions that actually offer
+ *  it, with a fit note computed from what the live fleet is using. */
+export interface CloudInstanceType {
+  instance_type: string
+  vcpu: number
+  mem_gib: number
+  /** Of the regions asked about, the ones AWS offers this type in. */
+  offered_regions: string[]
+  /** A short human note on how it fits current fleet pressure. */
+  fit: string
+}
+/** GET /api/ghosts/cloud/instance-types: the recommended sizes that every
+ *  selected region can launch, best first. `note` explains a thin or
+ *  empty list (e.g. offerings could not be read). */
+export interface CloudInstanceTypes {
+  types: CloudInstanceType[]
+  note?: string | null
+}
+/** PUT /api/ghosts/cloud/autoscale: the autoscaling knobs the Ghosts-page
+ *  panel writes. Enabling on a project that only inherits the site account
+ *  clones it into a project override server-side. `max` null = no limit of
+ *  its own; `regions` empty = all enabled regions. */
+export interface AutoscaleIn {
+  enabled: boolean
+  min: number
+  max: number | null
+  regions: string[]
+  instance_type: string
 }
 
 /** A cloud account, site-wide or one engagement's. The secret never comes back — only
@@ -2824,6 +2864,18 @@ export const api = {
    *  Elastic IP headroom. Admin. Cached server-side for a minute. */
   cloudRegions: (project: string) =>
     req<CloudRegions>('/api/ghosts/cloud/regions' + qs({ project })),
+  /** Recommended instance sizes that every one of `regions` can launch
+   *  (empty = all enabled regions), with a fit note from the live fleet.
+   *  Admin. */
+  cloudInstanceTypes: (project: string, regions: string[]) =>
+    req<CloudInstanceTypes>('/api/ghosts/cloud/instance-types'
+      + qs({ project, ...(regions.length ? { regions: regions.join(',') } : {}) })),
+  /** Set the effective account's autoscaling. Enabling on a project that
+   *  only inherits the site account clones it into a project override.
+   *  Admin. Returns the updated effective view. */
+  setAutoscale: (project: string, body: AutoscaleIn) =>
+    req<CloudEffective>('/api/ghosts/cloud/autoscale' + qs({ project }),
+      { method: 'PUT', body: JSON.stringify(body) }),
   /** Launch `count` ghosts on the effective account and enrol them, in
    *  `region` (default: the account's). Admin. 409 when no account is
    *  configured anywhere, or the region has fewer free Elastic IPs. */
