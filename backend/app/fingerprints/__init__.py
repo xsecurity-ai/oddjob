@@ -40,8 +40,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 #: Bumped when the ENGINE changes what a rule means (a new field, a
 #: different snippet rule), so stored results are re-evaluated even if
-#: rules.yaml did not change.
-ENGINE = "1"
+#: rules.yaml did not change. Also bumped when the sweep that reads each
+#: response gains a new job: "2" added the login-form flag
+#: (app/softwarework.py writes WebAddress.has_login), and the bump brings
+#: every existing exchange back through the sweep to be labelled.
+ENGINE = "2"
 RULES_PATH = Path(__file__).with_name("rules.yaml")
 
 FieldName = Literal["title", "body", "header", "cookie", "path", "asset"]

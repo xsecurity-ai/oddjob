@@ -529,6 +529,31 @@ check("...compact returns id, url, host, methods and statuses only",
 check("search for a literal `?` finds them too",
       run(M.list_web_urls(project="MCPT", search="?"))["total"] == 2)
 
+print("\n--- mark_login_page and the login filter ---")
+# Nothing is a login page until something says so (these were added by
+# hand, with no response body for the detector to read).
+check("no login pages to start",
+      run(M.list_web_addresses(project="MCPT", login=True))["total"] == 0)
+_ml = run(M.mark_login_page(project="MCPT",
+                            url="https://web.acme.example/admin"))
+check("mark_login_page flags every exchange for the URL",
+      _ml.get("ok") and _ml.get("changed") == 2, _ml)
+check("list_web_addresses login=true now returns them",
+      run(M.list_web_addresses(project="MCPT", login=True))["total"] == 2)
+check("list_web_urls login=true collapses to the one URL",
+      [i["url"] for i in
+       run(M.list_web_urls(project="MCPT", login=True))["items"]]
+      == ["https://web.acme.example/admin"])
+check("the row carries has_login",
+      all(i["has_login"] for i in
+          run(M.list_web_addresses(project="MCPT", login=True))["items"]))
+_mc = run(M.mark_login_page(project="MCPT",
+                            url="https://web.acme.example/admin",
+                            is_login=False))
+check("is_login=false clears the flag", _mc.get("changed") == 2, _mc)
+check("...and the login view is empty again",
+      run(M.list_web_addresses(project="MCPT", login=True))["total"] == 0)
+
 print("\n--- rank_targets: project-wide, over the shared rule ---")
 run(M.add_target("MCPT", "198.51.100.25"))
 run(M.bulk_import("MCPT", services=[

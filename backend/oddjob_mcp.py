@@ -1335,6 +1335,7 @@ async def scan_coverage(project: str | None = None,
 async def list_web_addresses(project: str | None = None, host: str | None = None,
                              search: str | None = None,
                              status_code: int | None = None,
+                             login: bool | None = None,
                              limit: int = 100) -> Any:
     """URLs found on http(s) services.
 
@@ -1344,15 +1345,20 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
     them back under the URL with the methods and statuses seen, which is
     what you want for an inventory and not what you want for evidence.
 
+    `login=true` keeps only pages that show a login form — the credential
+    entry points — and `has_login` on each row says so.
+
     `id` is the exchange's own id: what get_web_packet reads and what
     replay_request takes as `web_id`.
     """
     return _rows(await _req("GET", "/api/web",
                             params={"limit": 10000, "project": project,
                                     "host": host, "q": search,
-                                    "status_code": status_code}),
+                                    "status_code": status_code,
+                                    "login": login}),
                  ("id", "host", "url", "method", "status_code", "title",
-                  "webserver", "content_type", "sources", "project_code"),
+                  "webserver", "content_type", "has_login", "sources",
+                  "project_code"),
                  limit)
 
 
@@ -1361,6 +1367,7 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
                         search: str | None = None,
                         has_params: bool | None = None,
                         param: str | None = None,
+                        login: bool | None = None,
                         compact: bool = False,
                         limit: int = 100) -> Any:
     """The same web addresses, collapsed to one row per URL.
@@ -1381,6 +1388,8 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
     `id` is the URL's first captured exchange -- pass it to
     get_web_packet, or to replay_request as `web_id`.
 
+    `login=true` keeps only URLs that show a login form.
+
     `compact=true` returns id, host, url, methods and statuses only,
     which keeps a few hundred rows inside the output limit.
 
@@ -1388,13 +1397,29 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
     """
     fields = (("id", "host", "url", "methods", "statuses") if compact else
               ("id", "host", "url", "hits", "methods", "statuses", "title",
-               "webserver", "project_code"))
+               "webserver", "has_login", "project_code"))
     return _rows(await _req("GET", "/api/web/grouped",
                             params={"limit": 2000, "project": project,
                                     "host": host, "q": search,
                                     "has_params": has_params,
-                                    "param": param}),
+                                    "param": param, "login": login}),
                  fields, limit)
+
+
+@tool(writes=True, agent_equivalent="mark_login_page")
+async def mark_login_page(project: str, url: str, is_login: bool = True) -> Any:
+    """Flag a URL as a login page for the Login Forms view, or clear it.
+
+    Captures and imports set this automatically from the response body;
+    this is the manual override — use it for a credential entry point the
+    detector missed (a login drawn entirely in JavaScript, say) or to drop
+    a false positive. `is_login=false` clears the flag. Sets it on every
+    stored exchange for that exact URL in the project. Needs `user` on the
+    project.
+    """
+    return await _req("POST", "/api/web/mark-login",
+                      params={"project": project},
+                      json={"url": url, "is_login": is_login})
 
 
 @tool(agent_equivalent="list_credentials")

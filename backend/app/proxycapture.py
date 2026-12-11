@@ -65,6 +65,7 @@ from sqlalchemy import select
 
 from .db import SessionLocal
 from .hosts import canonical_ip, host_port, normalise_host
+from .loginforms import looks_like_login
 from .models import Target, WebAddress
 from .targetshare import in_project
 from .weburl import exchange_key, has_control, merge_sources, url_key
@@ -389,6 +390,7 @@ async def store(project_id: int, ex: Exchange) -> bool:
             content_type=(header_value(head, "Content-Type") or None),
             webserver=(header_value(head, "Server") or None),
             request=request, response=response,
+            has_login=looks_like_login(response),
             truncated=(ex.req_truncated or ex.resp_truncated or body_dropped),
             sources=SOURCE))
         await session.commit()

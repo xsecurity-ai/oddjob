@@ -1622,6 +1622,16 @@ class WebAddress(Base, TimestampMixin):
     #: True once something actually fetched it, as opposed to merely
     #: referencing it. A link harvested from a page is not a visited page.
     crawled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    #: True when this response body shows a login form — a password
+    #: input, a login-intent form, or an SSO sign-in. Set at ingest
+    #: (app/weburl.py) and re-derived by the fingerprint sweep
+    #: (app/softwarework.py), so katana, httpx, agent captures and
+    #: imports all feed the "Login Forms" view uniformly. Indexed
+    #: because the view filters on it. server_default again: a
+    #: Python-only default emits ADD COLUMN NOT NULL with no DDL
+    #: default, which no database accepts against a populated table.
+    has_login: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False, index=True)
     notes: Mapped[str | None] = mapped_column(Text)
 
     # The exchange itself, where the source had it. Capped on the way in —
