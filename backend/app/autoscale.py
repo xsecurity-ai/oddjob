@@ -20,11 +20,21 @@ account's fleet to the queue:
   terminated only once it is idle AND holds no live terminal — any open host
   shell is deactivated (closed) a tick before the instance is destroyed.
 
+* **Recycle a stale Ghost.** When `autoscale_recycle_stale` is on (the default)
+  and an autoscaled Ghost has fallen a minor release behind the server, it is
+  cordoned the same way a scaled-down one is — its work drains, it is torn
+  down, and the scale-up on the same tick brings up a replacement on the
+  current image. It is the backstop for a Ghost that cannot update in place: a
+  Ghost launched before `ghost_auto_update` existed has no watchtower and would
+  otherwise sit on its boot image for the whole engagement. One recycle is in
+  flight at a time, so the fleet rolls a Ghost at a time. See `_is_stale`.
+
 The ETA math is a pure function (`eta_seconds`) so it can be unit-tested without
 a database or AWS; everything with side effects wraps it.
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -32,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import cloudaws
 from .models import Agent, AgentTask, CloudAccount, Project, ShellSession
+from .version import VERSION
 
 #: Scale-DOWN thresholds. Constants, not settings: the operator sets only the
 #: scale-up threshold (`autoscale_hours`); these are the "it's basically done"
@@ -84,6 +95,69 @@ def wants_scale_up(eta_s: float, threshold_hours: float) -> bool:
 def wants_scale_down(eta_s: float) -> bool:
     """The whole project is nearly done — fewer than SCALE_DOWN_ETA of work."""
     return eta_s < SCALE_DOWN_ETA.total_seconds()
+
+
+#: The first `major.minor.patch` in a version string, so a dev suffix
+#: (`0.8.3-dev`, which the server carries in a working tree) is parsed the same
+#: as the release it is built on. `.search`, not `.match`, for the same reason.
+_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def _version_key(v: str | None) -> tuple[int, int, int]:
+    """`(major, minor, patch)` for ordering, or `(-1, -1, -1)` when there is no
+    version to read — a value that sorts below every real one, so an unknown
+    version is treated as the OLDEST when picking which stale Ghost to recycle
+    first, but (see `_is_stale`) is never itself judged stale on its own."""
+    m = _VERSION_RE.search(v or "")
+    if not m:
+        return (-1, -1, -1)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _is_stale(ghost_version: str | None, current: str = VERSION) -> bool:
+    """True when `ghost_version` trails `current` by at least a minor release.
+
+    Minor, not patch: the build number bumps on every commit and the published
+    `:develop` image lags a merge by its build time, so a Ghost one or two
+    patches behind is effectively current and recycling it would only churn
+    instances. A whole minor behind is the "its scanners and task set are
+    genuinely old" line.
+
+    A version that cannot be parsed — missing, or not `N.N.N` — is NEVER stale:
+    we do not terminate and relaunch a Ghost on data we cannot reason about,
+    and the server's own version is likewise trusted to be readable (it is the
+    `VERSION` file). Returns False the moment either side is unreadable.
+    """
+    g = _version_key(ghost_version)
+    c = _version_key(current)
+    if g == (-1, -1, -1) or c == (-1, -1, -1):
+        return False
+    return (g[0], g[1]) < (c[0], c[1])
+
+
+def _recycle_victim(active: list[Agent], fleet: list[Agent],
+                    recycle_on: bool) -> Agent | None:
+    """The one stale Ghost to cordon this tick to pull it onto the current
+    image, or None. Pure, so the decision can be tested without a database or a
+    cloud fleet; the side effects (cordon, replace) stay in `_account_tick`.
+
+    None when recycling is off, when NO active Ghost is a minor behind, or while
+    any Ghost is still draining — one recycle is in flight at a time, so the
+    fleet rolls a Ghost at a time and never drains out from under the queue. A
+    Ghost already draining (`drain_requested_at` set) but not yet terminated
+    (`retired_at` None) is the one in flight; a terminated one no longer counts.
+    Otherwise the OLDEST-versioned stale Ghost, so a fleet several releases
+    apart is pulled current oldest-first.
+    """
+    if not recycle_on:
+        return None
+    if any(a.drain_requested_at is not None and a.retired_at is None
+           for a in fleet):
+        return None
+    stale = [a for a in active if _is_stale(a.version)]
+    if not stale:
+        return None
+    return min(stale, key=lambda a: _version_key(a.version))
 
 
 # ----------------------------------------------------------- database readings
@@ -256,11 +330,19 @@ async def _terminate_drained(session: AsyncSession, agent: Agent,
         print(f"autoscale: terminate {agent.name} failed: {e}")
         return False
     agent.retired_at = datetime.now(UTC)
-    agent.retired_reason = "autoscaled down (fleet larger than the work)"
+    # Why it went: a Ghost a minor behind was cordoned to recycle it onto the
+    # current image, not because the fleet outgrew the work. Inferred here
+    # rather than carried on a column: the version is on the row, so the reason
+    # the operator reads is the true one at the moment it is terminated.
+    if _is_stale(agent.version):
+        agent.retired_reason = (
+            f"recycled: version {agent.version} a minor behind {VERSION}")
+    else:
+        agent.retired_reason = "autoscaled down (fleet larger than the work)"
     if agent.status != "disabled":
         agent.status = "disabled"
     await session.commit()
-    print(f"autoscale: terminated {agent.name} (drained)")
+    print(f"autoscale: terminated {agent.name} ({agent.retired_reason})")
     return True
 
 
@@ -315,6 +397,25 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
             if await _on_ghost_count(session, a.id) == 0 and \
                     await _terminate_drained(session, a, account):
                 summary["terminated"] += 1
+
+        # RECYCLE A STALE GHOST onto the current image. A Ghost launched before
+        # `ghost_auto_update` existed has no watchtower beside it and never
+        # moves off its boot image; one with watchtower may still be a release
+        # behind on a slow poll. Either way, once an autoscaled Ghost is a minor
+        # behind the server, cordon it — its in-flight work drains, it is torn
+        # down above on a later tick, and the SCALE UP below relaunches a
+        # replacement on the current image (removing it from `active` here is
+        # what makes the floor want one). Only ONE recycle in flight at a time:
+        # never cordon another while any Ghost is still draining, so the fleet
+        # rolls a Ghost at a time rather than emptying out from under the queue.
+        victim = _recycle_victim(active, fleet, account.autoscale_recycle_stale)
+        if victim is not None:
+            victim.drain_requested_at = now
+            active.remove(victim)
+            await session.commit()
+            summary["drained"] += 1
+            print(f"autoscale: {pr.code}: recycling {victim.name} "
+                  f"(version {victim.version} a minor behind {VERSION})")
 
         # SCALE UP, one Ghost per tick. The floor comes first — keep at least
         # `min_n` even with no work — then the workload: launch when clearing

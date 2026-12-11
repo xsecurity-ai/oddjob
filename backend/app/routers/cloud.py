@@ -80,6 +80,9 @@ class CloudAccountIn(BaseModel):
     #: At most this many, or null for no limit of its own (max_instances is
     #: still the hard account-wide ceiling). Must be >= autoscale_min.
     autoscale_max: int | None = Field(default=None, ge=1, le=100)
+    #: Recycle an autoscaled Ghost once it is a minor release behind the
+    #: server, replacing it with one on the current image. On by default.
+    autoscale_recycle_stale: bool = True
 
     @model_validator(mode="after")
     def _autoscale_bounds(self) -> CloudAccountIn:
@@ -114,6 +117,7 @@ class CloudAccountOut(BaseModel):
     autoscale_regions: list[str]
     autoscale_min: int
     autoscale_max: int | None
+    autoscale_recycle_stale: bool
     #: How many Ghosts this account currently has launched.
     live_instances: int
     #: The URL a provision made now would hand its Ghosts: `server_url` if
@@ -227,6 +231,7 @@ def _out(acct: CloudAccount, live: int,
         autoscale_regions=[r for r in (acct.autoscale_regions or "").split(",")
                            if r],
         autoscale_min=acct.autoscale_min, autoscale_max=acct.autoscale_max,
+        autoscale_recycle_stale=bool(acct.autoscale_recycle_stale),
         live_instances=live, effective_server_url=eff,
         server_url_problem=problem)
 
@@ -259,6 +264,7 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.autoscale_regions = ",".join(regions) or None
     acct.autoscale_min = body.autoscale_min
     acct.autoscale_max = body.autoscale_max
+    acct.autoscale_recycle_stale = body.autoscale_recycle_stale
 
 
 def _set_detail(acct: CloudAccount, scope: str) -> str:
