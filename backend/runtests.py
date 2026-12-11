@@ -348,13 +348,57 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
     return p, f, detail
 
 
+def _shard(args: list[str]) -> tuple[list[str], int | None]:
+    """Pull a `--shard I/N` (or `--shard=I/N`) out of the args.
+
+    Returns the remaining positional suite names, and the shard index I
+    (1-based) when one was given. Sharding selects every Nth suite from
+    SUITES by interleave -- `SUITES[I-1::N]` -- so adjacent suites, which
+    tend to be related and similarly sized, land on different runners
+    rather than clustering one slow group onto one shard. CI runs the
+    four shards as a matrix; locally it is how you reproduce one.
+    """
+    rest: list[str] = []
+    spec: str | None = None
+    it = iter(args)
+    for a in it:
+        if a == "--shard":
+            spec = next(it, "")
+        elif a.startswith("--shard="):
+            spec = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    if spec is None:
+        return rest, None
+    try:
+        i_s, n_s = spec.split("/")
+        i, n = int(i_s), int(n_s)
+    except ValueError:
+        print(f"--shard wants I/N (e.g. 1/4), got {spec!r}")
+        raise SystemExit(2) from None
+    if not (n >= 1 and 1 <= i <= n):
+        print(f"--shard {i}/{n}: need 1 <= I <= N and N >= 1")
+        raise SystemExit(2)
+    names = [s.rsplit("/", 1)[-1].removesuffix(".py") for s in SUITES[i - 1::n]]
+    # migrationtest is a prerequisite check, not a member of SUITES, so it
+    # is not in the interleave. Run it once, on the first shard only, rather
+    # than N times -- it validates the migration chain, which does not
+    # change between shards.
+    if i == 1:
+        names.append("migrationtest")
+    print(f"shard {i}/{n}: {len(names)} suite(s): {', '.join(names)}")
+    return rest + names, i
+
+
 def main() -> int:
-    only = sys.argv[1:]
+    only, shard = _shard(sys.argv[1:])
 
     # A filter that matches nothing used to print "0 passed, 0 failed"
     # and exit 0, so a mistyped suite name was indistinguishable from a
-    # clean run — including in CI, where nobody reads the zero.
-    if only:
+    # clean run — including in CI, where nobody reads the zero. Not for a
+    # shard: it builds its own names, and a shard that legitimately holds
+    # no suite (more shards than suites) is not an error.
+    if only and shard is None:
         known = {"migrationtest", "migrationtest.py"}
         for suite in SUITES:
             n = suite.rsplit("/", 1)[-1]
@@ -366,6 +410,13 @@ def main() -> int:
                 sorted(s.rsplit('/', 1)[-1].removesuffix('.py')
                        for s in SUITES) + ["migrationtest"]))
             return 2
+
+    # An empty shard (more shards than suites) has nothing to do and must
+    # NOT fall through to `_main`, where an empty `only` means "run every
+    # suite". It is a clean pass, not a full run.
+    if shard is not None and not only:
+        print(f"shard {shard}: no suites in this shard")
+        return 0
 
     # SIGTERM (CI cancelling, `timeout`) would otherwise kill this
     # process without unwinding, and the throwaway container with it
