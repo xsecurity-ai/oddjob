@@ -100,7 +100,7 @@ export function WebView({ project }: { project: string | null }) {
   // with 200/401/403/500, and folding them into one control would
   // make that combination unaskable.
   const [foundBy, setFoundBy] = useState<'any' | 'crawl' | 'discovery'>('any')
-  const [tab, setTab] = useTab(['urls', 'assets', 'takeovers'], 'urls',
+  const [tab, setTab] = useTab(['urls', 'assets', 'takeovers', 'logins'], 'urls',
                                 useRouteParam('tab'))
   // Which URLs are open, and what their exchanges are once fetched.
   // The open groups ride in `?expand=` comma-joined: a pasted link
@@ -181,11 +181,14 @@ export function WebView({ project }: { project: string | null }) {
   })
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['web', project, filter, foundBy, table.query],
+    queryKey: ['web', project, filter, foundBy, tab, table.query],
     queryFn: () => api.webGrouped({
       project: project ?? undefined,
       crawled: filter === 'crawled' ? true : undefined,
       found_by: foundBy === 'any' ? undefined : foundBy,
+      // The "Login Forms" tab is this same grouped table, narrowed to
+      // the pages the server marked as carrying a login form.
+      login: tab === 'logins' ? true : undefined,
       // In SQL, not after the fact: filtering a page would leave the
       // total and the page count describing something else.
       status_in: filter === 'interesting' ? '200,401,403,500' : undefined,
@@ -205,11 +208,12 @@ export function WebView({ project }: { project: string | null }) {
   // every other filter in force, so the numbers describe the table
   // the operator is actually looking at rather than the whole estate.
   const counts = useQuery({
-    queryKey: ['web-source-counts', project, filter, table.query.q,
+    queryKey: ['web-source-counts', project, filter, tab, table.query.q,
                table.query.filters, table.query.logic],
     queryFn: () => api.webSourceCounts({
       project: project ?? undefined,
       crawled: filter === 'crawled' ? true : undefined,
+      login: tab === 'logins' ? true : undefined,
       status_in: filter === 'interesting' ? '200,401,403,500' : undefined,
       q: table.query.q || undefined,
       filters: table.query.filters || undefined,
@@ -227,7 +231,7 @@ export function WebView({ project }: { project: string | null }) {
   useEffect(() => { setTotal(data?.total ?? 0) }, [setTotal, data?.total])
   // Changing the crawled/interesting shortcut changes the result set,
   // so page 7 of the old one is meaningless.
-  useEffect(() => { setPage(0) }, [setPage, filter, foundBy, project])
+  useEffect(() => { setPage(0) }, [setPage, filter, foundBy, project, tab])
 
   // One row per URL, with the exchanges recorded against it spliced in
   // underneath when it is expanded. The grid is given the finished
@@ -489,6 +493,7 @@ export function WebView({ project }: { project: string | null }) {
           <Tab value="urls" label="URLs" sx={TAB_SX} />
           <Tab value="assets" label="Assets" sx={TAB_SX} />
           <Tab value="takeovers" label="Subdomain Takeovers" sx={TAB_SX} />
+          <Tab value="logins" label="Login Forms" sx={TAB_SX} />
         </Tabs>
         <Box sx={{ flex: 1, minHeight: 0 }}>
           {tab === 'assets'

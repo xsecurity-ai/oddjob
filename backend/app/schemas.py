@@ -1128,6 +1128,9 @@ class WebAddressOut(BaseModel):
     tech: list[str] = []
     sources: str | None = None
     crawled: bool = False
+    #: Whether this response showed a login form — drives the "Login
+    #: Forms" view and lets a row carry a badge.
+    has_login: bool = False
     notes: str | None = None
     created_at: datetime
     updated_at: datetime

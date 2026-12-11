@@ -47,6 +47,7 @@ from sqlalchemy import bindparam, or_, select, update
 from . import fingerprints
 from .db import SessionLocal
 from .events import broker
+from .loginforms import looks_like_login
 from .models import Project, Target, WebAddress, utcnow
 from .software import InventoryConflict, import_inventory
 from .targetshare import in_project
@@ -143,6 +144,7 @@ _T = WebAddress.__table__
 _WRITE = (update(_T)
           .where(_T.c.id == bindparam("b_id"), _T.c.updated_at == bindparam("b_seen"))
           .values(tech=bindparam("b_tech"), extra=bindparam("b_extra"),
+                  has_login=bindparam("b_login"),
                   fingerprint_rev=bindparam("b_rev"),
                   fingerprinted_at=bindparam("b_at"),
                   updated_at=bindparam("b_seen")))
@@ -188,9 +190,15 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
             new_tech, new_extra = plan(tech, extra, found)
             if new_tech != tech or new_extra != extra:
                 changed += 1
+            # Re-derive the login-form flag from the same response, so
+            # this one sweep keeps the "Login Forms" view current over
+            # every stored exchange — katana, httpx, imports and agent
+            # captures alike. A REVISION bump brings every existing row
+            # back through here, which is how the flag is backfilled.
             writes.append({"b_id": wid, "b_seen": seen, "b_tech": new_tech,
-                           "b_extra": new_extra, "b_rev": fingerprints.REVISION,
-                           "b_at": now})
+                           "b_extra": new_extra,
+                           "b_login": looks_like_login(response),
+                           "b_rev": fingerprints.REVISION, "b_at": now})
         if writes:
             await session.execute(_WRITE, writes)
             await session.commit()
