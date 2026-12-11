@@ -5279,30 +5279,66 @@ async def _desired_host_shells(session: AsyncSession,
     return sorted(wanted)
 
 
+def _jail_hostnames(host: str | None, hostnames_json: str | None) -> list[str]:
+    """Every DNS name a jailed terminal should reach, the primary first.
+
+    A host is more than one address and often more than one name: the
+    operator asked to "work this host", and the host is web01.acme.example
+    AND its aliases. Each goes to the Ghost, which resolves it to its
+    current A/AAAA (added to the cage) and maps it in /etc/hosts, so the
+    terminal reaches the target by any of its names and still by nothing
+    else. Deduped, lower-cased, trailing dot stripped. An IP-literal
+    "name" is dropped -- there is nothing to resolve and the cage already
+    holds the address.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    cand: list[str] = [host or ""]
+    if hostnames_json:
+        try:
+            cand += [str(n) for n in json.loads(hostnames_json)]
+        except (ValueError, TypeError):
+            pass                            # a malformed list is no list
+    for n in cand:
+        n = n.strip().rstrip(".").lower()
+        if not n or n in seen:
+            continue
+        try:
+            ipaddress.ip_address(n)
+            continue                        # an address, not a name
+        except ValueError:
+            pass
+        seen.add(n)
+        out.append(n)
+    return out
+
+
 async def _desired_jail_shells(session: AsyncSession,
                                agent_id: int) -> list[dict]:
     """The jailed terminals this Ghost should open, each with its leash.
 
     Like `_desired_host_shells`, but a jail session carries the egress
     allow-list the Ghost needs to build the cage before it spawns the PTY:
-    `{"id", "cidrs": [...], "host": "<name>"}`. The host name is for the
-    Ghost to resolve inside the jail to the allowed address, so an operator
-    can use it; enforcement is by address. A SEPARATE heartbeat field from
-    `host_shells`, so a Ghost too old to know about jails simply never
+    `{"id", "cidrs": [...], "host": "<name>", "hosts": [...]}`. `cidrs` is
+    the enforced allow-list of addresses; `hosts` is every DNS name of the
+    target, which the Ghost resolves (its current addresses join the cage)
+    and maps in /etc/hosts so an operator can use any of them. `host` is
+    kept for a Ghost too old to read `hosts`. A SEPARATE heartbeat field
+    from `host_shells`, so a Ghost too old to know about jails simply never
     opens one rather than opening an UNconfined shell to a target -- the
     fail-safe that matters here.
     """
     from ..models import Target
     now = datetime.now(UTC)
     rows = (await session.execute(
-        select(ShellSession, Target.host)
+        select(ShellSession, Target.host, Target.hostnames)
         .outerjoin(Target, Target.id == ShellSession.target_id)
         .where(ShellSession.agent_id == agent_id,
                ShellSession.kind == "jail",
                ShellSession.state == "pending"))).all()
     wanted: list[dict] = []
     changed = False
-    for s, host in rows:
+    for s, host, hostnames in rows:
         created = s.created_at
         if created is not None and created.tzinfo is None:
             created = created.replace(tzinfo=UTC)
@@ -5318,7 +5354,8 @@ async def _desired_jail_shells(session: AsyncSession,
                             if cidrs else "no egress leash to confine it to")
             changed = True
         else:
-            wanted.append({"id": s.id, "cidrs": cidrs, "host": host or ""})
+            wanted.append({"id": s.id, "cidrs": cidrs, "host": host or "",
+                           "hosts": _jail_hostnames(host, hostnames)})
     if changed:
         await session.commit()
     return sorted(wanted, key=lambda d: d["id"])

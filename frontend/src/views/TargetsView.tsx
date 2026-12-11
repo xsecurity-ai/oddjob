@@ -515,28 +515,28 @@ export function TargetsView({ project }: { project: string | null }) {
                 <AutoAwesomeIcon sx={{ fontSize: 15 }} />
               </IconButton>
             </Tooltip>
-            {/* A jailed terminal confined to this one host. Admin only —
-                opening one drives a Ghost by hand — so hidden for a reader,
-                who can still open the modal from a shared link and read the
-                session history. A push, so Back closes the terminal. */}
-            {writable && (
-              <Tooltip title="Open a terminal confined to this host — a jailed shell that can reach only this target">
-                <IconButton size="small" aria-label={`terminal for ${r.host}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    const nx = parse(window.location.pathname,
-                      window.location.search)
-                    nx.jail = r.id
-                    delete nx.session
-                    push(nx)
-                  }}
-                  sx={{ p: 0.25, flexShrink: 0, color: alpha(neon.green, 0.75),
-                        '&:hover': { color: neon.green,
-                          filter: `drop-shadow(0 0 4px ${neon.green})` } }}>
-                  <TerminalIcon sx={{ fontSize: 15 }} />
-                </IconButton>
-              </Tooltip>
-            )}
+            {/* A jailed terminal confined to this one host, on EVERY host.
+                Opening a fresh one drives a Ghost by hand and needs write
+                access (the modal and the server both enforce it); a reader
+                still gets the icon, and the modal shows this host's past
+                sessions and their transcripts. A push, so Back closes the
+                terminal. */}
+            <Tooltip title="Open a terminal confined to this host — a jailed shell that can reach only this target's addresses and names">
+              <IconButton size="small" aria-label={`terminal for ${r.host}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  const nx = parse(window.location.pathname,
+                    window.location.search)
+                  nx.jail = r.id
+                  delete nx.session
+                  push(nx)
+                }}
+                sx={{ p: 0.25, flexShrink: 0, color: alpha(neon.green, 0.75),
+                      '&:hover': { color: neon.green,
+                        filter: `drop-shadow(0 0 4px ${neon.green})` } }}>
+                <TerminalIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </Tooltip>
           </Stack>
         )
       },

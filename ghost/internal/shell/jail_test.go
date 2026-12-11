@@ -116,3 +116,51 @@ func TestJailUIDPoolAllocatesDistinctAndReleases(t *testing.T) {
 		t.Fatalf("a freed uid was not reused: got %d, freed %d and %d", c, a, b)
 	}
 }
+
+// jailAddrs is what actually decides the cage, so its union logic is pinned
+// here with a fake resolver -- no DNS, no root.
+func TestJailAddrsUnionsKnownAddressesAndResolvedNames(t *testing.T) {
+	resolve := func(h string) []string {
+		switch h {
+		case "web01.acme.example":
+			return []string{"198.51.100.7", "2001:db8::7"}
+		case "alias.acme.example":
+			// One address already in the known set (deduped), one new.
+			return []string{"198.51.100.7", "203.0.113.9"}
+		default:
+			return nil
+		}
+	}
+	got := jailAddrs(
+		[]string{"198.51.100.7", " 192.0.2.5 ", "198.51.100.7"}, // dup + spaces
+		[]string{"web01.acme.example", "alias.acme.example", "nxdomain.example"},
+		resolve)
+	// Known first (deduped, trimmed), then each name's new addresses in order.
+	want := "198.51.100.7,192.0.2.5,2001:db8::7,203.0.113.9"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("jailAddrs = %v, want %s", got, want)
+	}
+}
+
+func TestJailAddrsDropsNonAddressesFromEverySource(t *testing.T) {
+	// An IP-literal "host", a junk cidr and a resolver returning a name must
+	// all be dropped: the cage is addresses only, or it is not a cage.
+	got := jailAddrs(
+		[]string{"not-an-ip", "198.51.100.7"},
+		[]string{"203.0.113.9", "bad.example"}, // first is an IP-literal name
+		func(h string) []string { return []string{"also-not-an-ip"} })
+	if strings.Join(got, ",") != "198.51.100.7" {
+		t.Fatalf("jailAddrs = %v, want just the one real address", got)
+	}
+}
+
+func TestJailAddrsEmptyWhenNothingResolves(t *testing.T) {
+	// A host with no known address and names that do not resolve yields an
+	// empty allow-list, which the spawn path refuses rather than opening an
+	// unconfined shell.
+	got := jailAddrs(nil, []string{"nxdomain.example"},
+		func(string) []string { return nil })
+	if len(got) != 0 {
+		t.Fatalf("jailAddrs = %v, want empty", got)
+	}
+}

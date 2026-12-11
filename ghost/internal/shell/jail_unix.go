@@ -128,6 +128,52 @@ func splitFamilies(cidrs []string) (v4, v6 []string) {
 	return v4, v6
 }
 
+// lookupIP resolves a name to its addresses. A seam so jailAddrs is testable
+// without DNS; in production it is the real resolver. It runs as root, before
+// the cage is built and the shell is dropped to the caged uid, so the lookup
+// itself is not confined -- the confinement is on what the SHELL may reach,
+// not on the Ghost resolving the names it will allow.
+var lookupIP = func(host string) []string {
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
+	}
+	return out
+}
+
+// jailAddrs is the full allow-list for the cage: the server's known addresses
+// plus the current A/AAAA of every DNS name of the target. Resolving the names
+// here catches an address the inventory does not yet have, so "work this host"
+// reaches the host as it resolves NOW, not only as it was last scanned. Pure
+// over its resolver, deduped, order-stable (known first, then each name's
+// addresses in order). Anything that is not a valid IP is dropped; the caller
+// refuses a jail that ends up with no address at all.
+func jailAddrs(cidrs, hosts []string, resolve func(string) []string) []string {
+	out := make([]string, 0, len(cidrs)+len(hosts))
+	seen := map[string]bool{}
+	add := func(a string) {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[a] || net.ParseIP(a) == nil {
+			return
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	for _, c := range cidrs {
+		add(c)
+	}
+	for _, h := range hosts {
+		for _, a := range resolve(h) {
+			add(a)
+		}
+	}
+	return out
+}
+
 // runRules executes a list of iptables argument lists in order, stopping on
 // the first error. Each call is bounded; "--wait" lets iptables take the
 // xtables lock rather than failing when a scanner holds it.
@@ -182,27 +228,44 @@ func installCage(uid int, cidrs []string) (func(), error) {
 	return teardown, nil
 }
 
-// addHostsEntry maps the target's name to its first allowed address in the
-// shared /etc/hosts, tagged with the uid, so an operator can use the hostname
-// inside the jail (where outbound DNS is blocked by the cage) and it resolves
-// to the one address they are allowed to reach. Returns a remover that strips
-// exactly its own tagged line. A no-op when there is no name or no address.
-func addHostsEntry(uid int, host string, cidrs []string) func() {
-	host = strings.TrimSpace(host)
-	if host == "" || net.ParseIP(host) != nil {
-		return func() {} // no name, or the "name" is itself an address
-	}
-	var ip string
-	for _, c := range cidrs {
-		if net.ParseIP(strings.TrimSpace(c)) != nil {
-			ip = strings.TrimSpace(c)
-			break
+// addHostsEntries maps each of the target's names to the first allowed address
+// of its family in the shared /etc/hosts, tagged with the uid, so an operator
+// can use any of the host's names inside the jail (where outbound DNS is
+// blocked by the cage) and each resolves to an address they are allowed to
+// reach. Returns a remover that strips exactly this uid's tagged lines. A
+// no-op for a name that is itself an address or that has no allowed address of
+// a matching family. One shared lock and one file rewrite for the whole set.
+func addHostsEntries(uid int, hosts []string, cidrs []string) func() {
+	v4, v6 := splitFamilies(cidrs)
+	first := func(fam []string) string {
+		if len(fam) > 0 {
+			return fam[0]
 		}
-	}
-	if ip == "" {
-		return func() {}
+		return ""
 	}
 	tag := "# ghostjail:" + strconv.Itoa(uid)
+	var lines []string
+	seen := map[string]bool{}
+	for _, host := range hosts {
+		host = strings.TrimSpace(host)
+		if host == "" || seen[host] || net.ParseIP(host) != nil {
+			continue // no name, a dup, or the "name" is itself an address
+		}
+		// Prefer a v4 address for the name, fall back to v6, so a name with
+		// only an AAAA still resolves rather than being dropped.
+		ip := first(v4)
+		if ip == "" {
+			ip = first(v6)
+		}
+		if ip == "" {
+			continue
+		}
+		seen[host] = true
+		lines = append(lines, fmt.Sprintf("%s %s %s", ip, host, tag))
+	}
+	if len(lines) == 0 {
+		return func() {}
+	}
 	hostsMu.Lock()
 	defer hostsMu.Unlock()
 	//nolint:gosec // G304: a fixed path, not caller input.
@@ -210,7 +273,9 @@ func addHostsEntry(uid int, host string, cidrs []string) func() {
 	if err != nil {
 		return func() {}
 	}
-	_, _ = fmt.Fprintf(f, "%s %s %s\n", ip, host, tag)
+	for _, l := range lines {
+		_, _ = fmt.Fprintln(f, l)
+	}
 	_ = f.Close()
 	return func() { removeHostsTag(tag) }
 }
@@ -257,15 +322,27 @@ var spawnJailedShell = func(spec JailSpec) (hostShellProc, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The full allow-list: the server's known addresses plus the current
+	// A/AAAA of every DNS name of the target. Hosts defaults to the single
+	// primary name for an older server that sends none.
+	hosts := spec.Hosts
+	if len(hosts) == 0 && spec.Host != "" {
+		hosts = []string{spec.Host}
+	}
+	allowed := jailAddrs(spec.Cidrs, hosts, lookupIP)
+	if len(allowed) == 0 {
+		freeJailUID(uid)
+		return nil, fmt.Errorf("no address to confine the shell to")
+	}
 	// The cage comes up BEFORE the shell. If it will not, the uid is freed
 	// and the error returned: the server is told the shell was refused, and
 	// no unconfined terminal to a target is ever spawned.
-	removeCage, err := installCage(uid, spec.Cidrs)
+	removeCage, err := installCage(uid, allowed)
 	if err != nil {
 		freeJailUID(uid)
 		return nil, fmt.Errorf("could not confine the shell: %w", err)
 	}
-	removeHosts := addHostsEntry(uid, spec.Host, spec.Cidrs)
+	removeHosts := addHostsEntries(uid, hosts, allowed)
 	teardown := func() {
 		removeCage()
 		removeHosts()
@@ -275,7 +352,7 @@ var spawnJailedShell = func(spec JailSpec) (hostShellProc, error) {
 	//nolint:gosec // G204: the operator's own login shell on a box they own; name is $SHELL or a literal path, the only arg is "-i", no interpolation.
 	cmd := exec.Command(loginShell(), "-i")
 	cmd.Env = append(jailEnv(), "TERM=xterm-256color",
-		"GHOST_JAIL="+strings.Join(spec.Cidrs, ","))
+		"GHOST_JAIL="+strings.Join(allowed, ","))
 	cmd.SysProcAttr = jailCredential(uint32(uid))
 	f, err := pty.Start(cmd)
 	if err != nil {
