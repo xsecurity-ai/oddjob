@@ -245,9 +245,50 @@ func (m *Manager) ReconcileHostShells(ctx context.Context, want []int) {
 	}
 }
 
-// openHostShell spawns a login-shell PTY for one pending session and
-// announces it on the stream it landed on.
+// JailSpec is one jailed terminal to open: a host shell confined to Cidrs.
+// Host is the target's name, mapped to the allowed address inside the jail so
+// an operator can use it; enforcement is on the addresses.
+type JailSpec struct {
+	ID    int
+	Cidrs []string
+	Host  string
+}
+
+// ReconcileJailShells opens the jailed terminals the operator has asked for.
+// Same reconcile-not-command model as ReconcileHostShells; a jail is tracked
+// in the same map (session ids are globally unique), and spawning differs only
+// in that the Ghost builds the egress cage before the PTY and tears it down
+// when the shell ends.
+func (m *Manager) ReconcileJailShells(ctx context.Context, want []JailSpec) {
+	for _, spec := range want {
+		m.mu.Lock()
+		_, running := m.hostShells[spec.ID]
+		m.mu.Unlock()
+		if running {
+			continue
+		}
+		m.openJailShell(ctx, spec)
+	}
+}
+
+// openHostShell spawns a plain login-shell PTY for one pending session.
 func (m *Manager) openHostShell(ctx context.Context, sid int) {
+	m.openShellWith(ctx, sid, spawnHostShell)
+}
+
+// openJailShell spawns a login-shell PTY confined to the spec's addresses.
+func (m *Manager) openJailShell(ctx context.Context, spec JailSpec) {
+	m.openShellWith(ctx, spec.ID, func() (hostShellProc, error) {
+		return spawnJailedShell(spec)
+	})
+}
+
+// openShellWith spawns a PTY for one pending session with the given spawn
+// function and announces it on the stream it landed on. The host and jail
+// paths differ only in that function: a jailed shell's proc builds an iptables
+// cage before exec and removes it on close, which is otherwise invisible here.
+func (m *Manager) openShellWith(ctx context.Context, sid int,
+	spawn func() (hostShellProc, error)) {
 	mux, err := m.tunnel(ctx)
 	if err != nil {
 		// No route home, so there is nothing to announce the shell on
@@ -258,7 +299,7 @@ func (m *Manager) openHostShell(ctx context.Context, sid int) {
 		log.Printf("shell: host shell %d: no tunnel home: %v", sid, err)
 		return
 	}
-	hp, err := spawnHostShell()
+	hp, err := spawn()
 	if err != nil {
 		// The tunnel is up but the PTY would not start -- host shells
 		// off on this build, or no shell on the box. SAY so, on stream

@@ -2584,17 +2584,27 @@ class ShellSession(Base, TimestampMixin):
     agent_id: Mapped[int | None] = mapped_column(
         ForeignKey("agents.id", ondelete="SET NULL"), index=True)
 
-    #: `reverse` | `host`. A `reverse` session is a callback the Ghost
-    #: CAUGHT on a listener -- the original meaning of this table, and
-    #: the default so every existing row stays one. A `host` session is
-    #: one the operator OPENED, outward, to the Ghost's own login shell
-    #: on the box the engagement provisioned; it has no peer, no
+    #: `reverse` | `host` | `jail`. A `reverse` session is a callback the
+    #: Ghost CAUGHT on a listener -- the original meaning of this table,
+    #: and the default so every existing row stays one. A `host` session
+    #: is one the operator OPENED, outward, to the Ghost's own login
+    #: shell on the box the engagement provisioned; it has no peer, no
     #: listener and no probe, and it belongs to no target because the
     #: Ghost's own box is not one.
     #:
+    #: A `jail` session is a `host` shell with a leash. It is still a
+    #: terminal on OUR own box -- so it never flips a target's pwned flag,
+    #: same as `host` -- but the Ghost confines its egress, with an
+    #: iptables owner rule on a dedicated uid, to the addresses in
+    #: `jail_cidrs` and nothing else, and files it AGAINST the target it
+    #: is leashed to (`target_id`). The point is a scoped, audited hands-
+    #: on session: a reachable-only-to-this-host terminal whose whole
+    #: transcript lands on the target, where "what did we do to this box"
+    #: is answered beside "what is open on it".
+    #:
     #: The distinction is load-bearing. A `reverse` shell lands from a
     #: client's estate and IS the compromise -- it flips the target's
-    #: pwned flag. A `host` shell is a terminal on our own attack
+    #: pwned flag. `host` and `jail` are terminals on our own attack
     #: infrastructure and must never do that, so the kind is what the
     #: caught-shell paths check before touching a target.
     kind: Mapped[str] = mapped_column(
@@ -2645,6 +2655,14 @@ class ShellSession(Base, TimestampMixin):
         DateTime(timezone=True))
     #: What the operator calls it. Null until somebody names one.
     label: Mapped[str | None] = mapped_column(String(200))
+
+    #: The egress leash for a `jail` session: the target's known
+    #: addresses, comma-separated (v4 and v6, host IPs or CIDRs), that the
+    #: Ghost's iptables rule allows the jailed shell to reach -- everything
+    #: else is rejected. Computed from the target when the session opens
+    #: and sent to the Ghost in the heartbeat's `jail_shells`. NULL on
+    #: every other kind: only a `jail` session is leashed.
+    jail_cidrs: Mapped[str | None] = mapped_column(String(2000))
 
     target: Mapped[Target | None] = relationship()
     exchanges: Mapped[list[ShellExchange]] = relationship(

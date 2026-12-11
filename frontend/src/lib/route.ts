@@ -95,6 +95,18 @@ export interface Route {
    *  URL you can hand to someone: the link lands on the Ghosts page with
    *  the terminal already opening on that Ghost. */
   shell?: number
+  /** A target whose JAILED terminal is open, by target id. The same shape
+   *  as `shell` — presence is the whole signal — but on the Targets view:
+   *  a terminal confined to this one host, opened ON TOP of the grid. A
+   *  link carrying it lands on Targets with the terminal opening on that
+   *  host, so an open jailed session is a URL you can hand to someone. */
+  jail?: number
+  /** Which session the open terminal is showing, by session id. A jailed
+   *  target has a history of sessions (anyone can open a new one or read an
+   *  old one), so the terminal needs to say WHICH — and carrying it here is
+   *  what lets a pasted link reopen the exact session a teammate was on,
+   *  not just the host. Absent means "the newest / a fresh one". */
+  session?: number
 }
 
 /**
@@ -201,6 +213,13 @@ export function parse(pathname: string, search?: string): Route {
   // `?shell=` and `?shell=nonsense` both mean no terminal is open.
   const shell = Number(q.get('shell'))
   if (Number.isInteger(shell) && shell > 0) r.shell = shell
+  // A target id and a session id, same positive-integer guard as `shell`:
+  // `?jail=` / `?jail=nonsense` mean no jailed terminal is open, and a
+  // `?session=` without a `?jail=` is meaningless and ignored on read.
+  const jail = Number(q.get('jail'))
+  if (Number.isInteger(jail) && jail > 0) r.jail = jail
+  const sessionId = Number(q.get('session'))
+  if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
   return r
 }
 
@@ -301,6 +320,10 @@ function query(r: Route): string {
   else q.delete('section')
   if (r.shell) q.set('shell', String(r.shell))
   else q.delete('shell')
+  if (r.jail) q.set('jail', String(r.jail))
+  else q.delete('jail')
+  if (r.session) q.set('session', String(r.session))
+  else q.delete('session')
   const out = q.toString()
   return out ? `?${out}` : ''
 }
@@ -476,7 +499,8 @@ export function useRouteFinding(): number | null {
  *  and wire the result into their own controls, so opening something
  *  by hand-editing the URL opens it exactly as clicking would. */
 export function useRouteParam(
-  key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell',
+  key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
+    | 'jail' | 'session',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]
