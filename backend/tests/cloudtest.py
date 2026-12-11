@@ -319,16 +319,21 @@ check("autoscale_min defaults to 1", (a or {}).get("autoscale_min") == 1)
 check("autoscale_max defaults to unset", (a or {}).get("autoscale_max") is None)
 check("autoscale_regions defaults to all (empty list)",
       (a or {}).get("autoscale_regions") == [])
-# Turn it on with a threshold, a region whitelist and explicit bounds.
+check("autoscale_recycle_stale defaults on",
+      (a or {}).get("autoscale_recycle_stale") is True, str(a)[:200])
+# Turn it on with a threshold, a region whitelist and explicit bounds, and
+# turn recycling OFF to prove the switch rides the same PUT.
 st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example",
                            "autoscale_enabled": True, "autoscale_hours": 2.5,
                            "autoscale_regions": ["us-east-1", "us-west-2"],
-                           "autoscale_min": 2, "autoscale_max": 8}, token=admin)
+                           "autoscale_min": 2, "autoscale_max": 8,
+                           "autoscale_recycle_stale": False}, token=admin)
 check("autoscale config accepted", st == 200
       and (a or {}).get("autoscale_enabled") is True
       and (a or {}).get("autoscale_hours") == 2.5
       and (a or {}).get("autoscale_min") == 2
       and (a or {}).get("autoscale_max") == 8
+      and (a or {}).get("autoscale_recycle_stale") is False
       and (a or {}).get("autoscale_regions") == ["us-east-1", "us-west-2"],
       f"status={st} {str(a)[:300]}")
 check("...stored as a comma list",
@@ -360,6 +365,55 @@ check("wants_scale_up: 7h of work over a 6h threshold",
 check("wants_scale_down: under 30 min of work left",
       _autoscale.wants_scale_down(20 * 60) is True
       and _autoscale.wants_scale_down(40 * 60) is False)
+
+# Staleness is a pure policy too: a Ghost a MINOR behind the server is stale
+# (patch drift is watchtower's job and would thrash on the per-commit build
+# bumps), an unreadable version is never stale, and a dev suffix reads as the
+# release it is built on.
+check("_is_stale: a minor behind is stale",
+      _autoscale._is_stale("0.6.13", "0.8.3") is True
+      and _autoscale._is_stale("0.7.9", "0.8.0") is True)
+check("_is_stale: same minor, any patch, is current",
+      _autoscale._is_stale("0.8.0", "0.8.3") is False
+      and _autoscale._is_stale("0.8.9", "0.8.3") is False)
+check("_is_stale: ahead is never stale",
+      _autoscale._is_stale("0.9.0", "0.8.3") is False
+      and _autoscale._is_stale("1.0.0", "0.8.3") is False)
+check("_is_stale: a dev suffix reads as its release",
+      _autoscale._is_stale("0.8.3-dev-123", "0.8.3") is False
+      and _autoscale._is_stale("0.6.0-dev", "0.8.3") is True)
+check("_is_stale: an unreadable version is never stale (no recycle on bad data)",
+      _autoscale._is_stale(None, "0.8.3") is False
+      and _autoscale._is_stale("garbage", "0.8.3") is False
+      and _autoscale._is_stale("0.6.0", "") is False)
+
+# The recycle DECISION is pure: given the fleet, which one Ghost to cordon.
+from app.models import Agent as _Agent  # noqa: E402
+
+_rnow = datetime.now(UTC)
+
+
+def _rag(ver, drain=False, retired=False):
+    return _Agent(name=f"g-{ver}", version=ver,
+                  drain_requested_at=(_rnow if drain else None),
+                  retired_at=(_rnow if retired else None))
+
+
+_r_old, _r_older, _r_cur = _rag("0.6.13"), _rag("0.5.0"), _rag("0.8.3")
+check("_recycle_victim: cordons the OLDEST stale Ghost",
+      _autoscale._recycle_victim([_r_cur, _r_old, _r_older],
+                                 [_r_cur, _r_old, _r_older], True) is _r_older)
+check("_recycle_victim: the off switch means never",
+      _autoscale._recycle_victim([_r_old], [_r_old], False) is None)
+check("_recycle_victim: nothing a minor behind means none",
+      _autoscale._recycle_victim([_r_cur], [_r_cur], True) is None)
+check("_recycle_victim: one recycle in flight — a draining Ghost blocks another",
+      _autoscale._recycle_victim([_r_old], [_r_old, _rag("0.6.0", drain=True)],
+                                 True) is None)
+check("_recycle_victim: a drained-AND-terminated Ghost no longer blocks",
+      _autoscale._recycle_victim([_r_old],
+                                 [_r_old, _rag("0.6.0", drain=True, retired=True)],
+                                 True) is _r_old)
 
 # Explicit http:// is the operator's call: it gets past the URL check and
 # stops at the ceiling (max 1, asked for 2) -- before any fleet is built.

@@ -3634,6 +3634,22 @@ class CloudAccount(Base, TimestampMixin):
     autoscale_min: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1", nullable=False)
     autoscale_max: Mapped[int | None] = mapped_column(Integer)
+    #: Recycle an autoscaled Ghost once its version falls a MINOR release
+    #: behind the server's own: cordon it so its work drains, let it
+    #: terminate, and let the scale-up on the same loop bring a replacement
+    #: up on the current image. The backstop for a Ghost that cannot update
+    #: itself in place -- one launched before `ghost_auto_update` existed
+    #: carries no watchtower, so nothing else would ever move it off the
+    #: image it booted with, and it sits on a stale scanner set for the life
+    #: of the engagement. Minor-level, not patch: the build number bumps on
+    #: every commit and the `:develop` image lags a merge by its build, so a
+    #: patch threshold would thrash and recycle Ghosts that are effectively
+    #: current. One recycle is in flight at a time (see autoscale_sweep), so
+    #: the fleet rolls gradually and never drains out from under the queue.
+    #: On by default -- it only ever acts on Ghosts the autoscaler itself
+    #: launched; off leaves version drift to watchtower alone.
+    autoscale_recycle_stale: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False)
 
 
 class GhostBlock(Base, TimestampMixin):
