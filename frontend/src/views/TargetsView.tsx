@@ -495,7 +495,13 @@ export function TargetsView({ project }: { project: string | null }) {
     {
       // Right beside the checkbox. The operator's own mark on the row;
       // the legend above the grid says what each color means here.
-      field: 'color', headerName: '', width: 58, minWidth: 58,
+      // Wide enough for all THREE controls — the color swatch, the
+      // agent-session icon and the jailed-terminal icon. At 58 the cell
+      // (overflow: hidden) clipped the terminal icon's right edge clean
+      // off, so it was present in the DOM, rendered, and invisible: the
+      // third control landed ~9px past the cell edge. Measured on a live
+      // row before widening.
+      field: 'color', headerName: '', width: 84, minWidth: 84,
       renderCell: (p) => {
         const r = p.row as Target
         return (
