@@ -3009,6 +3009,28 @@ async def domain_candidates(project: str, state: str | None = None,
                   "state", "times_seen", "created_at"), limit)
 
 
+@tool(agent_equivalent="list_collateral")
+async def list_collateral(project: str, kind: str | None = None,
+                          limit: int = 200) -> Any:
+    """Collateral damage: assets found but NOT being tested.
+
+    The out-of-scope FQDNs, IP addresses and cloud buckets a lookup or an
+    asset scan saw and the scope list refused — reverse-lookup names the
+    scope bars, forward addresses outside it, vendor buckets named in a
+    page bundle. `barred` is true when an explicit out-of-scope entry
+    named the asset, false when it is merely outside an in-scope list.
+    `source` and `seen_near` say where it was seen. Filter `kind` to
+    fqdn, ip or cloud. These are not targets; add_scope moves one in or
+    out of scope (in-scope also spawns a target).
+    """
+    return _rows(await _req("GET", "/api/collateral",
+                            params={"project": project, "kind": kind,
+                                    "limit": limit}),
+                 ("id", "kind", "value", "provider", "source", "source_label",
+                  "reason", "barred", "seen_near", "page_url", "task_id",
+                  "has_evidence", "times_seen", "last_seen"), limit)
+
+
 @tool(writes=True, agent_equivalent="promote_domain_candidates")
 async def promote_domain_candidates(project: str, ids: list[int]) -> Any:
     """Turn discovered names into targets. Needs `user` on the project.

@@ -1035,6 +1035,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
                           state=state or None, root=root or None,
                           pr=project, session=session)
 
+    async def list_collateral(kind: str = "", limit: int = 100) -> dict:
+        from ..routers.collateral import list_collateral as _lc
+        if (bad := _need_project()):
+            return bad
+        # Called in-process, not through FastAPI, so every query param
+        # has to be passed a real value: an unpassed `Query(...)` default
+        # would arrive as the FieldInfo object, not its value.
+        return await _via(_lc, project=project.code, q=None,
+                          kind=kind or None, sort="last_seen", order="desc",
+                          limit=max(1, min(int(limit), MAX_ROWS)), offset=0,
+                          pr=project, user=user, session=session)
+
     async def ghost_queue(limit: int = 100) -> dict:
         from ..routers.agents import list_queue, queue_summary
         if (bad := _need_project()):
@@ -1572,6 +1584,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "and whether each has been accepted, rejected or neither.",
              _obj({"state": {"type": "string"}, "root": {"type": "string"}}),
              domain_candidates),
+        Tool("list_collateral",
+             "Collateral damage: FQDNs, IP addresses and cloud buckets this "
+             "engagement DISCOVERED but is not testing because scope refused "
+             "them — the reverse-lookup names the scope list bars, the "
+             "forward addresses outside it, the vendor buckets a page bundle "
+             "names. Each carries where it was seen and `barred` (true = an "
+             "explicit out-of-scope entry named it). Filter `kind` to "
+             "fqdn|ip|cloud.",
+             _obj({"kind": {"type": "string",
+                            "description": "fqdn | ip | cloud"},
+                   "limit": {"type": "integer"}}),
+             list_collateral),
         Tool("ghost_queue", "Work waiting to run on this engagement, in the "
              "order it will go out — by priority band, then the project "
              "pool and each agent's own queue in dispatch order. "

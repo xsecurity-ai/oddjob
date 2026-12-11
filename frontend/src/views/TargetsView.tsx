@@ -14,6 +14,7 @@ import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { useServerTable } from '../lib/useServerTable'
 import { CloudTargetsPanel } from '../components/CloudTargetsPanel'
+import { CollateralPanel } from '../components/CollateralPanel'
 import { useHostModal } from '../components/HostModal'
 import { ImportScanDialog } from '../components/ImportScanDialog'
 import { MergeTargetsDialog } from '../components/MergeTargetsDialog'
@@ -142,7 +143,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const { open } = useHostModal()
   const writable = canWrite(project)
-  const [tab, setTab] = useTab(['scope', 'cloud'], 'scope',
+  const [tab, setTab] = useTab(['scope', 'cloud', 'collateral'], 'scope',
                                 useRouteParam('tab'))
   const [importing, setImporting] = useState(false)
   // The target that would be absorbed and removed.
@@ -929,8 +930,17 @@ export function TargetsView({ project }: { project: string | null }) {
         <Tab value="cloud" sx={TAB_SX}
           label={`Cloud${counts.data?.cloud
             ? ` (${counts.data.cloud.toLocaleString()})` : ''}`} />
+        {/* Discovered-but-out-of-scope assets. Its own data source and
+            columns, so it is a panel rather than another filter on the
+            targets grid. */}
+        <Tab value="collateral" sx={TAB_SX} label="Collateral Damage" />
       </Tabs>
-      {tab === 'cloud' ? (
+      {tab === 'collateral' ? (
+        <Box sx={{ flex: 1, minHeight: 0, height: '100%',
+                   display: 'flex', flexDirection: 'column' }}>
+          <CollateralPanel project={project} canWrite={writable} />
+        </Box>
+      ) : tab === 'cloud' ? (
         <Box sx={{ flex: 1, minHeight: 0, height: '100%',
                    display: 'flex', flexDirection: 'column' }}>
           {/* The same paged fetch: `cloud: tab === 'cloud'` above
