@@ -12,10 +12,15 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A new push to a branch makes the previous run pointless.
+# A new push to a branch makes the previous run pointless, so the newer run
+# cancels the older one of the same ref. Except on main: a push there is a
+# merge, and every merge deserves a complete CI record against the commit
+# that shipped -- a later merge must not cancel an earlier one's run. (The
+# deploy lives in images.yml, a separate workflow with its own concurrency,
+# so this never touches a deploy either way.)
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -87,10 +92,25 @@ jobs:
             echo "ghost=false" >> "$GITHUB_OUTPUT"
           fi
 
-  backend:
-    name: backend tests
+  # The ~60 backend suites, sharded four ways so they run on four runners in
+  # parallel rather than one after another. Each shard gets its OWN Postgres
+  # service and runs a quarter of the suites (`runtests.py --shard I/4`,
+  # interleaved so adjacent related suites spread across shards). The suites
+  # are independent — each creates and drops its own databases on the
+  # server, and each starts by creating the admin through /api/auth/setup,
+  # which refuses once a user exists — so which shard a suite lands on, and
+  # that four Postgres servers now exist instead of one, changes nothing.
+  # `backend tests` below gathers the shards under one name.
+  backend-shard:
+    name: backend tests shard
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      # Not fast: one failing shard must not cancel the other three, or a
+      # second failure elsewhere hides until the next push.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         # The same image and digest the compose file deploys, so the
@@ -121,7 +141,10 @@ jobs:
       # The backend serves the built UI, and the suite checks that it
       # does — the sign-in page, the SPA routes and the favicons are all
       # read off disk. Without a build those are 404s, which is a
-      # missing artifact, not a broken app.
+      # missing artifact, not a broken app. Built in every shard: the
+      # assertions live in a handful of suites that any shard may hold,
+      # and a shared artifact is more plumbing than a 20s npm build is
+      # worth when the shards run in parallel anyway.
       - name: Build the UI
         working-directory: frontend
         run: npm ci && npm run build
@@ -130,16 +153,40 @@ jobs:
         working-directory: backend
         run: uv sync --locked
 
-      # Every suite, against Postgres. runtests.py creates a database per
-      # suite on this server (CREATE DATABASE, alembic upgrade head), runs
-      # it against its own uvicorn on its own port, and drops it. Every
-      # suite starts by creating the admin through /api/auth/setup, which
-      # refuses once a user exists, so they cannot share one.
+      # This shard's quarter of the suites. runtests.py creates a database
+      # per suite on the server, runs it against its own uvicorn on its own
+      # port, and drops it. migrationtest runs on shard 1 only — it is a
+      # prerequisite check, not one of the interleaved suites.
       - name: Tests
         working-directory: backend
         env:
           ODDJOB_TEST_PG: postgresql://oddjob:oddjob@127.0.0.1:5432/postgres
-        run: uv run python runtests.py
+        run: uv run python runtests.py --shard ${{ matrix.shard }}/4
+
+  # The gate over the four shards, under the name the single job had. It
+  # runs nothing; it reports their verdict. `if: always()` so a failed shard
+  # is reported as a failure here rather than leaving this skipped (a skipped
+  # gate says nothing), the same shape as the ghost gate below.
+  backend:
+    name: backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: backend-shard
+    if: always()
+    steps:
+      - name: Every backend shard passed
+        env:
+          R: ${{ needs.backend-shard.result }}
+        run: |
+          set -eu
+          echo "backend shards: $R"
+          # A matrix job's result is 'success' only when every leg
+          # succeeded, and 'failure' or 'cancelled' if any did not.
+          case "$R" in
+            success) echo "all backend shards passed" ;;
+            *) echo "::error::a backend test shard failed ($R) — open the shard jobs for which"
+               exit 1 ;;
+          esac
 
   migrations:
     name: migrations build the models
@@ -285,14 +332,9 @@ jobs:
 
       - name: Vet
         working-directory: ghost
+        # `go vet ./...` type-checks the whole module, so a compile error
+        # surfaces here even though the race tests moved to `ghost-test`.
         run: go vet ./...
-
-      - name: Tests
-        working-directory: ghost
-        # -race for the concurrent agent; -count=1 so a cached BUILD never
-        # replays a cached test RESULT (it did, onto later PRs — see the
-        # cross-compile cache note).
-        run: go test -race -count=1 ./...
 
       # The other direction of the version mechanism: a plain build must
       # still wear a -dev- marker. Every release check would pass if the
@@ -374,6 +416,60 @@ jobs:
           sys.exit(1 if fail else 0)
           PY
           echo "overlay: label matches scope, opt-in, Ghost unchanged"
+
+  # The race-detector test suite, split three ways. `go test -race` is the
+  # slowest thing in the agent build — the detector roughly triples each
+  # package's test time — so each shard runs every third package (by the
+  # order `go list` prints), and the three run on three runners at once.
+  #
+  # Sharding by `NR % 3` over `go list ./...` needs no package names written
+  # down here: a new package joins a shard automatically. A package with no
+  # tests costs the shard nothing — `go test` on it returns instantly — so
+  # an uneven split of test-bearing packages is the only imbalance, and it
+  # is small. -count=1 for the same reason as everywhere: a shared build
+  # cache must never let a cached RESULT stand in for a run.
+  ghost-test:
+    name: ghost race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+      # Per-shard cache: the race build cache is this shard's own packages,
+      # so one shared key would have the three shards overwrite each other.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-race-${{ matrix.shard }}-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-race-${{ matrix.shard }}-
+
+      - name: Race tests, shard ${{ matrix.shard }} of 3
+        working-directory: ghost
+        run: |
+          set -euo pipefail
+          pkgs=$(go list ./... | awk "NR % 3 == ${{ matrix.shard }}")
+          if [ -z "$pkgs" ]; then
+            echo "no packages in this shard"
+            exit 0
+          fi
+          echo "$pkgs"
+          # Piped to xargs rather than relying on the shell to word-split an
+          # unquoted variable — bash splits on newlines, zsh does not, and a
+          # run step should not depend on which it got.
+          echo "$pkgs" | xargs go test -race -count=1
 
   # The agent is only useful if it reaches the host it is needed on, and
   # that host is whatever the client has. A target that stops compiling is
@@ -583,7 +679,7 @@ jobs:
     name: ghost builds for every target
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, ghost-check, ghost-crosscompile, ghost-image]
+    needs: [changes, ghost-check, ghost-test, ghost-crosscompile, ghost-image]
     if: always()
     steps:
       - name: Every ghost job passed, or there was nothing to build
@@ -591,6 +687,7 @@ jobs:
           CHANGED: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.ghost }}
           CHECK: ${{ needs.ghost-check.result }}
+          TEST: ${{ needs.ghost-test.result }}
           CROSS: ${{ needs.ghost-crosscompile.result }}
           IMAGE: ${{ needs.ghost-image.result }}
         run: |
@@ -608,9 +705,9 @@ jobs:
             echo "as 'the agent was tested'."
             exit 0
           fi
-          echo "results: check=$CHECK cross-compile=$CROSS image=$IMAGE"
+          echo "results: check=$CHECK test=$TEST cross-compile=$CROSS image=$IMAGE"
           fail=0
-          for r in "$CHECK" "$CROSS" "$IMAGE"; do
+          for r in "$CHECK" "$TEST" "$CROSS" "$IMAGE"; do
             case "$r" in
               success) ;;
               # skipped should not happen when RUN==true, but a skipped
