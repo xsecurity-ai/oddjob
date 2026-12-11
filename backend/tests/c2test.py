@@ -143,7 +143,7 @@ check("...and the row stays, so it can be switched back on",
 
 print("\n== what the ghost is told ==")
 import asyncio  # noqa: E402
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from sqlalchemy import select  # noqa: E402
 
@@ -1014,8 +1014,76 @@ jail_want = asyncio.run(desired_jail())
 check("the pending jail shell is in the beat's jail set, with its leash",
       any(d["id"] == JSID and d["cidrs"] == ["198.51.100.7"]
           and d["host"] == "198.51.100.7" for d in jail_want), str(jail_want))
+# The beat also carries the target's DNS names for the ghost to resolve and
+# map. 198.51.100.7 is an IP-literal host with no name, so its name list is
+# empty -- the field flows and correctly drops the address-as-name.
+check("...and a `hosts` name list, empty for an IP-literal host",
+      any(d["id"] == JSID and d.get("hosts") == [] for d in jail_want),
+      str(jail_want))
 check("...and NOT in the plain host-shell set an old ghost reads",
       JSID not in asyncio.run(desired_shells()), str(asyncio.run(desired_shells())))
+
+# _jail_hostnames: the primary name first, then aliases, deduped, lower-cased,
+# trailing dot stripped, IP-literals and a malformed list dropped. This is the
+# name set the ghost resolves into the cage and maps in /etc/hosts.
+_jh = _agents._jail_hostnames
+check("jail hostnames: primary first, aliases after, deduped + normalised",
+      _jh("Web01.ACME.example.",
+          json.dumps(["www.acme.example", "web01.acme.example", "198.51.100.7"]))
+      == ["web01.acme.example", "www.acme.example"],
+      str(_jh("Web01.ACME.example.",
+              json.dumps(["www.acme.example", "web01.acme.example",
+                          "198.51.100.7"]))))
+check("jail hostnames: an IP-literal host yields no names",
+      _jh("198.51.100.7", None) == [], str(_jh("198.51.100.7", None)))
+check("jail hostnames: a malformed alias list is ignored, primary kept",
+      _jh("web01.acme.example", "{not json") == ["web01.acme.example"],
+      str(_jh("web01.acme.example", "{not json")))
+
+# The idle reaper terminates a jailed terminal left silent past its window and
+# leaves an active one alone. A caged shell to a client's host is not a thing
+# to leave open and unattended; the operator clicks Continue to reopen.
+async def seed_jail(last_seen_delta):
+    async with SessionLocal() as s:
+        tgt = await s.get(Target, TGID)
+        row = ShellSession(
+            project_id=tgt.project_id, agent_id=GID, kind="jail",
+            target_id=TGID, peer=None, listen_port=None, state="open",
+            probe="shell", probe_note="jailed terminal",
+            jail_cidrs="198.51.100.7",
+            last_seen_at=datetime.now(UTC) - last_seen_delta)
+        s.add(row)
+        await s.flush()
+        rid = row.id
+        await s.commit()
+        return rid
+
+
+async def sess_state(sid):
+    async with SessionLocal() as s:
+        row = await s.get(ShellSession, sid)
+        return row.state, row.probe_note
+
+
+async def force_close(sid):
+    async with SessionLocal() as s:
+        row = await s.get(ShellSession, sid)
+        row.state = "closed"
+        await s.commit()
+
+
+IDLE_SID = asyncio.run(seed_jail(timedelta(minutes=6)))
+FRESH_SID = asyncio.run(seed_jail(timedelta(seconds=30)))
+reaped = asyncio.run(shellwork.reap_idle_shells())
+check("the idle jail terminal is reaped", IDLE_SID in reaped, str(reaped))
+check("...and closed with the idle reason the UI shows",
+      asyncio.run(sess_state(IDLE_SID)) == ("closed", "idle: no activity for 5 minutes"),
+      str(asyncio.run(sess_state(IDLE_SID))))
+check("an active jail terminal is left alone", FRESH_SID not in reaped,
+      str(reaped))
+check("...and stays open", asyncio.run(sess_state(FRESH_SID))[0] == "open",
+      str(asyncio.run(sess_state(FRESH_SID))))
+asyncio.run(force_close(FRESH_SID))
 
 # A target with no known address cannot be leashed -- iptables matches
 # addresses, not names -- so it is refused, never opened unconfined.

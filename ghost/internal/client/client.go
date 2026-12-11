@@ -252,13 +252,17 @@ type HeartbeatResp struct {
 }
 
 // JailShell is one jailed terminal the server has asked this Ghost to open:
-// a host shell on the Ghost's own box whose egress is confined to Cidrs. Host
-// is the target's name, for the Ghost to map to the allowed address inside the
-// jail so an operator can use it; the enforcement is on the addresses.
+// a host shell on the Ghost's own box whose egress is confined to Cidrs. Hosts
+// are the target's DNS names: the Ghost resolves each (its current addresses
+// join the cage) and maps it inside the jail so an operator can reach the
+// target by any of its names and still by nothing else. Host is the primary
+// name, kept for an older server that sends no Hosts; enforcement is on the
+// addresses either way.
 type JailShell struct {
 	ID    int      `json:"id"`
 	Cidrs []string `json:"cidrs"`
 	Host  string   `json:"host"`
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // DebugLine is one line of the agent's own log, on the agent's clock.

@@ -1117,7 +1117,8 @@ func (a *Agent) adoptJailShells(ctx context.Context, want []client.JailShell) {
 	}
 	specs := make([]shell.JailSpec, 0, len(want))
 	for _, w := range want {
-		specs = append(specs, shell.JailSpec{ID: w.ID, Cidrs: w.Cidrs, Host: w.Host})
+		specs = append(specs, shell.JailSpec{ID: w.ID, Cidrs: w.Cidrs,
+			Host: w.Host, Hosts: w.Hosts})
 	}
 	a.mu.Lock()
 	m := a.shells

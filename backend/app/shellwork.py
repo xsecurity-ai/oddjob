@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -547,3 +547,81 @@ async def _target_for_peer(session: AsyncSession, project_id: int,
                  actor="oddjob", source="c2")
     log.info("created target %s from a callback", host)
     return t
+
+
+# How long a jailed terminal may sit with no traffic in either direction
+# before the server tears it down. `last_seen_at` is bumped on every frame
+# (output, and input echoes), so this is genuine silence, not "nobody typed
+# while a scan ran". A caged shell to a client's host is not a thing to leave
+# open and unwatched: the leash holds, but an abandoned live terminal is a
+# loose end, and the record is cleaner for ending it and making the operator
+# reopen it deliberately.
+IDLE_SHELL = timedelta(minutes=5)
+
+#: How often the reaper looks. Well under IDLE_SHELL, so the real cutoff is
+#: IDLE_SHELL plus at most one cycle rather than two.
+REAP_CYCLE = 30
+
+
+async def reap_idle_shells() -> list[int]:
+    """Terminate jailed terminals idle past IDLE_SHELL. Returns their ids.
+
+    Only `jail` sessions, and only `open` ones. A `pending` jail is the
+    open-timeout's to reap (it never came up); a plain `host` shell is a
+    terminal to our OWN box, not a leash held over a client's host, so it
+    is left alone. For each idle one: a CLOSE goes down the tunnel so the
+    Ghost ends the PTY and removes its iptables cage, the row is closed
+    with a reason the UI shows, and the close is filed on the target's
+    timeline. The transcript stays -- the operator clicks Continue to open
+    a fresh terminal, they do not lose the record of this one.
+    """
+    closed: list[int] = []
+    cutoff = datetime.now(UTC) - IDLE_SHELL
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(ShellSession).where(
+                ShellSession.kind == "jail",
+                ShellSession.state == "open",
+                ShellSession.last_seen_at.is_not(None),
+                ShellSession.last_seen_at < cutoff))).scalars().all()
+        for s in rows:
+            # Best effort: a Ghost we cannot reach still gets the row
+            # closed, the same honesty as the manual close endpoint.
+            await hub.terminate(s.id)
+            s.state = "closed"
+            s.closed_at = datetime.now(UTC)
+            s.probe_note = "idle: no activity for 5 minutes"
+            code = await _code(session, s.project_id)
+            if s.target_id is not None:
+                await record(session, s.target_id, "shell",
+                             "jailed terminal closed (idle)",
+                             detail=f"session {s.id}: no activity for 5 minutes",
+                             actor="oddjob")
+            closed.append(s.id)
+            if code:
+                await broker.publish("c2", action="closed", project=code,
+                                     session=s.id)
+        if closed:
+            await session.commit()
+    return closed
+
+
+async def reap_idle_loop() -> None:
+    """Run reap_idle_shells on a cycle. Outlives any single failure -- a
+    reaper that dies quietly leaves caged shells open for ever, the exact
+    thing it exists to prevent."""
+    log.info("shell idle-reaper started (idle %s, every %ss)",
+             IDLE_SHELL, REAP_CYCLE)
+    while True:
+        try:
+            closed = await reap_idle_shells()
+            if closed:
+                log.info("shell idle-reaper closed %d idle jail session(s): %s",
+                         len(closed), closed)
+            await asyncio.sleep(REAP_CYCLE)
+        except asyncio.CancelledError:
+            log.info("shell idle-reaper stopped")
+            raise
+        except Exception:
+            log.exception("shell idle-reaper iteration failed")
+            await asyncio.sleep(REAP_CYCLE)
