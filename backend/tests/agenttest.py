@@ -4465,6 +4465,40 @@ check("the moving project's old task is a backlog",
 check("and the note names the stall, not 'no ghost has taken them' for both",
       "nothing in their project has started" in (g.get("note") or ""),
       str(g.get("note")))
+# #341: "queued" and "queued but un-runnable" are different states. STALL
+# has no eligible ghost at all, so its old pooled work is stranded, not
+# merely deep -- surface it with the reason, and name that reason in the
+# note so the operator is told WITHOUT reading the queue by hand.
+_sp = {s.get("project"): s for s in g.get("stalled_projects", [])}
+check("the stalled project is surfaced with its reason (no online ghost)",
+      _sp.get("STALL", {}).get("reason") == "no_ghost"
+      and _sp.get("STALL", {}).get("eligible") == 0, str(g.get("stalled_projects")))
+check("the moving/backlog project is NOT reported as stranded",
+      "BUSY" not in _sp, str(g.get("stalled_projects")))
+check("the note now names the reason, not just the silence",
+      "no online ghost on their project" in (g.get("note") or ""),
+      str(g.get("note")))
+
+# The reason itself is a pure function of the dispatcher's own predicates,
+# so the geo / no-tool branches are tested without standing up a fleet.
+from app.models import Agent as _HAgent  # noqa: E402
+from app.routers.health import _stall_reason as _sr  # noqa: E402
+
+check("_stall_reason: nothing eligible is no_ghost",
+      _sr("mesh", [], [("nuclei", None)])[0] == "no_ghost")
+_g_httpx = _HAgent(name="h", tools='{"httpx": "1"}')
+check("_stall_reason: a kind no eligible ghost has the tool for is no_tool",
+      _sr("mesh", [_g_httpx], [("nuclei", None)])
+      == ("no_tool", "no online ghost can run: nuclei"))
+_g_nuclei = _HAgent(name="n", tools='{"nuclei": "3", "httpx": "1"}')
+check("_stall_reason: an able ghost with no free slot is slots (not a fault)",
+      _sr("mesh", [_g_nuclei], [("nuclei", None)])[0] == "slots")
+_g_us = _HAgent(name="u", tools='{"nuclei": "3"}', regions="us-east")
+check("_stall_reason: a geo region no eligible ghost advertises is geo",
+      _sr("geo", [_g_us], [("nuclei", "eu-west")])
+      == ("geo", "no online ghost advertises region(s): eu-west"))
+check("_stall_reason: a geo region an eligible ghost advertises is not stalled",
+      _sr("geo", [_g_us], [("nuclei", "us-east")])[0] == "slots")
 
 
 print("== a kind no ghost's build can run waits; it is not failed ==")
