@@ -765,13 +765,22 @@ async def scope_violations(project: str) -> Any:
 @tool(agent_equivalent="list_targets")
 async def list_targets(project: str | None = None, search: str | None = None,
                        hacked: bool | None = None, alive: bool | None = None,
+                       color: str | None = None,
                        limit: int = 100) -> Any:
-    """Targets, newest counts included. `search` matches any column."""
+    """Targets, newest counts included. `search` matches any column.
+
+    `color` is the operator's workflow state on the target -- a key from
+    the project's palette (red, green, blue, ...), the first-class field
+    the Targets page shows and filters on, not a tag. Pass it to keep only
+    targets carrying that color (e.g. every target currently being worked),
+    and it rides back on each row. What a color MEANS is the project's own
+    legend; set it with set_target_flags(color=...).
+    """
     params = {"limit": 10000, "project": project, "q": search,
-              "hacked": hacked, "alive": alive}
+              "hacked": hacked, "alive": alive, "color": color}
     return _rows(await _req("GET", "/api/targets", params=params),
                  ("host", "ip_address", "project_code", "alive", "hacked",
-                  "total_vulns", "total_criticals", "total_highs",
+                  "color", "total_vulns", "total_criticals", "total_highs",
                   "total_pocs", "total_ports"), limit)
 
 
@@ -851,14 +860,23 @@ async def add_target(project: str, host: str, ip_address: str | None = None,
 async def set_target_flags(project: str, host: str,
                            hacked: bool | None = None,
                            alive: bool | None = None,
-                           notes: str | None = None) -> Any:
-    """Mark a target pwned, alive/dead, or attach notes. Needs `user` on the project.
+                           notes: str | None = None,
+                           color: str | None = None) -> Any:
+    """Mark a target pwned, alive/dead, colored, or attach notes. Needs `user` on the project.
 
     `alive` is tri-state in the data model: leaving it unset means "not
     probed", which is a different claim from alive=false ("probed, no
     response"). Only set it when you actually probed.
+
+    `color` is the operator's workflow state on the target -- a first-class
+    field, not a tag -- one of the project's palette keys (red, green,
+    blue, ...); pass "" to clear it. It is the green/red/blue the Targets
+    page shows and list_targets(color=...) filters on. What a color MEANS
+    is the project's own legend (e.g. green=working, red=found,
+    blue=exhausted); an unknown key is refused with the list of valid ones.
     """
-    body = {k: v for k, v in (("hacked", hacked), ("alive", alive), ("notes", notes))
+    body = {k: v for k, v in (("hacked", hacked), ("alive", alive),
+                              ("notes", notes), ("color", color))
             if v is not None}
     if not body:
         return {"error": "nothing to change"}

@@ -292,8 +292,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
         }
 
     async def list_targets(search: str = "", only_alive: bool = False,
-                           only_compromised: bool = False, limit: int = 50) -> dict:
+                           only_compromised: bool = False, color: str = "",
+                           limit: int = 50) -> dict:
         stmt = select(Target).where(tscoped())
+        if color:
+            # The operator's workflow color on the target -- the first-class
+            # field, not a tag -- so "every target currently being worked"
+            # is one filtered query.
+            stmt = stmt.where(Target.color == color)
         if search:
             like = f"%{search}%"
             # EXISTS over the address table, not a column and not a
@@ -317,7 +323,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.order_by(Target.host).limit(n))).scalars().all()
         return _rows([{"host": t.host, "ip": t.ip_address, "ips": t.ip_addresses,
-                      "alive": t.alive,
+                      "alive": t.alive, "color": t.color,
                        "compromised": t.hacked, "os": t.os} for t in rows], MAX_ROWS, total)
 
     async def get_host(host: str) -> dict:
@@ -1378,6 +1384,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"search": {"type": "string", "description": "match host, IP, OS or notes"},
                    "only_alive": {"type": "boolean"},
                    "only_compromised": {"type": "boolean"},
+                   "color": {"type": "string", "description": "keep only targets "
+                             "with this workflow color (a palette key: red, "
+                             "green, blue, ...)"},
                    "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
              list_targets),
         Tool("get_host", "Everything known about one host: services, findings, "
@@ -2241,7 +2250,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return None
 
     async def set_target_flags(host: str, hacked: bool | None = None,
-                               notes: str = "", kind: str = "") -> dict:
+                               notes: str = "", kind: str = "",
+                               color: str = "") -> dict:
         from ..routers.targets import update_target
         from ..schemas import TargetUpdate
         if (bad := _needs("user")):
@@ -2253,6 +2263,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
             patch["notes"] = notes
         if kind:
             patch["kind"] = kind
+        if color:
+            # The operator's workflow color -- the first-class field, not a
+            # tag. Validated here so an unknown key is a clean error naming
+            # the valid ones, rather than a raw validation exception.
+            from ..targetcolors import clean
+            try:
+                patch["color"] = clean(color)
+            except ValueError as e:
+                return {"error": str(e)}
         if not patch:
             return {"error": "nothing to change"}
         return await _via(update_target, project=project.code, host=host,
@@ -2676,11 +2695,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _tag_schema, untag_items, writes=True),
         Tool("set_target_flags",
              "Change a host's own fields: mark it compromised, set its "
-             "notes, or correct its kind.",
+             "notes, correct its kind, or set its workflow color.",
              _obj({"host": {"type": "string"},
                    "hacked": {"type": "boolean"},
                    "notes": {"type": "string"},
-                   "kind": {"type": "string"}}, ["host"]),
+                   "kind": {"type": "string"},
+                   "color": {"type": "string", "description": "workflow color, "
+                             "a palette key (red, green, blue, ...); the "
+                             "green/red/blue the Targets page shows"}}, ["host"]),
              set_target_flags, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "

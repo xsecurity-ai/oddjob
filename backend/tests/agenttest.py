@@ -3921,6 +3921,42 @@ check("...and both stick",
       and (_one or {}).get("severity") == "low", str(_one)[:160])
 
 
+print("\n== the assistant sets and filters a target's workflow color ==")
+# The green/red/blue targeting state is a first-class target field (color),
+# not a tag -- exposed to the assistant so the targeting workflow records it
+# natively and can ask "every target being worked" in one query (issue #339).
+call("/api/projects", "POST", {"code": "TCOL", "name": "TCOL"}, token=admin)
+for _h in ("one.acme.example", "two.acme.example"):
+    call("/api/targets?project=TCOL", "POST", {"host": _h}, token=admin)
+
+
+async def _tcol(tool_name, **kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == "TCOL"))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, True, role="user")}
+        return await tools[tool_name].fn(**kw)
+
+
+_c = _aio.run(_tcol("set_target_flags", host="one.acme.example", color="green"))
+check("set_target_flags sets a workflow color",
+      (_c or {}).get("color") == "green", str(_c)[:160])
+_c = _aio.run(_tcol("set_target_flags", host="one.acme.example", color="mauve"))
+check("...and refuses an unknown color, naming the valid ones",
+      "error" in (_c or {}) and "green" in (_c or {}).get("error", ""),
+      str(_c)[:160])
+_l = _aio.run(_tcol("list_targets", color="green"))
+_lrows = (_l or {}).get("items", [])
+check("list_targets(color=) returns only that color, and carries it on the row",
+      [r["host"] for r in _lrows] == ["one.acme.example"]
+      and _lrows[0].get("color") == "green", str(_l)[:200])
+_l2 = _aio.run(_tcol("list_targets"))
+_l2rows = (_l2 or {}).get("items", [])
+check("...and an unworked target reads color=None, not missing",
+      any(r["host"] == "two.acme.example" and r.get("color") is None
+          for r in _l2rows), str(_l2)[:200])
+
+
 print("\n== recording hand-fingerprinted software from the assistant ==")
 # MCP grew add_service; this is the same write through the other door,
 # on the same endpoint, so the two cannot disagree about an upsert.

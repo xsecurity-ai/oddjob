@@ -107,6 +107,15 @@ check("sortable by color", [c for _, c in srt] == ["red", "green", "green"],
 flt = rows("COL", admin, filters=json.dumps(
     [{"field": "color", "op": "equals", "value": "red"}]))
 check("filterable by color", flt == [("a.acme.example", "red")], str(flt))
+# The direct ?color= param -- the one list_targets(color=...) and the agent
+# tool ride on, so "every target currently being worked" is one query
+# rather than listing all and diffing client-side (issue #339).
+direct = rows("COL", admin, color="green")
+check("filterable by the direct color= param (MCP/agent list_targets)",
+      sorted(h for h, _ in direct) == ["b.acme.example", "c.acme.example"]
+      and all(c == "green" for _, c in direct), str(direct))
+check("the direct color= param excludes other colors",
+      ("a.acme.example", "red") not in direct, str(direct))
 
 print("== clearing ==")
 st, r = call("/api/projects/COL/target-colors/apply", "POST",
