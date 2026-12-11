@@ -100,8 +100,12 @@ export function C2View({ project }: { project: string | null }) {
 
   const sessions = useQuery({
     queryKey: ['c2-sessions', project, tab, showScans],
+    // `reverse` only: this view is the caught callbacks. Operator
+    // terminals (host/jail) are worked from the Ghosts and Targets
+    // pages, not listed here where they would read as implants.
     queryFn: () => api.c2Sessions(
-      project as string, tab === 'ended' ? 'ended' : 'live', showScans),
+      project as string, tab === 'ended' ? 'ended' : 'live', showScans,
+      'reverse'),
     enabled: !!project && tab !== 'listeners',
     refetchInterval: POLL_MS * 4,
   })
