@@ -263,9 +263,10 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:05d24163df148be377275af8374c165
 # a person has approved its exact text on the server, and runs as
 # `nobody` -- see internal/tasks/pocscript.go and app/pocscript.py.
 RUN apk add --no-cache nmap gobuster bind-tools ca-certificates libpcap \
-      chromium python-3.13 py3.13-requests bash \
+      chromium python-3.13 py3.13-requests bash iptables \
  && ln -sf libpcap.so.1 /usr/lib/libpcap.so \
- && python3 -c "import requests" && bash -c true
+ && python3 -c "import requests" && bash -c true \
+ && iptables --version && ip6tables --version
 
 COPY --from=masscan /src/bin/masscan /usr/local/bin/masscan
 

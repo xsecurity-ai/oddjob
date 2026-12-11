@@ -35,8 +35,10 @@ import { TagCell, TagDialog, type TagTarget } from '../components/TagEditor'
 import { OpenWebButton } from '../components/OpenWebButton'
 import LocalOfferIcon from '@mui/icons-material/LocalOfferOutlined'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
+import TerminalIcon from '@mui/icons-material/Terminal'
+import { TargetTerminal } from '../components/TargetTerminal'
 import { neon, glow, TAB_SX } from '../theme'
-import { useRouteParam, useTab } from '../lib/route'
+import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
 
 /** Zero is muted so the eye lands on the non-zero numbers. */
 function Count({ n, color }: { n: number; color?: string }) {
@@ -284,6 +286,22 @@ export function TargetsView({ project }: { project: string | null }) {
 
   const rows = useMemo(() => data?.items ?? [], [data])
 
+  // The jailed terminal the URL says is open (`?jail=<target id>`), its host
+  // looked up from the rows on screen. A pasted link can name a target that
+  // is not on this page; the modal only needs the host as a label, so it
+  // falls back to the id, and the server computes the leash either way.
+  const jailParam = useRouteParam('jail')
+  const jailId = jailParam ? Number(jailParam) : null
+  const jailHost = jailId
+    ? (rows.find((t) => t.id === jailId)?.host ?? `target ${jailId}`)
+    : ''
+  const closeJail = () => {
+    const nx = parse(window.location.pathname, window.location.search)
+    delete nx.jail
+    delete nx.session
+    replace(nx)
+  }
+
   // The tags on the rows on screen, in one call keyed by id, rather than
   // a fetch per row. Keyed on the ids so a new page refetches and a live
   // `tags`/`targets` event invalidates it (both route here via the
@@ -497,6 +515,28 @@ export function TargetsView({ project }: { project: string | null }) {
                 <AutoAwesomeIcon sx={{ fontSize: 15 }} />
               </IconButton>
             </Tooltip>
+            {/* A jailed terminal confined to this one host. Admin only —
+                opening one drives a Ghost by hand — so hidden for a reader,
+                who can still open the modal from a shared link and read the
+                session history. A push, so Back closes the terminal. */}
+            {writable && (
+              <Tooltip title="Open a terminal confined to this host — a jailed shell that can reach only this target">
+                <IconButton size="small" aria-label={`terminal for ${r.host}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const nx = parse(window.location.pathname,
+                      window.location.search)
+                    nx.jail = r.id
+                    delete nx.session
+                    push(nx)
+                  }}
+                  sx={{ p: 0.25, flexShrink: 0, color: alpha(neon.green, 0.75),
+                        '&:hover': { color: neon.green,
+                          filter: `drop-shadow(0 0 4px ${neon.green})` } }}>
+                  <TerminalIcon sx={{ fontSize: 15 }} />
+                </IconButton>
+              </Tooltip>
+            )}
           </Stack>
         )
       },
@@ -796,6 +836,10 @@ export function TargetsView({ project }: { project: string | null }) {
 
   return (
     <>
+      {jailId && project && (
+        <TargetTerminal project={project} targetId={jailId} host={jailHost}
+          canWrite={writable} onClose={closeJail} />
+      )}
       {importing && project && (
         <ImportScanDialog project={project} onClose={() => setImporting(false)} />
       )}

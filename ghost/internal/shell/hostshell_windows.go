@@ -22,3 +22,13 @@ func HostShellSupported() bool { return false }
 var spawnHostShell = func() (hostShellProc, error) {
 	return nil, errHostShellUnsupported
 }
+
+// spawnJailedShell likewise refuses: no pty, and no iptables to cage it
+// with. HostShellSupported being false means this is never reached at
+// run time, but the symbol must exist for the package to build here.
+var spawnJailedShell = func(JailSpec) (hostShellProc, error) {
+	return nil, errHostShellUnsupported
+}
+
+// SweepStaleJails is a no-op on a platform that never installs a cage.
+func SweepStaleJails() {}
