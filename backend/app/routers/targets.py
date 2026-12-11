@@ -348,6 +348,11 @@ async def list_targets(
     q: str | None = Query(None, description="full search across host, ip, os, notes, tags"),
     hacked: bool | None = Query(None),
     alive: bool | None = Query(None),
+    color: str | None = Query(
+        None, description="one of the targetcolors keys (red, green, blue, "
+                          "...); keep only targets carrying that color. The "
+                          "operator's workflow state -- what each color means "
+                          "is the project's own legend."),
     cloud: bool | None = Query(
         None, description="true for cloud-named rows only, false to exclude "
                           "them; omit for both. The Targets page shows the "
@@ -381,6 +386,8 @@ async def list_targets(
         stmt = stmt.where(Target.hacked == hacked)
     if alive is not None:
         stmt = stmt.where(Target.alive == alive)
+    if color is not None:
+        stmt = stmt.where(Target.color == color)
     if cloud is not None:
         stmt = stmt.where(Target.id.in_(
             await _cloud_ids(session, pr.id if project else None, vis, cloud)))
