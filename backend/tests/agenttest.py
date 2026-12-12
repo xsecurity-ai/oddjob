@@ -4554,6 +4554,26 @@ check("...and a kind it has no runner for is in cannot_run",
       "testssl" in (g.get("cannot_run") or [])
       and "nmap" not in (g.get("cannot_run") or []),
       str(g.get("cannot_run")))
+# `shell` is the exception: a ghost serves it through the host_shell
+# subsystem, not the task-runner registry, so it is never in
+# runner_kinds. Marking a ghost that NAMES its runners "cannot run
+# shell" (while one too old to name them looked fine) was backwards.
+check("...but shell is NOT, even though it names its runners and lists no "
+      "shell runner",
+      "shell" not in (g.get("cannot_run") or []), str(g.get("cannot_run")))
+# Shell belongs in cannot_run only when the ghost states host shells are
+# OFF (GHOST_HOST_SHELL=0 -> host_shell False), which it carries on a beat.
+call("/api/ghosts/heartbeat", "POST",
+     {"ready": True, "slots_free": 1, "host_shell": False}, key=K_NEW)
+check("...and once it reports host shells off, shell IS in cannot_run",
+      "shell" in (_rk_ghost(A_NEW).get("cannot_run") or []),
+      str(_rk_ghost(A_NEW).get("cannot_run")))
+# Turned back on, the mislabel does not return.
+call("/api/ghosts/heartbeat", "POST",
+     {"ready": True, "slots_free": 1, "host_shell": True}, key=K_NEW)
+check("...and with host shells on again, shell is not in cannot_run",
+      "shell" not in (_rk_ghost(A_NEW).get("cannot_run") or []),
+      str(_rk_ghost(A_NEW).get("cannot_run")))
 
 st, rt = call("/api/ghosts/tasks?project=RUNK", "POST",
               {"kind": "testssl", "args": {"targets": ["a.acme.example:443"]}},
