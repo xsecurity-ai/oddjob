@@ -177,6 +177,10 @@ export interface NmapOptions {
   scan: 'syn' | 'connect' | 'udp'
   versionDetect: boolean
   skipHostDiscovery: boolean
+  /** -F: limit the sweep to nmap's 100 commonest ports. Mutually
+   *  exclusive with a named port list and with a UDP scan — see
+   *  `nmapPlan`, which refuses rather than silently drops it. */
+  fast: boolean
   ports: string
   aggressive: boolean
   osDetect: boolean
@@ -185,7 +189,7 @@ export interface NmapOptions {
 }
 
 export const NMAP_DEFAULTS: NmapOptions = {
-  scan: 'syn', versionDetect: true, skipHostDiscovery: true,
+  scan: 'syn', versionDetect: true, skipHostDiscovery: true, fast: false,
   ports: '', aggressive: false, osDetect: false, installTools: false,
 }
 
@@ -258,6 +262,43 @@ export function nmapPlan(o: NmapOptions, targets: string[],
       + 'That also sets -T4'
       + (ports ? '' : ' and -F, nmap\'s top 100 ports')
       + ' — a narrower scan, not the same scan without -sV.')
+  }
+
+  // Fast scan: -F, nmap's hundred commonest ports. The agent owns -F
+  // inside the quick profile and already guards it against -p there;
+  // this is a second, explicit request for it, so the SAME guards are
+  // enforced here rather than left to the agent, which only applies
+  // them on the quick path:
+  //  - -F and a named port list are mutually exclusive. nmap exits 1 on
+  //    the pair and still writes a successful-looking XML over nothing
+  //    (the same class of bug the `-sT` note above guards), so it is a
+  //    blocker, not a silent drop.
+  //  - -F and a UDP scan collide too: the udp branch already asks for
+  //    --top-ports, which nmap refuses alongside -F.
+  //  - the quick profile already emits -F, so fast on top of it is a
+  //    no-op said out loud rather than a duplicated flag.
+  // Because -F only ever reaches `extra` when no ports were named, the
+  // conflict the agent guards cannot be reintroduced here.
+  if (o.fast) {
+    if (ports) {
+      blockers.push(
+        'Fast scan covers nmap\'s 100 commonest ports and cannot be '
+        + 'combined with a named port list — nmap refuses -F alongside '
+        + '-p. Clear the ports to run a fast scan, or drop fast scan to '
+        + 'scan the ports you named.')
+    } else if (o.scan === 'udp') {
+      blockers.push(
+        'Fast scan is -F over the commonest TCP ports and cannot combine '
+        + 'with a UDP scan, which already asks for --top-ports — nmap '
+        + 'refuses the two together. Untick fast scan, or choose a TCP '
+        + 'scan.')
+    } else if (quick) {
+      warnings.push(
+        'The quick profile already limits the scan to -F, nmap\'s top '
+        + '100 ports, so fast scan adds nothing on top of it.')
+    } else {
+      extra.push('-F')
+    }
   }
 
   if (extra.length) args.extra = extra.join(' ')

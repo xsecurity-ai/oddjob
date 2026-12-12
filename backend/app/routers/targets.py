@@ -688,10 +688,12 @@ async def column_values(field: str = Query(..., pattern="^(geo_country|kind|colo
 
 @router.get("/gaps", response_model=dict)
 async def gaps(subjects: str | None = Query(
-                   None, pattern="^(name|address)$",
+                   None, pattern="^(name|address|ports)$",
                    description="Also return the subjects themselves: "
                                "`name` for the addresses to look up, "
-                               "`address` for the names to resolve. "
+                               "`address` for the names to resolve, "
+                               "`ports` for the hosts with no open port "
+                               "recorded, to rescan. "
                                "Omitted, only the counts come back."),
                pr: Project = Depends(require_project("readonly")),
                _: User = Depends(get_current_user),
@@ -731,24 +733,48 @@ async def gaps(subjects: str | None = Query(
 
     from .. import cloudnames
 
-    needs_name = needs_address = 0
+    needs_name = needs_address = needs_ports = 0
     # Collected only when asked for. The counts are read on every
     # visit to the page; the LISTS are read when somebody actually
     # chooses "all", and they are what a sweep gets queued from.
     name_subjects: list[str] = []
     address_subjects: list[str] = []
-    # Three columns, not whole rows. `cloud_ephemeral` is not one of
-    # them because it is not stored -- it is `cloudnames.classify`
-    # over the host, same as the computed field the API exposes, so
-    # it is derived here from the same function rather than guessed.
-    cols = (select(Target.host, Target.kind, _first_address().label("ip"))
+    ports_subjects: list[str] = []
+    # One open-port count per target, joined in so the "no ports yet"
+    # tally rides along the single pass this already makes. "Open"
+    # only -- the Services table keeps closed and filtered rows too,
+    # and a host whose every recorded service is closed has nothing
+    # listening, which is exactly the host an operator means to
+    # rescan. Mirrors `total_ports` in `_counts_query` so the menu's
+    # count and the grid's Open column cannot disagree.
+    open_ports = (select(Service.target_id.label("tid"),
+                         func.count().label("n"))
+                  .where(Service.state == "open")
+                  .group_by(Service.target_id).subquery())
+    # Columns, not whole rows. `cloud_ephemeral` is not one of them
+    # because it is not stored -- it is `cloudnames.classify` over the
+    # host, same as the computed field the API exposes, so it is
+    # derived here from the same function rather than guessed.
+    cols = (select(Target.host, Target.kind, _first_address().label("ip"),
+                   func.coalesce(open_ports.c.n, 0).label("open_ports"))
+            .outerjoin(open_ports, open_ports.c.tid == Target.id)
             .where(in_project(pr.id)))
     # `stream`, not `all`: this is the whole target table, and loading
-    # it into a list to count two things is the shape being removed.
+    # it into a list to count a few things is the shape being removed.
     result = await session.stream(cols)
-    async for host, kind, ip in result:
+    async for host, kind, ip, open_count in result:
         if kind == "mobile":
             continue
+        # Counted for every non-mobile target regardless of which
+        # name/address branch it falls into below, which is why it is
+        # here and not folded into one of them. A deliberate, operator
+        # -triggered rescan -- not an automatic standing order, so the
+        # "offer a dead host for ever" trap that keeps `/unscanned`
+        # reading task history rather than port counts does not apply.
+        if open_count == 0:
+            needs_ports += 1
+            if subjects == "ports":
+                ports_subjects.append(host)
         named = not is_address(host)
         if not named:
             # An address on record and nothing but the address to call
@@ -769,11 +795,14 @@ async def gaps(subjects: str | None = Query(
             needs_address += 1
             if subjects == "address":
                 address_subjects.append(host)
-    out: dict = {"needs_name": needs_name, "needs_address": needs_address}
+    out: dict = {"needs_name": needs_name, "needs_address": needs_address,
+                 "needs_ports": needs_ports}
     if subjects == "name":
         out["subjects"] = name_subjects
     elif subjects == "address":
         out["subjects"] = address_subjects
+    elif subjects == "ports":
+        out["subjects"] = ports_subjects
     return out
 
 

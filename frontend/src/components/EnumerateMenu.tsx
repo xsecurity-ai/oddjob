@@ -28,6 +28,7 @@ export type EnumerateAction =
   | 'ip-all'
   | 'ip-selected'
   | 'scan-ranges'
+  | 'scan-empty'
   | 'web-discovery'
   | 'probe-web'
   | 'template-scan'
@@ -97,7 +98,7 @@ export function enumerateGate(live: number, enrolled: number,
 
 export function EnumerateMenu({ onPick, selectedCount, unnamedCount,
                                 unnamedSelectedCount, unaddressedCount,
-                                unaddressedSelectedCount,
+                                unaddressedSelectedCount, noPortsCount,
                                 liveAgents, enrolledAgents,
                                 geoUsable, geoPending }: {
   onPick: (a: EnumerateAction) => void
@@ -111,6 +112,8 @@ export function EnumerateMenu({ onPick, selectedCount, unnamedCount,
   /** The mirror: a name on record and no address against it. */
   unaddressedCount: number
   unaddressedSelectedCount: number
+  /** Hosts in the project with no open port recorded, to rescan. */
+  noPortsCount: number
   /** The same, within the current selection. */
   unnamedSelectedCount: number
   /** Geolocation is switched on and has a database to read. */
@@ -225,6 +228,14 @@ export function EnumerateMenu({ onPick, selectedCount, unnamedCount,
         <Divider sx={{ borderColor: alpha(neon.purple, 0.2) }} />
         {item('scan-ranges', 'Scan new ranges', <RadarIcon fontSize="small" />,
               'Discovery over scope ranges nothing has been scanned in')}
+        {noPortsCount
+          ? item('scan-empty', 'Rescan hosts with no open ports',
+                 <RadarIcon fontSize="small" />,
+                 `${noPortsCount} host${noPortsCount === 1 ? '' : 's'} with `
+                 + `nothing open on record — masscan sweep, then nmap`)
+          : <Blocked label="Rescan hosts with no open ports"
+              icon={<RadarIcon fontSize="small" />}
+              why="Every host here already has an open port recorded, so there is nothing to rescan for." />}
         {/* Not gated on a count here. The count is per mode — a URL
             crawled but not content-discovered owes work under "both"
             and none under "crawl" — so deciding it in the toolbar
