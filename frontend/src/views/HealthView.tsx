@@ -96,6 +96,47 @@ function DevChip() {
   )
 }
 
+/** The UI bundle's own version, stamped in at build time (vite.config.ts),
+ *  shown beside the server's version on the Server card. Both are built
+ *  from one commit in one image, so they normally match; a difference
+ *  means the served page is OLDER than the backend — a stale browser cache,
+ *  or a frontend baked into an image whose backend was since updated.
+ *  Until this line the server version was visible and the UI's was not, so
+ *  that staleness could not be seen from inside the app. */
+function UiBuildCell({ serverVersion }: { serverVersion: string | null | undefined }) {
+  const ui = __UI_VERSION__
+  // A mismatch counts only when both are known. "unknown" is a third state,
+  // not a disagreement — treating it as one would cry stale on a build whose
+  // version simply could not be determined.
+  const stale = !!serverVersion && serverVersion !== 'unknown'
+    && ui !== 'unknown' && ui !== serverVersion
+  return (
+    <Stack direction="row" spacing={0.6} sx={{
+      alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap',
+    }}>
+      <Box component="span" sx={{
+        fontFamily: 'monospace', fontSize: 12,
+        color: stale ? neon.yellow : undefined,
+      }}>
+        {ui || 'unknown'}
+      </Box>
+      {stale ? (
+        <Tooltip title={'This page was built from an older version than the '
+                        + 'server is running. Reload (Cmd/Ctrl-Shift-R) to pick up '
+                        + 'the current one; if it persists, the deployed image’s '
+                        + 'frontend is behind its backend.'}>
+          <Chip size="small" label="stale" sx={{
+            height: 18, fontSize: 9, letterSpacing: '0.08em', textTransform: 'uppercase',
+            fontFamily: `'Orbitron', sans-serif`,
+            color: neon.yellow, borderColor: alpha(neon.yellow, 0.5),
+            backgroundColor: alpha(neon.yellow, 0.12),
+          }} variant="outlined" />
+        </Tooltip>
+      ) : null}
+    </Stack>
+  )
+}
+
 /** One point in a 24-hour history, as `/api/health/site` returns it. */
 export interface HealthPoint {
   t: string
@@ -609,6 +650,11 @@ export function HealthView() {
                 {h.server.dev ? <DevChip /> : null}
               </Stack>
             )],
+            // The UI bundle's own version, right under the server's. When
+            // they differ the served page is older than the backend; see
+            // UiBuildCell. This is the line that would have answered "is the
+            // frontend stale?" without a shell on the box.
+            ['ui build', <UiBuildCell serverVersion={h.server.version} />],
             ['started', when(h.server.started_at)],
             ['uptime', ago(h.server.uptime_seconds)],
             ['live subscribers', String(h.server.sse_subscribers)],

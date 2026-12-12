@@ -407,7 +407,13 @@ def _rag(ver, drain=False, retired=False, seen=None):
                   retired_at=(_rnow if retired else None))
 
 
-_r_old, _r_older, _r_cur = _rag("0.6.13"), _rag("0.5.0"), _rag("0.8.3")
+# _r_cur is the "current" Ghost, so its version must track the SERVER's
+# actual version, not a literal: _recycle_victim compares the fleet against
+# the live VERSION, so hardcoding a release here (it was "0.8.3") makes the
+# "nothing a minor behind" case fail the moment the server's minor rolls
+# (0.8.x -> 0.9.0 did exactly that). The two stale fixtures stay literal:
+# 0.6.x/0.5.0 are a minor behind every release this will ever run under.
+_r_old, _r_older, _r_cur = _rag("0.6.13"), _rag("0.5.0"), _rag(_autoscale.VERSION)
 check("_recycle_victim: cordons the OLDEST stale Ghost",
       _autoscale._recycle_victim([_r_cur, _r_old, _r_older],
                                  [_r_cur, _r_old, _r_older], True) is _r_older)
