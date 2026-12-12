@@ -33,6 +33,7 @@ import ShieldIcon from '@mui/icons-material/Shield'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type C2Session } from '../lib/api'
 import { parse, replace } from '../lib/route'
+import { endedBanner } from '../lib/terminalHeader'
 import { neon } from '../theme'
 
 const LiveTerminal = lazy(() => import('./LiveTerminal')
@@ -164,6 +165,8 @@ export function TargetTerminal({ project, targetId, host, canWrite, onClose }: {
   }
 
   const leash = session?.jail_cidrs ?? null
+  const ended = session && session.state === 'closed'
+    ? endedBanner(session.exchanges, session.probe_note) : null
 
   return (
     <Dialog open onClose={onClose} maxWidth="xl" fullWidth fullScreen={full}
@@ -216,17 +219,15 @@ export function TargetTerminal({ project, targetId, host, canWrite, onClose }: {
               own -- a caged terminal to a client's host is reopened
               deliberately, by the operator clicking Continue, which opens a
               fresh one on this same host. */}
-          {session && session.state === 'closed' && (
+          {session && ended && (
             <Stack direction="row" spacing={1.5}
               sx={{ alignItems: 'center', px: 2, py: 1,
                     bgcolor: alpha(neon.yellow, 0.08),
                     borderBottom: `1px solid ${alpha(neon.yellow, 0.3)}` }}>
               <Typography sx={{ fontSize: 12, color: neon.yellow, flex: 1 }}>
-                {session.probe_note?.startsWith('idle')
-                  ? 'This terminal closed after 5 minutes idle.'
-                  : 'This session has ended.'}{' '}
+                {ended.lead}{' '}
                 <Box component="span" sx={{ color: neon.muted }}>
-                  The transcript below is the record.
+                  {ended.sub}
                 </Box>
               </Typography>
               {canWrite && (

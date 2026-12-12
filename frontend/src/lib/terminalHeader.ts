@@ -44,3 +44,44 @@ export function terminalBadge(
     : 'reconnecting…'
   return { label, ok: false, canType: false }
 }
+
+export interface EndedBanner {
+  /** What happened to the session. */
+  lead: string
+  /** Where its record is — or that there is none. */
+  sub: string
+}
+
+/** The banner over a CLOSED session.
+ *
+ * A session that produced no exchange has no transcript, so it must not
+ * be told "the transcript below is the record" — there is nothing
+ * below. And one that never opened should say why rather than claim it
+ * "ended", which implies it ran. `probeNote` is the server's reason for
+ * closing it: an `idle:` prefix for the five-minute timeout (the shell
+ * did open, nothing was typed), or a sentence like "the ghost did not
+ * open this shell in time" for one that never came up at all.
+ */
+export function endedBanner(
+  exchanges: number, probeNote: string | null,
+): EndedBanner {
+  const idle = probeNote?.startsWith('idle') ?? false
+  const empty = exchanges === 0
+  const lead =
+    idle ? 'This terminal closed after 5 minutes idle.'
+    : empty && probeNote ? asSentence(probeNote)
+    : empty ? 'This terminal did not open.'
+    : 'This session has ended.'
+  const sub = empty ? 'Nothing was recorded.'
+    : 'The transcript below is the record.'
+  return { lead, sub }
+}
+
+/** A lowercase server note as a sentence: "the ghost did not open this
+ *  shell in time" -> "The ghost did not open this shell in time." */
+function asSentence(s: string): string {
+  const t = s.trim()
+  if (!t) return t
+  const capped = t[0].toUpperCase() + t.slice(1)
+  return /[.!?]$/.test(capped) ? capped : capped + '.'
+}
