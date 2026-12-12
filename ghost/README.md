@@ -151,7 +151,7 @@ Oddjob says so on its row rather than leaving you to wonder.
 docker run -d --name ghost --restart unless-stopped \
   --network host \
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN \
-  --cap-add=NET_BIND_SERVICE \
+  --cap-add=NET_BIND_SERVICE --cap-add=SETUID --cap-add=SETGID \
   -e GHOST_SERVER=https://oddjob.internal \
   -e GHOST_ENROLL_TOKEN=ghost_... \
   -v ghost-state:/var/lib/ghost/work \
@@ -164,7 +164,14 @@ starts and never needs to reach a package mirror from inside someone's
 network.
 
 `--cap-drop=ALL` with `NET_RAW` and `NET_ADMIN` added back: enough for
-SYN scanning and masscan, and nothing else.
+SYN scanning and masscan, and nothing else. `SETUID`/`SETGID` are added
+for one reason — a **jailed terminal** runs its shell as a dedicated
+unprivileged uid (the iptables owner-match the egress cage keys on), so
+the Ghost must be able to drop into that uid; `--cap-drop=ALL` strips
+them from root, and without them a jailed terminal's shell fails to start
+(a plain host shell keeps the Ghost's own uid and needs neither). They
+grant the right to drop privilege, not to gain any. Leave them off and
+everything but the jailed terminal still works.
 
 ### `--network host`, and why the example has it
 
@@ -217,7 +224,7 @@ networks:
 ```bash
 docker run -d --name ghost --restart unless-stopped \
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN \
-  --cap-add=NET_BIND_SERVICE \
+  --cap-add=NET_BIND_SERVICE --cap-add=SETUID --cap-add=SETGID \
   -e GHOST_SERVER=https://oddjob.internal \
   -e GHOST_ENROLL_TOKEN=ghost_... \
   -v ghost-state:/var/lib/ghost/work \

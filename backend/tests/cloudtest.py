@@ -2494,6 +2494,15 @@ check("insecure appends --insecure to the `run` subcommand's flags",
 check("...and changes nothing else",
       ud1.replace(" --insecure\n", "\n") == ud0)
 
+# A jailed terminal runs the operator's shell as a dedicated unprivileged uid
+# (the iptables owner-match the egress cage keys on), so the Ghost must be able
+# to drop into it. `--cap-drop=ALL` strips SETUID/SETGID, so without these added
+# back a jail shell's PTY fails to start and the terminal never opens, while a
+# plain host shell -- which keeps the Ghost's uid and never setuids -- works.
+check("the Ghost gets SETUID/SETGID so a jailed terminal can drop into its "
+      "jail uid",
+      "--cap-add=SETUID" in ud0 and "--cap-add=SETGID" in ud0, ud0[:600])
+
 # auto_update (on by default) adds a scoped watchtower and labels the Ghost so
 # that watchtower -- and only it -- may recreate it. Off is byte-for-byte the
 # old script. The default-on calls above (ud0/ud1) must still end on the `run`

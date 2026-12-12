@@ -125,6 +125,14 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     # GHOST_ENROLL_TOKEN included, to the instance's console output, which
     # anyone with ec2:GetConsoleOutput can read. Nothing here prints the
     # token, and nothing may start to.
+    # SETUID/SETGID beside the network caps: a jailed terminal runs the
+    # operator's shell as a dedicated unprivileged uid (the iptables
+    # owner-match the cage keys on), so the Ghost must be able to drop
+    # into that uid. `--cap-drop=ALL` strips SETUID/SETGID from the
+    # container's root, so without these a jail shell's PTY fails to
+    # start (EPERM on setuid) while a plain host shell -- which keeps the
+    # Ghost's own uid and never setuids -- works. These ADD the right to
+    # drop privilege; they do not let the shell gain any.
     extra = " --insecure" if insecure else ""
     watch = _WATCHTOWER_RUN if auto_update else ""
     label = (f"  --label com.centurylinklabs.watchtower.scope="
@@ -136,6 +144,7 @@ systemctl enable --now docker
 {watch}docker run -d --name ghost --restart unless-stopped \\
   --network host \\
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \\
+  --cap-add=SETUID --cap-add=SETGID \\
   -e GHOST_SERVER='{server_url}' \\
   -e GHOST_ENROLL_TOKEN='{enroll_token}' \\
   -v ghost-state:/var/lib/ghost/work \\
