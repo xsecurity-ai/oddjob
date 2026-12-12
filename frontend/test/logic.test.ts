@@ -12,6 +12,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
+import { terminalBadge } from '../src/lib/terminalHeader'
 import { cancelQuestion } from '../src/components/CancelTaskDialog'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { prune, describe as describeState, visibilityDiff } from '../src/lib/useTableState'
@@ -358,6 +359,43 @@ check('only Synthwave draws the grid decor',
       THEMES.filter((t) => t.decor === 'synthwave').map((t) => t.id).join() === 'synthwave84')
 check('no light theme claims glow',
       THEMES.filter((t) => t.mode === 'light').every((t) => !t.glow))
+
+console.log('\n== live terminal header ==')
+
+// Green "connected" and the "keystrokes go straight through" caption
+// mean a PTY is on the far end, not merely that the browser reached
+// Oddjob. Only an open+connected session with a live socket is both.
+{
+  const b = terminalBadge('open', true, 'live')
+  check('open + connected + live socket is the typable, green one',
+        b.ok && b.canType && b.label === 'connected', JSON.stringify(b))
+}
+{
+  // The bug: a pending session whose websocket is up. The header used
+  // to show green "connected / keystrokes go straight through" beside a
+  // body that said there was nothing to type at.
+  const b = terminalBadge('pending', false, 'live')
+  check('pending session is never green and never invites typing',
+        !b.ok && !b.canType && b.label === 'waiting for the ghost…',
+        JSON.stringify(b))
+}
+{
+  const b = terminalBadge('closed', false, 'live')
+  check('a closed session reads disconnected, not connected',
+        !b.ok && !b.canType && b.label === 'disconnected', JSON.stringify(b))
+}
+{
+  // Session is fine server-side; this browser's socket has not come up
+  // (or dropped). Not typable yet, but the far side is not the problem.
+  const b = terminalBadge('open', true, 'connecting')
+  check('open session with a socket still connecting is not yet typable',
+        !b.ok && !b.canType && b.label === 'connecting…', JSON.stringify(b))
+}
+{
+  const b = terminalBadge('open', true, 'closed')
+  check('open session with a dropped socket says reconnecting',
+        !b.ok && !b.canType && b.label === 'reconnecting…', JSON.stringify(b))
+}
 
 console.log('\n== URL routing ==')
 

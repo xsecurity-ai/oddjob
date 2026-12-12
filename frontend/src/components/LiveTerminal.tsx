@@ -24,9 +24,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { api, type C2Session } from '../lib/api'
+import { terminalBadge, type TerminalSocket } from '../lib/terminalHeader'
 import { neon } from '../theme'
 
-type State = 'connecting' | 'live' | 'closed'
+type State = TerminalSocket
 
 export function LiveTerminal({ project, session }: {
   project: string
@@ -155,6 +156,7 @@ export function LiveTerminal({ project, session }: {
   }, [project, session.id])
 
   const live = session.state === 'open' && session.connected
+  const badge = terminalBadge(session.state, session.connected, state)
 
   return (
     <Stack sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -165,16 +167,17 @@ export function LiveTerminal({ project, session }: {
           live terminal
         </Typography>
         <Chip size="small"
-          label={state === 'live' ? 'connected'
-            : state === 'connecting' ? 'connecting…' : 'disconnected'}
+          label={badge.label}
           sx={{ height: 17, fontSize: 9.5,
-                color: state === 'live' ? neon.green : neon.yellow,
+                color: badge.ok ? neon.green : neon.yellow,
                 border: `1px solid ${alpha(
-                  state === 'live' ? neon.green : neon.yellow, 0.45)}` }} />
+                  badge.ok ? neon.green : neon.yellow, 0.45)}` }} />
         <Box sx={{ flex: 1 }} />
-        <Typography sx={{ fontSize: 10, color: neon.muted }}>
-          keystrokes go straight through — Ctrl-C works
-        </Typography>
+        {badge.canType && (
+          <Typography sx={{ fontSize: 10, color: neon.muted }}>
+            keystrokes go straight through — Ctrl-C works
+          </Typography>
+        )}
       </Stack>
 
       {!live && (
