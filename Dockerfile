@@ -20,6 +20,12 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 
 COPY frontend/ ./
+# The repository-root VERSION, beside the build, so vite stamps the UI
+# bundle with the same number version.py reads from /app/VERSION. No .git
+# in this stage, so resolveUiVersion() reports the bare release number —
+# identical to the backend's. This busts only the build layer (not npm ci)
+# when the version changes, which is correct: a new version is a new bundle.
+COPY VERSION ./VERSION
 RUN npm run build
 
 
