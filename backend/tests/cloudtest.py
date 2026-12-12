@@ -454,6 +454,46 @@ check("_dead: selects every silent Ghost -- draining or not -- and no live one",
 check("_dead: an all-live fleet reaps nothing",
       _autoscale._dead([_fresh, _edge, _never], _rnow) == [])
 
+# Stalled-launch reaping: a Ghost whose instance came up but whose agent never
+# enrolled (NULL last_seen, cloud_state running/provisioning) past ENROLL_DEADLINE
+# counts as live and PINS THE FLOOR. `_is_dead` leaves it alone (it never beat),
+# so this predicate is the "launch timeout" that catches it. Pure, like _is_dead.
+def _sag(state, created_min_ago, seen=None, drain=False):
+    return _Agent(name=f"s-{state}", cloud_state=state, last_seen=seen,
+                  created_at=_rnow - timedelta(minutes=created_min_ago),
+                  drain_requested_at=(_rnow if drain else None))
+
+
+check("_is_launch_stalled: running, never enrolled, past 15m is stalled",
+      _autoscale._is_launch_stalled(_sag("running", 20), _rnow) is True)
+check("_is_launch_stalled: provisioning, never enrolled, past 15m is stalled",
+      _autoscale._is_launch_stalled(_sag("provisioning", 20), _rnow) is True)
+check("_is_launch_stalled: still inside the deadline is NOT stalled (still booting)",
+      _autoscale._is_launch_stalled(_sag("running", 2), _rnow) is False
+      and _autoscale._is_launch_stalled(_sag("running", 14), _rnow) is False)
+check("_is_launch_stalled: a Ghost that enrolled (has last_seen) is not stalled",
+      _autoscale._is_launch_stalled(_sag("running", 20, seen=_rnow), _rnow) is False)
+check("_is_launch_stalled: cycling is excluded -- it enrolled on an earlier address",
+      _autoscale._is_launch_stalled(_sag("cycling", 20), _rnow) is False)
+check("_is_launch_stalled: a draining Ghost is already on its way out, not stalled",
+      _autoscale._is_launch_stalled(_sag("running", 20, drain=True), _rnow) is False)
+check("_is_launch_stalled: a terminated/error row is not a live-counting stall",
+      _autoscale._is_launch_stalled(_sag("terminated", 20), _rnow) is False
+      and _autoscale._is_launch_stalled(_sag("error", 20), _rnow) is False)
+check("_is_launch_stalled: a naive created_at is read as UTC, not crashed",
+      _autoscale._is_launch_stalled(
+          _Agent(name="s-naive", cloud_state="running", last_seen=None,
+                 created_at=(_rnow - timedelta(minutes=20)).replace(tzinfo=None)),
+          _rnow) is True)
+_st_run, _st_prov = _sag("running", 20), _sag("provisioning", 18)
+_st_boot = _sag("running", 2)
+_st_live = _sag("running", 20, seen=_rnow)
+_st_cyc, _st_drain = _sag("cycling", 30), _sag("running", 20, drain=True)
+check("_launch_stalled: selects every stalled launch and nothing live or booting",
+      _autoscale._launch_stalled(
+          [_st_run, _st_prov, _st_boot, _st_live, _st_cyc, _st_drain], _rnow)
+      == [_st_run, _st_prov])
+
 # Explicit http:// is the operator's call: it gets past the URL check and
 # stops at the ceiling (max 1, asked for 2) -- before any fleet is built.
 st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "http://oddjob.acme.example"},
@@ -568,6 +608,70 @@ async def _capacity_probe():
 
 check("_capacity sums live, non-draining slots and does not crash (3 + 1 = 4)",
       asyncio.run(_capacity_probe()) == 4, "see autoscale._capacity")
+
+
+# _terminate_dead carries a custom `reason` through to retired_reason: the
+# stalled-launch reaper reuses it to retire a never-enrolled Ghost with its own
+# wording, while the dead-heartbeat caller keeps the default. The AWS round trip
+# is stubbed -- what is under test is the row the operator reads, and the
+# terminate tests further down exercise the real cloud call.
+call("/api/projects", "POST", {"code": "REAPZ", "name": "Reap"}, token=admin)
+st, _ = call("/api/ghosts/cloud?project=REAPZ", "PUT",
+             {"access_key_id": AKID, "secret_key": SECRET, "max_instances": 5,
+              "ghost_image": "example/ghost:test",
+              "server_url": "https://oddjob.acme.example"}, token=admin)
+check("reap project account saved", st == 200, f"status={st}")
+
+
+async def _reason_section():
+    out = {}
+    orig = cloudaws.terminate
+
+    async def _fake_terminate(session, agent, account, fleet=None):
+        out.setdefault("terminated", []).append(agent.name)
+
+    cloudaws.terminate = _fake_terminate
+    try:
+        async with SessionLocal() as s:
+            pr = (await s.execute(
+                select(Project).where(Project.code == "REAPZ"))).scalar_one()
+            acct = (await s.execute(select(CloudAccount).where(
+                CloudAccount.project_id == pr.id))).scalar_one()
+            now = datetime.now(UTC)
+            stalled = Agent(project_id=pr.id, name="reap-stalled",
+                            connection_mode="callback", target_os="linux",
+                            status="offline", cloud_account_id=acct.id,
+                            cloud_region="us-east-1", cloud_state="running",
+                            cloud_instance_id="i-stalled", last_seen=None,
+                            **cloudaws._mint_token()[1])
+            dead = Agent(project_id=pr.id, name="reap-dead",
+                         connection_mode="callback", target_os="linux",
+                         status="offline", cloud_account_id=acct.id,
+                         cloud_region="us-east-1", cloud_state="running",
+                         cloud_instance_id="i-dead",
+                         last_seen=now - timedelta(minutes=20),
+                         **cloudaws._mint_token()[1])
+            s.add_all([stalled, dead])
+            await s.commit()
+            ok1 = await _autoscale._terminate_dead(
+                s, stalled, acct,
+                reason="never enrolled within 15 minutes of launch")
+            ok2 = await _autoscale._terminate_dead(s, dead, acct)
+            out["stalled"] = (ok1, stalled.retired_reason, stalled.status)
+            out["dead"] = (ok2, dead.retired_reason, dead.status)
+    finally:
+        cloudaws.terminate = orig
+    return out
+
+
+_rr = asyncio.run(_reason_section())
+check("_terminate_dead: a custom reason retires the Ghost with that exact wording",
+      _rr["stalled"] == (True, "never enrolled within 15 minutes of launch",
+                         "disabled")
+      and "reap-stalled" in _rr["terminated"])
+check("_terminate_dead: no reason keeps the dead-heartbeat default wording",
+      _rr["dead"][0] is True and _rr["dead"][1].startswith("dead: no heartbeat")
+      and _rr["dead"][2] == "disabled")
 
 
 class FakeClientError(Exception):

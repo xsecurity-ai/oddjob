@@ -37,6 +37,15 @@ account's fleet to the queue:
   autoscaling-enabled account, so it reaps the fleet it owns and never a
   hand-deployed Ghost. See `_is_dead`.
 
+* **Reap a stalled launch.** A Ghost whose instance came up and took an Elastic
+  IP but whose agent never enrolled (`cloud_state` running/provisioning with a
+  NULL `last_seen`) sits there forever if left alone. It counts as a live
+  instance, so it PINS THE FLOOR -- the autoscaler sees the floor as met and
+  launches no real replacement, while the dead-on-arrival box bills by the hour.
+  Past `ENROLL_DEADLINE` it is terminated like a dead one and the floor/scale-up
+  brings up a replacement. This is the "launch timeout" `_is_dead` defers to.
+  See `_launch_stalled`.
+
 The ETA math is a pure function (`eta_seconds`) so it can be unit-tested without
 a database or AWS; everything with side effects wraps it.
 """
@@ -77,6 +86,22 @@ LIVE_WITHIN = timedelta(minutes=10)
 #: autoscaled Ghosts on an autoscaling-enabled account (`autoscale_sweep`
 #: gates on that), so the autoscaler only reaps the fleet it owns.
 DEAD_AFTER = timedelta(minutes=10)
+
+#: A Ghost whose INSTANCE launched but whose agent never enrolled. `_launch_one`
+#: flips `cloud_state` to "running" the moment the EC2 instance is up and holds
+#: its Elastic IP, but `last_seen` stays NULL until the Ghost itself boots,
+#: dials home and enrolls. A box that never gets that far -- a bad image pull, a
+#: boot failure, no route to the server -- sits at `cloud_state` running/
+#: provisioning with a NULL `last_seen` forever. It counts as a live instance
+#: (`cloudaws._running_count`, `_autoscaled_fleet`), so it PINS THE FLOOR: the
+#: autoscaler thinks the floor is met and never launches a real replacement,
+#: while the dead-on-arrival box burns an instance and an Elastic IP. `_is_dead`
+#: will not reap it (it never beat, so there is no stopped heartbeat); this
+#: deadline is the "launch timeout" that docstring defers to. Generous enough
+#: for a slow t3 cold boot plus a Ghost-image docker pull plus enrol, short
+#: enough that a stuck launch does not hold the floor hostage for long. See
+#: `_launch_stalled`.
+ENROLL_DEADLINE = timedelta(minutes=15)
 
 #: Task statuses that are still work: queued (waiting), claimed (handed out,
 #: not started), running. Matches the dispatcher's own "owes work" set.
@@ -182,8 +207,9 @@ def _is_dead(agent: Agent, now: datetime, dead_after: timedelta = DEAD_AFTER
     """Has this Ghost stopped calling home? True when it beat at least once and
     then went silent past `dead_after`. A Ghost that has NEVER checked in
     (`last_seen` None) is not dead here -- it is a launch still coming up, the
-    launch timeout's business, not a heartbeat that stopped. Pure and
-    naive-datetime-safe, so it is tested without a database or a clock."""
+    launch timeout's business (`_launch_stalled`, keyed on ENROLL_DEADLINE), not
+    a heartbeat that stopped. Pure and naive-datetime-safe, so it is tested
+    without a database or a clock."""
     ls = agent.last_seen
     if ls is None:
         return False
@@ -198,6 +224,37 @@ def _dead(fleet: list[Agent], now: datetime) -> list[Agent]:
     dead). Pure, so the decision is tested without a cloud; the termination
     side effect stays in `_account_tick`."""
     return [a for a in fleet if _is_dead(a, now)]
+
+
+def _is_launch_stalled(agent: Agent, now: datetime,
+                       deadline: timedelta = ENROLL_DEADLINE) -> bool:
+    """Did this Ghost's instance come up but its agent never enrol? True when it
+    has NEVER checked in (`last_seen` None) yet its cloud instance is counted as
+    live (`provisioning`/`running`), and it has sat that way past `deadline`
+    since the row -- and so the instance -- was created. "cycling" is excluded:
+    a cycling Ghost enrolled on an earlier address, so it has a `last_seen`.
+    A draining Ghost is excluded too; it is already on its way out.
+
+    This is the launch-timeout counterpart to `_is_dead`: `_is_dead` catches a
+    heartbeat that STOPPED, this catches one that never STARTED. Without it a
+    dead-on-arrival instance counts toward the floor forever and no replacement
+    is ever launched. Pure and naive-datetime-safe, tested without a cloud."""
+    if agent.last_seen is not None or agent.drain_requested_at is not None:
+        return False
+    if agent.cloud_state not in ("provisioning", "running"):
+        return False
+    created = agent.created_at
+    if created is None:                      # defensive; created_at is NOT NULL
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    return (now - created) > deadline
+
+
+def _launch_stalled(fleet: list[Agent], now: datetime) -> list[Agent]:
+    """The Ghosts whose launch stalled before enrolment, to reap this tick.
+    Pure; the termination side effect stays in `_account_tick`."""
+    return [a for a in fleet if _is_launch_stalled(a, now)]
 
 
 # ----------------------------------------------------------- database readings
@@ -387,15 +444,18 @@ async def _terminate_drained(session: AsyncSession, agent: Agent,
 
 
 async def _terminate_dead(session: AsyncSession, agent: Agent,
-                          account: CloudAccount) -> bool:
-    """Terminate a Ghost that has gone dark past DEAD_AFTER. Unlike a drain,
-    there is nothing live to wind down -- the box is unreachable, so its PTYs
-    are already gone -- so we do NOT cordon and wait: close any shell rows it
-    left open (housekeeping, so the UI does not show a terminal on a box that
-    no longer exists) and terminate now. The floor/scale-up on the same sweep
-    brings up a replacement, so the fleet is cycled. Returns True when the
-    instance was actually terminated; a cloud error leaves the row un-retired
-    so the next tick retries."""
+                          account: CloudAccount,
+                          reason: str | None = None) -> bool:
+    """Terminate a Ghost there is nothing to wind down from -- either dead (gone
+    dark past DEAD_AFTER) or never-enrolled (its launch stalled, `reason` set).
+    Unlike a drain we do NOT cordon and wait: a dead box is unreachable and a
+    never-enrolled one never had a PTY, so close any shell rows it left open
+    (housekeeping, so the UI does not show a terminal on a box that is gone) and
+    terminate now. The floor/scale-up on the same sweep brings up a replacement,
+    so the fleet is cycled. `reason` overrides the retired_reason and the log
+    label; the default is the dead-heartbeat reason. Returns True when the
+    instance was actually terminated; a cloud error leaves the row un-retired so
+    the next tick retries."""
     shells = await _active_shells(session, agent.id)
     if shells:
         for s in shells:
@@ -407,12 +467,14 @@ async def _terminate_dead(session: AsyncSession, agent: Agent,
         print(f"autoscale: terminate dead {agent.name} failed: {e}")
         return False
     agent.retired_at = datetime.now(UTC)
-    mins = int(DEAD_AFTER.total_seconds() // 60)
-    agent.retired_reason = f"dead: no heartbeat for {mins} minutes"
+    if reason is None:
+        mins = int(DEAD_AFTER.total_seconds() // 60)
+        reason = f"dead: no heartbeat for {mins} minutes"
+    agent.retired_reason = reason
     if agent.status != "disabled":
         agent.status = "disabled"
     await session.commit()
-    print(f"autoscale: terminated dead {agent.name} ({agent.retired_reason})")
+    print(f"autoscale: terminated {agent.name} ({agent.retired_reason})")
     return True
 
 
@@ -446,6 +508,24 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
         # floor and the SCALE UP below then bring up a replacement, cycling it.
         for a in _dead(fleet, now):
             if await _terminate_dead(session, a, account):
+                summary["terminated"] += 1
+                fleet.remove(a)
+                if a in active:
+                    active.remove(a)
+
+        # REAP STALLED LAUNCHES. A Ghost whose instance came up but whose agent
+        # never enrolled (NULL last_seen past ENROLL_DEADLINE) is counted as a
+        # live instance and so PINS THE FLOOR: without this the autoscaler sees
+        # the floor as met and never launches a real replacement, while the
+        # dead-on-arrival box burns an instance and an Elastic IP. `_is_dead`
+        # leaves it alone (it never beat); this is the launch timeout it defers
+        # to. Reaped here, before the sizing decisions, so the floor/SCALE UP
+        # below replaces it this same tick -- the one that mends the pin.
+        mins = int(ENROLL_DEADLINE.total_seconds() // 60)
+        for a in _launch_stalled(fleet, now):
+            if await _terminate_dead(
+                    session, a, account,
+                    reason=f"never enrolled within {mins} minutes of launch"):
                 summary["terminated"] += 1
                 fleet.remove(a)
                 if a in active:
