@@ -672,7 +672,14 @@ this nmap XML" — without a human copying data between windows.
 curl -X POST 'http://127.0.0.1:8000/api/auth/keys?name=mcp' \
      -H "Authorization: Bearer <jwt>"
 
-# Register it with Claude Code
+# Register it with Claude Code — over HTTP, served by the app itself, so
+# there is no checkout to point at and nothing to keep in step with a
+# deployment. The key rides in the Authorization header and the server
+# applies its ACL exactly as it does for the browser.
+claude mcp add --transport http oddjob https://your-oddjob-host/mcp \
+    --header "Authorization: Bearer msk_..."
+
+# Or run the same server locally over stdio, against a checkout:
 claude mcp add oddjob --env ODDJOB_API_KEY=msk_... -- \
     uv --directory /path/to/oddjob/backend run python oddjob_mcp.py
 ```
