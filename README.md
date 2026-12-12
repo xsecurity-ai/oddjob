@@ -693,7 +693,7 @@ project" may mean "not yours".
 | | |
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
-| **Scope** | `list_scope` `add_scope` `scope_violations` |
+| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |

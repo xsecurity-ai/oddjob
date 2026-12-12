@@ -1682,6 +1682,56 @@ export interface WebQuery {
   limit?: number; offset?: number
 }
 
+/** One discovered-but-not-a-target asset — an FQDN, IP or cloud
+ *  identifier a scan turned up that is NOT an in-scope target. The
+ *  "Collateral Damage" tab on Targets. `barred` is the server's live
+ *  scope verdict: true means the asset matched an explicit
+ *  out-of-scope rule, false means it is merely outside the in-scope
+ *  list. A value that became in-scope is dropped by the server, so it
+ *  never appears here. */
+export type CollateralKind = 'fqdn' | 'ip' | 'cloud'
+export interface Collateral {
+  id: number
+  kind: CollateralKind
+  value: string
+  provider: string | null
+  /** The raw discovery channel (reverse_ip, nslookup, dnsx, asset). */
+  source: string
+  /** That channel in words, for the "where found" column. */
+  source_label: string
+  reason: string | null
+  barred: boolean
+  /** The name or IP it was seen next to, when a DNS lookup found it. */
+  seen_near: string | null
+  page_url: string | null
+  file_path: string | null
+  asset_url: string | null
+  task_id: number | null
+  /** Whether the evidence endpoint has something to open for this row. */
+  has_evidence: boolean
+  first_seen: string
+  last_seen: string
+  times_seen: number
+}
+/** The evidence behind one collateral row, fetched on demand when the
+ *  operator clicks its provenance. `text` is the DNS answer blob or the
+ *  slice of the page asset that named it; `match_text` is the span to
+ *  highlight within it. `evidence_kind` is `none` when nothing is
+ *  stored to open. */
+export interface CollateralEvidence {
+  source_label: string
+  evidence_kind: 'dns' | 'asset' | 'none'
+  text: string | null
+  match_text: string | null
+  page_url: string | null
+  file_path: string | null
+  asset_url: string | null
+}
+export interface CollateralQuery {
+  project?: string; q?: string; kind?: CollateralKind
+  sort?: string; order?: 'asc' | 'desc'; limit?: number; offset?: number
+}
+
 export interface ImportFormat { name: string; label: string }
 export interface ImportResult {
   project: string; format: string; tool: string; command: string | null
@@ -2389,6 +2439,18 @@ export const api = {
   webSourceCounts: (p: WebQuery = {}) =>
     req<{ all: number; crawl: number; discovery: number }>(
       '/api/web/source-counts' + qs({ ...p })),
+
+  /** Discovered-but-not-a-target assets (FQDN/IP/cloud) the scope
+   *  refused. Drives the "Collateral Damage" tab. The server re-checks
+   *  scope live, so a value that has since been taken in-scope is not
+   *  returned. */
+  collateral: (p: CollateralQuery = {}) =>
+    req<{ items: Collateral[]; total: number }>('/api/collateral' + qs({ ...p })),
+
+  /** The evidence behind one collateral row — the DNS answer or the
+   *  page asset that named it — opened when its provenance is clicked. */
+  collateralEvidence: (project: string, id: number) =>
+    req<CollateralEvidence>(`/api/collateral/${id}/evidence` + qs({ project })),
 
   /** Every exchange recorded for one URL. Drives the expanded row. */
   webByUrl: (target_id: number, url: string) =>

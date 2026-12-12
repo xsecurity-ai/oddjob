@@ -48,7 +48,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses as addr_mod
-from .. import audit, clouds, geoip, lookups
+from .. import audit, clouds, collateral, geoip, lookups
 from .. import merge as merge_mod
 from ..db import get_session
 from ..domains import registrable
@@ -65,7 +65,7 @@ from ..models import (
     TargetAddress,
     User,
 )
-from ..scope import ScopeIndex
+from ..scope import BARRED, ScopeIndex
 from ..scopegate import index_for
 from ..security import get_current_user, require_project
 from ..targetshare import in_project
@@ -454,6 +454,13 @@ async def _decide_others(session: AsyncSession, pr: Project, user: User,
         ruling = idx.check(n)
         if not ruling.allowed:
             refused[n] = ruling.reason
+            # The operator tried to add a name a reverse lookup returned
+            # and scope barred it: a sighting worth keeping, not just a
+            # line in this response.
+            await collateral.remember(
+                session, pr.id, "fqdn", n, source="reverse_ip",
+                reason=ruling.reason, barred=(ruling.verdict == BARRED),
+                seen_near=body.value)
             continue
         if clouds.is_cloud_domain(n):
             # A reverse lookup on a shared cloud IP (load balancers,
@@ -1090,6 +1097,14 @@ async def apply_auto(session: AsyncSession, pr: Project, *,
     # and the one worth having when a rename looks wrong.
     who = actor or (user.username if user else "system")
     report = AutoReport()
+    # Out-of-scope sightings to record as collateral damage. Collected
+    # across the passes and written once at the end: the loop re-derives
+    # the same decisions up to five times, so persisting inside it would
+    # count one sighting five times. Keyed on the value, first context
+    # wins. `idx` classifies barred (explicitly out of scope) vs merely
+    # outside; a refused value is never ALLOWED, so this never re-admits.
+    idx = await index_for(session, pr.id)
+    seen_off_scope: dict[str, tuple[str, str, str, int | None]] = {}
     # Bounded rather than `while True`. Each pass must make the next one
     # strictly smaller, and if a bug ever made that untrue this would
     # spin inside a request holding a transaction open. Five is far more
@@ -1103,6 +1118,7 @@ async def apply_auto(session: AsyncSession, pr: Project, *,
             key = f"{task.kind}:{subject}"
             for k, why in d.refused.items():
                 report.refused.setdefault(k, why)
+                seen_off_scope.setdefault(k, (why, task.kind, subject, task.id))
             if d.verdict == CHOICE:
                 report.deferred.setdefault(key, d.plan)
                 continue
@@ -1156,6 +1172,23 @@ async def apply_auto(session: AsyncSession, pr: Project, *,
         await session.flush()
         if not progress:
             break
+
+    # The refusals, written down. A reverse answer the scope list barred
+    # and a forward address outside it both arrive here; each is a real
+    # sighting with provenance (the task that saw it) that used to reach
+    # only this call's response. `_note_refused_only` above still puts the
+    # human-readable note on the row; this is the queryable record the
+    # Collateral Damage view reads.
+    for val, (why, src, subj, tid) in seen_off_scope.items():
+        is_addr = _is_ip(val)
+        ruling = idx.check(val, ip=val if is_addr else None)
+        if ruling.allowed:
+            continue                      # in scope after all; not collateral
+        await collateral.remember(
+            session, pr.id, "ip" if is_addr else "fqdn", val,
+            source=src, reason=why, barred=(ruling.verdict == BARRED),
+            seen_near=subj, task_id=tid)
+
     return report
 
 

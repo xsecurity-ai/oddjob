@@ -2461,6 +2461,97 @@ class DomainCandidate(Base, TimestampMixin):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+#: What a `DiscoveredAsset.kind` may be. An FQDN or an IP is a name or an
+#: address the engagement SAW but is not testing; a cloud bucket is one
+#: read out of a page asset. Three because the evidence differs: an FQDN/IP
+#: comes from a DNS answer (the task holds the blob), a cloud identifier
+#: from a file at a byte offset.
+DISCOVERED_KINDS = ("fqdn", "ip", "cloud")
+
+
+class DiscoveredAsset(Base, TimestampMixin):
+    """Something we found but are NOT testing — collateral damage.
+
+    A reverse lookup on an in-scope address answers with names the scope
+    list bars; a forward lookup returns addresses outside it; a JS bundle
+    names a bucket that belongs to a vendor. Each is a real sighting with
+    real provenance, and until now each was refused and dropped — the
+    reason went into one API response and nowhere a second operator could
+    read it.
+
+    This is the record of the refusal: the asset, where it was seen, and
+    whether the scope list named it explicitly (`barred`, matched an
+    out-of-scope entry) or merely did not admit it (`barred=False`, it is
+    outside an in-list). It is deliberately NOT a target and NOT a
+    `DomainCandidate`: a candidate is an in-scope hypothesis waiting to be
+    promoted, this is an out-of-scope sighting waiting to be judged. The
+    "Collateral Damage" view reads it; the two actions on a row add it to
+    the in- or out-of-scope list (and in-scope also spawns a target).
+
+    Keyed on `(project_id, kind, value_hash)` — one row per asset per
+    project, `times_seen` counting the sightings. `value` is unbounded
+    Text (an ARN or a long bucket name exceeds any VARCHAR worth setting)
+    with `value_hash` carrying the uniqueness and the index, the same
+    shape `WebAddress.url`/`url_hash` uses for the 2.7 KB btree cap.
+    """
+    __tablename__ = "discovered_assets"
+    __table_args__ = (
+        UniqueConstraint("project_id", "kind", "value_hash",
+                         name="uq_discovered_asset"),
+        Index("ix_discasset_project_kind", "project_id", "kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(8))            # DISCOVERED_KINDS
+    value: Mapped[str] = mapped_column(Text)
+    #: sha256(value) — the uniqueness and the index live here because the
+    #: value itself can be longer than a btree entry may be.
+    value_hash: Mapped[str] = mapped_column(String(64), index=True)
+    #: The cloud provider, for `kind="cloud"`; null otherwise.
+    provider: Mapped[str | None] = mapped_column(String(32))
+    #: The runner or path that saw it: a task kind (reverse_ip, nslookup,
+    #: dnsx) or "asset" for a cloud identifier read from a page bundle.
+    source: Mapped[str] = mapped_column(String(24))
+    #: The scope sentence that explains the refusal, as the operator would
+    #: read it before editing the list.
+    reason: Mapped[str | None] = mapped_column(String(500))
+    #: True when the value matched an EXPLICIT out-of-scope entry (scope
+    #: verdict BARRED), as opposed to merely not being admitted by an
+    #: in-list (OUTSIDE). Drives the "Explicitly Out of Scope" column.
+    #: Server-default False so existing rows adopt it with no rewrite; the
+    #: read path recomputes it live so a scope edit is reflected at once.
+    barred: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false")
+
+    # --- provenance: where it was seen, enough to open and highlight ----
+    #: The name or address it was seen alongside (the lookup subject).
+    seen_near: Mapped[str | None] = mapped_column(Text)
+    #: The DNS task whose output names it — the blob the evidence view
+    #: shows for an fqdn/ip. SET NULL: the sighting outlives the task.
+    task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)
+    #: The page asset and file a cloud identifier was read from, plus the
+    #: offset of the match, so the evidence view opens the file and
+    #: highlights the exact span.
+    asset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_assets.id", ondelete="SET NULL"), index=True)
+    file_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_asset_files.id", ondelete="SET NULL"), index=True)
+    asset_url: Mapped[str | None] = mapped_column(Text)
+    file_path: Mapped[str | None] = mapped_column(Text)
+    page_url: Mapped[str | None] = mapped_column(Text)
+    match_offset: Mapped[int | None] = mapped_column(Integer)
+    match_text: Mapped[str | None] = mapped_column(String(200))
+
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    times_seen: Mapped[int] = mapped_column(Integer, default=1)
+
+
 #: queued -> running -> ready | failed. Nothing moves backwards.
 REPORT_STATUSES = ("queued", "running", "ready", "failed")
 REPORT_KINDS = ("executive", "findings", "full")
