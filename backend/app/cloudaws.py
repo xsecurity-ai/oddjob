@@ -972,7 +972,9 @@ CURATED_INSTANCE_TYPES: tuple[dict, ...] = (
     {"instance_type": "m6i.large", "vcpu": 2, "mem_gib": 8.0},
     {"instance_type": "c6i.xlarge", "vcpu": 4, "mem_gib": 8.0},
     {"instance_type": "c7i.xlarge", "vcpu": 4, "mem_gib": 8.0},
+    {"instance_type": "t3.xlarge", "vcpu": 4, "mem_gib": 16.0},
     {"instance_type": "c6i.2xlarge", "vcpu": 8, "mem_gib": 16.0},
+    {"instance_type": "t3.2xlarge", "vcpu": 8, "mem_gib": 32.0},
 )
 CURATED_TYPE_NAMES: tuple[str, ...] = tuple(
     t["instance_type"] for t in CURATED_INSTANCE_TYPES)

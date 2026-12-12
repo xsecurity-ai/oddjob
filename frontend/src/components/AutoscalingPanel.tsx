@@ -125,8 +125,7 @@ export function AutoscalingPanel({ project, effective }:
 
   const canEdit = admin && configured
   const headroomNote = headroom == null ? ''
-    : `Up to ${headroom} available now across ${headroomRegions} region(s) ` +
-      '— free Elastic IPs are the real ceiling.'
+    : `Up to ${headroom} available across ${headroomRegions} region(s).`
 
   return (
     <Box sx={{
