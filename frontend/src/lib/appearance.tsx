@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState,
          type ReactNode } from 'react'
 import { CssBaseline, ThemeProvider } from '@mui/material'
-import { DEFAULT_THEME, THEMES, byId, type ThemeDef } from '../palettes'
+import { DEFAULT_THEME, SYSTEM, SYSTEM_DARK, SYSTEM_LIGHT, THEMES, byId,
+         type ThemeDef } from '../palettes'
 import { applyPalette, buildTheme } from '../theme'
 
 /**
@@ -40,9 +41,27 @@ function write(key: string, value: string): void {
   }
 }
 
+/** Whether the OS is asking for a dark scheme right now. Defaults to dark if
+ *  the query is unavailable (an old browser, a locked-down window) — the app
+ *  is dark by default, so that is the least surprising fallback. */
+function prefersDark(): boolean {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+  } catch {
+    return true
+  }
+}
+
 interface Appearance {
+  /** The theme actually on screen. When following the system this is the
+   *  resolved dark/light scheme, not the SYSTEM sentinel. */
   theme: ThemeDef
   themes: ThemeDef[]
+  /** What the operator picked: a theme id, or SYSTEM. Bind the picker to this,
+   *  so "Match system" stays selected rather than jumping to what it resolved to. */
+  selection: string
+  /** True while the theme is tracking `prefers-color-scheme`. */
+  following: boolean
   setTheme: (id: string) => void
   dreams: boolean
   setDreams: (on: boolean) => void
@@ -59,9 +78,33 @@ export function useAppearance(): Appearance {
 }
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
-  const [id, setId] = useState(() => byId(read(THEME_KEY, DEFAULT_THEME)).id)
+  // `selection` is what the operator chose and what we persist: a real theme
+  // id, or the SYSTEM sentinel. SYSTEM is not a palette, so it is resolved
+  // below against the live OS scheme rather than handed to applyPalette.
+  const [selection, setSelection] = useState(() => {
+    const raw = read(THEME_KEY, DEFAULT_THEME)
+    return raw === SYSTEM ? SYSTEM : byId(raw).id
+  })
+  const [osDark, setOsDark] = useState(prefersDark)
   const [dreams, setDreamsState] = useState(() => read(DREAMS_KEY, '0') === '1')
   const [gen, setGen] = useState(0)
+
+  // Follow the OS while "Match system" is selected: re-resolve when the user
+  // flips their system between light and dark without touching the app.
+  useEffect(() => {
+    let mq: MediaQueryList
+    try {
+      mq = window.matchMedia('(prefers-color-scheme: dark)')
+    } catch {
+      return
+    }
+    const onChange = () => setOsDark(mq.matches)
+    mq.addEventListener?.('change', onChange)
+    return () => mq.removeEventListener?.('change', onChange)
+  }, [])
+
+  const following = selection === SYSTEM
+  const id = following ? (osDark ? SYSTEM_DARK : SYSTEM_LIGHT) : selection
 
   // Applied synchronously on first render too, so the page never paints
   // the default palette before switching to the chosen one.
@@ -75,8 +118,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [dreams, def])
 
   const setTheme = useCallback((next: string) => {
-    setId(byId(next).id)
-    write(THEME_KEY, byId(next).id)
+    const val = next === SYSTEM ? SYSTEM : byId(next).id
+    setSelection(val)
+    write(THEME_KEY, val)
     setGen((g) => g + 1)
   }, [])
 
@@ -86,9 +130,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<Appearance>(() => ({
-    theme: def, themes: THEMES, setTheme, dreams, setDreams,
+    theme: def, themes: THEMES, selection, following, setTheme, dreams, setDreams,
     dreamsAvailable: def.glow,
-  }), [def, setTheme, dreams, setDreams])
+  }), [def, selection, following, setTheme, dreams, setDreams])
 
   const mui = useMemo(() => buildTheme(def), [def])
 

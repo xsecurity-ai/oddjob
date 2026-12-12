@@ -267,6 +267,14 @@ jobs:
         working-directory: frontend
         run: node test/table.scroll.check.mjs
 
+      # A theme whose text or an accent sits too close to its background is
+      # unreadable — "sometimes you can't see the text". Holds every palette
+      # slot that carries text to a WCAG contrast floor; a typecheck cannot
+      # see color.
+      - name: Theme contrast
+        working-directory: frontend
+        run: node test/theme.contrast.check.mjs
+
       - name: Logic tests
         working-directory: frontend
         run: npm run test:logic --if-present

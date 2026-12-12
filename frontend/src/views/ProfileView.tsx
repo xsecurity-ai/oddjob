@@ -9,10 +9,11 @@ import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
+import SettingsBrightnessIcon from '@mui/icons-material/SettingsBrightness'
 import { useAuth } from '../lib/auth'
 import { useAppearance } from '../lib/appearance'
 import { sorted } from '../lib/sortOptions'
-import type { ThemeDef } from '../palettes'
+import { SYSTEM, type ThemeDef } from '../palettes'
 import { neon, glow } from '../theme'
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -34,14 +35,22 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
  *  rather than on the account — the same person wants the dark theme on a
  *  laptop at night and a light one on a projector. */
 function AppearanceCard() {
-  const { theme, themes, setTheme, dreams, setDreams, dreamsAvailable } = useAppearance()
+  const { theme, themes, selection, following, setTheme, dreams, setDreams,
+          dreamsAvailable } = useAppearance()
   const groups = ['Dark', 'Light', 'Retro'] as const
 
   return (
     <Stack spacing={2.5}>
       <Box>
-        <TextField select size="small" fullWidth label="Theme" value={theme.id}
+        <TextField select size="small" fullWidth label="Theme" value={selection}
           onChange={(e) => setTheme(e.target.value)} sx={{ maxWidth: 420 }}>
+          <MenuItem value={SYSTEM} sx={{ fontSize: 13 }}>
+            <Stack direction="row" spacing={1}
+              sx={{ alignItems: 'center', width: '100%' }}>
+              <SettingsBrightnessIcon sx={{ fontSize: 18, color: neon.cyan }} />
+              <Box sx={{ flex: 1 }}>Match system</Box>
+            </Stack>
+          </MenuItem>
           {groups.flatMap((g) => [
             <ListSubheader key={g} sx={{
               fontFamily: `'Orbitron', sans-serif`, fontSize: 10,
@@ -66,7 +75,10 @@ function AppearanceCard() {
           ])}
         </TextField>
         <Typography sx={{ mt: 0.6, fontSize: 10.5, color: alpha(neon.muted, 0.9) }}>
-          Applies to this browser only. Nobody else's screen changes.
+          {following
+            ? `Following your system's light/dark setting — currently ${theme.name}.
+               Applies to this browser only.`
+            : `Applies to this browser only. Nobody else's screen changes.`}
         </Typography>
       </Box>
 
