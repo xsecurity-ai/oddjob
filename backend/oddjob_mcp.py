@@ -75,6 +75,7 @@ from __future__ import annotations
 import base64
 import binascii
 import collections
+import contextvars
 import inspect
 import json
 import os
@@ -93,6 +94,20 @@ from mcp.types import ToolAnnotations
 
 from app.software import IntelChange
 
+# When this module is MOUNTED inside the web app (http_app(), below) rather
+# than run as a standalone stdio process, there is no single API key and no
+# single server: each HTTP request carries its OWN Authorization bearer, and
+# the server to call back is the very process handling the request. These two
+# context variables carry that per-request answer in from the ASGI wrapper,
+# and `_key()`/`_base()` prefer them over the environment. Unset (the stdio
+# case, and any call outside a request) they fall back to the environment, so
+# the standalone client is unchanged. A ContextVar and not a global because
+# the hosted server handles requests concurrently, each with a different key.
+_req_key_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "oddjob_mcp_req_key", default=None)
+_req_base_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "oddjob_mcp_req_base", default=None)
+
 
 # Read at call time rather than bound at import. Two reasons, and the
 # second is the one that matters: a test needs to stand the server up on
@@ -101,10 +116,16 @@ from app.software import IntelChange
 # without reloading the module. The first is merely nice — an operator
 # who exports the variable after launching gets what they expect.
 def _base() -> str:
+    per_request = _req_base_var.get()
+    if per_request:
+        return per_request.rstrip("/")
     return os.environ.get("ODDJOB_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
 def _key() -> str:
+    per_request = _req_key_var.get()
+    if per_request:
+        return per_request
     return os.environ.get("ODDJOB_API_KEY", "")
 
 
@@ -3228,6 +3249,111 @@ async def feed_status() -> Any:
     different claims, and only this says which you are looking at.
     """
     return await _req("GET", "/api/vulnfeeds/status")
+
+
+_MOUNT_PATH = "/mcp"
+
+
+def http_app():
+    """The MCP server as an ASGI app, so the web app can serve it from a URL
+    and a client needs no file on disk — it adds the server with
+
+        claude mcp add --transport http oddjob https://HOST/mcp \\
+            --header "Authorization: Bearer msk_..."
+
+    rather than pointing a command at a checkout. Mounted by app/main.py at
+    /mcp. The standalone stdio entry point below is untouched; both drive the
+    same tools.
+
+    This is still a THIN CLIENT over the REST API, not a second path into the
+    database — the same rule the stdio server keeps. Two things differ when it
+    runs inside the web app, and both are carried in per request rather than
+    read from the environment:
+
+    - The KEY. A stdio server holds one operator's key for its whole life; a
+      hosted one serves whoever connects, so each request's own
+      `Authorization: Bearer msk_...` becomes the key its tools use for the
+      loopback REST calls. The server therefore applies exactly the per-project
+      ACL the REST API would apply to that key — it cannot see more than the
+      caller can. A request with no bearer never reaches here: the Gatekeeper
+      refuses it, because /mcp is not a public path.
+    - The SERVER to call back. The tools call the REST API over HTTP, and the
+      API they must reach is this very process. `scope["server"]` is the
+      address uvicorn is bound to, so the loopback target is derived from it
+      rather than from ODDJOB_URL — which keeps the test harness (an ephemeral
+      port) and production (127.0.0.1:8000 behind nginx) both correct with no
+      configuration. 0.0.0.0/:: is a bind wildcard, not an address to dial, so
+      it is normalised to loopback.
+
+    json_response + stateless_http on purpose: each tools/call is then a
+    self-contained POST answered with one JSON body, no long-lived SSE stream
+    and no session to keep. That is what lets it sit behind the app's existing
+    BaseHTTPMiddleware stack (Gatekeeper, AgentSeal), which a streamed response
+    would fight.
+    """
+    # DNS-rebinding protection OFF, deliberately. It defaults on and, with an
+    # empty host allowlist, rejects every request whose Host header is not
+    # localhost — which is every real one, since this is served on the
+    # engagement box's own name behind nginx. The protection it offers (a
+    # browser on the operator's machine being tricked into calling a
+    # localhost MCP) does not apply to an endpoint that is authenticated by
+    # bearer key, reached server-to-server, and already gated by the app's
+    # Gatekeeper and CORS. Leaving it on would simply break the feature.
+    #
+    # streamable_http_app() is called for its two by-products, not to be
+    # served as-is: it creates the session manager (mcp.session_manager) and
+    # carries the Starlette lifespan that runs it. What it ALSO builds — a
+    # Starlette route whose regex is exactly ^/mcp$ — is the thing to avoid
+    # mounting. Mounted at /mcp, Starlette strips the prefix and hands the sub
+    # app the remainder ("" for /mcp, "/" for /mcp/); neither matches ^/mcp$,
+    # so every request 404s. The session manager's own handle_request does not
+    # route on the path at all — it just speaks the protocol — so mounting THAT
+    # makes both the slashed and unslashed URL work, which matters because a
+    # client adds the server as .../mcp with no trailing slash.
+    from mcp.server.transport_security import TransportSecuritySettings
+    inner = mcp.streamable_http_app(
+        streamable_http_path=_MOUNT_PATH, json_response=True, stateless_http=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False))
+    handle_request = mcp.session_manager.handle_request
+
+    class _Hosted:
+        # A bare ASGI app, NOT BaseHTTPMiddleware: the context variables have to
+        # be set in the SAME task that runs the tool, and BaseHTTPMiddleware
+        # runs its downstream in another task, where a ContextVar set here would
+        # not be visible. Calling handle_request inline keeps one task from the
+        # bearer to the tool.
+        def __init__(self):
+            # app/main.py enters this to run the session manager for the app's
+            # lifetime; a mounted sub-app does not get lifespan events of its
+            # own, so the parent must drive it.
+            self.lifespan = inner.router.lifespan_context
+            self.lifespan_arg = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("type") != "http":
+                await handle_request(scope, receive, send)
+                return
+            auth = ""
+            for k, v in scope.get("headers") or []:
+                if k == b"authorization":
+                    auth = v.decode("latin-1")
+                    break
+            token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+            srv = scope.get("server") or (None, None)
+            host, port = (srv + (None, None))[:2]
+            if host in (None, "", "0.0.0.0", "::"):
+                host = "127.0.0.1"
+            base = f"http://{host}:{port}" if port else None
+            t_key = _req_key_var.set(token or None)
+            t_base = _req_base_var.set(base)
+            try:
+                await handle_request(scope, receive, send)
+            finally:
+                _req_key_var.reset(t_key)
+                _req_base_var.reset(t_base)
+
+    return _Hosted()
 
 
 if __name__ == "__main__":

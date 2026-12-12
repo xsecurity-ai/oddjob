@@ -460,7 +460,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:                                   # noqa: BLE001
         print(f"socks proxy did not start: {e}")
 
-    yield
+    # The mounted MCP server (see /mcp, below) carries its own Starlette
+    # lifespan, and that lifespan is what starts the session manager its
+    # request handler needs — a mounted sub-app does not get lifespan events
+    # from the parent, so without this every /mcp request fails with "task
+    # group is not initialized". Entered here, around the yield, so it is live
+    # for exactly as long as the app is.
+    async with _mcp_http.lifespan(_mcp_http.lifespan_arg):
+        yield
     for srv in (proxy_srv, proxy_tls_srv):
         if srv is not None:
             srv.close()
@@ -611,6 +618,31 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           timeline.router,
           meta.router):
     app.include_router(r)
+
+# The MCP server, served from this app so a client needs no local checkout:
+# `claude mcp add --transport http oddjob https://HOST/mcp --header
+# "Authorization: Bearer msk_..."`. It is the same thin REST client the stdio
+# oddjob_mcp.py is, served here with per-request bearer auth — see
+# oddjob_mcp.http_app for how the key and the loopback target are carried in,
+# and how it stays inside the caller's ACL. Its session manager is started by
+# the lifespan above. `import oddjob_mcp` resolves because backend/ (its
+# directory) is on the path in every way this runs: cwd for a dev server,
+# PYTHONPATH=/app/backend in the image.
+#
+# Two explicit routes, NOT app.mount("/mcp", ...). A Starlette Mount matches
+# only /mcp/ and /mcp/<sub> — a bare /mcp (which is how a client names the
+# server, with no trailing slash) does not match it, falls through to the SPA
+# catch-all below, which serves GET only, and comes back 405. Two Routes at the
+# exact paths answer both forms with no redirect to depend on, and the handler
+# ignores the path anyway. Added here, BEFORE the SPA catch-all, so they win.
+from starlette.routing import Route as _Route  # noqa: E402
+
+import oddjob_mcp  # noqa: E402
+
+_mcp_http = oddjob_mcp.http_app()
+_mcp_methods = ["GET", "POST", "DELETE"]
+app.router.routes.append(_Route("/mcp", _mcp_http, methods=_mcp_methods))
+app.router.routes.append(_Route("/mcp/", _mcp_http, methods=_mcp_methods))
 
 # Serve the built SPA when it exists, so one process runs the whole app.
 _DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
