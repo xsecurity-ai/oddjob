@@ -12,7 +12,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
-import { terminalBadge } from '../src/lib/terminalHeader'
+import { terminalBadge, endedBanner } from '../src/lib/terminalHeader'
 import { cancelQuestion } from '../src/components/CancelTaskDialog'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { prune, describe as describeState, visibilityDiff } from '../src/lib/useTableState'
@@ -395,6 +395,42 @@ console.log('\n== live terminal header ==')
   const b = terminalBadge('open', true, 'closed')
   check('open session with a dropped socket says reconnecting',
         !b.ok && !b.canType && b.label === 'reconnecting…', JSON.stringify(b))
+}
+
+console.log('\n== ended-session banner ==')
+{
+  // A session that produced output: the transcript IS the record.
+  const b = endedBanner(7, null)
+  check('a session with exchanges ended and points to the transcript',
+        b.lead === 'This session has ended.'
+        && b.sub === 'The transcript below is the record.', JSON.stringify(b))
+}
+{
+  // The bug: 0 exchanges, closed because the ghost never opened it.
+  // It must not claim a transcript that does not exist.
+  const b = endedBanner(0, 'the ghost did not open this shell in time')
+  check('a never-opened session says why, and that nothing was recorded',
+        b.lead === 'The ghost did not open this shell in time.'
+        && b.sub === 'Nothing was recorded.', JSON.stringify(b))
+}
+{
+  const b = endedBanner(0, null)
+  check('an empty session with no note still does not promise a record',
+        b.lead === 'This terminal did not open.'
+        && b.sub === 'Nothing was recorded.', JSON.stringify(b))
+}
+{
+  // Idle means it DID open; with output, there is a transcript.
+  const b = endedBanner(4, 'idle: no activity for 5 minutes')
+  check('an idle close with output keeps the idle lead and the transcript',
+        b.lead === 'This terminal closed after 5 minutes idle.'
+        && b.sub === 'The transcript below is the record.', JSON.stringify(b))
+}
+{
+  const b = endedBanner(0, 'idle: no activity for 5 minutes')
+  check('an idle close with nothing typed records nothing',
+        b.lead === 'This terminal closed after 5 minutes idle.'
+        && b.sub === 'Nothing was recorded.', JSON.stringify(b))
 }
 
 console.log('\n== URL routing ==')
