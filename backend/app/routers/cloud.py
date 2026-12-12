@@ -240,6 +240,33 @@ def server_url_problem(url: str, explicit: bool) -> str | None:
     return None
 
 
+def _pin_autoscale_server_url(acct: CloudAccount, request: Request) -> bool:
+    """Pin the URL this request resolves to onto the account so the UNATTENDED
+    autoscale floor can launch. Returns whether it pinned.
+
+    A background sweep has no request to infer the server URL from, so
+    `autoscale._scale_up_one` needs `acct.server_url` set -- without it the
+    floor bails with "no server_url set; cannot launch unattended" and quietly
+    launches nothing, so an account reads "autoscale on" while its fleet sits
+    empty forever (only a server log says why). Interactive launches never hit
+    this because `effective_server_url` infers the address from THEIR request.
+
+    So when autoscaling is being turned on and no URL was ever set, pin the one
+    this (interactive) request resolves to -- the very address interactive
+    launches already use -- giving the unattended floor something to dial. Only
+    a URL we would actually launch at: a GUESSED http:// (no proxy headers, our
+    own loopback) is left unset, so `EffectiveOut.server_url_problem` tells the
+    operator to set a real one rather than the floor dialing a dead address.
+    """
+    if not acct.autoscale_enabled or acct.server_url:
+        return False
+    url, explicit = effective_server_url(acct, request)
+    if server_url_problem(url, explicit) is not None:
+        return False
+    acct.server_url = url
+    return True
+
+
 def _out(acct: CloudAccount, live: int,
          request: Request | None = None) -> CloudAccountOut:
     eff = problem = None
@@ -418,6 +445,10 @@ async def set_account(body: CloudAccountIn, request: Request,
         acct = CloudAccount(project_id=pr.id, provider="aws")
         session.add(acct)
     _apply(acct, body)
+    # Same reason as set_autoscale: if this PUT turns autoscaling on but leaves
+    # Server URL blank, pin the one this request resolves to so the unattended
+    # floor is not a silent no-op.
+    _pin_autoscale_server_url(acct, request)
     await audit.record(session, "ui", "cloud.account", user=user,
                        project_code=pr.code, detail=_set_detail(acct, "project"))
     await session.commit()
@@ -577,6 +608,10 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     it = body.instance_type.strip()
     if it:
         own.instance_type = it
+    # So the unattended floor can actually launch: a background sweep has no
+    # request to infer the server URL from, and without one set the floor is a
+    # no-op while the panel still reads "autoscale on". See the helper.
+    pinned = _pin_autoscale_server_url(own, request)
     await audit.record(
         session, "ui", "cloud.autoscale", user=user, project_code=pr.code,
         detail=(f"autoscaling {'on' if body.enabled else 'off'} "
@@ -584,7 +619,9 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
                 f"max={body.max if body.max is not None else 'account ceiling'} "
                 f"regions={','.join(regions) or 'all'} type={own.instance_type}"
                 + (" (created project override from the site account)"
-                   if cloned else "")))
+                   if cloned else "")
+                + (f" (pinned server_url={own.server_url} for unattended launch)"
+                   if pinned else "")))
     await session.commit()
     await session.refresh(own)
     await broker.publish("agents", action="cloud", project=pr.code)

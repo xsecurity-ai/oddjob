@@ -166,6 +166,15 @@ export function AutoscalingPanel({ project, effective }:
 
         {configured && enabled && (
           <>
+            {effective?.server_url_problem && (
+              // Autoscaling is on but the unattended floor has no server to
+              // dial, so the fleet stays empty with nothing on screen to say
+              // why. Name the missing half rather than look idle.
+              <Typography sx={{ width: '100%', fontSize: 11, color: neon.red }}>
+                Autoscaling is on, but Ghosts cannot launch unattended until a
+                Server URL is set on the account: {effective.server_url_problem}
+              </Typography>
+            )}
             <TextField label="Min" type="number" size="small" value={min}
               disabled={!canEdit}
               onChange={(e) => { setMin(e.target.value); touch() }}
