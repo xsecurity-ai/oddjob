@@ -295,7 +295,7 @@ function Summary({ h }: { h: SiteHealth }) {
   )
 }
 
-function Card({ title, state, lines, error, children }: {
+function Card({ title, state, lines, error, action, children }: {
   title: string
   state: HealthState
   lines: Array<[string, React.ReactNode]>
@@ -304,6 +304,9 @@ function Card({ title, state, lines, error, children }: {
    *  hiding it the moment things recover is how an intermittent fault
    *  stays invisible for a month. */
   error?: string | null
+  /** An optional control in the header, left of the state chip — e.g. a
+   *  per-card refresh button for a card on its own refetch cadence. */
+  action?: React.ReactNode
   children?: React.ReactNode
 }) {
   return (
@@ -333,7 +336,10 @@ function Card({ title, state, lines, error, children }: {
           fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.14em',
           textTransform: 'uppercase', color: neon.cyan, textShadow: glow(neon.cyan, 0.4),
         }}>{title}</Typography>
-        <StateChip state={state} />
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+          {action}
+          <StateChip state={state} />
+        </Stack>
       </Stack>
       <Stack spacing={0.4}>
         {lines.map(([k, v]) => (
@@ -408,6 +414,25 @@ export function HealthView() {
     queryKey: ['site-health'],
     queryFn: api.siteHealth,
     refetchInterval: 15_000,
+  })
+
+  // The fleet's version spread moves slowly — a ghost only changes version
+  // on a redeploy — so the Ghost versions card runs on its own 15-minute
+  // cadence with its own refresh control, rather than riding the 15s
+  // whole-page poll. Seeded from the site-health already in cache (the main
+  // query above resolves first, past the early return below) and held fresh
+  // for the interval, so it shows at once instead of flashing empty and does
+  // not add a fetch on mount; after that it refetches itself every 15 minutes
+  // or when the card's button is pressed.
+  const versions = useQuery({
+    queryKey: ['ghost-versions'],
+    queryFn: api.siteHealth,
+    select: (sh: SiteHealth) => sh.ghosts.versions,
+    refetchInterval: 15 * 60 * 1000,
+    staleTime: 15 * 60 * 1000,
+    initialData: () => qc.getQueryData<SiteHealth>(['site-health']),
+    initialDataUpdatedAt: () =>
+      qc.getQueryState(['site-health'])?.dataUpdatedAt,
   })
 
   if (health.isLoading) {
@@ -625,7 +650,11 @@ export function HealthView() {
           ) : null}
         </Card>
 
-        <GhostVersionsCard fleet={dr.versions} />
+        <GhostVersionsCard
+          fleet={versions.data ?? dr.versions}
+          onRefresh={() => { void versions.refetch() }}
+          refreshing={versions.isFetching}
+        />
 
         <Card title="Server" state="ok"
           lines={[
@@ -696,10 +725,27 @@ export function HealthView() {
  *  `version` on register for a long time, so in practice this is an
  *  agent created in the UI that has not yet enrolled, or one built
  *  before the field existed. Either way it is a gap, not a zero. */
-function GhostVersionsCard({ fleet }: { fleet: GhostFleetVersions }) {
+function GhostVersionsCard({ fleet, onRefresh, refreshing }: {
+  fleet: GhostFleetVersions
+  onRefresh?: () => void
+  refreshing?: boolean
+}) {
   const rows = fleet.versions ?? []
   return (
     <Card title="Ghost versions" state={fleet.state}
+      action={onRefresh ? (
+        <Tooltip title="Refresh ghost versions">
+          {/* span so the Tooltip still works while the button is disabled */}
+          <span>
+            <IconButton size="small" onClick={onRefresh} disabled={refreshing}
+              aria-label="refresh ghost versions">
+              {refreshing
+                ? <CircularProgress size={14} />
+                : <RefreshIcon fontSize="small" />}
+            </IconButton>
+          </span>
+        </Tooltip>
+      ) : undefined}
       lines={[
         ['versions in use', String(fleet.distinct)],
         ['ghosts reporting', String(fleet.reported)],
