@@ -1035,8 +1035,23 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         # build. The second used to be invisible here, so a fleet of
         # old ghosts showed nothing wrong while failing every task of
         # a newer kind.
+        #
+        # `shell` is excluded from the runner test: it is a TASK_KINDS
+        # member (for kind validation and import_as), but a Ghost does
+        # NOT serve it through the task-runner registry -- an
+        # interactive/jailed terminal is the host_shell subsystem
+        # (ReconcileHostShells / ReconcileJailShells), so a Ghost never
+        # lists `shell` in `runner_kinds`. Leaving it in the test marked
+        # every Ghost new enough to report its runners as "cannot run
+        # shell" while one too old to report (runner_kinds NULL, read as
+        # yes) looked fine -- backwards. Shell capability is host_shell:
+        # in cannot_run only when the Ghost has explicitly turned it off
+        # (GHOST_HOST_SHELL=0). None (not yet reported) is left out, as
+        # the old-ghost path already did.
         cannot_run=sorted({k for k in KIND_TOOL if not _has_tool(a, k)}
-                          | {k for k in TASK_KINDS if not _has_runner(a, k)}),
+                          | {k for k in TASK_KINDS
+                             if k != "shell" and not _has_runner(a, k)}
+                          | ({"shell"} if a.host_shell is False else set())),
         runner_kinds=(_jlist(a.runner_kinds)
                       if a.runner_kinds is not None else None),
         # The lower of the two, which is what the dispatcher honours.
