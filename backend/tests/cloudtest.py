@@ -3287,6 +3287,29 @@ async def autoscale_panel_section():
             out["eff"] = await cloud_router.effective(
                 fake_request(), project=pr.code, pr=pr, session=s)
 
+            # The unattended floor needs a server_url to dial; the background
+            # sweep has no request to infer one from. Enabling autoscale pins
+            # the URL THIS request resolves to -- but only a usable one. A
+            # guessed http:// (no proxy headers) is left unset so the panel can
+            # say so, rather than the floor dialing a dead address forever.
+            acct.server_url = None
+            await s.commit()
+            out["pin_http"] = await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=1, max=None,
+                                         regions=[], instance_type=""),
+                fake_request(), project=pr.code, pr=pr, user=root, session=s)
+            await s.refresh(acct)
+            out["pin_http_url"] = acct.server_url
+            # Behind the proxy the request resolves to https, so it IS pinned.
+            acct.server_url = None
+            await s.commit()
+            out["pin_https"] = await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=1, max=None,
+                                         regions=[], instance_type=""),
+                fake_request(FWD), project=pr.code, pr=pr, user=root, session=s)
+            await s.refresh(acct)
+            out["pin_https_url"] = acct.server_url
+
             # Clone-from-site: a site account and a project with no override.
             prx = (await s.execute(
                 select(Project).where(Project.code == "CLOUD-2"))).scalar_one()
@@ -3351,6 +3374,15 @@ check("autoscale PUT: effective comes back with the new settings",
 check("autoscale PUT: /effective reads the same back",
       r["eff"].autoscale_enabled is True and r["eff"].autoscale_min == 2
       and r["eff"].autoscale_max == 12, str(r["eff"]))
+check("enabling autoscale over a GUESSED http:// URL pins nothing (floor would "
+      "dial a dead address); the problem is surfaced instead",
+      r["pin_http_url"] is None and r["pin_http"].server_url_problem is not None,
+      f"url={r['pin_http_url']!r} problem={r['pin_http'].server_url_problem!r}")
+check("enabling autoscale pins the request's https URL, so the unattended "
+      "floor has a server to dial (fixes autoscale-on-but-empty-fleet)",
+      r["pin_https_url"] == "https://oddjob.acme.example"
+      and r["pin_https"].server_url_problem is None,
+      f"url={r['pin_https_url']!r} problem={r['pin_https'].server_url_problem!r}")
 check("clone: the project had no override before", r["before"] is None)
 _own = r["own"]
 check("clone: enabling on a site-only project creates a project override",
