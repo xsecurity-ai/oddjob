@@ -156,6 +156,18 @@ export function NmapScanDialog({ project, targets, onClose, onQueued }: {
                 onChange={(e) => set('skipHostDiscovery', e.target.checked)} />}
               label={<Flag text="Skip host discovery, treat every target as online"
                             flag="-Pn" />} />
+            <Tooltip title={o.ports.trim()
+              ? 'nmap refuses -F alongside a port list — clear Ports to use it'
+              : o.scan === 'udp'
+                ? 'A TCP top-100 sweep; it cannot combine with a UDP scan'
+                : 'Limit the sweep to nmap’s 100 commonest ports'}>
+              <FormControlLabel
+                control={<Checkbox size="small" checked={o.fast}
+                  disabled={!!o.ports.trim() || o.scan === 'udp'}
+                  onChange={(e) => set('fast', e.target.checked)} />}
+                label={<Flag text="Fast scan: nmap's 100 commonest ports"
+                              flag="-F" />} />
+            </Tooltip>
             <FormControlLabel
               control={<Checkbox size="small" checked={o.aggressive}
                 onChange={(e) => set('aggressive', e.target.checked)} />}

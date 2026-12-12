@@ -2123,15 +2123,17 @@ export const api = {
    *  Two integers the Enumerate menu is built on. The browser used to
    *  work them out from every row in the project. */
   targetGaps: (project: string) =>
-    req<{ needs_name: number; needs_address: number }>(
+    req<{ needs_name: number; needs_address: number; needs_ports: number }>(
       '/api/targets/gaps' + qs({ project })),
   /** The gap SUBJECTS themselves, for the "all" sweeps.
    *
    *  Separate from the counts because the counts are read on every
    *  visit to the page and this is read when somebody chooses to act
-   *  — a list of several thousand names, against two integers. */
-  targetGapSubjects: (project: string, kind: 'name' | 'address') =>
-    req<{ needs_name: number; needs_address: number; subjects: string[] }>(
+   *  — a list of several thousand names, against three integers.
+   *  `ports` is the hosts with no open port recorded, to rescan. */
+  targetGapSubjects: (project: string, kind: 'name' | 'address' | 'ports') =>
+    req<{ needs_name: number; needs_address: number; needs_ports: number
+          subjects: string[] }>(
       '/api/targets/gaps' + qs({ project, subjects: kind })),
 
   /** A handful of targets matching what someone has typed.

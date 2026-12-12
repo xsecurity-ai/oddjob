@@ -91,11 +91,17 @@ export function parseSubjects(raw: string): string[] {
 
 export function ScanRangesDialog({ project, selected = [], onClose,
                                   onQueued, onRefusedScope,
-                                  refusedScope = [] }: {
+                                  refusedScope = [], defaultTool = 'masscan' }: {
   project: string
   /** Rows ticked in the grid behind this. When there are any, they are
-   *  what the operator meant, so they lead and start checked. */
+   *  what the operator meant, so they lead and start checked. The
+   *  "rescan hosts with no open ports" action seeds this with that
+   *  set, so the same dialog serves both. */
   selected?: Array<{ host: string; ip_address?: string | null }>
+  /** Which tool the dialog opens on. `both` is what the no-open-ports
+   *  rescan wants — a fast masscan sweep and an nmap identify pass over
+   *  the same hosts — and is otherwise an ordinary menu choice. */
+  defaultTool?: 'masscan' | 'nmap' | 'both'
   onClose: () => void
   /** Reports on the work once it finishes; this has already closed. */
   onQueued?: Report
@@ -113,7 +119,7 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   const fleet = useFleet(project)
   const [agent, setAgent] = useState<AgentChoice>(null)
   const [region, setRegion] = useState('')
-  const [tool, setTool] = useState<'masscan' | 'nmap'>('masscan')
+  const [tool, setTool] = useState<'masscan' | 'nmap' | 'both'>(defaultTool)
   const [ports, setPorts] = useState('80,443,8080,8443')
   /** Which nmap scan to run, or '' to let the agent decide as before.
    *
@@ -151,7 +157,7 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   // choice anybody should make without knowing how many that is.
   // nmap only: masscan has no technique, so asking a coverage
   // question on its behalf would answer about a scan it cannot run.
-  const covTech = tool === 'nmap' ? technique : ''
+  const covTech = tool !== 'masscan' ? technique : ''
   const unscanned = useQuery({
     queryKey: ['targets-unscanned', project, covTech, covTech ? ports : ''],
     queryFn: () => api.unscannedTargets(project, covTech || undefined,
@@ -211,13 +217,15 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   const priv = rawSockets(fleet, agent)
   // masscan does not degrade. Without raw sockets it refuses outright
   // rather than falling back, so offering it against an unprivileged
-  // agent queues a task that can only fail.
-  const masscanImpossible = tool === 'masscan' && priv === false
+  // agent queues a task that can only fail. `both` runs masscan too,
+  // so the same block applies.
+  const masscanImpossible = tool !== 'nmap' && priv === false
   // -sS is the only technique that needs the privilege. -sT is an
   // ordinary connect() and -sV probes over normal connections, so an
   // unprivileged agent runs both — and, by the coverage ordering,
-  // then produces stronger results than -sS would.
-  const synImpossible = tool === 'nmap' && technique === 'syn' && priv === false
+  // then produces stronger results than -sS would. `both` carries the
+  // nmap half, so it is covered the same way.
+  const synImpossible = tool !== 'masscan' && technique === 'syn' && priv === false
   const regionMissing = needsRegion(fleet, agent) && !region.trim()
   const stop = !subjects.length || !!fleet.blocked || regionMissing
                || masscanImpossible || synImpossible
@@ -233,19 +241,58 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   // that will never be run in that form.
   const head = subjects[0] ?? '<nothing selected>'
   const more = ''
-  const argv = tool === 'masscan'
-    ? `masscan -oX <task output> -p ${ports || '80,443,8080,8443'} --rate 1000 `
-      + head + more
-    : `nmap -oX <task output>${ports ? ` -p ${ports}` : ''}`
-      + (technique === 'syn' ? ' -sS'
-         : technique === 'connect' ? ' -sT'
-         : technique === 'version' ? ' -sV'
-         : technique === 'udp' ? ' -sU --top-ports 20 -sV'
-         // No technique named: what the agent does on its own, which
-         // depends on whether it has raw sockets.
-         : ' -sV' + (priv === true ? ' -sS' : priv === null
-             ? ' [-sS if the agent has raw sockets]' : ''))
-      + ` ${head}${more}`
+  const masscanArgv = `masscan -oX <task output> -p ${ports || '80,443,8080,8443'}`
+    + ` --rate 1000 ` + head + more
+  const nmapArgv = `nmap -oX <task output>${ports ? ` -p ${ports}` : ''}`
+    + (technique === 'syn' ? ' -sS'
+       : technique === 'connect' ? ' -sT'
+       : technique === 'version' ? ' -sV'
+       : technique === 'udp' ? ' -sU --top-ports 20 -sV'
+       // No technique named: what the agent does on its own, which
+       // depends on whether it has raw sockets.
+       : ' -sV' + (priv === true ? ' -sS' : priv === null
+           ? ' [-sS if the agent has raw sockets]' : ''))
+    + ` ${head}${more}`
+  // `both` runs the two in order — the sweep finds what is open, the
+  // identify pass says what it is — so the preview shows both lines.
+  const argv = tool === 'masscan' ? masscanArgv
+             : tool === 'nmap' ? nmapArgv
+             : `${masscanArgv}\n${nmapArgv}`
+
+  // The tool(s) to run and the args each understands. masscan takes
+  // only ports; nmap takes ports and, when one is named, a technique.
+  // Passing nmap's `technique` to masscan would be an arg it ignores,
+  // and `both` is the two in order — so each step carries its own.
+  const toolSteps = (): Array<{ kind: 'masscan' | 'nmap'
+                                extra: Record<string, unknown> }> => {
+    const p = ports.trim()
+    const m: Record<string, unknown> = {}
+    if (p) m.ports = p
+    const n: Record<string, unknown> = {}
+    if (p) n.ports = p
+    if (technique) n.technique = technique
+    return tool === 'masscan' ? [{ kind: 'masscan', extra: m }]
+         : tool === 'nmap' ? [{ kind: 'nmap', extra: n }]
+         : [{ kind: 'masscan', extra: m }, { kind: 'nmap', extra: n }]
+  }
+  const toolLabel = tool === 'both' ? 'masscan + nmap' : tool
+
+  /** Queue every step over `subs`, in order, folding the answers into
+   *  one total and one refusal list — so `both` reads as a single
+   *  action rather than two half-reported ones. One task per subject
+   *  per step: forty ranges in one task is forty on one agent while
+   *  the fleet idles, and one failure takes the lot. */
+  const queueSteps = async (subs: string[],
+      plan: Array<{ kind: 'masscan' | 'nmap'; extra: Record<string, unknown> }>) => {
+    let queued = 0
+    const failed: Array<{ subject: string; why: string }> = []
+    for (const step of plan) {
+      const r = await queueEach(project, agent, step.kind, subs, step.extra, region)
+      queued += r.ids.length
+      failed.push(...r.failed)
+    }
+    return { queued, failed }
+  }
 
   const run = () => {
     // Snapshotted before closing: these derive from queries and from
@@ -253,9 +300,7 @@ export function ScanRangesDialog({ project, selected = [], onClose,
     // on screen when Queue was pressed rather than whatever exists
     // afterwards.
     const subs = [...subjects]
-    const extra: Record<string, unknown> = {}
-    if (ports.trim()) extra.ports = ports.trim()
-    if (tool === 'nmap' && technique) extra.technique = technique
+    const plan = toolSteps()
     const parts = [
       fromSelected.length && `${fromSelected.length} selected target(s)`,
       fromManual.length && `${fromManual.length} typed in`,
@@ -266,28 +311,26 @@ export function ScanRangesDialog({ project, selected = [], onClose,
     ].filter(Boolean)
 
     detach(async () => {
-      // One task per range, not one task holding all of them: forty
-      // ranges in a single task is forty ranges on one agent while the
-      // rest of the fleet is idle, and one failure takes the lot.
-      const { ids, failed } = await queueEach(project, agent, tool, subs,
-                                              extra, region)
+      const { queued, failed } = await queueSteps(subs, plan)
       await qc.invalidateQueries({ queryKey: ['agents'] })
 
       // Offered rather than merely reported — see `onRefusedScope`.
       const oos = failed.filter((f) => /scope/i.test(f.why))
       if (oos.length) onRefusedScope?.(oos.map((f) => f.subject))
 
-      if (!ids.length) {
+      if (!queued) {
         throw new Error(`Nothing was queued. ${failed[0]?.why ?? ''}`)
       }
-      return `Queued ${ids.length} task${ids.length === 1 ? '' : 's'}, one `
-           + `per target, over ${parts.join(' + ')}`
+      return `Queued ${queued} task${queued === 1 ? '' : 's'}`
+           + (tool === 'both' ? ' (masscan then nmap)' : ', one per target')
+           + `, over ${parts.join(' + ')}`
            + (failed.length
               ? `. ${failed.length} refused: ${failed[0].subject} — `
                 + `${failed[0].why}`
               : `. Results import into ${project} as each reports back.`)
     }, onQueued, onClose,
-       `Queueing ${subs.length} ${tool} task${subs.length === 1 ? '' : 's'}…`)
+       `Queueing ${subs.length * plan.length} ${toolLabel} `
+       + `task${subs.length * plan.length === 1 ? '' : 's'}…`)
   }
 
   /** Add the refused ranges to the scope, then queue them.
@@ -298,16 +341,14 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   const addScopeAndQueue = () => {
     if (!outOfScope.length) return
     const ranges = [...outOfScope]
-    const extra: Record<string, unknown> = {}
-    if (ports.trim()) extra.ports = ports.trim()
+    const plan = toolSteps()
     detach(async () => {
       await api.addProjectScope(project, { lines: ranges, included: true })
-      const { ids, failed } = await queueEach(project, agent, tool, ranges,
-                                              extra, region)
+      const { queued, failed } = await queueSteps(ranges, plan)
       await qc.invalidateQueries()
       return `Added ${ranges.length} range`
            + `${ranges.length === 1 ? '' : 's'} to scope and queued `
-           + `${ids.length} task${ids.length === 1 ? '' : 's'}`
+           + `${queued} task${queued === 1 ? '' : 's'}`
            + (failed.length ? `; ${failed.length} still refused` : '')
     }, onQueued, onClose,
        `Adding ${ranges.length} range${ranges.length === 1 ? '' : 's'} to `
@@ -512,15 +553,21 @@ export function ScanRangesDialog({ project, selected = [], onClose,
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5 }}>
             <TextField select size="small" label="Tool" value={tool}
               sx={{ minWidth: 200 }}
-              slotProps={{ select: { native: true } }}
-              onChange={(e) => setTool(e.target.value as 'masscan' | 'nmap')}>
+              slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
+              onChange={(e) => setTool(e.target.value as 'masscan' | 'nmap' | 'both')}>
               <option value="masscan">masscan — fast sweep</option>
               <option value="nmap">nmap — slower, identifies services</option>
+              <option value="both">both — masscan sweep, then nmap identifies</option>
             </TextField>
-            {tool === 'nmap' && (
+            {tool !== 'masscan' && (
+              // `inputLabel: { shrink: true }` keeps the "Scan type"
+              // label floated above the box. A native select whose
+              // value is the empty string ("agent decides") reads as
+              // empty to MUI, so without this the label drops back down
+              // on top of the selected option text and the two overlap.
               <TextField select size="small" label="Scan type" value={technique}
                 sx={{ minWidth: 200 }}
-                slotProps={{ select: { native: true } }}
+                slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
                 onChange={(e) => setTechnique(
                   e.target.value as '' | 'syn' | 'connect' | 'version' | 'udp')}
                 helperText={technique === 'udp'
@@ -538,7 +585,7 @@ export function ScanRangesDialog({ project, selected = [], onClose,
             <TextField size="small" label="Ports" value={ports}
               sx={{ flex: 1, minWidth: 200 }}
               onChange={(e) => setPorts(e.target.value)}
-              helperText={tool === 'masscan'
+              helperText={tool !== 'nmap'
                 ? 'masscan needs ports; the agent defaults to 80,443,8080,8443.'
                 : technique === 'udp'
                   ? 'Leave empty for the top-20 UDP ports, or name specific ones.'
