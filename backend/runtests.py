@@ -117,6 +117,7 @@ SUITES = [
     "tests/roetest.py",
     "tests/lifecycletest.py",
     "tests/mcptest.py",
+    "tests/mcphttptest.py",
     "tests/eventstest.py",
     "tests/automationtest.py",
     "tests/portcoveragetest.py",

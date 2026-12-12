@@ -13,7 +13,7 @@ and write it directly.
 ```
 backend/    FastAPI, SQLAlchemy 2, PostgreSQL  → http://127.0.0.1:8000
 frontend/   React 19, Vite 7, MUI 7 + DataGrid → http://127.0.0.1:5173 (dev)
-backend/oddjob_mcp.py   MCP server (stdio)
+backend/oddjob_mcp.py   MCP server (stdio, and served by the app at /mcp)
 ```
 
 ## Run it
@@ -1241,6 +1241,16 @@ and in bursts.
 
 ## MCP
 
+Served by the app over HTTP, so a client needs no checkout — the bearer key
+rides in the header:
+
+```bash
+claude mcp add --transport http oddjob https://your-oddjob-host/mcp \
+  --header "Authorization: Bearer msk_…"
+```
+
+Or run it locally over stdio against a checkout:
+
 ```bash
 claude mcp add oddjob --env ODDJOB_API_KEY=msk_… -- \
   uv --directory /Users/brandon/Desktop/oddjob/backend run python oddjob_mcp.py
@@ -1248,7 +1258,9 @@ claude mcp add oddjob --env ODDJOB_API_KEY=msk_… -- \
 
 Mint a key in the API (`POST /api/auth/keys?name=mcp`). The MCP server is a
 thin client over the HTTP API, **not** a second path into the database, so it
-gets exactly the same per-project ACL as the browser. Eleven tools:
+gets exactly the same per-project ACL as the browser. Over HTTP the key comes
+from each request's `Authorization` header (so one endpoint serves many keys);
+over stdio it is the `ODDJOB_API_KEY` in the environment. Eleven tools:
 `list_projects`, `create_project`, `list_targets`, `get_target`,
 `set_target_flags`, `list_ports`, `list_services`, `list_vulns`,
 `bulk_import`, `stats`, `whoami`.
