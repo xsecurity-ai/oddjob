@@ -73,12 +73,22 @@ async def _host_shell_opened(session: AsyncSession, agent: Agent,
     sid, reason = proxytunnel.decode_hostshell(frame)
     s = await session.get(ShellSession, sid)
     if (s is None or s.project_id != agent.project_id
-            or s.agent_id != agent.id or s.kind != "host"):
+            or s.agent_id != agent.id or s.kind not in ("host", "jail")):
         # Not ours to open. A HOSTSHELL naming a session that is not a
-        # pending host shell on THIS agent is either stale (the
+        # pending host OR jail shell on THIS agent is either stale (the
         # operator closed it, the server restarted) or wrong, and
         # binding a stream to it would attach a terminal to the wrong
         # row. Dropped, and the Ghost's stream is told to go.
+        #
+        # `jail` belongs here beside `host`: a jailed terminal is the
+        # same PTY-on-a-stream opened over the same tunnel with the same
+        # HOSTSHELL frame -- it differs only in the egress cage the Ghost
+        # builds around it, which is invisible from this side. Accepting
+        # only `host` here was the bug that made EVERY jail sit pending
+        # until its TTL fired the generic "did not open in time": the
+        # Ghost opened the shell and announced it, the server dropped the
+        # announcement as "not ours" and told the Ghost to close the
+        # stream, and host shells looked fine while jails never opened.
         await agent_close(agent, frame.stream)
         return
     if s.state != "pending":
@@ -90,9 +100,11 @@ async def _host_shell_opened(session: AsyncSession, agent: Agent,
         return
 
     if reason:
-        # The Ghost could not give a shell -- host shells off, or the
-        # PTY would not spawn. Said on the session so the terminal
-        # stops waiting and shows it, rather than a spinner for ever.
+        # The Ghost could not give a shell -- host shells off, the PTY
+        # would not spawn, or (for a jail) the egress cage would not
+        # build or the shell could not drop into its jail uid. Said on
+        # the session so the terminal stops waiting and shows it, rather
+        # than a spinner for ever.
         s.state = "closed"
         s.closed_at = datetime.now(UTC)
         s.probe_note = reason[:200]

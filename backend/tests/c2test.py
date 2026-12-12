@@ -1044,6 +1044,44 @@ check("...and a `hosts` name list, empty for an IP-literal host",
 check("...and NOT in the plain host-shell set an old ghost reads",
       JSID not in asyncio.run(desired_shells()), str(asyncio.run(desired_shells())))
 
+# The bug this guards against: the ghost opens the jailed PTY and announces it
+# with a HOSTSHELL frame -- the SAME frame a host shell uses -- but the server
+# accepted the announcement only for `kind == "host"`, so every jail was
+# dropped as "not ours", the ghost was told to close the stream, and the
+# session sat pending until its 90s TTL wrote the generic "did not open in
+# time". Host shells worked; jails never opened, on any ghost. `host_shell_opens`
+# drives that exact frame; here it must flip a `jail` row too.
+check("the ghost's HOSTSHELL flips a pending JAIL row to open, like a host shell",
+      asyncio.run(host_shell_opens(JSID, 778)) == "open")
+check("...and the hub holds the jail session, so keystrokes have a route home",
+      hub.holds(JSID) is True)
+
+# The jail refusal path: a ghost that cannot build the cage or drop into the
+# jail uid (no SETUID, say) reports it on the same frame, and the operator must
+# see THAT reason -- not a spinner until the TTL writes the generic note.
+async def jail_refused(reason):
+    async with SessionLocal() as s:
+        row = ShellSession(
+            project_id=(await s.get(Target, TGID)).project_id, agent_id=GID,
+            kind="jail", target_id=TGID, state="pending", probe="shell",
+            probe_note="jailed terminal", jail_cidrs="198.51.100.7")
+        s.add(row)
+        await s.flush()
+        sid = row.id
+        await s.commit()
+        a = await s.get(Agent, GID)
+        hub.register(a.id, _record)
+        frame = proxytunnel.decode(proxytunnel.encode_hostshell(0, sid, reason))
+        await shellwork.on_frame(s, a, frame)
+        row = await s.get(ShellSession, sid)
+        return row.state, row.probe_note
+
+
+_jwhy = "could not confine the shell: operation not permitted"
+_jst, _jnote = asyncio.run(jail_refused(_jwhy))
+check("a jail the ghost could not cage closes with the reason, not a spinner",
+      _jst == "closed" and _jnote == _jwhy, f"{_jst} {_jnote}")
+
 # _jail_hostnames: the primary name first, then aliases, deduped, lower-cased,
 # trailing dot stripped, IP-literals and a malformed list dropped. This is the
 # name set the ghost resolves into the cage and maps in /etc/hosts.
