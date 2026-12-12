@@ -151,6 +151,12 @@ export function TargetsView({ project }: { project: string | null }) {
   const [detecting, setDetecting] = useState(false)
   const [picking, setPicking] = useState(false)
   const [scanningRanges, setScanningRanges] = useState(false)
+  // The hosts with no open port recorded, fetched when "Rescan hosts
+  // with no open ports" is chosen. Non-null opens Scan New Ranges
+  // seeded with them and defaulted to run both masscan and nmap. Held
+  // apart from `scanningRanges` so the ordinary "Scan new ranges"
+  // entry still opens empty.
+  const [emptyScan, setEmptyScan] = useState<string[] | null>(null)
   const [webDiscovery, setWebDiscovery] = useState(false)
   // httpx or nuclei, or neither. One dialog: they differ in
   // what they are pointed at, and the server decides that.
@@ -341,6 +347,10 @@ export function TargetsView({ project }: { project: string | null }) {
   // they would describe if they were still counted from `rows`.
   const unnamedCount = counts.data?.needs_name ?? 0
   const unaddressedCount = counts.data?.needs_address ?? 0
+  // Hosts the estate holds with no open port recorded — scanned and
+  // answered on nothing, or never scanned at all. The "rescan these"
+  // action is gated on it being > 0.
+  const noPortsCount = counts.data?.needs_ports ?? 0
   // The selected ones stay client-side and are still correct: you
   // can only select rows you can see.
   const unnamedSelected = useMemo(
@@ -353,7 +363,7 @@ export function TargetsView({ project }: { project: string | null }) {
   // back to the table, which is the next thing they want; the
   // confirmation still matters, so it is not simply dropped.
   const closeAll = () => {
-    setDetecting(false); setScanningRanges(false); setNmapOn(null)
+    setDetecting(false); setScanningRanges(false); setEmptyScan(null); setNmapOn(null)
     setWebDiscovery(false)
     setProbe(null)
     setLookup(null)
@@ -383,6 +393,15 @@ export function TargetsView({ project }: { project: string | null }) {
     if (a === 'detect-domains') setDetecting(true)
     else if (a === 'geolocate') geolocate.mutate()
     else if (a === 'scan-ranges') setScanningRanges(true)
+    else if (a === 'scan-empty') {
+      // The 0-open-port set is the ESTATE's, not the page's, so it is
+      // fetched when the action is taken rather than read off the grid
+      // behind this. Opening Scan New Ranges seeded with them and
+      // defaulted to "both" is the rescan: a masscan sweep to find what
+      // is open and an nmap pass to say what it is.
+      void api.targetGapSubjects(project as string, 'ports')
+        .then((r) => { setEmptyScan(r.subjects); setScanningRanges(true) })
+    }
     else if (a === 'web-discovery') setWebDiscovery(true)
     else if (a === 'probe-web') setProbe('httpx')
     else if (a === 'template-scan') setProbe('nuclei')
@@ -865,11 +884,19 @@ export function TargetsView({ project }: { project: string | null }) {
           onClose={() => setDetecting(false)} />
       )}
       {scanningRanges && project && (
-        <ScanRangesDialog project={project} selected={selectedRows}
+        <ScanRangesDialog project={project}
+          // Seeded with the no-open-port hosts when the rescan action
+          // opened this; otherwise whatever is ticked in the grid.
+          selected={emptyScan
+            ? emptyScan.map((host) => ({ host }))
+            : selectedRows}
+          defaultTool={emptyScan ? 'both' : 'masscan'}
           onQueued={queued}
           refusedScope={refusedScope}
           onRefusedScope={reopenForScope}
-          onClose={() => { setScanningRanges(false); setRefusedScope([]) }} />
+          onClose={() => {
+            setScanningRanges(false); setRefusedScope([]); setEmptyScan(null)
+          }} />
       )}
       {webDiscovery && project && (
         <WebDiscoveryDialog project={project}
@@ -983,6 +1010,7 @@ export function TargetsView({ project }: { project: string | null }) {
               unnamedSelectedCount={unnamedSelected.length}
               unaddressedCount={unaddressedCount}
               unaddressedSelectedCount={unaddressedSelected.length}
+              noPortsCount={noPortsCount}
               geoUsable={geo.data?.usable ?? false}
               geoPending={geo.data?.remaining ?? 0} />
             {/* Shown whenever a lookup has come home with anything to
