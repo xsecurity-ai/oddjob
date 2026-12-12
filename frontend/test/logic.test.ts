@@ -353,7 +353,7 @@ check('every theme fills every slot',
         .map((t) => t.id).join(',') || 'all ok')
 check('theme ids are unique',
       new Set(THEMES.map((t) => t.id)).size === THEMES.length)
-check('14 themes', THEMES.length === 14, String(THEMES.length))
+check('at least 24 themes', THEMES.length >= 24, String(THEMES.length))
 check('only Synthwave draws the grid decor',
       THEMES.filter((t) => t.decor === 'synthwave').map((t) => t.id).join() === 'synthwave84')
 check('no light theme claims glow',
