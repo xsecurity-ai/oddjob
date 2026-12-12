@@ -975,6 +975,27 @@ check("...filed AGAINST the target, unlike a plain host shell",
 check("...and carries the egress leash of the target's addresses",
       r.get("jail_cidrs") == ["198.51.100.7"], str(r.get("jail_cidrs")))
 
+# A target SHARED into this project (owned by another engagement, a member
+# here through TargetShare) is in this project's grid and is offered the
+# terminal icon on its row, so its jailed terminal has to open too -- not
+# 404 "no target N". The bug: open_target_shell resolved the target by a
+# strict project_id ownership test, so a shared host the operator could
+# plainly see in the list refused its own terminal, while the grid, the REST
+# resolver and the session-attach endpoint all accept it via in_project.
+call("/api/projects", "POST", {"code": "C2TO", "name": "C2 owner"}, token=admin)
+call("/api/projects/C2TO/scope", "POST",
+     {"lines": ["198.51.100.0/24"]}, token=admin)
+call("/api/targets?project=C2TO", "POST", {"host": "198.51.100.8"}, token=admin)
+st, _ = call("/api/targets/C2TO/198.51.100.8/share", "POST",
+             {"project": "C2T", "confirm": "C2TO,C2T"}, token=admin)
+check("shared the owner project's target into C2T", st in (200, 201), str(st))
+SHTGID = asyncio.run(target_id_of("198.51.100.8"))
+st, r = call(f"/api/c2/targets/{SHTGID}/shell?project=C2T", "POST", {}, token=admin)
+check("a jailed terminal opens on a target SHARED into the project, "
+      "not 404 'no target'",
+      st == 200 and isinstance(r, dict) and r.get("kind") == "jail"
+      and r.get("target_id") == SHTGID, f"{st} {r}")
+
 # The `kind` filter is how one endpoint serves two pages that must not mix:
 # the C2 view asks for `reverse` (caught callbacks -- real footholds), the
 # Targets page for `jail` (operator terminals). A terminal is not an implant
