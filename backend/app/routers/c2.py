@@ -605,8 +605,19 @@ async def open_target_shell(target_id: int, project: str = Query(...),
     operator picks a host to work, not a piece of infrastructure to work
     from. 409 if none is online, or the target has no address to leash to.
     """
-    t = await session.get(Target, target_id)
-    if t is None or t.project_id != pr.id:
+    # in_project, not a project_id == pr.id ownership test: a target SHARED
+    # into this project shows in its grid (which resolves via in_project) and
+    # is offered the terminal icon on every row, so opening that terminal has
+    # to accept it too. A strict ownership check 404'd "no target N in P" for
+    # a host the operator could plainly see in the list -- the open and the
+    # grid disagreeing about what is in the project. The session is still
+    # filed under THIS project (pr.id below) and jailed to the target's own
+    # addresses; sharing is exactly the case where two projects work one host.
+    # Mirrors the /sessions/{sid}/target attach, which already uses in_project.
+    t = (await session.execute(
+        select(Target).where(in_project(pr.id), Target.id == target_id))
+         ).scalar_one_or_none()
+    if t is None:
         raise HTTPException(404, f"no target {target_id} in {pr.code}")
 
     # The leash: the target's known addresses, plus its own host when that
