@@ -99,6 +99,7 @@ SUITES = [
     "tests/claimracetest.py",
     "tests/enumeratetest.py",
     "tests/scopetest.py",
+    "tests/collateraltest.py",
     "tests/mergetest.py",
     "tests/sharetest.py",
     "tests/ipv6test.py",

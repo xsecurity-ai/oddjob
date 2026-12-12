@@ -48,6 +48,7 @@ from . import (
     assetfetch,
     assetlinks,
     assetscan,
+    collateral,
     heap,
     lifecycle,
     lockfiles,
@@ -64,6 +65,7 @@ from .models import (
     WebAssetFile,
     WebAssetRef,
 )
+from .scope import BARRED
 from .scopegate import as_host, index_for
 from .targetshare import in_project
 from .weburl import origin_key
@@ -423,9 +425,22 @@ async def _record_cloud(session: AsyncSession, project_id: int, idx,
             h = normalise_host(host)
         except InvalidHost:
             continue
-        if not idx.check(h).allowed:
+        ruling = idx.check(h)
+        if not ruling.allowed:
             # Not an error. The overwhelmingly common case is a
-            # vendor's bucket, and refusing it is the feature.
+            # vendor's bucket, and refusing it is the feature. Recorded
+            # as collateral damage so the refusal is queryable, with the
+            # exact file and offset it was read from for the evidence
+            # view to open and highlight.
+            await collateral.remember(
+                session, project_id, "cloud", h, source="asset",
+                provider=provider, reason=ruling.reason,
+                barred=(ruling.verdict == BARRED),
+                asset_id=place.asset_id, file_id=place.file_id,
+                asset_url=place.asset_url, file_path=place.file_path,
+                page_url=place.page_url,
+                match_offset=((f.body or "").find(h) if f.body else None),
+                match_text=h)
             refused += 1
             continue
         dup = (await session.execute(
