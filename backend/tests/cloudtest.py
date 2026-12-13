@@ -183,6 +183,8 @@ check("access key id echoed", a.get("access_key_id") == AKID)
 check("rotate_minutes defaults to 10", a.get("rotate_minutes") == 10, str(a.get("rotate_minutes")))
 check("ghost_auto_update defaults to true", a.get("ghost_auto_update") is True,
       str(a.get("ghost_auto_update")))
+check("new accounts use automatic Ghost memory sizing", "ghost_memory_limit_mib" in a
+      and a["ghost_memory_limit_mib"] is None)
 check("max_instances defaults to 10", a.get("max_instances") == 10)
 check("no instances yet", a.get("live_instances") == 0)
 check("the secret is not in the PUT response", SECRET not in json.dumps(a))
@@ -234,6 +236,19 @@ check("a new secret replaces it", st == 200 and blob3 != blob, f"status={st}")
 check("neither secret in that response",
       SECRET not in json.dumps(r) and SECRET2 not in json.dumps(r))
 
+MEMORY = "/api/ghosts/cloud/memory-limit?project=CLOUD-1"
+memory_body = {"ghost_memory_limit_mib": 1024}
+st, r = call(MEMORY, "PUT", memory_body, token=admin)
+check("project admin can set the effective memory limit", st == 200
+      and r.get("ghost_memory_limit_mib") == 1024 and "access_key_id" not in r)
+for bad in (127, 1_048_577, 1024.5, True):
+    st, _ = call(MEMORY, "PUT", {"ghost_memory_limit_mib": bad}, token=admin)
+    check(f"reject invalid memory limit {bad}", st == 422)
+st, r = call(ACCT, "PUT", {"access_key_id": AKID, "ghost_image": "example/ghost:test",
+                           "server_url": "https://oddjob.acme.example"}, token=admin)
+check("older account writes leave the memory limit and secret intact", st == 200
+      and r.get("ghost_memory_limit_mib") == 1024 and r.get("secret_set") is True)
+
 print("\n== ...and nobody below project admin can touch it ==")
 for who, tok in (("user", bob), ("readonly", carol)):
     st, r = call(ACCT, token=tok)
@@ -243,6 +258,8 @@ for who, tok in (("user", bob), ("readonly", carol)):
     st, _ = call(ACCT, "PUT", {"access_key_id": "AKID-HIJACK", "secret_key": "x" * 20},
                  token=tok)
     check(f"{who} cannot set the account", st == 403, f"status={st}")
+    st, _ = call(MEMORY, "PUT", memory_body, token=tok)
+    check(f"{who} cannot set the memory limit", st == 403, f"status={st}")
     st, _ = call(ACCT, "DELETE", token=tok)
     check(f"{who} cannot delete the account", st == 403, f"status={st}")
     st, _ = call("/api/ghosts/cloud/provision?project=CLOUD-1", "POST", {"count": 1}, token=tok)
@@ -1159,6 +1176,11 @@ check("user-data carries the server URL and the agent's name",
           for k in launches))
 check("user-data never carries the AWS secret",
       not any(SECRET in k["UserData"] or SECRET2 in k["UserData"] for k in launches))
+check("provision uses the account's Go memory limit", launches
+      and all("-e GOMEMLIMIT=1024MiB" in k["UserData"] for k in launches))
+st, cleared_memory = call(MEMORY, "PUT", {"ghost_memory_limit_mib": None}, token=admin)
+check("explicit null restores automatic memory sizing", st == 200
+      and cleared_memory.get("ghost_memory_limit_mib", "missing") is None)
 check("instances are tagged oddjob=ghost (the IAM terminate condition needs it)",
       all(_tags(k["TagSpecifications"], "instance").get("oddjob") == "ghost" for k in launches))
 check("one launch per agent", len(launches) == 2)
@@ -2598,7 +2620,8 @@ check("insecure appends --insecure to the `run` subcommand's flags",
 check("...and changes nothing else",
       ud1.replace(" --insecure\n", "\n") == ud0)
 check("the dedicated instance gives its one Ghost the single-Ghost memory share",
-      "-e GHOST_MEM_SHARE=1" in ud0.split("--name ghost", 1)[1])
+      "-e GHOST_MEM_SHARE=1" in ud0.split("--name ghost", 1)[1]
+      and "GOMEMLIMIT=" not in ud0)
 
 # A jailed terminal runs the operator's shell as a dedicated unprivileged uid
 # (the iptables owner-match the egress cage keys on), so the Ghost must be able
@@ -3066,6 +3089,7 @@ st, a = call(SITE, token=admin)
 check("no site account yet reads as null", st == 200 and a is None, f"status={st} {a}")
 st, a = call(SITE, "PUT", {"access_key_id": SITE_AKID, "secret_key": SITE_SECRET,
                            "region": "us-west-2", "max_instances": 2,
+                           "ghost_memory_limit_mib": 1536,
                            "ghost_image": "example/ghost:test",
                            "server_url": "https://oddjob.acme.example"}, token=admin)
 check("site admin PUT of the site account", st == 200 and (a or {}).get("scope") == "site"
@@ -3110,6 +3134,10 @@ check("with no override, effective is the site account (readable by a project us
 check("...and carries no credential, not even the key id",
       SITE_SECRET not in json.dumps(e) and SITE_AKID not in json.dumps(e)
       and not any("key" in k or "secret" in k for k in e), str(sorted(e)))
+check("projects inherit the site's memory limit", e.get("ghost_memory_limit_mib") == 1536)
+st, _ = call("/api/ghosts/cloud/memory-limit?project=CLOUD-S3", "PUT", memory_body, token=admin)
+check("the project memory setter cannot change the inherited site account", st == 409
+      and call(EFF3, token=bob)[1].get("ghost_memory_limit_mib") == 1536)
 st, _ = call(EFF3, token=carol)
 check("a readonly member cannot read effective (user+)", st == 403, f"status={st}")
 st, _ = call(EFF3, token=dave)

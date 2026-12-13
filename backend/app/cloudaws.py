@@ -90,7 +90,8 @@ _WATCHTOWER_RUN = f"""docker run -d --name watchtower --restart unless-stopped \
 
 def build_user_data(server_url: str, enroll_token: str, agent_name: str,
                     image: str, insecure: bool = False,
-                    auto_update: bool = True) -> str:
+                    auto_update: bool = True, *,
+                    memory_limit_mib: int | None = None) -> str:
     """The cloud-init script that turns a bare instance into a Ghost.
 
     Installs Docker and runs the Ghost container exactly as the deploy docs
@@ -139,6 +140,8 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
              f"{_WATCHTOWER_SCOPE} \\\n" if auto_update else "")
     # Each EC2 instance runs one Ghost, so derive the Go memory limit
     # from a single-Ghost share of host RAM.
+    memory_env = (f"  -e GOMEMLIMIT={memory_limit_mib:d}MiB \\\n"
+                  if memory_limit_mib is not None else "")
     return f"""#!/bin/bash
 set -euo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
@@ -148,7 +151,7 @@ systemctl enable --now docker
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \\
   --cap-add=SETUID --cap-add=SETGID \\
   -e GHOST_MEM_SHARE=1 \\
-  -e GHOST_SERVER='{server_url}' \\
+{memory_env}  -e GHOST_SERVER='{server_url}' \\
   -e GHOST_ENROLL_TOKEN='{enroll_token}' \\
   -v ghost-state:/var/lib/ghost/work \\
 {label}  '{image}' \\
@@ -1410,7 +1413,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
     user_data = build_user_data(server_url, tok_raw, name,
                                 account.ghost_image,
                                 insecure=bool(account.ghost_insecure),
-                                auto_update=bool(account.ghost_auto_update))
+                                auto_update=bool(account.ghost_auto_update),
+                                memory_limit_mib=account.ghost_memory_limit_mib)
     try:
         iid = await asyncio.to_thread(
             fleet.launch, ami=ami, instance_type=account.instance_type,

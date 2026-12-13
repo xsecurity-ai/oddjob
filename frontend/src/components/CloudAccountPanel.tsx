@@ -43,6 +43,7 @@ export interface CloudDraft {
   server_url: string
   ghost_insecure: boolean
   ghost_auto_update: boolean
+  ghost_memory_limit_mib: string
   max_instances: string
   rotate_minutes: string
   autoscale_enabled: boolean
@@ -59,6 +60,7 @@ export const blankCloudDraft = (): CloudDraft => ({
   instance_type: 't3.small', ami_id: '', subnet_id: '',
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
   server_url: '', ghost_insecure: false, ghost_auto_update: true,
+  ghost_memory_limit_mib: '',
   max_instances: '10', rotate_minutes: '10',
   autoscale_enabled: false, autoscale_hours: '6', autoscale_regions: [],
   autoscale_min: '1', autoscale_max: '',
@@ -73,6 +75,7 @@ export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   ghost_image: a.ghost_image, server_url: a.server_url ?? '',
   ghost_insecure: a.ghost_insecure,
   ghost_auto_update: a.ghost_auto_update,
+  ghost_memory_limit_mib: a.ghost_memory_limit_mib == null ? '' : String(a.ghost_memory_limit_mib),
   max_instances: String(a.max_instances),
   rotate_minutes: String(a.rotate_minutes),
   autoscale_enabled: a.autoscale_enabled,
@@ -92,6 +95,11 @@ export function draftProblem(d: CloudDraft): string | null {
   const rot = Number(d.rotate_minutes)
   if (d.rotate_minutes.trim() === '' || !Number.isInteger(rot) || rot < 0 || rot > 1440) {
     return 'Rotation must be a whole number of minutes from 0 (off) to 1440.'
+  }
+  const memoryLimit = Number(d.ghost_memory_limit_mib)
+  if (d.ghost_memory_limit_mib.trim() !== '' &&
+      (!Number.isInteger(memoryLimit) || memoryLimit < 128 || memoryLimit > 1_048_576)) {
+    return 'Ghost memory limit must be a whole number from 128 to 1,048,576 MiB, or blank for automatic.'
   }
   if (d.autoscale_enabled) {
     const hours = Number(d.autoscale_hours)
@@ -131,6 +139,7 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     server_url: opt(d.server_url),
     ghost_insecure: d.ghost_insecure,
     ghost_auto_update: d.ghost_auto_update,
+    ghost_memory_limit_mib: opt(d.ghost_memory_limit_mib) === null ? null : Number(d.ghost_memory_limit_mib),
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
     autoscale_enabled: d.autoscale_enabled,
@@ -179,6 +188,9 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <TextField label="Region" {...f('region')} />
         <TextField label="Instance type" {...f('instance_type')} />
+        <TextField label="Ghost memory limit (MiB)" type="number"
+          placeholder="Automatic" {...f('ghost_memory_limit_mib')}
+          helperText="Go soft limit for new launches only. Blank uses 70% of instance RAM." />
         <TextField label="Max instances" type="number" {...f('max_instances')}
           helperText="Ceiling on live instances, 1–100." />
         <TextField label="Rotate IP every (minutes)" type="number"
@@ -520,6 +532,8 @@ export function CloudAccountEditor({ scope, project }: {
             ? <>Using the site account: {siteEff.instance_type} in {siteEff.region},
                 dialing {siteEff.effective_server_url ?? '?'}
                 {siteEff.usable ? '' : ' (its secret needs re-entering in Site Config)'}.
+                {' '}Ghost memory limit: {siteEff.ghost_memory_limit_mib == null
+                  ? 'automatic' : `${siteEff.ghost_memory_limit_mib} MiB`}.
                 {' '}{siteEff.live_instances ?? 0} of {siteEff.max_instances} instance(s)
                 live across all projects using it.</>
             : 'No site account is configured and this project has none of its own, '

@@ -709,7 +709,7 @@ project" may mean "not yours".
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
@@ -717,6 +717,15 @@ project" may mean "not yours".
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` |
 | **Deployment** | `site_health` |
+
+Set **Ghost memory limit (MiB)** under the project or site **AWS account**
+settings. It is a Go soft limit for new AWS Ghosts; blank uses automatic
+sizing. `cloud_status` (or `GET /api/ghosts/cloud/effective?project=CODE`)
+shows the effective `ghost_memory_limit_mib`. A project admin can update
+their own AWS account with `set_cloud_ghost_memory_limit` or
+`PUT /api/ghosts/cloud/memory-limit?project=CODE` with
+`{"ghost_memory_limit_mib": 1024}`. Pass `null` as the value to restore
+automatic sizing. This does not modify an inherited site account.
 
 `replay_request` sends a hand-built request from a Ghost, addressed by a
 captured exchange's `web_id` (the `id` that `list_web_urls` and
