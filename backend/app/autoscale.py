@@ -531,6 +531,46 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
                 if a in active:
                     active.remove(a)
 
+        # ENFORCE THE CEILING (drain down to autoscale_max). The operator can
+        # lower `autoscale_max` below the fleet's CURRENT size at any time, e.g.
+        # 10 -> 8 while 10 Ghosts are running and all are busy. The ordinary
+        # SCALE DOWN below does NOT cover that: it only cordons a Ghost that is
+        # idle past the grace or whose project is nearly done, so a fleet that is
+        # above the new ceiling but busy on long work (high eta, every Ghost
+        # holding tasks) would sit above the ceiling for ever. This pass closes
+        # that gap: whenever more than `max_n` Ghosts are active, cordon the
+        # excess until exactly `max_n` remain.
+        #
+        # It drains even a BUSY Ghost, and that is deliberate — the operator
+        # asked for a smaller fleet, so a Ghost over the ceiling has to go.
+        # Cordoning is graceful and never kills running work: `drain_requested_at`
+        # only stops NEW claims (`_may_claim`); the Ghost keeps its current task,
+        # finishes it, and is torn down by the drain-finishing block once it is
+        # idle. So "drain a busy Ghost" means "stop feeding it and let it wind
+        # down", not "interrupt it". IDLE Ghosts (nothing claimed/running) are
+        # cordoned FIRST because they cost nothing to drain and free a slot at
+        # once; busy ones only if idle ones did not get us under the ceiling.
+        #
+        # Runs BEFORE the scale-to-min SCALE DOWN, which cordons down to `min_n`
+        # on idle/eta grounds; this one only handles the above-max case down to
+        # `max_n`, which is always >= min_n (config enforces min <= max).
+        if max_n is not None and len(active) > max_n:
+            idle, busy = [], []
+            for a in active:
+                if await _on_ghost_count(session, a.id) == 0:
+                    idle.append(a)
+                else:
+                    busy.append(a)
+            for a in idle + busy:
+                if len(active) <= max_n:
+                    break
+                a.drain_requested_at = now
+                active.remove(a)
+                await session.commit()
+                summary["drained"] += 1
+                print(f"autoscale: {pr.code}: draining {a.name} "
+                      f"(fleet over lowered autoscale_max {max_n})")
+
         # SCALE DOWN. Only ever cordon an IDLE Ghost — one running a task is
         # never torn down — and never below the floor. Cordon when the whole
         # project is nearly done, or when this one has sat idle past the grace.
@@ -582,14 +622,26 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
 
         # SCALE UP, one Ghost per tick. The floor comes first — keep at least
         # `min_n` even with no work — then the workload: launch when clearing
-        # the queue would take longer than the threshold, up to `max_n` and
-        # always within the account's hard `max_instances` ceiling.
+        # the queue would take longer than the threshold. The hard ceiling on
+        # the LIVE instance count is min(max_instances, autoscale_max): the
+        # account's absolute cap AND, when it is set, the autoscale maximum.
+        #
+        # The gate is on the LIVE count (`_running_count`, which includes a
+        # draining-but-not-yet-terminated victim), not on `active` alone, and
+        # that is the whole fix for the recycle overshoot: a cordoned Ghost
+        # still bills and still shows as a live instance, so if we only checked
+        # `len(active)` against `max_n` we would launch a replacement beside the
+        # draining victim and push the fleet to max_n + 1. Gating on `running`
+        # makes a recycle drain -> terminate -> relaunch (a brief dip to
+        # max_n - 1) instead, and the fleet never exceeds `autoscale_max`.
         need_floor = len(active) < min_n
         over_cap = max_n is not None and len(active) >= max_n
         want_work = wants_scale_up(eta, account.autoscale_hours) and not over_cap
         if need_floor or want_work:
             running = await cloudaws._running_count(session, account.id)
-            if running < account.max_instances and \
+            ceiling = (account.max_instances if max_n is None
+                       else min(account.max_instances, max_n))
+            if running < ceiling and \
                     await _scale_up_one(session, pr, account):
                 summary["up"] += 1
 
