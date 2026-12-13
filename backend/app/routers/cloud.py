@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
@@ -39,6 +40,13 @@ router = APIRouter(prefix="/api/ghosts/cloud", tags=["ghosts"])
 site_router = APIRouter(prefix="/api/site/cloud", tags=["ghosts"])
 
 
+GhostMemoryLimit = Annotated[int, Field(strict=True, ge=128, le=1_048_576)]
+
+
+class CloudMemoryLimitIn(BaseModel):
+    ghost_memory_limit_mib: GhostMemoryLimit | None
+
+
 class CloudAccountIn(BaseModel):
     access_key_id: str | None = None
     #: Write-only. Omit to leave the stored secret untouched; send a value to
@@ -59,6 +67,7 @@ class CloudAccountIn(BaseModel):
     #: published `ghost_image` rolls out on its own. On by default; these are
     #: our instances, so the docker-socket grant it needs is on our own box.
     ghost_auto_update: bool = True
+    ghost_memory_limit_mib: GhostMemoryLimit | None = None
     max_instances: int = Field(default=10, ge=1, le=100)
     #: Minutes between automatic IP rotations of each running Ghost; 0
     #: turns scheduled rotation off (an on-demand cycle on a block still
@@ -113,6 +122,7 @@ class CloudAccountOut(BaseModel):
     server_url: str | None
     ghost_insecure: bool
     ghost_auto_update: bool
+    ghost_memory_limit_mib: int | None
     max_instances: int
     rotate_minutes: int
     autoscale_enabled: bool
@@ -139,6 +149,7 @@ class EffectiveOut(BaseModel):
     scope: str | None = None
     region: str | None = None
     instance_type: str | None = None
+    ghost_memory_limit_mib: int | None = None
     effective_server_url: str | None = None
     server_url_problem: str | None = None
     ghost_insecure: bool = False
@@ -283,6 +294,7 @@ def _out(acct: CloudAccount, live: int,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
         ghost_insecure=bool(acct.ghost_insecure),
         ghost_auto_update=bool(acct.ghost_auto_update),
+        ghost_memory_limit_mib=acct.ghost_memory_limit_mib,
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
         autoscale_enabled=bool(acct.autoscale_enabled),
         autoscale_hours=float(acct.autoscale_hours),
@@ -314,6 +326,8 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.server_url = (body.server_url or "").strip() or None
     acct.ghost_insecure = body.ghost_insecure
     acct.ghost_auto_update = body.ghost_auto_update
+    if "ghost_memory_limit_mib" in body.model_fields_set:
+        acct.ghost_memory_limit_mib = body.ghost_memory_limit_mib
     acct.max_instances = body.max_instances
     acct.rotate_minutes = body.rotate_minutes
     acct.autoscale_enabled = body.autoscale_enabled
@@ -340,6 +354,7 @@ def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
         ghost_image=src.ghost_image, server_url=src.server_url,
         ghost_insecure=src.ghost_insecure,
         ghost_auto_update=src.ghost_auto_update,
+        ghost_memory_limit_mib=src.ghost_memory_limit_mib,
         max_instances=src.max_instances, rotate_minutes=src.rotate_minutes,
         autoscale_enabled=src.autoscale_enabled,
         autoscale_hours=src.autoscale_hours,
@@ -371,7 +386,7 @@ def _set_detail(acct: CloudAccount, scope: str) -> str:
     # The access key id is an identifier; it is safe (and useful) in the
     # log. The secret never is, and is not touched here.
     return (f"set {scope} AWS account {acct.access_key_id or '(no id)'} "
-            f"region={acct.region}"
+            f"region={acct.region} memory_limit_mib={acct.ghost_memory_limit_mib or 'automatic'}"
             + (" ghost_insecure" if acct.ghost_insecure else ""))
 
 
@@ -527,6 +542,7 @@ def _effective_out(acct: CloudAccount, request: Request,
         configured=True,
         scope="site" if acct.project_id is None else "project",
         region=acct.region, instance_type=acct.instance_type,
+        ghost_memory_limit_mib=acct.ghost_memory_limit_mib,
         effective_server_url=url,
         server_url_problem=server_url_problem(url, explicit),
         ghost_insecure=bool(acct.ghost_insecure),
@@ -537,6 +553,28 @@ def _effective_out(acct: CloudAccount, request: Request,
         autoscale_min=acct.autoscale_min, autoscale_max=acct.autoscale_max,
         autoscale_regions=[r for r in (acct.autoscale_regions or "").split(",")
                            if r])
+
+
+@router.put("/memory-limit", response_model=EffectiveOut)
+async def set_memory_limit(body: CloudMemoryLimitIn, request: Request,
+                           project: str = Query(...),
+                           pr: Project = Depends(require_project("admin")),
+                           user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    """Set the Go memory limit for future launches on the project's own account."""
+    acct = await _get_account(session, pr.id)
+    if acct is None:
+        raise HTTPException(409, "This project has no AWS account of its own. "
+                            "Set a project override or edit the site AWS account in Site Config.")
+    acct.ghost_memory_limit_mib = body.ghost_memory_limit_mib
+    limit = ("automatic" if body.ghost_memory_limit_mib is None
+             else f"{body.ghost_memory_limit_mib} MiB")
+    await audit.record(session, "ui", "cloud.memory_limit", user=user,
+                       project_code=pr.code, detail=f"Ghost memory limit: {limit}")
+    await session.commit()
+    await session.refresh(acct)
+    await broker.publish("agents", action="cloud", project=pr.code)
+    return _effective_out(acct, request, await _live_count(session, acct.id))
 
 
 async def _usable_account(session: AsyncSession, pr: Project

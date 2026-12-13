@@ -670,7 +670,19 @@ rt = run(M.ghost_routing("MCPT"))
 check("ghost_routing reports the mode", rt["mode"] in ("mesh", "primary", "geo"), rt)
 cs = run(M.cloud_status("MCPT"))
 check("cloud_status with no AWS account anywhere: not configured",
-      cs.get("configured") is False and cs.get("scope") is None, cs)
+       cs.get("configured") is False and cs.get("scope") is None, cs)
+check("MCP cannot set a memory limit without a project AWS account",
+      run(M.set_cloud_ghost_memory_limit("MCPT", 1024)).get("error") == "HTTP 409")
+cloud_account = "/api/ghosts/cloud?project=MCPT"
+st, _ = call(cloud_account, "PUT", {}, token=admin)
+check("created an AWS account for the MCP settings check", st == 200, st)
+limit = run(M.set_cloud_ghost_memory_limit("MCPT", 1024))
+check("MCP sets and reads the effective launch memory limit",
+      limit.get("ghost_memory_limit_mib") == 1024
+      and run(M.cloud_status("MCPT")).get("ghost_memory_limit_mib") == 1024, limit)
+limit = run(M.set_cloud_ghost_memory_limit("MCPT", None))
+check("MCP null restores automatic sizing", limit.get("ghost_memory_limit_mib", "missing") is None, limit)
+call(cloud_account, "DELETE", token=admin)
 check("...and no per-kind limits until one is set", rt.get("kind_limits") == {}, rt)
 
 # The throttle for a kind whose memory a slot does not describe.

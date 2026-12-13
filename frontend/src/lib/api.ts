@@ -1331,6 +1331,7 @@ export interface CloudEffective {
   scope: CloudScope | null
   region: string | null
   instance_type: string | null
+  ghost_memory_limit_mib: number | null
   effective_server_url: string | null
   server_url_problem: string | null
   ghost_insecure: boolean
@@ -1402,6 +1403,7 @@ export interface CloudAccount {
   ghost_insecure: boolean
   /** A scoped watchtower keeps each provisioned ghost on the newest image. */
   ghost_auto_update: boolean
+  ghost_memory_limit_mib: number | null
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
   rotate_minutes: number
@@ -1437,6 +1439,7 @@ export interface CloudAccountIn {
   server_url?: string | null
   ghost_insecure?: boolean
   ghost_auto_update?: boolean
+  ghost_memory_limit_mib?: number | null
   max_instances?: number
   rotate_minutes?: number
   autoscale_enabled?: boolean
