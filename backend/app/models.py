@@ -3694,6 +3694,8 @@ class CloudAccount(Base, TimestampMixin):
     #: to the image it launched with until it is reprovisioned.
     ghost_auto_update: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: Optional Go soft memory limit in MiB for new instances.
+    ghost_memory_limit_mib: Mapped[int | None] = mapped_column(Integer)
 
     #: A ceiling on how many instances this account may have running at
     #: once, as a guard against a fat-fingered provision call billing the
