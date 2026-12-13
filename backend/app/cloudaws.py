@@ -137,6 +137,8 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     watch = _WATCHTOWER_RUN if auto_update else ""
     label = (f"  --label com.centurylinklabs.watchtower.scope="
              f"{_WATCHTOWER_SCOPE} \\\n" if auto_update else "")
+    # Each EC2 instance runs one Ghost, so derive the Go memory limit
+    # from a single-Ghost share of host RAM.
     return f"""#!/bin/bash
 set -euo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
@@ -145,6 +147,7 @@ systemctl enable --now docker
   --network host \\
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \\
   --cap-add=SETUID --cap-add=SETGID \\
+  -e GHOST_MEM_SHARE=1 \\
   -e GHOST_SERVER='{server_url}' \\
   -e GHOST_ENROLL_TOKEN='{enroll_token}' \\
   -v ghost-state:/var/lib/ghost/work \\

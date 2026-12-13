@@ -2597,6 +2597,8 @@ check("insecure appends --insecure to the `run` subcommand's flags",
       ud1.endswith(RUN + " --insecure\n"), ud1[-120:])
 check("...and changes nothing else",
       ud1.replace(" --insecure\n", "\n") == ud0)
+check("the dedicated instance gives its one Ghost the single-Ghost memory share",
+      "-e GHOST_MEM_SHARE=1" in ud0.split("--name ghost", 1)[1])
 
 # A jailed terminal runs the operator's shell as a dedicated unprivileged uid
 # (the iptables owner-match the egress cage keys on), so the Ghost must be able
