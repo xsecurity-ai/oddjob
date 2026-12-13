@@ -691,6 +691,175 @@ check("_terminate_dead: no reason keeps the dead-heartbeat default wording",
       and _rr["dead"][2] == "disabled")
 
 
+# _account_tick: autoscale_max is a HARD ceiling on the LIVE instance count
+# (`_running_count`), not only on the non-draining `active` set. Regression for
+# the recycle overshoot: a cordoned-but-not-yet-terminated victim still bills
+# and still counts as a live instance, so a scale-up launched beside it pushed
+# the fleet to autoscale_max + 1 (observed on a live account: autoscale_min=2,
+# autoscale_max=6, max_instances=10, live_instances=7). With the fix the gate
+# refuses scale-up once `_running_count` reaches min(max_instances,
+# autoscale_max). Exercised against a real session; the eta and the AWS launch
+# are the only things stubbed, so the ceiling arithmetic is what is under test.
+for _code, _nm in (("CEILA", "ceil at max"), ("CEILB", "ceil with room")):
+    call("/api/projects", "POST", {"code": _code, "name": _nm}, token=admin)
+    call("/api/ghosts/cloud?project=" + _code, "PUT",
+         {"access_key_id": AKID, "secret_key": SECRET, "max_instances": 10,
+          "ghost_image": "example/ghost:test",
+          "server_url": "https://oddjob.acme.example",
+          "autoscale_enabled": True, "autoscale_hours": 2.0,
+          "autoscale_min": 2, "autoscale_max": 6,
+          "autoscale_recycle_stale": False}, token=admin)
+
+
+async def _ceiling_section():
+    out = {}
+    orig_eta = _autoscale.project_eta_seconds
+
+    async def _huge_eta(session, project_id, now):        # eta over threshold
+        return 10 ** 9
+
+    _autoscale.project_eta_seconds = _huge_eta
+    orig_up = _autoscale._scale_up_one
+    try:
+        async with SessionLocal() as s:
+            now = datetime.now(UTC)
+            tok = lambda: cloudaws._mint_token()[1]       # noqa: E731
+
+            def _ghost(pr, acct, name, drain=False):
+                return Agent(project_id=pr.id, name=name,
+                             cloud_account_id=acct.id, cloud_region="us-east-1",
+                             cloud_state="running", version=_autoscale.VERSION,
+                             last_seen=now, autoscaled=True,
+                             drain_requested_at=(now if drain else None),
+                             **tok())
+
+            for code, with_drain in (("CEILA", True), ("CEILB", False)):
+                pr = (await s.execute(select(Project).where(
+                    Project.code == code))).scalar_one()
+                acct = (await s.execute(select(CloudAccount).where(
+                    CloudAccount.project_id == pr.id))).scalar_one()
+                for i in range(5):
+                    s.add(_ghost(pr, acct, f"{code}-active-{i}"))
+                victim = None
+                if with_drain:
+                    victim = _ghost(pr, acct, f"{code}-draining", drain=True)
+                    s.add(victim)
+                await s.commit()
+                if victim is not None:
+                    # Keep the draining victim busy so the drain-finishing block
+                    # does NOT terminate it this tick -- it stays a live instance
+                    # (running=6), exactly the recycle moment the fix targets.
+                    s.add(AgentTask(project_id=pr.id, agent_id=victim.id,
+                                    kind="nmap", status="running"))
+                    await s.commit()
+
+                calls = []
+
+                async def _spy(session, prj, account, _c=calls):
+                    _c.append(prj.code)
+                    return None                           # do not touch AWS
+
+                _autoscale._scale_up_one = _spy
+                summary = {"up": 0, "drained": 0, "terminated": 0}
+                await _autoscale._account_tick(s, acct, now, summary)
+                out[code] = (list(calls),
+                             await cloudaws._running_count(s, acct.id))
+    finally:
+        _autoscale.project_eta_seconds = orig_eta
+        _autoscale._scale_up_one = orig_up
+    return out
+
+
+_cl = asyncio.run(_ceiling_section())
+check("_account_tick: at the autoscale_max ceiling (a draining victim still "
+      "counts as live) scale-up is REFUSED -- the fleet never exceeds max",
+      _cl["CEILA"] == ([], 6), str(_cl["CEILA"]))
+check("_account_tick: below the ceiling (5 live, max 6) scale-up proceeds",
+      _cl["CEILB"] == (["CEILB"], 5), str(_cl["CEILB"]))
+
+
+# _account_tick: lowering autoscale_max below the running fleet must cordon the
+# excess down to max_n, even when every Ghost is busy on long work -- the
+# idle-based SCALE DOWN never touches a busy Ghost (high eta, `_on_ghost_count`
+# > 0), so without this pass the fleet stayed above a lowered ceiling for ever.
+# IDLE Ghosts are cordoned BEFORE busy ones; cordoning a busy Ghost is graceful
+# (it finishes its task, takes no new work) so no running work is killed.
+call("/api/projects", "POST", {"code": "DRAINMAX", "name": "drain to max"},
+     token=admin)
+call("/api/ghosts/cloud?project=DRAINMAX", "PUT",
+     {"access_key_id": AKID, "secret_key": SECRET, "max_instances": 10,
+      "ghost_image": "example/ghost:test",
+      "server_url": "https://oddjob.acme.example",
+      "autoscale_enabled": True, "autoscale_hours": 2.0,
+      "autoscale_min": 2, "autoscale_max": 3,
+      "autoscale_recycle_stale": False}, token=admin)
+
+
+async def _drain_to_max_section():
+    orig_eta = _autoscale.project_eta_seconds
+    orig_up = _autoscale._scale_up_one
+    orig_term = cloudaws.terminate
+
+    async def _huge_eta(session, project_id, now):
+        return 10 ** 9
+
+    async def _no_up(session, pr, account):
+        return None
+
+    async def _no_term(session, agent, account, fleet=None):
+        return None
+
+    _autoscale.project_eta_seconds = _huge_eta
+    _autoscale._scale_up_one = _no_up
+    cloudaws.terminate = _no_term
+    try:
+        async with SessionLocal() as s:
+            now = datetime.now(UTC)
+            tok = lambda: cloudaws._mint_token()[1]       # noqa: E731
+            pr = (await s.execute(select(Project).where(
+                Project.code == "DRAINMAX"))).scalar_one()
+            acct = (await s.execute(select(CloudAccount).where(
+                CloudAccount.project_id == pr.id))).scalar_one()
+
+            def _g(name):
+                return Agent(project_id=pr.id, name=name,
+                             cloud_account_id=acct.id, cloud_region="us-east-1",
+                             cloud_state="running", version=_autoscale.VERSION,
+                             last_seen=now, autoscaled=True, **tok())
+
+            idle = _g("dm-idle")
+            busy = [_g(f"dm-busy-{i}") for i in range(4)]
+            s.add_all([idle, *busy])          # 5 active, lowered max_n is 3
+            await s.commit()
+            for b in busy:                    # one in-flight task makes it busy
+                s.add(AgentTask(project_id=pr.id, agent_id=b.id,
+                                kind="nmap", status="running"))
+            await s.commit()
+
+            summary = {"up": 0, "drained": 0, "terminated": 0}
+            await _autoscale._account_tick(s, acct, now, summary)
+
+            await s.refresh(idle)
+            for b in busy:
+                await s.refresh(b)
+            return {"idle_drained": idle.drain_requested_at is not None,
+                    "busy_drained": sum(
+                        1 for b in busy if b.drain_requested_at is not None),
+                    "summary_drained": summary["drained"]}
+    finally:
+        _autoscale.project_eta_seconds = orig_eta
+        _autoscale._scale_up_one = orig_up
+        cloudaws.terminate = orig_term
+
+
+_dm = asyncio.run(_drain_to_max_section())
+check("_account_tick: a lowered autoscale_max drains the busy fleet down to "
+      "max_n (5 active, max 3 -> exactly 2 cordoned)",
+      _dm["summary_drained"] == 2, str(_dm))
+check("_account_tick: the IDLE Ghost is cordoned before any busy one",
+      _dm["idle_drained"] is True and _dm["busy_drained"] == 1, str(_dm))
+
+
 class FakeClientError(Exception):
     """Shaped like botocore's ClientError: `.response["Error"]["Code"]`."""
 
