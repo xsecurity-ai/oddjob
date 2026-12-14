@@ -5632,5 +5632,76 @@ check("an unknown id comes back under skipped",
       str(r)[:200])
 
 
+print("\n== a ghost's egress IP rotation lands in the audit trail ==")
+# The address a Ghost exits from can CHANGE between reconnects -- a
+# cloud EIP swapped, a NAT gateway recycled -- and the client sees the
+# new number the instant it does. Every such change, and the first
+# address ever recorded, becomes a dated `ghost.ip` line in the ghost
+# audit trail (which is a ghost's timeline -- an Event hangs off a
+# target and a ghost is not one). An unchanged address on the next of
+# many reconnects writes nothing, or the log would be pure noise.
+# The server makes the stored name unique (`unique_agent_name`), so the
+# audit username is `ghost:<that>` -- take it from the create response
+# rather than assuming it is the one we asked for.
+_ripst, _ripen = call("/api/ghosts?project=OVR", "POST",
+                      {"name": "ip-rotation", "target_os": "linux"},
+                      token=admin)
+RIPNAME = ((_ripen or {}).get("agent") or {}).get("name")
+RIPKEY = (_ripen or {}).get("callback_key")
+check("the IP-rotation fixture ghost was created",
+      _ripst == 201 and bool(RIPNAME) and bool(RIPKEY),
+      f"{_ripst} name={RIPNAME!r}")
+
+
+def _ip_log():
+    # The real surface the UI reads, not the table underneath it:
+    # newest first, exact username, prefix-matched action.
+    _s, _r = call("/audit/json?source=ghost&action=ghost.ip"
+                  f"&username=ghost:{RIPNAME}", token=admin)
+    return (_r or {}).get("entries", []) if _s == 200 else []
+
+
+def _reg_ip(ip, source=None):
+    body = {"platform": "linux", "arch": "amd64", "version": "test",
+            "hostname": "rotator"}
+    if ip is not None:
+        body["outbound_ip"] = ip
+    if source is not None:
+        body["outbound_ip_source"] = source
+    return call("/api/ghosts/register", "POST", body, key=RIPKEY)[0]
+
+
+st = _reg_ip("203.0.113.50", "public-service")
+_e = _ip_log()
+check("the first egress IP a ghost reports is recorded",
+      st == 200 and len(_e) == 1
+      and "203.0.113.50" in (_e[0]["detail"] or ""), f"{st} {str(_e)[:200]}")
+check("...and the entry says how the address was arrived at",
+      bool(_e) and "public-service" in (_e[0]["detail"] or ""),
+      str(_e[:1])[:200])
+
+# Register runs on every reconnect. The same address again is not a
+# rotation, and must not write a second line.
+_reg_ip("203.0.113.50", "public-service")
+check("re-registering with the SAME IP writes no new entry",
+      len(_ip_log()) == 1, str(len(_ip_log())))
+
+# A genuinely new address: one more line, and it names BOTH ends so the
+# change itself is legible, not just the latest value.
+_reg_ip("203.0.113.77", "public-service")
+_e = _ip_log()
+check("a changed egress IP writes a new entry", len(_e) == 2, str(len(_e)))
+check("...and it records the rotation, old → new",
+      bool(_e) and "203.0.113.50" in (_e[0]["detail"] or "")
+      and "203.0.113.77" in (_e[0]["detail"] or ""), str(_e[:1])[:220])
+
+# "Could not determine the egress" is a transient gap, not a rotation
+# to nothing. A cleared address writes no line -- a false "changed to
+# none" in an incident narrative is worse than silence.
+_reg_ip(None)
+check("a ghost that stops reporting an IP does not log a rotation to none",
+      len(_ip_log()) == 2, str(len(_ip_log())))
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
