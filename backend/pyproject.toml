@@ -17,9 +17,20 @@ dependencies = [
     "asyncpg>=0.31.0",
     "psycopg[binary]>=3.3.6",
     "alembic>=1.20.0",
-    "reportlab>=5.0.1",
-    "python-docx>=1.2.0",
     "defusedxml>=0.7.1",
+    # Report packs download as a zip. `stream-zip` yields the archive from
+    # an iterator of entries, so a pack of several megabytes goes out
+    # without the whole thing being built in memory first -- and it does
+    # central-directory bookkeeping correctly, which hand-rolled zip
+    # writers in this project's history did not. Pure Python.
+    "stream-zip>=0.0.83",
+    # AES-256 for the optional password on a report zip. Chosen over
+    # pyzipper (which only does AES when it can import this anyway) and
+    # over stdlib zipfile (STORED/DEFLATE only; real AES is not in it).
+    # Wheels exist for every platform we build on. app/reports/zipcrypto.py
+    # imports it and, if the import fails, falls back to its own WinZip
+    # AES writer rather than refusing the feature.
+    "pycryptodome>=3.20",
     # Secret detection over recovered JavaScript: vendor regexes AND
     # Shannon entropy, in one library. Chosen over secretlint, which
     # is the better-maintained tool but is Node -- and this runtime

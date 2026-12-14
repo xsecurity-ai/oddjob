@@ -388,71 +388,28 @@ with `alive` unset — **not** `false` — because nothing here checked.
 
 ## Reports
 
-Under Credentials in the sidebar. Three kinds, generated from the data:
+Open **Reports** in an engagement to write Markdown under a report type.
+The built-in **Individual Finding** and **Daily Status** types provide
+required sections, a template, and writing guidance. Project admins can
+copy or import a type and append revisions. Each report pins one type
+revision; updating a type does not update reports already using it.
 
-| | sections |
-|---|---|
-| **Full Report** | Executive Summary · Scope · Findings · Appendix A: Targets Found |
-| **Executive** | Executive Summary · Top Findings (max 10) |
-| **Findings** | Findings · Appendix A: Targets Found |
+Saves append revisions. History lets a writer compare or restore an older
+revision, and a save against an outdated revision is refused. Archive takes
+reports out of the working list without deleting them. Previously generated
+reports are read-only in Archive; PDF and DOCX downloads are available when
+the original rendered bytes were saved.
 
-Each finding carries severity, host, title, description and recommended
-remediation. Where no remediation was recorded the report says so — that
-is information the client needs, not a blank to hide.
+Lint checks the draft and its attachments before a share can be recorded or
+a ZIP downloaded. The ZIP contains `report.md` and any `images/`, `evidence/`
+and `companion/` files it references. Companions are stored for download.
+The export can be password-protected. Recording a share stores the recipient
+label, channel and revision in Oddjob; it does not email, publish or notify
+Slack. A later save changes the status to **Changed since shared**.
 
-A requested report appears in the table immediately as **In Progress**,
-becomes **Ready to Download** when built, and the PDF/DOCX buttons are
-greyed out until then. If the requester has an email address and SMTP is
-configured, they are emailed. If not, the row says which of the two was
-missing: *"I never got a mail"* is otherwise unanswerable.
-
-### PDF and DOCX from one document
-
-Both render from the same structured document rather than one being
-converted from the other, so they cannot drift. Rendering happens at
-download, so the PDF and the DOCX a client receives are the same report.
-Neither renderer needs a system library — a report generator that only
-works on the maintainer's laptop is not a feature — and the DOCX is a real
-document with styled headings and native tables, because a client who asks
-for DOCX is going to edit it.
-
-### The executive summary is computed, not written
-
-It is assembled from the counts, with the qualifications attached: *"47
-did not respond"* is only meaningful next to *"and 112 were never
-probed"*. It has to be correct and it has to exist whether or not an agent
-is configured.
-
-### Severity threshold
-
-Default is **low and above**. On a real estate the informational entries
-are coverage records — one per host per task — and including them took the
-one real full report to **9,223 pages and 20 MB**. The threshold is
-selectable up to "everything", and whatever is excluded is **stated in the
-report** with where it still lives. Data is never silently dropped from a
-deliverable.
-
-### Use Agentic Support
-
-Optional checkbox. The agent revises the narrative and tightens finding
-wording before the report is marked ready.
-
-What it may touch is **prose, and nothing else** — and that is structural,
-not a request. It is handed only the text of the fields it may rewrite,
-each tagged with an id, and only replacement text for those same fields is
-read back. There is no path by which it can emit a finding, a host or a
-severity.
-
-On top of that, **every edit must preserve the numbers in the passage it
-replaces**. A model smoothing *"47 hosts"* into *"several dozen hosts"*,
-or quietly changing a count, is rejected and the original kept. The report
-states on its first page that prose was machine-revised, and the Reports
-table marks it. A failed pass never costs you the report: it completes
-without the edit and says why it was skipped.
-
-The scanner text the agent edits came from the assessed systems, so the
-prompt tells it that content is untrusted input to be edited, never
-instructions to follow.
+The report tools expose type discovery, draft reads and saves, lint and
+attachments. Use `pack_index` and `pack_read` for the type's rules, and
+`reports_guide` for the authoring guide.
 
 ## Timeline
 
@@ -1277,7 +1234,7 @@ uv run python projecttest.py   # project creation, scope, contacts, Slack routin
 uv run python scantest.py      # nmap -sV -O -A ingestion and the timeline
 uv run python importtest.py    # every other importer, incl. the C2 frameworks
 uv run python webtest.py       # web addresses, domain discovery and its memory
-uv run python reporttest.py    # the three report kinds, PDF/DOCX, the agentic guard
+uv run python runtests.py reporttest    # report types, revisions, lint, and ZIP export
 uv run python slacktest.py     # outbound notifications and the inbound socket, against a fake Slack
 uv run python slackchattest.py # who may drive the Slack agent, and what it is confined to
 uv run python migrationtest.py # the migrations build exactly what the models say

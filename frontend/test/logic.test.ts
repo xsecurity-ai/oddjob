@@ -1819,5 +1819,12 @@ console.log('\n== known software paging ==')
     q.startsWith('Remove queued nslookup') && q.includes('Nothing has been sent'))
 }
 
+const reportRoute = parseRoute('/projects/ACME/reports', '?report=12&pane=history')
+check('a report history link survives a reload', reportRoute.report === 12
+  && reportRoute.pane === 'history'
+  && buildRoute(reportRoute) === '/projects/ACME/reports?report=12&pane=history')
+check('unrelated views do not open a report from query state',
+  parseRoute('/projects/ACME/targets', '?report=12&pane=history').report === undefined)
+
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

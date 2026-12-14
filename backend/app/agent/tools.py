@@ -52,7 +52,6 @@ from ..models import (
     PortScanCoverage,
     Project,
     ProjectScope,
-    Report,
     Service,
     Target,
     TargetAddress,
@@ -612,20 +611,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                        "exit_code": p.exit_code, "path": p.path,
                        "notes": (p.notes or "")[:1000]}
                       for p, h in rows], MAX_ROWS, total)
-
-    async def list_reports(limit: int = 50) -> dict:
-        stmt = (select(Report).where(scoped(Report.project_id))
-                .order_by(Report.id.desc()))
-        total = int((await session.execute(
-            select(func.count()).select_from(stmt.subquery()))).scalar_one())
-        n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.limit(n))).scalars().all()
-        # Deliberately NOT the rendered document. It runs to megabytes
-        # of HTML and belongs in a download, not in a model's context.
-        return _rows([{"id": r.id, "kind": r.kind, "title": r.title,
-                       "status": r.status, "size_bytes": r.size_bytes,
-                       "created_at": str(r.created_at)}
-                      for r in rows], MAX_ROWS, total)
 
     async def list_actions(kind: str = "", limit: int = 50) -> dict:
         stmt = (select(Action, Target.host)
@@ -1442,10 +1427,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                               "enum": ["confirmed", "unconfirmed",
                                        "not_reproduced"]},
                    "limit": {"type": "integer"}}), list_pocs),
-        Tool("list_reports", "Reports generated for this engagement. Lists "
-             "what exists and when; the rendered document is a download, "
-             "not something to read into an answer.",
-             _obj({"limit": {"type": "integer"}}), list_reports),
         Tool("list_actions", "Active probes requested against this "
              "engagement's services, newest first. The record of the WORK "
              "rather than of its results -- this is how you answer "
@@ -1719,6 +1700,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
                               _target, tscoped)
     reads += [t for t in _lb if not t.writes]
     _lb_writes = [t for t in _lb if t.writes]
+
+    # Report writes require both writes-enabled mode and project access.
+    from .reporttools import build_report_tools
+    report_tools = build_report_tools(session, project, user, allow_writes, role)
+    reads += [tool for tool in report_tools if not tool.writes]
     if not allow_writes:
         return reads
 
@@ -3142,7 +3128,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "candidates, to be offered rather than chosen. Scope is "
              "enforced on every name and address, exactly as in the UI.",
              _obj({}), apply_lookup_results, writes=True),
-    ] + _lb_writes
+    ] + _lb_writes + [tool for tool in report_tools if tool.writes]
 
 
 async def run(tool: Tool, args: dict) -> str:

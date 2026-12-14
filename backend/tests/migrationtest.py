@@ -196,6 +196,7 @@ with scratch("withdata") as (url, env):
                 "'2026-01-01')", (loser,))
     con.close()
 
+
     r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", UNDER],
                        cwd=BACKEND, env=env, capture_output=True, text=True,
                        timeout=300)
@@ -536,6 +537,38 @@ with scratch("dropleads") as (url, env):
           and con.execute("SELECT leads_auto_accept FROM projects"
                           ).fetchall() == [(False,)])
     con.close()
+
+
+with scratch("reports") as (url, env):
+    print("\n== the report store preserves generated reports and downloads ==")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "e81ad274c3b0"],
+                   cwd=BACKEND, env=env, capture_output=True, text=True, timeout=300, check=True)
+    artifact = b"%PDF-1.4\n% synthetic archived artifact\n"
+    with connect(url) as con:
+        pid = con.execute(
+            "INSERT INTO projects (code, name, status, slack_delivery, created_at, updated_at) "
+            "VALUES ('ACME', 'ACME example', 'active', 'site', NOW(), NOW()) RETURNING id"
+        ).fetchone()[0]
+        rid = con.execute(
+            "INSERT INTO reports (project_id, kind, fmt, title, status, content, created_at, updated_at) "
+            "VALUES (%s, 'findings', 'html', 'ACME archive', 'ready', '<p>Example</p>', NOW(), NOW()) "
+            "RETURNING id", (pid,)
+        ).fetchone()[0]
+        con.execute(
+            "INSERT INTO report_renders (report_id, fmt, data, bytes, rendered_at) "
+            "VALUES (%s, 'pdf', %s, %s, NOW())", (rid, artifact, len(artifact)))
+    result = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                            cwd=BACKEND, env=env, capture_output=True, text=True, timeout=300)
+    check("upgrade from the upstream head succeeds", result.returncode == 0, result.stderr[-400:])
+    if result.returncode == 0:
+        with connect(url) as con:
+            check("the report remains readable as a legacy row",
+                  con.execute("SELECT title, status, revision, content FROM reports WHERE id = %s",
+                              (rid,)).fetchone() == ("ACME archive", "ready", 0, "<p>Example</p>"))
+            check("the rendered attachment keeps its original bytes",
+                  con.execute("SELECT data FROM legacy_report_renders WHERE report_id = %s",
+                              (rid,)).fetchone() == (artifact,))
+
 
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)
