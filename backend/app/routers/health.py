@@ -373,6 +373,7 @@ async def site_health(_: User = Depends(require_site_admin),
     rows = {r.service: r for r in
             (await session.execute(select(ServiceHealth))).scalars()}
 
+    from .. import cloud_loop_health
     from ..events import broker
     from .settings import load_all
     cfg = await load_all(session)
@@ -489,6 +490,12 @@ async def site_health(_: User = Depends(require_site_admin),
         "slack": slack,
         "slack_socket": socket,
         "workers": workers,
+        # The single cloud-management loop (main.py _cloud_ip_rotation), which
+        # does rotation, autoscaling and the EIP/ENI sweep in one task. A
+        # stale `heartbeat` means the loop is wedged on a hung AWS call; an
+        # `autoscale.last_error` means that section raised or was bounded by a
+        # timeout. A live deployment once sat ~20h with this invisible.
+        "cloud_loop": cloud_loop_health.record.snapshot(),
         "smtp": smtp,
         "maxmind": maxmind,
         "ghosts": await _ghosts(session),
