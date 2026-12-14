@@ -5027,6 +5027,14 @@ async def register(body: RegisterIn, request: Request,
     # about the binary that is registering now. Relearning costs one
     # bounced task per kind, not an attempt.
     a.no_runner_kinds = None
+    # The egress address can ROTATE between reconnects -- a cloud EIP
+    # swapped, a VPN re-dialled, a NAT gateway recycled -- and the
+    # moment it does, the client sees a different number in their logs.
+    # `register` is the ONLY write path for `outbound_ip` and runs on
+    # every reconnect, so the old value is captured here, against the
+    # new one, to turn a rotation into a dated audit line further down
+    # rather than letting the address change leave no trace.
+    old_outbound_ip = a.outbound_ip
     a.outbound_ip = body.outbound_ip
     a.outbound_ip_source = body.outbound_ip_source or None
     a.outbound_ip_note = body.outbound_ip_note or None
@@ -5073,6 +5081,31 @@ async def register(body: RegisterIn, request: Request,
     a.status = "online"
     await session.commit()
     code = await _project_code(session, a.project_id)
+    # A rotation -- or the first address we ever saw -- becomes a dated
+    # entry in the ghost AUDIT trail, NOT the per-target timeline: an
+    # Event hangs off a target and a ghost is not one, so a target_id
+    # invented to carry this would be a false line on a real host (same
+    # reasoning as `kill` above). Only when the address actually MOVED:
+    # register runs on every reconnect and an unchanged IP every few
+    # seconds is exactly the noise the audit log exists to stay clear
+    # of. A CLEARED address (new is None) is skipped on purpose -- the
+    # agent momentarily failing to resolve its egress is "could not
+    # determine", a transient gap, not a rotation to nothing, and
+    # writing "changed to none" would put a false claim in an incident
+    # narrative. Reached only on the live path: a killed agent returns
+    # above, so a ghost that has been shut down does not log rotations
+    # of an egress nobody is using. Its own commit so the dated fact
+    # survives even though the registration write already landed.
+    if a.outbound_ip and a.outbound_ip != old_outbound_ip:
+        src = (f" (source: {a.outbound_ip_source})"
+               if a.outbound_ip_source else "")
+        detail = (f"{a.name} egress IP changed: "
+                  f"{old_outbound_ip} → {a.outbound_ip}{src}"
+                  if old_outbound_ip else
+                  f"{a.name} reported egress IP {a.outbound_ip}{src}")
+        await audit.record(session, "ghost", "ghost.ip",
+                           username=f"ghost:{a.name}", project_code=code,
+                           detail=detail, commit=True)
     await broker.publish("agents", action="register", project=code)
     if announces_online(was_status, "online"):
         pr_ = await session.get(Project, a.project_id)
