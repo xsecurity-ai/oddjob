@@ -23,7 +23,7 @@ func TestSplitFamiliesSortsAndDropsJunk(t *testing.T) {
 }
 
 func TestJailRulesConfineToTheAllowList(t *testing.T) {
-	install, remove := jailRules("iptables", 60000, []string{"198.51.100.7"})
+	install, remove := jailRules("iptables", 60000, []string{"198.51.100.7"}, nil)
 	chain := "GHOSTJAIL60000"
 
 	// The chain is created, loopback and the one allowed address accepted,
@@ -65,11 +65,87 @@ func TestJailRulesConfineToTheAllowList(t *testing.T) {
 	}
 }
 
+func TestJailRulesPermitResolverOnPort53Only(t *testing.T) {
+	// The operator needs working DNS inside the jail, so the host's own
+	// resolver(s) are allowed -- but ONLY on port 53, udp and tcp, and ONLY the
+	// resolver address itself. Everything else still falls through to REJECT.
+	resolver := "192.0.2.53"
+	target := "198.51.100.7"
+	install, _ := jailRules("iptables", 60000, []string{target}, []string{resolver})
+	chain := "GHOSTJAIL60000"
+
+	joined := make([]string, len(install))
+	rejectIdx := -1
+	for i, r := range install {
+		joined[i] = strings.Join(r, " ")
+		if strings.Contains(joined[i], "-j REJECT") {
+			rejectIdx = i
+		}
+	}
+	if rejectIdx < 0 {
+		t.Fatalf("no REJECT rule in the chain: %v", install)
+	}
+
+	// Both the udp/53 and tcp/53 ACCEPTs for the resolver must be present AND
+	// appear BEFORE the catch-all REJECT, or iptables (top-to-bottom) rejects
+	// the DNS packet before ever reaching the allowance.
+	wantUDP := "iptables -A " + chain + " -d " + resolver + " -p udp --dport 53 -j ACCEPT"
+	wantTCP := "iptables -A " + chain + " -d " + resolver + " -p tcp --dport 53 -j ACCEPT"
+	udpIdx, tcpIdx := -1, -1
+	for i, l := range joined {
+		switch l {
+		case wantUDP:
+			udpIdx = i
+		case wantTCP:
+			tcpIdx = i
+		}
+	}
+	if udpIdx < 0 || tcpIdx < 0 {
+		t.Fatalf("resolver ACCEPT rules missing (udp=%d tcp=%d): %v", udpIdx, tcpIdx, install)
+	}
+	if udpIdx > rejectIdx || tcpIdx > rejectIdx {
+		t.Errorf("resolver ACCEPT placed after REJECT (udp=%d tcp=%d reject=%d): it would never match",
+			udpIdx, tcpIdx, rejectIdx)
+	}
+
+	// The allowance is narrow. A non-resolver, non-target address is covered by
+	// nothing but the final REJECT -- it must not appear in any rule.
+	stray := "203.0.113.9"
+	for _, l := range joined {
+		if strings.Contains(l, stray) {
+			t.Errorf("a non-target, non-resolver address leaked into a rule: %s", l)
+		}
+		// No port other than 53 is ever opened.
+		if strings.Contains(l, "--dport") && !strings.Contains(l, "--dport 53") {
+			t.Errorf("a port other than 53 was opened: %s", l)
+		}
+	}
+	// And the resolver is reachable only on 53: there is no blanket -d resolver
+	// ACCEPT (which would open every port on it).
+	blanket := "iptables -A " + chain + " -d " + resolver + " -j ACCEPT"
+	for _, l := range joined {
+		if l == blanket {
+			t.Errorf("resolver opened on all ports, not just 53: %s", l)
+		}
+	}
+}
+
+func TestJailRulesNoResolverLeavesCageUnchanged(t *testing.T) {
+	// With no resolvers passed, the rule set is exactly the pre-change cage:
+	// loopback ACCEPT, the target ACCEPT, then REJECT. No dport rule at all.
+	install, _ := jailRules("iptables", 60000, []string{"198.51.100.7"}, nil)
+	for _, r := range install {
+		if strings.Contains(strings.Join(r, " "), "--dport") {
+			t.Fatalf("a dport rule appeared with no resolvers: %v", r)
+		}
+	}
+}
+
 func TestJailRulesEmptyAllowListIsATotalBlock(t *testing.T) {
 	// A family with no allowed address must still get loopback + REJECT, so a
 	// shell confined to v4 addresses cannot slip out over v6. The only ACCEPT
 	// is loopback; there is no -d rule.
-	install, _ := jailRules("ip6tables", 60001, nil)
+	install, _ := jailRules("ip6tables", 60001, nil, nil)
 	var accepts, rejects int
 	for _, r := range install {
 		line := strings.Join(r, " ")

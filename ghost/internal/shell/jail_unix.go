@@ -82,21 +82,45 @@ func freeJailUID(u int) {
 func jailChain(uid int) string { return "GHOSTJAIL" + strconv.Itoa(uid) }
 
 // jailRules builds the iptables argument lists that install the cage for one
-// uid and address family: a chain that accepts loopback and each allowed
-// address of that family and rejects the rest, and the OUTPUT jump that sends
-// the uid's packets into it. Pure, so the exact rule set is unit-tested
-// without root or a real iptables. `cmd` is "iptables" (v4) or "ip6tables"
-// (v6); `addrs` are the allowed addresses already filtered to that family.
+// uid and address family: a chain that accepts loopback, each allowed address
+// of that family, and the host's own DNS resolver(s) on port 53, then rejects
+// the rest -- plus the OUTPUT jump that sends the uid's packets into it. Pure,
+// so the exact rule set is unit-tested without root or a real iptables. `cmd`
+// is "iptables" (v4) or "ip6tables" (v6); `addrs` are the allowed target
+// addresses and `resolvers` the host resolver addresses, both already filtered
+// to that family by the caller.
 //
 // A family with no allowed address still gets a chain of loopback + REJECT, so
 // a shell confined to v4-only addresses cannot slip out over v6 (or vice
 // versa) -- an empty allow-list is a total block, never an open door.
-func jailRules(cmd string, uid int, addrs []string) (install [][]string, remove [][]string) {
+func jailRules(cmd string, uid int, addrs, resolvers []string) (install [][]string, remove [][]string) {
 	chain := jailChain(uid)
 	install = append(install, []string{cmd, "-N", chain})
 	install = append(install, []string{cmd, "-A", chain, "-o", "lo", "-j", "ACCEPT"})
 	for _, a := range addrs {
 		install = append(install, []string{cmd, "-A", chain, "-d", a, "-j", "ACCEPT"})
+	}
+	// Permit name resolution during recon. The cage blocks ALL outbound bar the
+	// target and loopback, so the design pre-resolves the target's names as root
+	// and injects them into the jail's /etc/hosts -- but that only covers the
+	// target's own names. An operator running `nslookup some-other-host` inside
+	// the jail hits the host's configured resolver, whose traffic the cage
+	// REJECTs, and the lookup fails with "connection refused" to the resolver.
+	// To give the operator working DNS we allow the jailed uid to reach ONLY the
+	// host's own resolver(s), and ONLY on port 53 (udp AND tcp -- TCP carries
+	// truncated/large answers and zone-ish queries). This is deliberately
+	// narrow: no other address and no other port is opened, and there is no
+	// blanket ACCEPT for the resolver on all ports.
+	//
+	// Crucially this lets the shell RESOLVE arbitrary names, not CONNECT to
+	// them: a name that resolves to a non-target address still cannot be
+	// reached, because the catch-all REJECT below drops every packet to anything
+	// but the target's addresses and these resolvers on 53. The containment --
+	// "this session reaches that host and no other" -- is intact; the operator
+	// just gets names back.
+	for _, r := range resolvers {
+		install = append(install, []string{cmd, "-A", chain, "-d", r, "-p", "udp", "--dport", "53", "-j", "ACCEPT"})
+		install = append(install, []string{cmd, "-A", chain, "-d", r, "-p", "tcp", "--dport", "53", "-j", "ACCEPT"})
 	}
 	install = append(install, []string{cmd, "-A", chain, "-j", "REJECT"})
 	install = append(install, []string{cmd, "-I", "OUTPUT",
@@ -145,6 +169,43 @@ var lookupIP = func(host string) []string {
 	out := make([]string, 0, len(ips))
 	for _, ip := range ips {
 		out = append(out, ip.String())
+	}
+	return out
+}
+
+// resolverAddrs returns the host's OWN configured DNS resolver addresses, read
+// from /etc/resolv.conf (`nameserver <ip>` lines). A seam, like lookupIP, so
+// the cage builder is testable without the real file. It runs as root at
+// cage-install time -- the same place lookupIP already resolves the target's
+// names, before the cage is applied and the shell dropped -- so reading the
+// file is not itself confined.
+//
+// These addresses are the ONLY non-target egress the cage permits, and only on
+// port 53; see jailRules for why and how narrowly. Anything unparseable is
+// skipped, duplicates are collapsed, and a host with no nameserver line simply
+// yields no DNS allowance (the cage is then exactly as before this change).
+var resolverAddrs = func() []string {
+	b, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "nameserver") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		ip := fields[1]
+		if net.ParseIP(ip) == nil || seen[ip] {
+			continue // not an address, or already listed
+		}
+		seen[ip] = true
+		out = append(out, ip)
 	}
 	return out
 }
@@ -215,8 +276,12 @@ func bestEffort(rules [][]string) {
 // as "do not spawn".
 func installCage(uid int, cidrs []string) (func(), error) {
 	v4, v6 := splitFamilies(cidrs)
-	ins4, rem4 := jailRules("iptables", uid, v4)
-	ins6, rem6 := jailRules("ip6tables", uid, v6)
+	// The host's own resolver(s), split by family: a v4 resolver belongs in the
+	// iptables chain and a v6 one in the ip6tables chain, so each family's
+	// REJECT is preceded only by resolver allowances it can actually reach.
+	rv4, rv6 := splitFamilies(resolverAddrs())
+	ins4, rem4 := jailRules("iptables", uid, v4, rv4)
+	ins6, rem6 := jailRules("ip6tables", uid, v6, rv6)
 	teardown := func() {
 		bestEffort(rem4)
 		bestEffort(rem6)
@@ -431,8 +496,10 @@ func jailCredential(uid uint32) *syscall.SysProcAttr {
 // and deletes each uid's jump and chain in both families, ignoring the misses.
 func SweepStaleJails() {
 	for uid := jailUIDBase; uid <= jailUIDMax; uid++ {
-		_, rem4 := jailRules("iptables", uid, nil)
-		_, rem6 := jailRules("ip6tables", uid, nil)
+		// Teardown only flushes and deletes the chain, so the allow-list and
+		// resolver allowances are irrelevant here -- pass none.
+		_, rem4 := jailRules("iptables", uid, nil, nil)
+		_, rem6 := jailRules("ip6tables", uid, nil, nil)
 		bestEffort(rem4)
 		bestEffort(rem6)
 	}
