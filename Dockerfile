@@ -44,7 +44,7 @@ RUN npm run build
 # for every target, so the six binaries are byte-identical regardless
 # of what the compiler runs on. Emulating the toolchain to produce
 # them was pure cost.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS ghost
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS ghost
 WORKDIR /build/ghost
 
 COPY ghost/go.mod ghost/go.sum ./
