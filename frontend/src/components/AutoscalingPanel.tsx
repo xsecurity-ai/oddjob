@@ -3,6 +3,7 @@ import {
   Box, Button, Chip, FormControlLabel, MenuItem, Stack, Switch, TextField,
   Tooltip, Typography, alpha,
 } from '@mui/material'
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type CloudEffective } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -178,13 +179,22 @@ export function AutoscalingPanel({ project, effective }:
             <TextField label="Min" type="number" size="small" value={min}
               disabled={!canEdit}
               onChange={(e) => { setMin(e.target.value); touch() }}
-              error={!!minErr} helperText={minErr || 'At least 1, below Max.'}
+              error={!!minErr} helperText={minErr || undefined}
               sx={{ width: 110 }} />
             <TextField label="Max" type="number" size="small" value={max}
               disabled={!canEdit}
               onChange={(e) => { setMax(e.target.value); touch() }}
               error={!!maxErr}
-              helperText={maxErr || headroomNote || 'At least 2, above Min.'}
+              helperText={maxErr || 'At least 2, above Min.'}
+              // The headroom ("Up to X available across Y region(s)") used to
+              // sit inline; it is background, not an instruction, so it moves
+              // to a hover balloon on an info icon and only when there is one.
+              slotProps={{ input: { endAdornment: headroomNote
+                ? <Tooltip title={headroomNote}>
+                    <InfoOutlinedIcon sx={{ fontSize: 16, color: neon.muted,
+                      cursor: 'help' }} />
+                  </Tooltip>
+                : undefined } }}
               sx={{ width: 240 }} />
             <TextField select label="Regions" size="small"
               disabled={!canEdit}
@@ -198,7 +208,6 @@ export function AutoscalingPanel({ project, effective }:
                     ? 'All Regions' : arr.join(', ')
                 },
               } }}
-              helperText="First option is All Regions."
               sx={{ width: 220 }}>
               <MenuItem value={ALL}>All Regions</MenuItem>
               {regionNames.map((r) => (
@@ -209,8 +218,18 @@ export function AutoscalingPanel({ project, effective }:
               disabled={!canEdit}
               value={instanceType}
               onChange={(e) => { setInstanceType(e.target.value); touch() }}
-              helperText={typesData?.note
-                || 'Recommended sizes every selected region offers.'}
+              helperText="Recommended sizes every selected region offers."
+              // The recommender's note (e.g. "instance types could not be read
+              // for ...") used to replace the inline helper text; it is an
+              // aside, so it moves to a hover balloon on an info icon, shown
+              // only when there is a note. The adornment renders before the
+              // select arrow, which is fine -- it is kept small.
+              slotProps={{ input: { endAdornment: typesData?.note
+                ? <Tooltip title={typesData.note}>
+                    <InfoOutlinedIcon sx={{ fontSize: 16, color: neon.muted,
+                      cursor: 'help' }} />
+                  </Tooltip>
+                : undefined } }}
               sx={{ minWidth: 260 }}>
               {/* Keep the stored type selectable even if the recommender
                   no longer lists it, so a save does not silently change it. */}

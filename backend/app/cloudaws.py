@@ -1034,7 +1034,12 @@ async def instance_type_offerings(account: CloudAccount,
     OFFERINGS_TTL per (account, region). Raises CloudError without a usable
     key. A region whose catalogue cannot be read maps to the empty set --
     unknown, not "offers everything": a type we cannot confirm is offered is
-    not offered, the same rule the region/EIP reads follow."""
+    not offered, the same rule the region/EIP reads follow.
+
+    A region whose read RAISED is returned empty for this call but is NOT
+    cached, so the next call retries it. A region read successfully -- even
+    if it genuinely offers none of the curated types -- IS cached. See
+    `read_all` for why that distinction matters."""
     secret = cloudcrypto.open_secret(account.secret_key_sealed)
     if not account.access_key_id or not secret:
         raise CloudError("no usable access key and secret on the account")
@@ -1050,23 +1055,41 @@ async def instance_type_offerings(account: CloudAccount,
         elif region not in out:
             todo.append(region)
 
-    def read_all() -> dict[str, set[str]]:
+    def read_all() -> tuple[dict[str, set[str]], set[str]]:
+        # Separate "the read RAISED" from "the read succeeded and the region
+        # genuinely offers none of the curated types". The first must not be
+        # cached; the second must. WHY: a transient failure (e.g. AccessDenied
+        # while an IAM permission gap is being fixed) would otherwise poison
+        # the cache for OFFERINGS_TTL -- an hour -- and the config panel keeps
+        # showing "instance types could not be read for ..." long after the
+        # cause is fixed. The old code returned an empty set for both cases
+        # and cached both, so it could not tell a failed read from a
+        # genuinely-empty one; `errored` is what lets the caller skip caching
+        # only the failures.
         make = aws_client           # looked up per call so tests can swap it
         res: dict[str, set[str]] = {}
+        errored: set[str] = set()
         for region in todo:
             try:
                 res[region] = _offerings_one(
                     make("ec2", account.access_key_id, secret, region),
                     region, want)
-            except Exception:       # noqa: BLE001 -- a region we cannot read offers nothing we can confirm
+            except Exception:       # noqa: BLE001 -- unreadable now; empty THIS call, not cached
                 res[region] = set()
-        return res
+                errored.add(region)
+        return res, errored
 
     if todo:
-        got = await asyncio.to_thread(read_all)
+        got, errored = await asyncio.to_thread(read_all)
         t = time.monotonic()
         for region, types in got.items():
-            _offerings_cache[(account.id, region)] = (sig, t, frozenset(types))
+            # A failed region is still returned empty for THIS call (so the
+            # caller's "could not be read" note still appears this time), but
+            # is not written to the cache -- the next call retries it instead
+            # of serving a stale empty set for an hour.
+            if region not in errored:
+                _offerings_cache[(account.id, region)] = (
+                    sig, t, frozenset(types))
             out[region] = types
     return out
 
