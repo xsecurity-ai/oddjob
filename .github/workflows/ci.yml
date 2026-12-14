@@ -311,7 +311,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache-dependency-path: ghost/go.sum
           # Off, cached by hand below. See the long note on the cross-compile
           # job: setup-go's own cache saved nothing here and only fought the
@@ -450,7 +450,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache-dependency-path: ghost/go.sum
           cache: false
       # Per-shard cache: the race build cache is this shard's own packages,
@@ -507,7 +507,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache-dependency-path: ghost/go.sum
           cache: false
 
@@ -583,7 +583,7 @@ jobs:
       # then run inside the image.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache-dependency-path: ghost/go.sum
           cache: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -994,7 +994,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache-dependency-path: ghost/go.sum
           # See the ghost job: setup-go's cache stored nothing, so it
           # is off here too and the caching is explicit below.

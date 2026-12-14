@@ -47,7 +47,7 @@
 # Nothing is lost by cross-compiling. Go's cross-compilation is
 # first-class, CGO is off, and the output is decided by GOOS/GOARCH
 # rather than by what the compiler happens to be running on.
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
 WORKDIR /src
 
 # Supplied by buildx. NO DEFAULTS — a default here does not mean
