@@ -4479,6 +4479,68 @@ check("the note now names the reason, not just the silence",
       "no online ghost on their project" in (g.get("note") or ""),
       str(g.get("note")))
 
+# The single cloud-management loop reports its health here too, so a stall
+# (a hung AWS call that froze rotation + autoscaling + the EIP sweep at once,
+# as happened for ~20h on a live deployment) is visible instead of silent.
+# The keys must always be present; values are None until the loop has run.
+_cl = (h or {}).get("cloud_loop")
+check("site_health carries a cloud_loop block",
+      isinstance(_cl, dict) and "heartbeat" in _cl and "autoscale" in _cl,
+      str(_cl))
+_as = (_cl or {}).get("autoscale") or {}
+check("cloud_loop.autoscale exposes last_started/finished/result/error",
+      all(k in _as for k in ("last_started", "last_finished",
+                             "last_result", "last_error", "last_error_at")),
+      str(_as))
+
+# The record is a plain in-memory object; drive its timeout/error path
+# directly (deterministic, no sleeps) and confirm the snapshot surfaces it --
+# this is exactly what the loop writes when asyncio.wait_for bounds a hung
+# autoscale sweep.
+from app.cloud_loop_health import CloudLoopHealth as _CLH  # noqa: E402
+
+_rec = _CLH()
+check("a fresh record snapshots with null heartbeat and no error",
+      _rec.snapshot()["heartbeat"] is None
+      and _rec.snapshot()["autoscale"]["last_error"] is None)
+_rec.autoscale_started()
+_rec.autoscale_errored("autoscale sweep exceeded 180s and was cancelled")
+_rec.mark_heartbeat()
+_snap = _rec.snapshot()
+check("after a bounded sweep the snapshot shows the error and a heartbeat",
+      _snap["autoscale"]["last_error"] is not None
+      and _snap["autoscale"]["last_error_at"] is not None
+      and _snap["heartbeat"] is not None, str(_snap))
+_rec.autoscale_finished({"up": 1, "drained": 0, "terminated": 2})
+check("a finished sweep records its result dict verbatim",
+      _rec.snapshot()["autoscale"]["last_result"] == {
+          "up": 1, "drained": 0, "terminated": 2})
+
+# The loop's own bounding, exercised deterministically: a sweep that awaits an
+# Event that never sets is exactly a hung AWS call, and asyncio.wait_for must
+# cancel it and leave the error recorded (not last_finished) -- the same path
+# the loop runs. No sleeps that could race: the Event never completes, so the
+# timeout always fires.
+import asyncio as _aio  # noqa: E402
+
+
+async def _hung_sweep_is_bounded():
+    rec = _CLH()
+    stuck = _aio.Event()          # never set -> a call that hangs forever
+    rec.autoscale_started()
+    try:
+        await _aio.wait_for(stuck.wait(), 0.05)
+        rec.autoscale_finished({"up": 0, "drained": 0, "terminated": 0})
+    except TimeoutError:
+        rec.autoscale_errored("autoscale sweep exceeded 0.05s and was cancelled")
+    return rec.snapshot()
+
+
+_bounded = _aio.run(_hung_sweep_is_bounded())
+check("a hung autoscale sweep is bounded by wait_for and recorded as an error",
+      _bounded["autoscale"]["last_error"] is not None
+      and _bounded["autoscale"]["last_finished"] is None, str(_bounded))
+
 # The reason itself is a pure function of the dispatcher's own predicates,
 # so the geo / no-tool branches are tested without standing up a fleet.
 from app.models import Agent as _HAgent  # noqa: E402

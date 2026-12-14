@@ -50,6 +50,23 @@ from .routers import (
 from .routers import enumerate as enumerate_routes
 from .routers import index as api_index
 
+# Timeouts for the three AWS-bound sections of the cloud-management loop
+# (_cloud_ip_rotation). Each section is a sequence of boto3 calls run via
+# asyncio.to_thread, and a boto3 call to an unreachable or misconfigured
+# endpoint blocks its thread with no timeout of its own. Because rotation, the
+# autoscale sweep and the EIP/ENI sweep share ONE asyncio task, a single hung
+# call freezes all three at once. A live deployment ran ~20 hours in exactly
+# that state -- autoscaling idle, a fleet stuck at 10 ghosts instead of
+# draining to 2, AWS describe errors showing -- and nothing surfaced it,
+# because the loop's try/excepts meant it was wedged, not crashed. Wrapping
+# each section in asyncio.wait_for caps a hang at a few minutes so the loop
+# moves on. These are deliberately generous: a RunInstances launch or a
+# multi-region describe finishes well inside them, so NORMAL work never trips
+# the timeout -- the goal is to bound a hang, not to interrupt real work.
+AUTOSCALE_SWEEP_TIMEOUT = 180   # seconds; one autoscale_sweep pass
+CLOUD_ROTATE_TIMEOUT = 180      # seconds; the per-account rotation block
+CLOUD_SWEEP_TIMEOUT = 180       # seconds; one account's EIP/ENI sweep
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -301,6 +318,7 @@ async def lifespan(app: FastAPI):
         from sqlalchemy import select
 
         from . import cloudaws
+        from .cloud_loop_health import record as _clh
         from .db import SessionLocal as _Sess
         from .events import broker
         from .models import Agent, CloudAccount, Project
@@ -312,72 +330,115 @@ async def lifespan(app: FastAPI):
         await asyncio.sleep(120)      # after the readiness window
         while True:
             try:
-                async with _Sess() as s:
-                    # Every row, both scopes: the site account (no
-                    # project) carries Ghosts of many projects, and a
-                    # project account Ghosts of one. Each Ghost is found
-                    # by the row it was LAUNCHED on, never the project's
-                    # current effective account.
-                    accts = (await s.execute(select(CloudAccount))).scalars().all()
-                    now = datetime.now(UTC)
-                    for acct in accts:
-                        if acct.rotate_minutes <= 0:
-                            continue
-                        interval = timedelta(minutes=acct.rotate_minutes)
-                        live = (await s.execute(select(Agent).where(
-                            Agent.cloud_account_id == acct.id,
-                            Agent.cloud_state == "running",
-                            Agent.retired_at.is_(None),
-                        ))).scalars().all()
-                        # Due an interval after the last cycle -- or, while
-                        # cycles are failing, interval x 2^failures after
-                        # the last failure (capped): see cloudaws.cycle_due.
-                        due = [a for a in live
-                               if cloudaws.cycle_due(a, interval, now)]
-                        for a in due:
-                            try:
-                                ip = await cloudaws.cycle_ip(s, a, acct)
-                                pr = await s.get(Project, a.project_id)
-                                await broker.publish(
-                                    "agents", action="update",
-                                    project=pr.code if pr else None)
-                                print(f"cloud: rotated {a.name} -> {ip}")
-                            except cloudaws.CloudError as e:
-                                print(f"cloud: rotate {a.name} failed: {e}")
-                    # Elastic IP sweep: recorded leaks and orphaned
-                    # oddjob-tagged addresses. Only for accounts that can
-                    # be reached at all; one failing account does not stop
-                    # the next.
-                    sweep_ids = [
-                        a.id for a in accts
-                        if a.access_key_id and a.secret_key_sealed
-                        and now - last_sweep.get(a.id, datetime.min.replace(
-                            tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
-                # Autoscaling: grow and shrink each account's fleet to the
-                # work. Its own session so a failure here cannot roll back the
-                # rotation above; off by default, so this is a no-op until an
-                # operator turns it on for an account.
+                # --- Section 1: per-account IP rotation ---------------------
+                # The whole rotation block (every cloudaws.cycle_ip is a boto3
+                # call) is bounded, so one account hung on an unreachable
+                # endpoint cannot freeze rotation AND everything after it. The
+                # per-agent CloudError handling inside is unchanged.
+                async def _rotation_block() -> tuple[datetime, list[int]]:
+                    async with _Sess() as s:
+                        # Every row, both scopes: the site account (no
+                        # project) carries Ghosts of many projects, and a
+                        # project account Ghosts of one. Each Ghost is found
+                        # by the row it was LAUNCHED on, never the project's
+                        # current effective account.
+                        accts = (await s.execute(
+                            select(CloudAccount))).scalars().all()
+                        now = datetime.now(UTC)
+                        for acct in accts:
+                            if acct.rotate_minutes <= 0:
+                                continue
+                            interval = timedelta(minutes=acct.rotate_minutes)
+                            live = (await s.execute(select(Agent).where(
+                                Agent.cloud_account_id == acct.id,
+                                Agent.cloud_state == "running",
+                                Agent.retired_at.is_(None),
+                            ))).scalars().all()
+                            # Due an interval after the last cycle -- or, while
+                            # cycles are failing, interval x 2^failures after
+                            # the last failure (capped): see cloudaws.cycle_due.
+                            due = [a for a in live
+                                   if cloudaws.cycle_due(a, interval, now)]
+                            for a in due:
+                                try:
+                                    ip = await cloudaws.cycle_ip(s, a, acct)
+                                    pr = await s.get(Project, a.project_id)
+                                    await broker.publish(
+                                        "agents", action="update",
+                                        project=pr.code if pr else None)
+                                    print(f"cloud: rotated {a.name} -> {ip}")
+                                except cloudaws.CloudError as e:
+                                    print(f"cloud: rotate {a.name} failed: {e}")
+                        # Elastic IP sweep: recorded leaks and orphaned
+                        # oddjob-tagged addresses. Only for accounts that can
+                        # be reached at all; one failing account does not stop
+                        # the next.
+                        sweep_ids = [
+                            a.id for a in accts
+                            if a.access_key_id and a.secret_key_sealed
+                            and now - last_sweep.get(a.id, datetime.min.replace(
+                                tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
+                        return now, sweep_ids
+
+                try:
+                    now, sweep_ids = await asyncio.wait_for(
+                        _rotation_block(), CLOUD_ROTATE_TIMEOUT)
+                except TimeoutError:
+                    # Bounded, not fatal: a hung AWS call in rotation is
+                    # cancelled and the loop carries on. Skip the EIP sweep
+                    # this pass (we have no fresh account list) and try again
+                    # next minute.
+                    now, sweep_ids = datetime.now(UTC), []
+                    print(f"cloud: rotation block exceeded {CLOUD_ROTATE_TIMEOUT}s "
+                          "and was cancelled -- bounded so a hung AWS call "
+                          "cannot freeze the loop; skipping EIP sweep this pass")
+
+                # --- Section 2: autoscaling ---------------------------------
+                # Grow and shrink each account's fleet to the work. Its own
+                # session so a failure here cannot roll back the rotation
+                # above; off by default, so this is a no-op until an operator
+                # turns it on for an account. Bounded, and its start/finish/
+                # result/error are recorded so a stall is visible in
+                # site_health rather than a fleet silently never draining.
+                _clh.autoscale_started()
                 try:
                     from . import autoscale
                     async with _Sess() as s3:
-                        res = await autoscale.autoscale_sweep(s3)
+                        res = await asyncio.wait_for(
+                            autoscale.autoscale_sweep(s3),
+                            AUTOSCALE_SWEEP_TIMEOUT)
+                    _clh.autoscale_finished(res)
                     if res["up"] or res["drained"] or res["terminated"]:
                         print(f"autoscale: +{res['up']} launched, "
                               f"{res['drained']} draining, "
                               f"{res['terminated']} terminated")
+                except TimeoutError:
+                    msg = (f"autoscale sweep exceeded {AUTOSCALE_SWEEP_TIMEOUT}s "
+                           "and was cancelled (bounded; a hung AWS call cannot "
+                           "freeze the loop)")
+                    print(f"autoscale: {msg}")
+                    _clh.autoscale_errored(msg)
+                except asyncio.CancelledError:
+                    raise
                 except Exception as e:                   # noqa: BLE001
                     print(f"autoscale: sweep failed: {e}")
+                    _clh.autoscale_errored(f"{type(e).__name__}: {e}")
 
+                # --- Section 3: per-account EIP/ENI sweep -------------------
                 for acct_id in sweep_ids:
                     last_sweep[acct_id] = now
                     try:
                         # Its own session, so one account's failure (and
-                        # rollback) cannot leave the next one's rows stale.
+                        # rollback) cannot leave the next one's rows stale. The
+                        # sweep_addresses call is bounded for the same reason
+                        # the others are.
                         async with _Sess() as s2:
                             acct = await s2.get(CloudAccount, acct_id)
                             if acct is None:
                                 continue
-                            res = await cloudaws.sweep_addresses(s2, acct)
+                            res = await asyncio.wait_for(
+                                cloudaws.sweep_addresses(s2, acct),
+                                CLOUD_SWEEP_TIMEOUT)
                         if res["released"] or res["still_leaked"]:
                             print(f"cloud: EIP sweep account {acct_id}: "
                                   f"released {res['released']}, still "
@@ -386,6 +447,12 @@ async def lifespan(app: FastAPI):
                             print(f"cloud: ENI sweep account {acct_id}: "
                                   f"deleted {res.get('enis_deleted')}, "
                                   f"errors {res.get('eni_errors')}")
+                    except TimeoutError:
+                        print(f"cloud: EIP sweep account {acct_id} exceeded "
+                              f"{CLOUD_SWEEP_TIMEOUT}s and was cancelled "
+                              "(bounded; a hung AWS call cannot freeze the loop)")
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as e:               # noqa: BLE001
                         print(f"cloud: EIP sweep account {acct_id} "
                               f"failed: {e}")
@@ -393,6 +460,10 @@ async def lifespan(app: FastAPI):
                 raise
             except Exception as e:                       # noqa: BLE001
                 print(f"cloud: rotation sweep failed: {e}")
+            # One iteration completed (even if a section above was bounded or
+            # errored): stamp the heartbeat so a frozen loop shows a stale one
+            # in site_health. A true hang never reaches this line.
+            _clh.mark_heartbeat()
             # Re-check each minute; the per-Ghost interval is enforced by
             # the cutoff above, not by this cadence.
             await asyncio.sleep(60)
