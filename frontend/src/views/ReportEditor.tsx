@@ -5,13 +5,11 @@ import {
 } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import SaveIcon from '@mui/icons-material/SaveOutlined'
-import DownloadIcon from '@mui/icons-material/DownloadOutlined'
-import ShareIcon from '@mui/icons-material/IosShareOutlined'
+import EditIcon from '@mui/icons-material/EditOutlined'
+import CloseIcon from '@mui/icons-material/Close'
 import AttachIcon from '@mui/icons-material/AttachFileOutlined'
 import ImageIcon from '@mui/icons-material/ImageOutlined'
-import MoreIcon from '@mui/icons-material/MoreVert'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
-import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type LintFinding } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -26,20 +24,8 @@ import { ActivityPanel, AttachmentsPanel, HistoryPanel } from './ReportPanels'
 /**
  * One report, open for work.
  *
- * One toolbar: Back, the title (editable), the revision, Save, and the
- * actions that change what leaves the building — Download and Record
- * share. The Write / Split / Preview switch, the attachment buttons and
- * the lint are one line beneath it.
- *
- * The lint is visible in EVERY mode, not only beside the editor. It used
- * to live in the right rail of the Write view, so previewing the thing a
- * customer will read hid the count that decides whether it can leave. The
- * count expands into the findings inline, so a number that needs
- * attention is one click from what needs fixing.
- *
- * The outline and the Files/History/Activity pane both collapse. A narrow
- * screen and a wide one have different amounts of room for them, and the
- * text being written is what deserves whatever there is.
+ * Read first. Preview while editing still shows the unsaved draft, so it
+ * keeps the writing controls and is distinct from leaving the editor.
  *
  * The save is optimistic-concurrency: the markdown goes with the revision it
  * was loaded at, and a mismatch is a 409. On a 409 the editor KEEPS the
@@ -50,15 +36,17 @@ import { ActivityPanel, AttachmentsPanel, HistoryPanel } from './ReportPanels'
 
 const MODES = ['write', 'split', 'preview'] as const
 type Mode = (typeof MODES)[number]
-const PANES = ['files', 'history', 'activity'] as const
+const PANES = ['files', 'history', 'activity', 'outline', 'validation'] as const
 type Pane = (typeof PANES)[number]
+const paneLabels = { files: 'Files', history: 'History', activity: 'Activity',
+  outline: 'Outline', validation: 'Validation' }
+function requestedPane(value?: string | null) {
+  return PANES.find((p) => p === value) ?? null
+}
 
 export function ReportEditor({ id, project, initialPane, onClose }: {
   id: number
   project: string
-  /** The pane the row menu asked for ("history"). Validated against this
-   *  editor's own panes, so a stale or hand-typed `?pane=` lands on Files
-   *  rather than on nothing. */
   initialPane?: string | null
   onClose: () => void
 }) {
@@ -79,12 +67,9 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
   const [draft, setDraft] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState<string | null>(null)
   const [note, setNote] = useState('')
-  const [mode, setMode] = useState<Mode>('split')
-  const [panel, setPanel] = useState<Pane>(
-    (PANES as readonly string[]).includes(initialPane ?? '') ? initialPane as Pane : 'files')
-  const [panelOpen, setPanelOpen] = useState(true)
-  const [outlineOpen, setOutlineOpen] = useState(true)
-  const [lintOpen, setLintOpen] = useState(false)
+  const [mode, setMode] = useState<Mode | 'read'>('read')
+  const [panel, setPanel] = useState<Pane | null>(() => requestedPane(initialPane))
+  const previewRef = useRef<HTMLDivElement>(null)
   const [conflict, setConflict] = useState<{ current: number; base: number } | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -108,7 +93,9 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
     setDraft(null); setTitleDraft(null); setNote(''); setConflict(null)
     setSaveError(null); setUploadError(null)
     setBaseRevision(null)
+    setMode('read')
   }, [id])
+  useEffect(() => { setPanel(requestedPane(initialPane)) }, [id, initialPane])
 
   const lint = useMemo<LintFinding[]>(() => r?.lint?.findings ?? [], [r])
   const headOutline = useMemo(() => outline(markdown), [markdown])
@@ -245,12 +232,19 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
     })
   }
 
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
   // Ctrl/Cmd-S saves; without it every keyboard habit lands on the browser.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        if (writable && dirty && r && !conflict) save.mutate()
+        if (writable && dirty && r && !conflict && !save.isPending) save.mutate()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -264,12 +258,12 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
   const jumpTo = (index: number) => {
     const el = textRef.current
     const head = headOutline[index]
+    previewRef.current?.querySelectorAll('h2,h3,h4,h5,h6')[index]?.scrollIntoView({ block: 'start' })
     if (!el || !head) return
     const lines = markdown.split('\n')
     const end = Math.max(head.line, sectionEnds(headOutline, lines.length)[index])
     const start = lines.slice(0, head.line - 1).join('\n').length + (head.line > 1 ? 1 : 0)
     const stop = lines.slice(0, end).join('\n').length
-    setMode((m) => (m === 'preview' ? 'split' : m))
     requestAnimationFrame(() => {
       el.focus()
       el.setSelectionRange(start, stop)
@@ -293,124 +287,75 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
   const l = lintLabel(r)
   const s = SHARE[r.share_state] ?? SHARE['']
   const blocked = r.lint_errors > 0
+  const editing = writable && mode !== 'read'
+  const hasIssues = blocked || r.lint_warnings > 0
+  const actionStyle = { fontSize: TYPE.ui, textTransform: 'none' } as const
+  const leave = () => !dirty || window.confirm('Discard unsaved report changes?')
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      {/* ---------------------------------------------------------- toolbar */}
-      <Box sx={{ px: 2, pt: 1, pb: 0.5 }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <Tooltip title="Back to reports">
-            <IconButton size="small" onClick={onClose} aria-label="Back to reports"
-              sx={{ color: neon.muted, '&:hover': { color: neon.text } }}>
-              <ArrowBackIcon sx={{ fontSize: ICON.control }} />
-            </IconButton>
-          </Tooltip>
-          <TextField variant="standard" value={title}
-            onChange={(e) => {
-              setBaseRevision((base) => base ?? r.revision)
-              setTitleDraft(e.target.value)
-            }}
-            disabled={!writable}
-            placeholder="Untitled report"
-            slotProps={{ input: { disableUnderline: !writable, sx: {
-              fontSize: TYPE.title, fontWeight: 600, color: neon.text } } }}
-            sx={{ flex: 1, maxWidth: 640 }} />
-          <Typography sx={{ fontSize: TYPE.label, color: neon.muted, whiteSpace: 'nowrap' }}>
-            revision {r.revision || '—'}
-          </Typography>
-          <Box sx={{ flex: 1 }} />
-          <Tooltip title={blocked
-            ? `${l.label}: download and share are blocked until they are fixed`
-            : 'Download a zip, or an encrypted one'}>
-            <span>
-              <Button size="small" startIcon={<DownloadIcon />}
-                disabled={blocked}
-                onClick={() => setDownloading(true)}
-                sx={{ color: neon.muted, textTransform: 'none', fontSize: TYPE.ui }}>
-                Download
-              </Button>
-            </span>
-          </Tooltip>
-          <Tooltip title={blocked
-            ? `${l.label}: a report with errors is not recorded as shared`
-            : !writable ? 'Read-only here: you can read and download, not share'
-                        : 'Record that this revision went to somebody'}>
-            <span>
-              <Button size="small" startIcon={<ShareIcon />}
-                disabled={!writable || blocked}
-                onClick={() => setSharing(true)}
-                sx={{ color: neon.muted, textTransform: 'none', fontSize: TYPE.ui }}>
-                Record share
-              </Button>
-            </span>
-          </Tooltip>
-          <Tooltip title="Save (Ctrl/Cmd-S)">
-            <span>
-              <Button size="small" variant="outlined"
-                disabled={!writable || !dirty || save.isPending || !!conflict}
-                startIcon={<SaveIcon />} onClick={() => save.mutate()}
-                sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5),
-                      textTransform: 'none', fontSize: TYPE.ui }}>
-                {save.isPending ? 'Saving…' : dirty ? 'Save' : 'Saved'}
-              </Button>
-            </span>
-          </Tooltip>
-          {/* The report TYPE the document is judged against, and the one
-              deliberate act that moves its pin. Both are rare, so both
-              are behind this one control rather than beside Save. */}
-          <Tooltip title={r.pack_name
-            ? `Report type: ${r.pack_name}${r.pack_revision_id ? ` (revision id ${r.pack_revision_id})` : ''}`
-            : 'This report has no report type'}>
-            <IconButton size="small" onClick={(e) => setMoreAt(e.currentTarget)}
-              aria-label="Report type and settings" sx={{ color: neon.muted }}>
-              <MoreIcon sx={{ fontSize: ICON.control }} />
-            </IconButton>
-          </Tooltip>
-        </Stack>
-
-        {/* The facts about the report, and the state that decides whether
-            it can leave: sharing, then lint — in every mode. */}
-        <Stack direction="row" spacing={1.6} sx={{ alignItems: 'center',
-          mt: 0.2, pl: 4.4, flexWrap: 'wrap', rowGap: 0.4 }}>
-          <Typography sx={{ fontSize: TYPE.label, color: neon.muted }}>
-            {r.pack_name ?? 'no report type'}
-            {r.author ? ` · ${r.author}` : ''} · modified{' '}
-            {new Date(r.updated_at).toLocaleString()}
-          </Typography>
-          <Typography sx={{ fontSize: TYPE.label, color: s.color }}>
-            {s.label}
-          </Typography>
-          <Box
-            component="button" type="button"
-            onClick={() => setLintOpen(!lintOpen)}
-            aria-expanded={lintOpen}
-            title={lintOpen ? 'Hide the findings' : 'Show every finding'}
-            sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4,
-                  border: 0, background: 'none', p: 0, cursor: 'pointer',
-                  font: 'inherit', color: l.color, fontSize: TYPE.label }}>
-            {l.label}
-            {lintOpen ? <ExpandLessIcon sx={{ fontSize: ICON.inline }} />
-                      : <ExpandMoreIcon sx={{ fontSize: ICON.inline }} />}
-          </Box>
-          {!writable && (
-            <Typography sx={{ fontSize: TYPE.label, color: neon.muted }}>
-              read-only — you can read and download but not edit
+      <Stack direction="row" sx={{ alignItems: 'center', gap: 1, px: 2, py: 1.2,
+        borderBottom: `1px solid ${alpha(neon.muted, 0.2)}` }}>
+        <Tooltip title="Back to reports">
+          <IconButton size="small" onClick={() => { if (leave()) onClose() }}
+            aria-label="Back to reports" sx={{ color: neon.muted }}>
+            <ArrowBackIcon sx={{ fontSize: ICON.control }} />
+          </IconButton>
+        </Tooltip>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          {editing ? (
+            <TextField variant="standard" fullWidth value={title} placeholder="Untitled report"
+              onChange={(e) => {
+                setBaseRevision((base) => base ?? r.revision)
+                setTitleDraft(e.target.value)
+              }}
+              slotProps={{ htmlInput: { 'aria-label': 'Report title' }, input: {
+                readOnly: save.isPending, sx: { fontSize: TYPE.title, fontWeight: 600, color: neon.text },
+              } }} />
+          ) : (
+            <Typography noWrap title={title} sx={{ fontSize: TYPE.title, fontWeight: 600 }}>
+              {title || 'Untitled report'}
             </Typography>
           )}
-        </Stack>
-
-        {lintOpen && (
-          <Box sx={{ mt: 0.6, pl: 4.4, maxHeight: 180, overflow: 'auto' }}>
-            <LintList findings={lint} clean="No findings. Share and download are open." />
-            <Button size="small" onClick={() => lintNow.mutate()}
-              disabled={lintNow.isPending}
-              sx={{ color: neon.muted, textTransform: 'none', fontSize: TYPE.label,
-                    minWidth: 0, mt: 0.3 }}>
-              {lintNow.isPending ? 'checking…' : 'Check again'}
-            </Button>
-          </Box>
+          <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', columnGap: 1.5,
+            fontSize: TYPE.label, color: neon.muted }}>
+            <span>Revision {r.revision || '—'}</span>
+            <Box component="span" sx={{ color: s.color }}>{s.label}</Box>
+            {!writable && <span>Read-only</span>}
+            {dirty && <Box component="span" sx={{ color: neon.yellow }}>Unsaved changes</Box>}
+            {hasIssues && (
+              <Box component="button" type="button" onClick={() => setPanel('validation')}
+                sx={{ border: 0, background: 'none', cursor: 'pointer', p: 0,
+                  font: 'inherit', fontWeight: 700, color: l.color, '&:hover': { textDecoration: 'underline' } }}>
+                {l.label}{blocked ? ' · Download and sharing blocked' : ''} · Review
+              </Box>
+            )}
+          </Stack>
+        </Box>
+        <Button size="small" endIcon={<ExpandMoreIcon />} aria-haspopup="menu"
+          aria-expanded={!!moreAt} onClick={(e) => setMoreAt(e.currentTarget)}
+          sx={{ ...actionStyle, color: neon.text }}>Actions</Button>
+        {editing ? (
+          <>
+            <Button size="small" sx={{ ...actionStyle, color: neon.muted }} disabled={save.isPending}
+              onClick={() => {
+                if (!leave()) return
+                setDraft(null); setTitleDraft(null); setNote(''); setConflict(null)
+                setBaseRevision(null); setSaveError(null); setMode('read')
+              }}>{dirty ? 'Discard' : 'Done'}</Button>
+            <Tooltip title="Save (Ctrl/Cmd-S)">
+              <span><Button size="small" variant="contained" sx={actionStyle}
+                disabled={!dirty || save.isPending || !!conflict}
+                startIcon={<SaveIcon />} onClick={() => save.mutate()}>
+                {save.isPending ? 'Saving…' : 'Save'}
+              </Button></span>
+            </Tooltip>
+          </>
+        ) : writable && (
+          <Button size="small" variant="contained" startIcon={<EditIcon />}
+            onClick={() => setMode('write')} sx={actionStyle}>Edit</Button>
         )}
-      </Box>
+      </Stack>
 
       {(saveError || uploadError || conflict) && (
         <Box sx={{ px: 2 }}>
@@ -452,24 +397,21 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
       {/* ------------------------------------------------------- work surface */}
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', gap: 1.5, px: 2, pb: 1 }}>
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-          {/* The mode switch, the attachments, the outline and the pane.
-              One line: everything here is about how the document is
-              shown, not about the document. */}
-          <Stack direction="row" spacing={0.8} sx={{ alignItems: 'center', mb: 0.6 }}>
-            <ToggleButtonGroup size="small" exclusive value={mode}
-              onChange={(_, v: Mode | null) => v && setMode(v)}
-              aria-label="How the document is shown">
-              {MODES.map((m) => (
-                <ToggleButton key={m} value={m}
-                  sx={{ px: 1.2, py: 0.15, fontSize: TYPE.label, textTransform: 'none',
-                        color: neon.muted, borderColor: alpha(neon.purple, 0.35),
-                        '&.Mui-selected': { color: neon.text,
-                          bgcolor: alpha(neon.text, 0.08) } }}>
-                  {m === 'write' ? 'Write' : m === 'split' ? 'Split' : 'Preview'}
-                </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
-            {writable && (
+          {editing && (
+            <Stack direction="row" useFlexGap spacing={0.8} sx={{ alignItems: 'center', flexWrap: 'wrap', py: 1 }}>
+              <ToggleButtonGroup size="small" exclusive value={mode}
+                onChange={(_, v: Mode | null) => v && setMode(v)}
+                aria-label="How the document is shown">
+                {MODES.map((m) => (
+                  <ToggleButton key={m} value={m}
+                    sx={{ px: 1.2, py: 0.15, fontSize: TYPE.label, textTransform: 'none',
+                          color: neon.muted, borderColor: alpha(neon.purple, 0.35),
+                          '&.Mui-selected': { color: neon.text,
+                            bgcolor: alpha(neon.text, 0.08) } }}>
+                    {m === 'write' ? 'Write' : m === 'split' ? 'Split' : 'Preview'}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
               <Tooltip title="Paste an image into the text, or upload one (EXIF is stripped)">
                 <span>
                   <Button size="small" startIcon={<ImageIcon />}
@@ -479,8 +421,6 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
                   </Button>
                 </span>
               </Tooltip>
-            )}
-            {writable && (
               <Tooltip title="Attach evidence or a companion file">
                 <span>
                   <Button size="small" startIcon={<AttachIcon />}
@@ -490,146 +430,110 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
                   </Button>
                 </span>
               </Tooltip>
-            )}
-            <Menu anchorEl={attachAt} open={!!attachAt} onClose={() => setAttachAt(null)}>
-              {(['evidence', 'companion'] as const).map((kind) => (
-                <MenuItem key={kind} onClick={() => {
-                  fileKind.current = kind
-                  setAttachAt(null)
-                  fileInput.current?.click()
-                }}>
-                  {kind === 'evidence' ? 'Evidence' : 'Companion file'}
-                </MenuItem>
-              ))}
-            </Menu>
-            <Box sx={{ flex: 1 }} />
-            <Tooltip title={outlineOpen ? 'Hide the outline' : 'Show the outline'}>
-              <Button size="small" onClick={() => setOutlineOpen(!outlineOpen)}
-                sx={{ color: outlineOpen ? neon.text : neon.muted,
-                      textTransform: 'none', fontSize: TYPE.label, minWidth: 0 }}>
-                Outline
-              </Button>
-            </Tooltip>
-            <Tooltip title={panelOpen
-              ? 'Hide files, history and activity'
-              : 'Show files, history and activity'}>
-              <Button size="small" onClick={() => setPanelOpen(!panelOpen)}
-                sx={{ color: panelOpen ? neon.text : neon.muted,
-                      textTransform: 'none', fontSize: TYPE.label, minWidth: 0 }}>
-                Files · History · Activity
-                {panelOpen ? <ExpandLessIcon sx={{ fontSize: ICON.inline, ml: 0.2 }} />
-                           : <ExpandMoreIcon sx={{ fontSize: ICON.inline, ml: 0.2 }} />}
-              </Button>
-            </Tooltip>
-          </Stack>
+              <Menu anchorEl={attachAt} open={!!attachAt} onClose={() => setAttachAt(null)}>
+                {(['evidence', 'companion'] as const).map((kind) => (
+                  <MenuItem key={kind} onClick={() => {
+                    fileKind.current = kind
+                    setAttachAt(null)
+                    fileInput.current?.click()
+                  }}>
+                    {kind === 'evidence' ? 'Evidence' : 'Companion file'}
+                  </MenuItem>
+                ))}
+              </Menu>
+            </Stack>
+          )}
 
           <Box sx={{ flex: 1, minHeight: 0, display: 'flex', gap: 1.2 }}>
-            {mode !== 'preview' && (
-              <Box sx={{ flex: 1.15, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-                <Box sx={{ display: 'flex', gap: 1.2, flex: 1, minHeight: 0 }}>
-                  <TextField multiline fullWidth value={markdown}
-                    inputRef={textRef}
-                    onChange={(e) => {
-                      setBaseRevision((base) => base ?? r.revision)
-                      setDraft(e.target.value)
-                    }}
-                    onPaste={onPaste}
-                    disabled={!writable}
-                    placeholder="# Finding title&#10;&#10;## Impact and severity&#10;…"
-                    slotProps={{ input: { sx: {
-                      fontFamily: 'inherit', fontSize: TYPE.cell,
-                      lineHeight: 1.6, alignItems: 'flex-start', height: '100%',
-                      overflow: 'auto',
-                    } } }}
-                    sx={{ flex: 1, minHeight: 0, '& .MuiInputBase-root': { height: '100%' } }} />
-                  {outlineOpen && (
-                    <Box sx={{ width: 196, minWidth: 150, overflow: 'auto',
-                               borderLeft: `1px solid ${alpha(neon.purple, 0.25)}`, pl: 1 }}>
-                      <Typography sx={railHead}>Outline</Typography>
-                      {headOutline.length === 0 && (
-                        <Typography sx={{ fontSize: TYPE.label, color: neon.muted }}>
-                          No headings yet.
-                        </Typography>
-                      )}
-                      {headOutline.map((h, i) => (
-                        <Typography key={i}
-                          onClick={() => jumpTo(i)}
-                          title={`Line ${h.line} — click to select the section`}
-                          sx={{
-                            fontSize: TYPE.label, pl: (h.level - 1) * 0.9,
-                            color: neon.text, cursor: 'pointer',
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                            '&:hover': { textDecoration: 'underline' },
-                          }}>{h.text}</Typography>
-                      ))}
-                    </Box>
-                  )}
-                </Box>
+            {editing && mode !== 'preview' && (
+              <Box sx={{ flex: 1, minWidth: 0, display: 'flex' }}>
+                <TextField multiline fullWidth value={markdown}
+                  inputRef={textRef}
+                  onChange={(e) => {
+                    setBaseRevision((base) => base ?? r.revision)
+                    setDraft(e.target.value)
+                  }}
+                  onPaste={onPaste}
+                  disabled={save.isPending}
+                  placeholder="# Finding title&#10;&#10;## Impact and severity&#10;…"
+                  slotProps={{ htmlInput: { 'aria-label': 'Report Markdown' }, input: { sx: {
+                    fontFamily: 'inherit', fontSize: TYPE.cell,
+                    lineHeight: 1.6, alignItems: 'flex-start', height: '100%',
+                    overflow: 'auto',
+                  } } }}
+                  sx={{ flex: 1, minHeight: 0, '& .MuiInputBase-root': { height: '100%' } }} />
               </Box>
             )}
-            {mode !== 'write' && (
-              <Box sx={{ flex: 1, minWidth: 0, overflow: 'auto', pr: 0.5,
-                         borderLeft: mode === 'split' ? `1px solid ${alpha(neon.purple, 0.25)}` : 0,
-                         pl: mode === 'split' ? 1.4 : 0 }}>
-                {markdown.trim()
-                  ? <MarkdownView markdown={markdown} options={{ resolveImage }} />
-                  : <Typography sx={{ fontSize: TYPE.body, color: neon.muted }}>
-                      Nothing written yet.
-                    </Typography>}
+            {(!editing || mode !== 'write') && (
+              <Box ref={previewRef} sx={{ flex: 1, minWidth: 0, overflow: 'auto',
+                borderLeft: mode === 'split' ? `1px solid ${alpha(neon.muted, 0.25)}` : 0 }}>
+                <Box component="article" sx={{ maxWidth: 820, mx: 'auto', px: 2,
+                  pt: mode === 'split' ? 2 : 4, pb: 6 }}>
+                  {markdown.trim()
+                    ? <MarkdownView markdown={markdown} options={{ resolveImage }} />
+                    : <Typography sx={{ fontSize: TYPE.body, color: neon.muted }}>
+                        Nothing written yet.
+                      </Typography>}
+                </Box>
               </Box>
             )}
           </Box>
         </Box>
 
-        {/* The pane collapses to a rail rather than disappearing: the
-            counts stay readable, which is the reason to look at it. */}
-        {panelOpen ? (
-          <Box sx={{ width: 300, minWidth: 240, display: 'flex', flexDirection: 'column',
-                     borderLeft: `1px solid ${alpha(neon.purple, 0.25)}`, pl: 1.2 }}>
-            <Stack direction="row" spacing={0.2} sx={{ alignItems: 'center', mb: 0.4 }}>
-              {PANES.map((p) => (
-                <Box key={p} component="button" type="button"
-                  onClick={() => setPanel(p)}
-                  sx={{ border: 0, background: 'none', cursor: 'pointer',
-                        font: 'inherit', px: 0.6, py: 0.2, fontSize: TYPE.label,
-                        color: panel === p ? neon.text : neon.muted,
-                        borderBottom: `1px solid ${panel === p ? neon.text : 'transparent'}` }}>
-                  {p === 'files' ? `Files (${r.files_detail.length})`
-                    : p === 'history' ? 'History' : 'Activity'}
-                </Box>
-              ))}
+        {panel && (
+          <Box component="aside" sx={{ width: 300, maxWidth: '45%', display: 'flex', flexDirection: 'column',
+            borderLeft: `1px solid ${alpha(neon.muted, 0.25)}`, pl: 1.5 }}>
+            <Stack direction="row" sx={{ alignItems: 'center', py: 1 }}>
+              <Typography sx={{ flex: 1, fontSize: TYPE.body, fontWeight: 600 }}>
+                {paneLabels[panel]}
+              </Typography>
+              <IconButton size="small" aria-label="Close panel" onClick={() => setPanel(null)}>
+                <CloseIcon sx={{ fontSize: ICON.control }} />
+              </IconButton>
             </Stack>
             <Box sx={{ flex: 1, overflow: 'auto' }}>
+              {panel === 'outline' && (
+                <Stack>
+                  {!headOutline.length && <Typography sx={{ fontSize: TYPE.label }}>No headings yet.</Typography>}
+                  {headOutline.map((h, i) => (
+                    <Button key={h.line} onClick={() => jumpTo(i)} sx={{ ...actionStyle,
+                      justifyContent: 'flex-start', textAlign: 'left', pl: h.level, color: neon.text }}>
+                      {h.text}
+                    </Button>
+                  ))}
+                </Stack>
+              )}
+              {panel === 'validation' && (
+                <Stack spacing={1}>
+                  <Typography sx={{ fontSize: TYPE.label, color: neon.muted }}>
+                    Checks for saved revision {r.revision}
+                  </Typography>
+                  {hasIssues && !lint.length
+                    ? <Typography sx={{ fontSize: TYPE.label, color: l.color }}>{l.label} · Details unavailable.</Typography>
+                    : <LintList findings={lint} />}
+                  {lintNow.isError && <LoadError e={lintNow.error} />}
+                  {writable && <Button size="small" onClick={() => lintNow.mutate()}
+                    disabled={lintNow.isPending} sx={actionStyle}>
+                    {lintNow.isPending ? 'Checking…' : 'Check again'}
+                  </Button>}
+                </Stack>
+              )}
               {panel === 'files' && (
                 <AttachmentsPanel report={r} canWrite={writable}
                   onAttach={() => fileInput.current?.click()}
                   onDetach={(f) => { if (window.confirm(`Remove ${f.path}?`)) detach.mutate(f.id) }} />
               )}
               {panel === 'history' && (
-                <HistoryPanel report={r} canWrite={writable}
+                <HistoryPanel report={r} canWrite={writable && !dirty}
                   onRestore={(rev) => restore.mutate(rev)} />
               )}
               {panel === 'activity' && <ActivityPanel report={r} />}
             </Box>
-            {storage.data && !storage.data.encrypted && (
+            {panel === 'files' && storage.data && !storage.data.encrypted && (
               <Typography sx={{ fontSize: TYPE.micro, color: neon.muted, pt: 0.5 }}>
                 Attachments stored unencrypted (no blob key configured).
               </Typography>
             )}
-          </Box>
-        ) : (
-          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center',
-                     gap: 0.4, borderLeft: `1px solid ${alpha(neon.purple, 0.25)}`,
-                     pl: 0.6 }}>
-            <Tooltip title="Show files, history and activity" placement="left">
-              <IconButton size="small" onClick={() => setPanelOpen(true)}
-                aria-label="Show the side pane">
-                <ExpandMoreIcon sx={{ fontSize: ICON.control, color: neon.muted }} />
-              </IconButton>
-            </Tooltip>
-            <Typography sx={{ fontSize: TYPE.micro, color: neon.muted, writingMode: 'vertical-rl' }}>
-              Files {r.files_detail.length}
-            </Typography>
           </Box>
         )}
       </Box>
@@ -637,16 +541,32 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
       <Menu open={!!moreAt} onClose={() => setMoreAt(null)} anchorEl={moreAt}
         slotProps={{ paper: { sx: { backgroundColor: alpha(neon.paper, 0.99),
           backgroundImage: 'none', border: `1px solid ${alpha(neon.purple, 0.4)}` } } }}>
+        {PANES.map((p) => (
+          <MenuItem key={p} selected={panel === p} sx={{ fontSize: TYPE.body }}
+            onClick={() => { setPanel(p); setMoreAt(null) }}>
+            {paneLabels[p]}{p === 'files' && ` (${r.files_detail.length})`}
+            {p === 'validation' && ` · ${l.label}`}
+          </MenuItem>
+        ))}
+        <MenuItem disabled={blocked} sx={{ fontSize: TYPE.body }}
+          onClick={() => { setMoreAt(null); setDownloading(true) }}>
+          Download{dirty && ` revision ${r.revision}`}
+        </MenuItem>
+        {writable && <MenuItem disabled={blocked} sx={{ fontSize: TYPE.body }}
+          onClick={() => { setMoreAt(null); setSharing(true) }}>
+          Record share{dirty && ` of revision ${r.revision}`}
+        </MenuItem>}
+        <Box sx={{ px: 2, py: 1, borderTop: `1px solid ${alpha(neon.muted, 0.25)}`,
+          fontSize: TYPE.label, color: neon.muted }}>
+          {r.pack_name ?? 'No report type'}{r.pack_revision_id && ` · revision ID ${r.pack_revision_id}`}
+          <br />{r.author && `${r.author} · `}{new Date(r.updated_at).toLocaleString()}
+        </Box>
         {r.pack_revision_id && (
           <PackUpgrade project={project} packName={r.pack_name}
             current={r.pack_revision_id}
-            disabled={!writable || dirty} onPick={(rev) => upgrade.mutate(rev)}
+            disabled={!writable || dirty} onPick={(rev) => { setMoreAt(null); upgrade.mutate(rev) }}
             busy={upgrade.isPending} />
         )}
-        <MenuItem disabled sx={{ fontSize: TYPE.body }}>
-          revision {r.revision}
-          {r.pack_name ? ` · ${r.pack_name}` : ''}
-        </MenuItem>
       </Menu>
 
       {sharing && (
@@ -663,25 +583,10 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
   )
 }
 
-/** The section labels down each side pane. Ordinary caps at the body's
- *  own size: a rail is a list, not a banner. */
-const railHead = {
-  fontSize: TYPE.label, fontWeight: 700, color: neon.text, mb: 0.4,
-} as const
-
-/** Every lint finding, or one sentence when there are none.
- *
- *  The list is NOT truncated. It used to stop at eight, which meant a
- *  report with nine problems said there were nine and showed eight —
- *  and the ninth is the one nobody fixes.
- *
- *  "No findings" and "could not check" are different sentences, and the
- *  caller passes which: an empty list from a successful check is clean,
- *  an empty list from a failed one is not. */
-function LintList({ findings, clean }: { findings: LintFinding[]; clean: string }) {
+function LintList({ findings }: { findings: LintFinding[] }) {
   if (findings.length === 0) {
     return (
-      <Typography sx={{ fontSize: TYPE.label, color: neon.green }}>{clean}</Typography>
+      <Typography sx={{ fontSize: TYPE.label, color: neon.green }}>No findings.</Typography>
     )
   }
   return (
@@ -743,7 +648,7 @@ function PackUpgrade({ project, packName, current, disabled, onPick, busy }: {
       {newer.map((p) => (
         <MenuItem key={p.id} disabled={disabled || busy} sx={{ fontSize: TYPE.body }}
           onClick={() => onPick(p.latest_revision_id!)}>
-          Move to revision {p.latest_revision}
+          Move report type to revision {p.latest_revision}
         </MenuItem>
       ))}
     </>
