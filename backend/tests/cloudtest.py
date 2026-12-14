@@ -3707,6 +3707,95 @@ check("clone: the autoscale settings are applied to the override",
 check("clone: the shared site account is left untouched", r["site_untouched"] is True)
 
 
+# A failed offerings read must NOT be cached: a transient AccessDenied (an IAM
+# gap being fixed) would otherwise poison the (account, region) cache for an
+# hour, so the panel keeps saying "instance types could not be read" long after
+# the cause is gone. A region read successfully-empty IS cached and not retried.
+async def offerings_cache_section():
+    out = {}
+    # region -> what describe_instance_type_offerings does this round:
+    #   "raise"  -> an AccessDenied, as if the key may not read offerings
+    #   "empty"  -> a successful read that offers none of the curated types
+    #   a set    -> a successful read offering exactly those curated types
+    plan: dict = {}
+    calls: dict = {}
+
+    class PlanEc2:
+        def __init__(self, region):
+            self.region = region
+
+        def describe_instance_type_offerings(self, LocationType="region",
+                                             Filters=None, MaxResults=None,
+                                             NextToken=None):
+            calls[self.region] = calls.get(self.region, 0) + 1
+            act = plan.get(self.region, "empty")
+            if act == "raise":
+                raise FakeClientError("AccessDenied", "not authorized")
+            want: set = set()
+            for f in Filters or []:
+                if f.get("Name") == "instance-type":
+                    want = set(f.get("Values") or [])
+            have = set() if act == "empty" else set(act)
+            got = sorted((want & have) if want else have)
+            return {"InstanceTypeOfferings": [
+                {"InstanceType": t, "LocationType": "region", "Location": self.region}
+                for t in got]}
+
+    def plan_client(service, akid, secret, region):
+        if service == "ec2":
+            return PlanEc2(region)
+        raise AssertionError(service)
+
+    real = cloudaws.aws_client
+    cloudaws.aws_client = plan_client
+    try:
+        async with SessionLocal() as s:
+            pr, acct = await _load(s)
+            cloudaws.invalidate_offerings(acct.id)
+            # Round 1: us-east-1 read raises, us-west-2 reads successfully-empty.
+            plan["us-east-1"] = "raise"
+            plan["us-west-2"] = "empty"
+            res1 = await cloudaws.instance_type_offerings(
+                acct, ["us-east-1", "us-west-2"])
+            out["r1_east"] = set(res1.get("us-east-1", {"SENTINEL"}))
+            out["r1_west"] = set(res1.get("us-west-2", {"SENTINEL"}))
+            out["east_cached_after_fail"] = (
+                (acct.id, "us-east-1") in cloudaws._offerings_cache)
+            out["west_cached_after_empty"] = (
+                (acct.id, "us-west-2") in cloudaws._offerings_cache)
+            # Round 2: the failed region now reads a real set, the empty region
+            # would RAISE if asked -- but it is cached, so it must not be asked.
+            plan["us-east-1"] = {"t3.small", "t3.medium"}
+            plan["us-west-2"] = "raise"
+            calls.clear()
+            res2 = await cloudaws.instance_type_offerings(
+                acct, ["us-east-1", "us-west-2"])
+            out["r2_east"] = set(res2.get("us-east-1", set()))
+            out["r2_west"] = set(res2.get("us-west-2", {"SENTINEL"}))
+            out["east_retried"] = calls.get("us-east-1", 0)
+            out["west_retried"] = calls.get("us-west-2", 0)
+            cloudaws.invalidate_offerings(acct.id)
+    finally:
+        cloudaws.aws_client = real
+    return out
+
+
+oc = asyncio.run(offerings_cache_section())
+check("offerings: a failed read returns empty for THIS call (note still shows)",
+      oc["r1_east"] == set(), str(oc["r1_east"]))
+check("offerings: a failed read is NOT written to the cache",
+      oc["east_cached_after_fail"] is False, str(oc["east_cached_after_fail"]))
+check("offerings: a successful-empty read IS cached",
+      oc["west_cached_after_empty"] is True and oc["r1_west"] == set(),
+      f"cached={oc['west_cached_after_empty']} set={oc['r1_west']}")
+check("offerings: the next call RETRIES the failed region and returns the real set",
+      oc["r2_east"] == {"t3.small", "t3.medium"} and oc["east_retried"] == 1,
+      f"set={oc['r2_east']} calls={oc['east_retried']}")
+check("offerings: the cached successful-empty region is NOT retried",
+      oc["west_retried"] == 0 and oc["r2_west"] == set(),
+      f"calls={oc['west_retried']} set={oc['r2_west']}")
+
+
 print(f"\n{ok} passed, {fail} failed")
 if fail:
     raise SystemExit(1)
