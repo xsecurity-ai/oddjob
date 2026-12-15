@@ -3988,11 +3988,12 @@ class CloudAccount(Base, TimestampMixin):
         Boolean, default=False, server_default="false", nullable=False)
     #: Scale UP when the estimated time to clear a project's remaining
     #: work (queued + in-flight) is longer than this many hours. The one
-    #: threshold the operator sets; the scale-down ones (30 min of work
-    #: left, 15 min idle) are constants in cloudaws. Stored as a float so
-    #: "half an hour" is expressible.
+    #: threshold the operator sets; the scale-down ones (15 min of work
+    #: left, 15 min idle) are constants in autoscale. Stored as a float so
+    #: the default -- 0.25h, fifteen minutes: scale up whenever more than a
+    #: quarter-hour of work is queued -- is expressible.
     autoscale_hours: Mapped[float] = mapped_column(
-        Float, default=6.0, server_default="6", nullable=False)
+        Float, default=0.25, server_default="0.25", nullable=False)
     #: Which regions autoscaling may launch into, comma-separated. NULL or
     #: empty means ALL regions enabled for the account (the default). A
     #: region here must be one DescribeRegions returns for the account, the

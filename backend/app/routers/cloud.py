@@ -78,7 +78,7 @@ class CloudAccountIn(BaseModel):
     autoscale_enabled: bool = False
     #: Scale up when a project's remaining work would take longer than this
     #: many hours. 0.25 (fifteen minutes) to a week.
-    autoscale_hours: float = Field(default=6.0, ge=0.25, le=168)
+    autoscale_hours: float = Field(default=0.25, ge=0.25, le=168)
     #: Regions autoscaling may launch into, as a list. Empty means every region
     #: the account has enabled (the default). Each must be one the account can
     #: actually launch in, the same rule a manual provision's region is held to.
