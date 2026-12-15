@@ -2,8 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent,
-  DialogTitle, Divider, IconButton, ListItemText, Menu, MenuItem, Select, Stack,
-  Step, StepLabel, Link,
+  DialogTitle, Divider, FormControlLabel, IconButton, ListItemText, Menu,
+  MenuItem, Select, Stack,
+  Step, StepLabel, Link, Switch,
   Tab, Tabs,
   Stepper, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
@@ -19,6 +20,7 @@ import MoreVertIcon from '@mui/icons-material/MoreVert'
 import PauseCircleIcon from '@mui/icons-material/PauseCircle'
 import PlayCircleIcon from '@mui/icons-material/PlayCircle'
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
+import LockOpenIcon from '@mui/icons-material/LockOpenOutlined'
 import FullscreenIcon from '@mui/icons-material/Fullscreen'
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
@@ -929,6 +931,12 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
   const [regions, setRegions] = useState((agent.regions ?? []).join(', '))
   const [countries, setCountries] = useState<string[]>(agent.scan_countries ?? [])
   const [notes, setNotes] = useState('')
+  // The decoy page. Defaults from the row (on at 9443 unless an older
+  // build has not reported). `welcomePort` is a string so the field can
+  // be emptied while typing; parsed on save.
+  const [welcomeOn, setWelcomeOn] = useState(agent.welcome_enabled ?? true)
+  const [welcomePort, setWelcomePort] = useState(
+    String(agent.welcome_port ?? 9443))
 
   // The ports this ghost holds for callbacks. Read from the C2
   // listener list rather than from the agent row: a listener is its
@@ -978,6 +986,12 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
       // emptying the box is how the last listener is removed.
       ...(tcp === null ? {} : { listen_tcp: tcp }),
       ...(udp === null ? {} : { listen_udp: udp }),
+      welcome_enabled: welcomeOn,
+      // Only when it parses to a sane port; an empty or junk box leaves
+      // the port unchanged rather than sending 0 (which would disable it).
+      ...(Number.isInteger(Number(welcomePort))
+          && Number(welcomePort) >= 1 && Number(welcomePort) <= 65535
+          ? { welcome_port: Number(welcomePort) } : {}),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
@@ -1066,6 +1080,39 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
                 ))}
               </Alert>
             )}
+          </Box>
+
+          <Divider sx={{ borderColor: alpha(neon.cyan, 0.15) }} />
+
+          {/* The decoy page. On by default so a subdomain takeover of
+              this Ghost's address can be proved the moment the cloud
+              reassigns it; an operator can turn it off or move it off
+              9443 where that port is already in use. */}
+          <Box>
+            <Typography sx={{ fontFamily: `'Orbitron', sans-serif`,
+                              fontSize: 11, letterSpacing: '0.12em',
+                              textTransform: 'uppercase', color: neon.cyan,
+                              mb: 0.8 }}>
+              Decoy page
+            </Typography>
+            <Typography sx={{ fontSize: 11.5, color: neon.muted,
+                              lineHeight: 1.6, mb: 1.4 }}>
+              A static “Welcome to Oddjob” page, served over HTTP. When
+              the Ghost is handed a new public address, Oddjob checks
+              whether a client name still resolves to it and fetches this
+              page — a match is a subdomain takeover, filed in Collateral
+              Damage, and the IP is held so it cannot rotate away.
+            </Typography>
+            <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
+              <FormControlLabel
+                control={<Switch size="small" checked={welcomeOn}
+                  onChange={(e) => setWelcomeOn(e.target.checked)} />}
+                label={<Typography sx={{ fontSize: 12.5 }}>
+                  {welcomeOn ? 'Serving' : 'Off'}</Typography>} />
+              <TextField size="small" label="Port" value={welcomePort}
+                type="number" disabled={!welcomeOn} sx={{ width: 120 }}
+                onChange={(e) => setWelcomePort(e.target.value)} />
+            </Stack>
           </Box>
 
           <Divider sx={{ borderColor: alpha(neon.cyan, 0.15) }} />
@@ -1454,6 +1501,15 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       api.patchAgent(project as string, id, { parallel_override: n }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
   })
+  // Release the hold a confirmed subdomain takeover placed on the egress
+  // IP, freeing it to rotate again. `user` on the project, like cycling.
+  const clearHold = useMutation({
+    mutationFn: (id: number) => api.clearIpHold(project as string, id),
+    onSuccess: () => {
+      setMenuFor(null)
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    },
+  })
 
   const all = data ?? []
   // The panel follows the live row, so a cycle or a new block shows
@@ -1591,6 +1647,18 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                   <Chip size="small" label="paused" sx={{ height: 17,
                     fontSize: 10, color: neon.yellow,
                     bgcolor: alpha(neon.yellow, 0.12) }} />
+                </Tooltip>
+              )}
+              {/* The egress IP is pinned — a confirmed subdomain takeover
+                  is holding it still so the evidence is not rotated away.
+                  Clear it from the ⋮ actions menu. */}
+              {row.ip_hold && (
+                <Tooltip title={row.ip_hold_reason
+                  || 'IP on hold — cannot rotate until cleared'}>
+                  <Chip size="small" label="IP HOLD" sx={{ height: 17,
+                    fontSize: 9.5, fontWeight: 700, letterSpacing: 0.3,
+                    color: neon.orange, bgcolor: alpha(neon.orange, 0.14),
+                    border: `1px solid ${alpha(neon.orange, 0.5)}` }} />
                 </Tooltip>
               )}
             </Stack>
@@ -2315,6 +2383,16 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             <ListItemText primary="View log"
               secondary="Everything that has happened to this Ghost" />
           </MenuItem>,
+          // Only when the IP is actually held — a confirmed subdomain
+          // takeover pinned the address. Clearing it frees it to rotate.
+          ...(menuFor.row.ip_hold ? [
+            <MenuItem key="hold" disabled={clearHold.isPending}
+              onClick={() => clearHold.mutate(menuFor.row.id)}>
+              <LockOpenIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
+              <ListItemText primary="Clear IP Hold"
+                secondary="Let this Ghost's IP rotate again" />
+            </MenuItem>,
+          ] : []),
           <Divider key="div" />,
           <MenuItem key="kill"
             onClick={() => { setConfirmKill(menuFor.row); setMenuFor(null) }}>
