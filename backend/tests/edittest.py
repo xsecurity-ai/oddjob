@@ -118,14 +118,16 @@ check("a service's notes and product can be edited",
       st == 200 and s2.get("product") == "nginx", f"{st} {s2}")
 
 print("\n== reports ==")
-st, rep = call("/api/reports", "POST", {"kind": "findings", "project": "EDIT"}, token=admin)
-if st not in (200, 201, 202):
-    st, rep = call("/api/reports?project=EDIT", "POST", {"kind": "findings"}, token=admin)
+st, packs = call("/api/reports/packs?project=EDIT", token=admin)
+st, rep = call("/api/reports?project=EDIT", "POST",
+               {"title": "Finding", "pack_revision_id": packs[0]["latest_revision_id"]}, token=admin)
 RID = (rep or {}).get("id")
-st, r2 = call(f"/api/reports/{RID}", "PATCH", {"title": "Q4 external — draft"}, token=admin)
+st, r2 = call(f"/api/reports/{RID}", "PUT",
+              {"expected_revision": rep["revision"], "title": "Q4 external — draft"}, token=admin)
 check("a report can be renamed", st == 200 and r2.get("title") == "Q4 external — draft",
       f"{st} {r2}")
-st, r3 = call(f"/api/reports/{RID}", "PATCH", {"title": ""}, token=admin)
+st, r3 = call(f"/api/reports/{RID}", "PUT",
+              {"expected_revision": r2["revision"], "title": ""}, token=admin)
 check("...not to nothing", st == 422, st)
 
 print(f"\n{ok} passed, {fail} failed")

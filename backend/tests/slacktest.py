@@ -290,12 +290,15 @@ check("and completing",
       str([p.get("text") for p in POSTED])[:200])
 
 POSTED.clear()
-call("/api/reports?project=SLK", "POST", {"kind": "full"}, token=admin)
-check("requesting a report announces it",
-      sent("Report requested for") is not None, str([p.get("text") for p in POSTED])[:200])
-check("and the generated one carries download links",
-      sent("Report generated for", within=25) is not None,
-      str([p.get("text") for p in POSTED])[:300])
+_, packs = call("/api/reports/packs?project=SLK", token=admin)
+_, report = call("/api/reports?project=SLK", "POST",
+                 {"title": "Quiet report", "pack_revision_id": packs[0]["latest_revision_id"]},
+                 token=admin)
+st, _ = call(f"/api/reports/{report['id']}/share", "POST",
+             {"recipient": "Review team", "channel": "offline"}, token=admin)
+check("creating and recording a report share posts nothing to Slack",
+      st == 200 and sent("Quiet report", 0.8) is None,
+      str([p.get("text") for p in POSTED])[:200])
 
 # Only findings and engagement events. A channel that receives every
 # service discovered stops being read.

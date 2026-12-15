@@ -1025,19 +1025,78 @@ export interface AgentReply {
    *  the client learns the id it must then address. */
   session_id: number | null
 }
-export interface Report {
-  id: number; project_code: string; kind: string; title: string
-  /** queued | running | ready | failed. The UI shows the first two as
-   *  "In Progress" and the third as "Ready to Download". */
-  status: string
-  requested_by_name: string | null
-  created_at: string; started_at: string | null; finished_at: string | null
-  size_bytes: number | null
-  error: string | null
-  emailed_to: string | null; email_error: string | null
-  agent_edited: boolean; agent_note: string | null
+export interface LintFinding {
+  line: number; rule: string; severity: 'error' | 'warning'
+  excerpt: string; message: string
 }
-export interface ReportKind { name: string; label: string; sections: string[] }
+export interface LintResult {
+  ok: boolean; errors: number; warnings: number; findings: LintFinding[]
+}
+/** An attachment on a report revision. `storage` is per FILE, because
+ *  "the blobs are encrypted" is a claim that has to be true of each one. */
+export interface ReportFile {
+  id: number; path: string; kind: 'image' | 'evidence' | 'companion'
+  mime: string; size: number; caption: string | null; sha256: string
+  storage: 'encrypted' | 'plain'
+}
+/** A customer-facing report, under a pinned pack revision.
+ *
+ *  `share_state` is DERIVED by the server from the newest share event
+ *  against the current revision — never a stored column — so "changed
+ *  since shared" cannot go stale when somebody saves. */
+export interface Report {
+  id: number; project_code: string; title: string; revision: number
+  share_state: '' | 'shared' | 'changed'
+  pack_revision_id: number | null; pack_name: string | null
+  author: string | null; created_by: string | null
+  created_at: string; updated_at: string; archived_at: string | null
+  files: number; characters: number
+  lint_errors: number; lint_warnings: number
+  lint_checked_at: string | null; last_shared_at: string | null
+  legacy: boolean
+}
+export interface ReportDetail extends Report {
+  markdown: string; lint: LintResult; files_detail: ReportFile[]
+}
+export interface ReportRevision {
+  id: number; revision: number; title: string; sha256: string
+  pack_revision_id: number | null; pack_name: string | null
+  author: string | null; source: string; change_note: string | null
+  created_at: string; files: ReportFile[]
+}
+export interface ReportEvent {
+  id: number; kind: string; revision: number | null; actor: string | null
+  recipient: string | null; channel: string | null; at: string
+  detail: string | null
+}
+export interface PackDoc { path: string; text: string }
+export interface PackManifest {
+  summary: string; kinds: string[]; required_sections: string[]
+  severities: Record<string, string>; language: string; spelling: string
+  rules: Record<string, unknown>
+}
+export interface ReportPack {
+  id: number; slug: string; name: string; builtin: boolean
+  project_code: string | null; archived_at: string | null
+  latest_revision_id: number | null; latest_revision: number | null
+  usage: number; created_at: string; updated_at: string
+}
+export interface PackDetail extends ReportPack {
+  manifest: PackManifest; documents: PackDoc[]; lint: LintResult
+}
+export interface PackRevision {
+  id: number; revision: number; sha256: string; note: string | null
+  author: string | null; created_at: string; manifest: PackManifest
+}
+export interface StarterPack {
+  id?: number; slug: string; name: string; seeded: boolean
+  latest_revision_id: number | null; latest_revision?: number
+  summary: string; required_sections?: string[]
+}
+export interface PackUsage {
+  report_id: number; title: string; project_id: number
+  pack_revision: number; latest: number | null; behind: boolean
+}
 /** Whether the Slack listener is actually up. "Configured" and
  *  "connected" are different claims, and the gap between them is where
  *  the problems live. */
@@ -2443,18 +2502,106 @@ export const api = {
   remediationStatus: () => req<RemediationStatus>('/api/agent/remediation'),
   slackBotStatus: () => req<SlackBotStatus>('/api/agent/slack'),
 
-  reportKinds: () => req<ReportKind[]>('/api/reports/kinds'),
-  reports: (project: string) => req<Report[]>('/api/reports' + qs({ project })),
-  createReport: (project: string, kind: string, agentic: boolean,
-                 min_severity: string) =>
-    req<Report>('/api/reports' + qs({ project }),
-      { method: 'POST', body: JSON.stringify({ kind, agentic, min_severity }) }),
-  deleteReport: (id: number) =>
-    req<void>(`/api/reports/${id}`, { method: 'DELETE' }),
-  /** A plain link so the browser downloads it rather than buffering the
-   *  file through fetch; the session cookie carries the auth. */
-  reportDownloadUrl: (id: number, format: 'pdf' | 'docx') =>
-    `/api/reports/${id}/download?format=${format}`,
+  // ---- the report store. Nothing here generates a report: a report is
+  // authored, kept in revisions, and exported as a zip.
+  reports: (project: string, archived = false) =>
+    req<Report[]>('/api/reports' + qs({ project, archived: archived || undefined })),
+  reportActivity: (project: string, limit = 60) =>
+    req<ReportEvent[]>('/api/reports/activity' + qs({ project, limit })),
+  createReport: (project: string, b: { title: string; pack_revision_id?: number;
+                                      markdown?: string }) =>
+    req<ReportDetail>('/api/reports' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(b) }),
+  report: (id: number) => req<ReportDetail>(`/api/reports/${id}`),
+  saveReport: (id: number, b: { expected_revision: number; title?: string;
+                                markdown?: string; change_note?: string }) =>
+    req<ReportDetail>(`/api/reports/${id}`,
+      { method: 'PUT', body: JSON.stringify(b) }),
+  reportRevisions: (id: number) => req<ReportRevision[]>(`/api/reports/${id}/revisions`),
+  reportSnapshot: (id: number, revision: number) =>
+    req<{ revision: number; title: string; markdown: string; sha256: string;
+          author: string | null; change_note: string | null }>(
+      `/api/reports/${id}/revisions/${revision}`),
+  restoreReport: (id: number, revision: number, expected: number) =>
+    req<ReportDetail>(`/api/reports/${id}/restore` + qs({ revision, expected_revision: expected }),
+      { method: 'POST' }),
+  /** One attachment as a Blob, for preview and for a same-origin object URL. */
+  reportFileBlob: async (id: number, fileId: number) => {
+    const res = await fetch(`/api/reports/${id}/files/${fileId}`, { credentials: 'same-origin' })
+    if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`)
+    return res.blob()
+  },
+  /** Upload one attachment. Multipart, so NOT via `req` — its JSON content
+   *  type would break the boundary. */
+  attachReportFile: async (id: number, file: File, kind: string,
+                           expected: number, caption?: string) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    form.append('kind', kind)
+    form.append('expected_revision', String(expected))
+    if (caption) form.append('caption', caption)
+    const res = await fetch(`/api/reports/${id}/files`, {
+      method: 'POST', body: form, credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`
+      try { const b = await res.json(); if (b?.detail) msg = String(b.detail) } catch { /* keep */ }
+      throw new ApiError(res.status, msg)
+    }
+    return res.json() as Promise<ReportFile>
+  },
+  detachReportFile: (id: number, fileId: number, expected: number) =>
+    req<void>(`/api/reports/${id}/files/${fileId}` + qs({ expected_revision: expected }),
+      { method: 'DELETE' }),
+  lintReport: (id: number) =>
+    req<LintResult>(`/api/reports/${id}/lint`, { method: 'POST' }),
+  shareReport: (id: number, b: { recipient: string; channel: string; note?: string;
+                                expected_revision: number }) =>
+    req<Report>(`/api/reports/${id}/share`, { method: 'POST', body: JSON.stringify(b) }),
+  reportEvents: (id: number) => req<ReportEvent[]>(`/api/reports/${id}/activity`),
+  archiveReport: (id: number) =>
+    req<Report>(`/api/reports/${id}/archive`, { method: 'POST' }),
+  unarchiveReport: (id: number) =>
+    req<Report>(`/api/reports/${id}/unarchive`, { method: 'POST' }),
+  upgradeReportPack: (id: number, packRevisionId: number, expected: number) =>
+    req<ReportDetail>(`/api/reports/${id}/upgrade`
+      + qs({ pack_revision_id: packRevisionId, expected_revision: expected }),
+      { method: 'POST' }),
+  blobStorage: () => req<{ encrypted: boolean; configured: boolean;
+                           key_version: number | null; note: string;
+                           max_upload_bytes: number; error?: string }>(
+    '/api/reports/blob-storage'),
+  legacyReports: (project: string) =>
+    req<{ id: number; kind: string; title: string; status: string;
+          created_at: string | null; finished_at: string | null;
+          size_bytes: number | null; error: string | null }[]>(
+      '/api/reports/legacy' + qs({ project })),
+
+  // ---- packs
+  reportPacks: (project: string | null) =>
+    req<ReportPack[]>('/api/reports/packs' + qs({ project: project ?? undefined })),
+  packStarters: () => req<StarterPack[]>('/api/reports/packs/starters'),
+  reportPack: (id: number, revision?: number) =>
+    req<PackDetail>(`/api/reports/packs/${id}` + qs({ revision })),
+  clonePack: (id: number, b: { name?: string; project?: string }) =>
+    req<ReportPack>(`/api/reports/packs/${id}/clone`,
+      { method: 'POST', body: JSON.stringify(b) }),
+  packHistory: (id: number) => req<PackRevision[]>(`/api/reports/packs/${id}/history`),
+  packUsage: (id: number) => req<PackUsage[]>(`/api/reports/packs/${id}/usage`),
+  appendPackRevision: (id: number, b: { name: string; manifest: PackManifest;
+                                        documents: PackDoc[]; note?: string }) =>
+    req<PackDetail>(`/api/reports/packs/${id}/revisions`,
+      { method: 'POST', body: JSON.stringify(b) }),
+  archivePack: (id: number) =>
+    req<ReportPack>(`/api/reports/packs/${id}/archive`, { method: 'POST' }),
+  importPack: (project: string | null, pack: unknown, replace = false) =>
+    req<ReportPack>('/api/reports/packs/import'
+      + qs({ project: project ?? undefined, replace: replace || undefined }),
+      { method: 'POST', body: JSON.stringify(pack) }),
+  /** A plain link: the browser downloads rather than buffering it. */
+  reportZipUrl: (id: number) => `/api/reports/${id}/download`,
+  packExportUrl: (id: number) => `/api/reports/packs/${id}/export`,
 
   /** One page of web addresses, paged and searched in the database.
    *

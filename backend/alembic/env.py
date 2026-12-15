@@ -58,6 +58,13 @@ _MIGRATION_ONLY_INDEXES = {
     "ix_cve_records_cpes_trgm",
     "ix_exploits_cves_trgm",
     "ix_exploits_title_trgm",
+    # The report-packs scope uniqueness is an EXPRESSION index --
+    # `(COALESCE(project_id, 0), slug)` -- which a plain UNIQUE cannot
+    # express because NULL <> NULL. Alembic cannot reflect an expression
+    # back into something comparable, so it would report the index as
+    # missing on every check. The migration creates it; this keeps the
+    # comparison honest about everything else.
+    "uq_report_packs_scope_slug",
 }
 
 

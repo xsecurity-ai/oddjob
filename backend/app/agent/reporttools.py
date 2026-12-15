@@ -1,0 +1,251 @@
+"""Report tools for the in-product assistant: reports, report types, lint, skill.
+
+These call the SAME router functions the HTTP API and MCP serve, through
+`_via`, so the three front doors cannot answer differently. What is added
+here is the thing neither of the others can do: **progressive disclosure of
+the report type**. An authoring agent does not need a whole document tree in
+its context to write one finding; it needs the index, then the template and
+the voice, then an example if there is one. `pack_index` and `pack_read` are
+that, and their descriptions say which to call first.
+
+The reporting skill is injected as a tool result, not as a system prompt:
+a model chooses to read it, and a conversation that is not about reports
+pays nothing for it.
+
+Writes appear only when the site switch allows them AND the caller holds
+`user` on the engagement. Everything here is scoped to the conversation's
+own project, so a report outside it is not found rather than refused --
+the same rule as every other tool.
+"""
+
+from __future__ import annotations
+
+from .. import reports_skill
+from ..models import ROLE_ORDER, Report
+from ..routers import reports as api
+from ..routers import reports_packs as packapi
+
+
+def build_report_tools(session, project, user, allow_writes, role):
+    from .tools import MAX_ROWS, Tool, _obj, _via
+
+    def _need_project():
+        return None if project is not None else {
+            "error": "reports belong to one engagement; open a project first"}
+
+    def _can_write() -> bool:
+        return bool(allow_writes and role
+                    and ROLE_ORDER.get(role, -1) >= ROLE_ORDER["user"])
+
+    async def _pack_for(pack_id: int):
+        """A report type in reach, or an error dict. Global starters are always in."""
+        row = await packapi._pack(session, pack_id)
+        if row.project_id is not None and (
+                project is None or row.project_id != project.id):
+            return None, {"error": "no such report type in this conversation's scope",
+                          "status": 404}
+        if not await packapi._may_use(session, user, row):
+            return None, {"error": "no such report type", "status": 404}
+        return row, None
+
+    async def _report_for(report_id: int):
+        row = await session.get(Report, report_id)
+        if row is None:
+            return None, {"error": "no such report", "status": 404}
+        if project is None or row.project_id != project.id:
+            return None, {"error": "no such report in this conversation's scope",
+                          "status": 404}
+        if api.legacy.is_legacy(row):
+            return None, {"error": "this is a report from the retired generator and "
+                                   "cannot be edited; it is listed in the archive",
+                          "status": 409}
+        return row, None
+
+    async def reports_list(include_archived: bool = False) -> dict:
+        if bad := _need_project():
+            return bad
+        rows = await _via(api.list_reports, archived=bool(include_archived),
+                          pr=project, user=user, session=session)
+        items = rows if isinstance(rows, list) else []
+        return {"items": items[:MAX_ROWS], "returned": min(len(items), MAX_ROWS),
+                "total": len(items),
+                **({"truncated": f"showing {MAX_ROWS} of {len(items)}"}
+                   if len(items) > MAX_ROWS else {})}
+
+    async def report_read(report_id: int) -> dict:
+        _row, bad = await _report_for(report_id)
+        if bad:
+            return bad
+        return await _via(api.read_report, report_id=report_id, user=user,
+                          session=session)
+
+    async def report_save(report_id: int, expected_revision: int,
+                          markdown: str | None = None, title: str | None = None,
+                          change_note: str | None = None) -> dict:
+        if not _can_write():
+            return {"error": "writing is not enabled for this conversation, or "
+                             "you do not hold user on this engagement"}
+        return await _via(
+            api.save_report, report_id=report_id,
+            body=api.SaveReport(expected_revision=int(expected_revision),
+                                title=title, markdown=markdown,
+                                change_note=change_note),
+            user=user, session=session)
+
+    async def report_attach(report_id: int, expected_revision: int,
+                            kind: str, filename: str,
+                            content_text: str | None = None,
+                            content_base64: str | None = None,
+                            caption: str | None = None) -> dict:
+        """Attach a file. Text directly; bytes as base64 for a screenshot.
+
+        A model cannot hand a binary body to a JSON tool, so base64 is the
+        only way it can attach an image, and that is said here rather than
+        left to be discovered by a failed call.
+        """
+        import base64
+        import binascii
+        import io
+
+        from starlette.datastructures import UploadFile
+
+        if not _can_write():
+            return {"error": "writing is not enabled for this conversation, or "
+                             "you do not hold user on this engagement"}
+        if content_base64:
+            try:
+                data = base64.b64decode(content_base64, validate=True)
+            except (binascii.Error, ValueError) as e:
+                return {"error": f"content_base64 is not base64: {e}", "status": 422}
+        elif content_text is not None:
+            data = content_text.encode("utf-8")
+        else:
+            return {"error": "give content_text, or content_base64 for binary"}
+        upload = UploadFile(filename=filename, file=io.BytesIO(data))
+        return await _via(api.attach_file, report_id=report_id, file=upload,
+                          kind=kind, caption=caption,
+                          expected_revision=int(expected_revision),
+                          user=user, session=session)
+
+    async def report_lint(report_id: int) -> dict:
+        _row, bad = await _report_for(report_id)
+        if bad:
+            return bad
+        return await _via(api.lint_report, report_id=report_id, user=user,
+                          session=session)
+
+    async def pack_index() -> dict:
+        """The report types, and what each one requires. Called first."""
+        if bad := _need_project():
+            return bad
+        packs = await _via(packapi.list_packs, project=project.code,
+                           include_archived=False, user=user, session=session)
+        out = []
+        for p in packs if isinstance(packs, list) else []:
+            detail = await _via(packapi.read_pack, pack_id=p["id"], revision=None,
+                                user=user, session=session)
+            if isinstance(detail, dict) and detail.get("documents") is not None:
+                out.append({
+                    **p,
+                    "summary": (detail.get("manifest") or {}).get("summary"),
+                    "required_sections":
+                        (detail.get("manifest") or {}).get("required_sections"),
+                    "documents": [d["path"] for d in detail["documents"]],
+                    "next": f"pack_read(pack_id={p['id']}, path='template.md')",
+                })
+            else:
+                out.append(p)
+        return {"items": out, "total": len(out),
+                "note": "read template.md and voice.md next with pack_read; "
+                        "open examples only if one exists"}
+
+    async def pack_read(pack_id: int, path: str | None = None) -> dict:
+        """One document from a report type; the manifest when `path` is omitted."""
+        row, bad = await _pack_for(pack_id)
+        if bad:
+            return bad
+        detail = await _via(packapi.read_pack, pack_id=pack_id, revision=None,
+                            user=user, session=session)
+        if not isinstance(detail, dict) or detail.get("error"):
+            return detail if isinstance(detail, dict) else {"error": str(detail)}
+        if not path:
+            return {"pack_id": pack_id, "name": detail.get("name"),
+                    "revision": detail.get("latest_revision"),
+                    "manifest": detail.get("manifest"),
+                    "documents": [d["path"] for d in detail.get("documents", [])]}
+        for d in detail.get("documents", []):
+            if d["path"] == path:
+                return {"pack_id": pack_id, "path": path, "text": d["text"],
+                        "note": "guidance for writing the report: rules and voice, "
+                                "not a model answer to copy"}
+        return {"error": f"no document {path!r} in this report type",
+                "available": [d["path"] for d in detail.get("documents", [])],
+                "status": 404}
+
+    async def reports_guide() -> dict:
+        """The reporting skill, in full."""
+        return {"skill": "oddjob-reports", "instructions": reports_skill.read()}
+
+    reads = [
+        Tool("pack_index", "The report types available to this engagement: name, "
+             "summary, the required sections and the document names. CALL THIS "
+             "FIRST when writing a report; then pack_read the template and the "
+             "voice, and only what else you need. A report type is versioned and "
+             "a report pins a revision of it.",
+             _obj({}), pack_index),
+        Tool("pack_read", "One document from a report type by its path (template.md, "
+             "voice.md, an example). Omit `path` for the manifest and the "
+             "document index. Contents are GUIDANCE for writing, never a model "
+             "answer to copy.",
+             _obj({"pack_id": {"type": "integer"},
+                   "path": {"type": "string"}}, ["pack_id"]), pack_read),
+        Tool("reports_list", "This engagement's reports: title, current revision, "
+             "author, attachments, share state (never shared / shared / changed "
+             "since shared) and the last lint result. Bodies are not included; "
+             "read one with report_read.",
+             _obj({"include_archived": {"type": "boolean"}}), reports_list),
+        Tool("report_read", "One report in full: the markdown of its current "
+             "revision, the report type it is pinned to, its attachments and the lint findings "
+             "with line numbers.",
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read),
+        Tool("report_lint", "Run the customer-disclosure lint over a report: "
+             "internal tool names, internal finding ids, /api paths, private "
+             "hosts, live secrets, remote images and unresolved links. Errors "
+             "block sharing and download. Run it before you say a report is ready.",
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_lint),
+        Tool("reports_guide", "The reporting skill: how these reports are written "
+             "(consequence first, source-faithful, standalone output). Read it "
+             "before writing a report from scratch.",
+             _obj({}), reports_guide),
+    ]
+    if not _can_write():
+        return reads
+
+    writes = [
+        Tool("report_save", "Append a new revision. `expected_revision` MUST be the "
+             "revision you last read or wrote; a stale one is refused with 409 and "
+             "that refusal is protecting somebody else's edit -- re-read and redo, "
+             "never guess a higher number. Returns the report with fresh lint.",
+             _obj({"report_id": {"type": "integer"},
+                   "expected_revision": {"type": "integer"},
+                   "markdown": {"type": "string"},
+                   "title": {"type": "string"},
+                   "change_note": {"type": "string"}},
+                  ["report_id", "expected_revision"]), report_save, writes=True),
+        Tool("report_attach", "Attach a file to the current revision of a report: "
+             "kind image (PNG or JPEG; EXIF is stripped by re-encoding), evidence, "
+             "or companion (stored for download only). Text goes in content_text; binary as "
+             "content_base64. SVG and files that load a remote URL are refused. "
+             "Use the returned `path` in the markdown so the link resolves.",
+             _obj({"report_id": {"type": "integer"},
+                   "expected_revision": {"type": "integer"},
+                   "kind": {"type": "string",
+                            "enum": ["image", "evidence", "companion"]},
+                   "filename": {"type": "string"},
+                   "content_text": {"type": "string"},
+                   "content_base64": {"type": "string"},
+                   "caption": {"type": "string"}},
+                  ["report_id", "expected_revision", "kind", "filename"]),
+             report_attach, writes=True),
+    ]
+    return reads + writes

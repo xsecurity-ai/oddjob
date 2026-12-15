@@ -26,7 +26,7 @@ that can read and write the engagement, and Ghosts.
 
 | | what you run | what you get |
 |---|---|---|
-| **As a reporter** | Oddjob alone | Import what your tools already produced. Triage, deduplicate, merge, write findings, generate the report. Nothing of yours ever touches the target. |
+| **As a reporter** | Oddjob alone | Import what your tools already produced. Triage, deduplicate, merge, write findings, author and export the report. Nothing of yours ever touches the target. |
 | **As an active engagement** | Oddjob **+ Ghosts** | The above, plus enumeration you drive from the UI. Ghosts run the scanners, on your infrastructure, and the results import themselves. |
 
 If you only ever import files, you never need a Ghost. The whole agent
@@ -705,7 +705,8 @@ project" may mean "not yours".
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
-| **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_reports` `report_kinds` `list_actions` |
+| **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_actions` |
+| **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
@@ -855,9 +856,9 @@ entries, domain candidates, the task queue, site health.
   the URL.
 - **Replay** any captured request after editing it. The result is stored
   as a new exchange beside the original.
-- **Report** to PDF or DOCX, optionally with an agent pass over the prose.
+- **Reports** are versioned Markdown, with report types, attachments, and ZIP export.
 - **Notify** Slack: findings as one-liners with the detail in-thread, plus
-  engagement, import, membership and report events.
+  engagement, import and membership events.
 
 ---
 
@@ -1097,7 +1098,7 @@ API serves the built UI.
 backend/app/          FastAPI application
   importers/          one module per tool, sharing one intermediate form
   agent/              providers, tools, remediation worker
-  reports/            templates, rendering, background runner
+  reports/            report types, lint, attachments and ZIP export
   slack.py            outbound notifications
   slack_socket.py     inbound, over Socket Mode
 backend/tests/        one suite per area

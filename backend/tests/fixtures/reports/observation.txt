@@ -1,0 +1,1 @@
+Synthetic observation: a guest response included a booking reference.

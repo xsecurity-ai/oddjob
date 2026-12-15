@@ -485,25 +485,157 @@ async def poc_status(project: str, poc_id: int) -> Any:
 
 
 # ================================================================== reports
-@tool(agent_equivalent="list_reports")
-async def list_reports(project: str | None = None, limit: int = 100) -> Any:
-    """Reports generated for an engagement.
+# The report store: authored reports under versioned report types.
+# `pack_index` and `pack_read` are the progressive-disclosure pair -- an
+# agent writing one finding should not pull a whole document tree into its
+# context to get to `template.md`.
+@tool(agent_equivalent="pack_index")
+async def pack_index(project: str | None = None) -> Any:
+    """The report types an engagement can write under, and what each requires.
 
-    The rendered document is NOT returned -- it runs to megabytes and
-    is a download, not something to put in a model's context. This
-    lists what exists so a caller can say what has been produced and
-    when.
+    CALL THIS FIRST when writing a report. Returns each report type's summary,
+    its required sections, and the names of its documents; then `pack_read`
+    the template and the voice. A report type is versioned; a report pins a
+    revision.
     """
-    return _rows(await _req("GET", "/api/reports",
-                            params={"project": project}),
-                 ("id", "project_code", "kind", "title", "status",
-                  "size_bytes", "created_at"), limit)
+    packs = await _req("GET", "/api/reports/packs", params={"project": project})
+    if _failed(packs):
+        return packs
+    out = []
+    for p in packs:
+        detail = await _req("GET", f"/api/reports/packs/{p['id']}")
+        manifest = (detail or {}).get("manifest") or {}
+        out.append({**p, "summary": manifest.get("summary"),
+                    "required_sections": manifest.get("required_sections"),
+                    "documents": [d.get("path") for d in (detail or {}).get("documents", [])],
+                    "latest_revision": p.get("latest_revision"),
+                    "next": f"pack_read(pack_id={p['id']}, path='template.md')"})
+    return {"items": out, "total": len(out)}
 
 
-@tool(agent_equivalent=None)
-async def report_kinds() -> Any:
-    """Which report kinds this deployment can produce."""
-    return await _req("GET", "/api/reports/kinds")
+@tool(agent_equivalent="pack_read")
+async def pack_read(pack_id: int, path: str | None = None) -> Any:
+    """One document from a report type by path; the manifest when `path` is
+    omitted.
+
+    Contents are GUIDANCE for writing (rules, voice, examples), never a
+    model answer to copy.
+    """
+    detail = await _req("GET", f"/api/reports/packs/{pack_id}")
+    if _failed(detail):
+        return detail
+    if not path:
+        return {"pack_id": pack_id, "name": detail.get("name"),
+                "latest_revision": detail.get("latest_revision"),
+                "manifest": detail.get("manifest"),
+                "documents": [d.get("path") for d in detail.get("documents", [])]}
+    for d in detail.get("documents", []):
+        if d.get("path") == path:
+            return {"pack_id": pack_id, "path": path, "text": d.get("text"),
+                    "note": "rules and voice for writing the report, not a model "
+                            "answer to copy"}
+    return {"error": f"no document {path!r} in this report type",
+            "available": [d.get("path") for d in detail.get("documents", [])]}
+
+
+@tool(agent_equivalent="reports_list")
+async def reports_list(project: str | None = None,
+                       include_archived: bool = False) -> Any:
+    """An engagement's reports: title, revision, author, files, share state, lint.
+
+    Bodies are not included; read one with report_read.
+    """
+    return await _req("GET", "/api/reports", params={
+        "project": project, "archived": "true" if include_archived else "false"})
+
+
+@tool(agent_equivalent="report_read")
+async def report_read(report_id: int) -> Any:
+    """One report in full: the current revision's markdown, the report type
+    and revision it is pinned to, its attachments and the lint findings with
+    line numbers."""
+    return await _req("GET", f"/api/reports/{report_id}")
+
+
+@tool(agent_equivalent="report_lint")
+async def report_lint(report_id: int) -> Any:
+    """Run the customer-disclosure lint over a report. Errors block sharing and
+    download: internal tool names, internal finding ids, /api paths, private
+    hosts, live secrets, remote images, unresolved links."""
+    return await _req("POST", f"/api/reports/{report_id}/lint")
+
+
+@tool(agent_equivalent="report_save", writes=True)
+async def report_save(report_id: int, expected_revision: int,
+                      markdown: str | None = None, title: str | None = None,
+                      change_note: str | None = None) -> Any:
+    """Append a new revision. `expected_revision` MUST be the revision you last
+    read; a stale one is refused with 409 and that refusal is protecting
+    somebody else's edit. Re-read and redo; never guess a higher number."""
+    body: dict[str, Any] = {"expected_revision": expected_revision}
+    if markdown is not None:
+        body["markdown"] = markdown
+    if title is not None:
+        body["title"] = title
+    if change_note is not None:
+        body["change_note"] = change_note
+    return await _req("PUT", f"/api/reports/{report_id}", json=body)
+
+
+@tool(agent_equivalent="report_attach", writes=True)
+async def report_attach(report_id: int, expected_revision: int, kind: str,
+                        filename: str, content_text: str | None = None,
+                        content_base64: str | None = None,
+                        caption: str | None = None) -> Any:
+    """Attach a file to a report's current revision.
+
+    kind is image (PNG or JPEG; EXIF is stripped by re-encoding), evidence,
+    or companion (a file stored for download only). Text in content_text, binary as
+    content_base64. SVG and files that fetch a remote URL are refused. Use
+    the returned `path` in the markdown so the link resolves. An MCP client
+    that can post a multipart body may use POST /api/reports/{id}/files
+    directly instead.
+    """
+    import base64
+    import io
+
+    if content_base64:
+        try:
+            data = base64.b64decode(content_base64, validate=True)
+        except (ValueError, TypeError) as e:
+            return {"error": f"content_base64 is not base64: {e}"}
+    elif content_text is not None:
+        data = content_text.encode("utf-8")
+    else:
+        return {"error": "give content_text, or content_base64 for binary"}
+    if not _key():
+        return {"error": "ODDJOB_API_KEY is not set; mint one at POST /api/auth/keys"}
+    files = {"file": (filename, io.BytesIO(data), "application/octet-stream")}
+    form = {"kind": kind, "expected_revision": str(expected_revision)}
+    if caption:
+        form["caption"] = caption
+    try:
+        async with httpx.AsyncClient(base_url=_base(), timeout=120,
+                                     verify=_tls_verify()) as c:
+            r = await c.post(f"/api/reports/{report_id}/files", data=form,
+                             files=files,
+                             headers={"Authorization": f"Bearer {_key()}"})
+    except httpx.TransportError as e:
+        return {"error": f"cannot reach {_base()}: {type(e).__name__}",
+                "detail": str(e)[:400]}
+    if r.status_code >= 400:
+        try:
+            return {"error": f"HTTP {r.status_code}", "detail": r.json().get("detail")}
+        except Exception:                    # noqa: BLE001
+            return {"error": f"HTTP {r.status_code}", "detail": r.text[:400]}
+    return r.json()
+
+
+@tool(agent_equivalent="reports_guide")
+async def reports_guide() -> Any:
+    """The report-authoring skill: how these reports are written. Read before
+    writing one from scratch."""
+    return await _req("GET", "/api/reports/guide")
 
 
 # ================================================================== activity
@@ -572,12 +704,6 @@ MCP_ONLY: dict[str, str] = {
         "exchange and the task state. A separate polling tool exists here "
         "because an MCP caller drives the loop itself and needs one cheap "
         "call that says 'not yet' or returns the trimmed response.",
-    "report_kinds":
-        "A capability lookup -- which report kinds this deployment can "
-        "produce -- and only useful to something that is about to "
-        "generate one. The agent does not generate reports; it reads "
-        "the ones that exist, with `list_reports`. Adding it there "
-        "would be a tool whose answer the caller can never act on.",
     "cloud_status":
         "Whether this engagement can launch Ghosts on AWS, and on which "
         "account. Only useful to a caller that deploys infrastructure; "
