@@ -1413,6 +1413,14 @@ class Worker:
         self.task: asyncio.Task | None = None
         self.running = False
         self.last: str | None = None
+        # Set to cut the between-cycle wait short and run NOW. The point
+        # is the operator who just turned a policy on: the backlog it
+        # wants worked should start within a moment, not on the next
+        # minute boundary. Everything still goes through the one loop, so
+        # a poked cycle and the timed one never run at once and cannot
+        # double-queue. Created here (not bound to a loop until awaited,
+        # which is fine on 3.10+).
+        self._wake = asyncio.Event()
 
     async def _cycle(self) -> None:
         async with SessionLocal() as session:
@@ -1476,7 +1484,17 @@ class Worker:
         while True:
             try:
                 await self._cycle()
-                await asyncio.sleep(CYCLE_SECS)
+                # Sleep until the next cycle OR until someone pokes the
+                # worker (a standing order just turned on), whichever is
+                # first. A wake that arrived DURING the cycle is still
+                # set here, so the next cycle runs at once rather than
+                # being lost.
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=CYCLE_SECS)
+                except TimeoutError:
+                    pass
+                finally:
+                    self._wake.clear()
             except asyncio.CancelledError:
                 log.info("standing-orders worker stopped")
                 raise
@@ -1492,6 +1510,14 @@ class Worker:
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._loop())
             self.running = True
+
+    def wake(self) -> None:
+        """Run a cycle as soon as possible instead of waiting out the
+        timer. Safe to call before the loop has started (the flag is
+        simply already set when it first waits) and safe to call many
+        times (a cycle clears it). Must be called from the event loop,
+        which every request handler is."""
+        self._wake.set()
 
 
 worker = Worker()
