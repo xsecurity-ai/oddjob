@@ -36,20 +36,38 @@ export interface RowIntelligence {
   artifacts: ResearchArtifact[]; templates: VersionTemplate[]; runs: VersionRun[]
   assessments: VersionAssessment[]; current_assessment_id: string | null
 }
+export const DOCUMENTATION_LABELS = {
+  not_started: 'Not started', in_progress: 'In progress', blocked: 'Blocked',
+  documented: 'Documented', not_applicable: 'Not applicable',
+} as const
+export type DocumentationStatus = keyof typeof DOCUMENTATION_LABELS
+export interface Documentation {
+  status: DocumentationStatus; notes: string; updated_by: string; updated_at: string | null
+}
+export interface SoftwareEvidence {
+  id: string; title: string; kind: 'observation' | 'inference' | 'operator_report'
+  source: string; claim: string; detail: string; recorded_at: string
+}
 export interface SoftwareDeployment {
   id: string; endpoint: string; version: string; confidence: number | null
   basis: string; reasoning: string; unknowns: string; assessed_by: string; assessed_at: string
   evidence_ids: string[]; intelligence: RowIntelligence
+  documentation: Documentation
 }
 export interface SoftwareRecord {
   id: number; project_code: string; revision: number
-  dossier: { name: string; sample: boolean; deployments: SoftwareDeployment[]; [key: string]: unknown }
+  dossier: { name: string; vendor: string; sample: boolean; deployments: SoftwareDeployment[];
+    evidence: SoftwareEvidence[]; [key: string]: unknown }
+}
+export interface SoftwareCatalogRow {
+  id: number; project_code: string; name: string; vendor: string; deployments: number; documented: number
 }
 export interface SoftwareDeploymentRow {
   id: string; software_id: number; deployment_id: string; software: string
   version: string; reported_version?: string; confidence: number | null; target: string; project_code: string
   confidence_by: string; template_id: string | null; template_revision: string | null
   template_has_result: boolean; source_count: number; binary_count: number
+  documentation_status: DocumentationStatus
 }
 export interface ExposureCve {
   cve: string; verdict: string; cvss: number | null; severity: string | null
@@ -79,6 +97,8 @@ export interface ExposureResult {
   summary: { groups: number; with_affected_cves: number; kev: number; version_unknown: number; ranges_missing: boolean }
 }
 export const softwareApi = {
+  catalog: (project: string | null) => req<{ items: SoftwareCatalogRow[]; total: number }>(
+    `/api/software${project ? `?${new URLSearchParams({ project })}` : ''}`),
   exposure: async (project: string, includeNoise: boolean) => {
     const params = new URLSearchParams({ project, include_noise: String(includeNoise), limit: '5000' })
     const out = await req<ExposureResult>(`/api/software/exposure?${params}`)
@@ -106,6 +126,10 @@ export const softwareApi = {
   get: (id: number) => req<SoftwareRecord>(`/api/software/${id}`),
   save: (record: SoftwareRecord, dossier: SoftwareRecord['dossier']) => req<SoftwareRecord>(
     `/api/software/${record.id}`, { method: 'PUT', body: JSON.stringify({ revision: record.revision, dossier }) }),
+  saveDocumentation: (record: SoftwareRecord, deploymentId: string, status: DocumentationStatus, notes: string) => req(
+    `/api/software/${record.id}/intel`, { method: 'PATCH', body: JSON.stringify({
+      revision: record.revision, deployment_id: deploymentId, change: { kind: 'documentation', status, notes },
+    }) }),
 }
 export function currentAssessment(intel: RowIntelligence) {
   const assessment = intel.assessments.find(a => a.id === intel.current_assessment_id)

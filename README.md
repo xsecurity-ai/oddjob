@@ -566,10 +566,14 @@ lives for ever is one nobody remembers to take away.
 
 ---
 
-## Known Software and agent handoffs
+## Software and agent handoffs
 
-Known Software lists one product deployment per endpoint. Select a row for
-Related links, Nuclei templates, and Intel files. A star marks the exact
+Software lists product, reported version, target and vendor. Select a product
+name to review the established version, documentation and evidence. **More**
+opens related links, Nuclei templates and files. Use **Columns** to show
+established versions and documentation status in the inventory. Summary links
+still work with `?tab=catalog`, `?tab=byversion`, `?tab=bytarget` or `?tab=exposure`.
+Documentation status does not establish a version. A star marks the exact
 stored template revision behind the displayed version. Confidence is an
 independent agent assessment. Version knowledge can be a family, range,
 exact version, or separate candidates; a missing match establishes none.
@@ -619,7 +623,7 @@ until it finishes, wildcard CPEs count as product-level only.
 
 ### Where inventory comes from, and keeping it current
 
-Known Software is filled from observations already in the database:
+Software is filled from observations already in the database:
 service products (nmap, nuclei), web technology labels (httpx), web
 assets (JavaScript libraries), **Oddjob's own fingerprint rules**, and
 **nuclei technology-template matches**. Every one is recorded as an
@@ -642,7 +646,7 @@ asset URLs its body references, and optional version extractors (a
 derived fact such as a build date from an epoch is recorded beside the
 version, never as it). A match is written onto the exchange as a
 `Product:version` technology label with the rule id and matched snippets
-in its `extra`, which is what the Known Software observation quotes.
+in its `extra`, which is what the Software observation quotes.
 
 To add a rule: append it to `rules.yaml` with an id that will never be
 reused, a one-sentence description of what it reads, and a test in
@@ -707,7 +711,7 @@ project" may mean "not yours".
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_lint` `report_save` `report_attach` `reports_guide` |
-| **Known Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
+| **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
