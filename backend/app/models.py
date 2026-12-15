@@ -3600,6 +3600,19 @@ class Agent(Base, TimestampMixin):
     #: NULL means not draining. Cleared if a scale-down is called off.
     drain_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
+    #: When an OPERATOR told this Ghost to stop accepting work. While set,
+    #: the dispatcher hands it no new tasks (`_may_claim`), exactly like
+    #: `drain_requested_at` -- but this one is a reversible, deliberate
+    #: pause, NOT a prelude to termination: the Ghost stays enrolled and
+    #: online, keeps heartbeating, finishes what it is already running,
+    #: and is never torn down on account of it. Resuming clears it. Kept
+    #: distinct from `drain_requested_at` on purpose: one means "an
+    #: operator parked this box for now", the other means "the autoscaler
+    #: is about to delete this instance", and collapsing them would have
+    #: a resume cancel a scale-down, or a called-off scale-down un-pause a
+    #: box the operator meant to keep parked.
+    paused_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
 
 class CloudAccount(Base, TimestampMixin):

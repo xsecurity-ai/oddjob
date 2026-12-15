@@ -5703,5 +5703,107 @@ check("a ghost that stops reporting an IP does not log a rotation to none",
       len(_ip_log()) == 2, str(len(_ip_log())))
 
 
+print("\n== an operator can pause a ghost, then resume it ==")
+# "Stop accepting work" is a reversible cordon: a paused ghost stays
+# online and keeps what it holds, but the dispatcher hands it nothing
+# new until it is resumed. The same choke point draining uses, so a
+# paused ghost is never the answer to "who should run this".
+_pst, _pen = call("/api/ghosts?project=OVR", "POST",
+                  {"name": "pausable", "target_os": "linux"}, token=admin)
+PAUNAME = ((_pen or {}).get("agent") or {}).get("name")
+PAUID = ((_pen or {}).get("agent") or {}).get("id")
+PAUKEY = (_pen or {}).get("callback_key")
+call("/api/ghosts/register", "POST",
+     {"platform": "linux", "arch": "amd64", "version": "test",
+      "hostname": "pausebox", "privileged": True,
+      "tools": {"nmap": "7.94"}}, key=PAUKEY)
+
+
+def _paused_flag():
+    _s, _r = call("/api/ghosts?project=OVR", token=admin)
+    row = next((x for x in (_r or []) if x.get("id") == PAUID), {})
+    return row.get("paused"), row.get("status")
+
+# Pause it. It stays online -- paused is not killed.
+st, r = call(f"/api/ghosts/{PAUID}/pause?project=OVR", "POST", {}, token=admin)
+check("pausing a ghost reports it paused", st == 200 and r.get("paused") is True,
+      f"{st} {str(r.get('paused'))}")
+_pf, _ps = _paused_flag()
+check("...and it is paused but still online in the fleet list",
+      _pf is True and _ps == "online", f"paused={_pf} status={_ps}")
+
+# Queue a pool task it could otherwise take, then beat ready.
+st, pt = call("/api/ghosts/tasks?project=OVR", "POST",
+              {"kind": "nslookup", "args": {"targets": ["paused.example"]}},
+              token=admin)
+PTID = (pt or {}).get("id")
+check("a task is queued while the ghost is paused", st == 201, f"{st}")
+st, hb = call("/api/ghosts/heartbeat", "POST",
+              {"ready": True, "slots_free": 4}, key=PAUKEY)
+check("a paused ghost is handed no work however ready it says it is",
+      st == 200 and not (hb or {}).get("task"), str(hb)[:160])
+
+# Resume, beat again: now it gets the task.
+st, r = call(f"/api/ghosts/{PAUID}/resume?project=OVR", "POST", {}, token=admin)
+check("resuming clears the pause", st == 200 and r.get("paused") is False,
+      f"{st} {str(r.get('paused'))}")
+st, hb = call("/api/ghosts/heartbeat", "POST",
+              {"ready": True, "slots_free": 4}, key=PAUKEY)
+_handed = (hb or {}).get("task") or {}
+check("a resumed ghost is handed the waiting work",
+      st == 200 and _handed.get("id") == PTID, str(hb)[:160])
+# Finish it so the ghost is idle for anything after.
+if _handed.get("id"):
+    call(f"/api/ghosts/tasks/{_handed['id']}/result", "POST",
+         {"status": "done", "output": "{}", "stderr": "",
+          "summary": "done", "exit_code": 0}, key=PAUKEY)
+
+def _ghost_log():
+    _s, _r = call(f"/api/ghosts/{PAUID}/log?project=OVR", token=admin)
+    return _r if _s == 200 else []
+
+
+def _n_pauses():
+    return sum(1 for e in _ghost_log() if e.get("action") == "ghost.pause")
+
+# Pausing is idempotent: the ghost is resumed right now, so a double
+# click should add exactly ONE pause line, not two -- the second call
+# keeps the original moment and writes nothing.
+_before = _n_pauses()
+call(f"/api/ghosts/{PAUID}/pause?project=OVR", "POST", {}, token=admin)
+call(f"/api/ghosts/{PAUID}/pause?project=OVR", "POST", {}, token=admin)
+check("a double pause writes exactly one log line",
+      _n_pauses() - _before == 1, f"{_before} -> {_n_pauses()}")
+
+# A killed ghost takes no work and is not coming back, so pausing it is
+# refused rather than pretending to do something.
+call(f"/api/ghosts/{PAUID}/kill?project=OVR", "POST", {}, token=admin)
+st, _ = call(f"/api/ghosts/{PAUID}/pause?project=OVR", "POST", {}, token=admin)
+check("pausing a killed ghost is refused", st == 409, f"{st}")
+
+print("\n== the ghost log is the ghost's whole timeline ==")
+# Everything that named this ghost: what it did (its result, keyed as
+# `ghost:<name>`) and what the operator did to it (create, pause,
+# resume, kill). This fixture authenticates with a callback key and
+# never runs the identity-enroll exchange, so `ghost.create` stands in
+# for the lifecycle start rather than `ghost.enroll`.
+_log = _ghost_log()
+_actions = {e.get("action") for e in _log}
+check("the log carries the ghost's own lifecycle entries",
+      "ghost.create" in _actions and "ghost.result" in _actions,
+      str(sorted(_actions)))
+check("...and the operator actions taken on it",
+      {"ghost.pause", "ghost.resume", "ghost.kill"} <= _actions,
+      str(sorted(_actions)))
+check("...flagging which lines the ghost itself wrote",
+      any(e.get("by_ghost") for e in _log)
+      and any(not e.get("by_ghost") for e in _log),
+      str([(e.get("action"), e.get("by_ghost")) for e in _log])[:240])
+# Scoped to the ghost's own project: no other engagement's audit bleeds in.
+check("the log is one project's and names only this ghost",
+      all(e.get("by_ghost") or (PAUNAME in (e.get("detail") or ""))
+          for e in _log), str(_log[:2])[:240])
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

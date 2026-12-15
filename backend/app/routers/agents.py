@@ -87,6 +87,7 @@ from ..models import (
     Agent,
     AgentDebugLog,
     AgentTask,
+    AuditEvent,
     CloudAccount,
     FindingSecret,
     GhostBlock,
@@ -680,6 +681,15 @@ class AgentOut(BaseModel):
     #: (cloudaws.NEVER_CONNECTED_AFTER): it is almost certainly never going
     #: to connect, and says what to check. Null otherwise.
     cloud_hint: str | None = None
+    #: Whether an operator has told this Ghost to stop accepting work.
+    #: True means it stays online and finishes what it holds but is
+    #: handed nothing new until resumed. Separate from `status`, which
+    #: still reads `online`: a paused Ghost is reachable and healthy, it
+    #: is just parked, and flattening the two would hide one in the other.
+    paused: bool = False
+    #: When it was paused, for a "paused 10m ago" tooltip. Null unless
+    #: `paused` is true.
+    paused_at: datetime | None = None
     #: Hosts currently refusing this Ghost (open, within the cooldown):
     #: [{host, waf, status, evidence, hits, first_seen, last_seen}].
     #: Only filled on the fleet list, which loads them in one query.
@@ -1085,6 +1095,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         cloud_cycle_failures=a.cloud_cycle_failures or 0,
         cloud_cycle_failed_at=a.cloud_cycle_failed_at,
         cloud_hint=cloudaws.cloud_hint(a),
+        paused=a.paused_at is not None, paused_at=a.paused_at,
         active_blocks=blocks or [])
 
 
@@ -2372,6 +2383,15 @@ async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
     if agent.drain_requested_at is not None:
         return False
 
+    # An operator told this Ghost to stop accepting work. The cordon is the
+    # same shape as draining above -- never the answer to "who should run
+    # this" -- but reversible and with no termination behind it: the Ghost
+    # keeps heartbeating and finishes what it holds, and `resume` clears the
+    # mark. One choke point, like drain, so a paused Ghost cannot be reached
+    # through any routing mode or by a task addressed straight to it.
+    if agent.paused_at is not None:
+        return False
+
     # The country gates come first, and apply in EVERY ghost_mode.
     #
     # They are not a routing preference like `geo` below -- that one
@@ -3079,6 +3099,128 @@ async def kill_agent(agent_id: int,
                        commit=True)
     await broker.publish("agents", action="killed", project=pr.code)
     return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+@router.post("/{agent_id}/pause", response_model=AgentOut)
+async def pause_agent(agent_id: int,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Tell a Ghost to stop accepting new work, without stopping it.
+
+    The reversible counterpart to `kill`. A paused Ghost stays enrolled,
+    stays online, keeps heartbeating and finishes whatever it is already
+    running -- it is simply handed nothing new until `resume`. Nothing is
+    cancelled: "stop accepting work" is about the queue ahead of it, not
+    the work in its hands, and failing its running tasks is what `kill`
+    is for.
+
+    Idempotent: pausing an already-paused Ghost keeps the original
+    `paused_at` rather than resetting the clock, so "paused since" stays
+    true across a double click.
+
+    Not available on a killed Ghost -- `disabled` already takes no work
+    and is not coming back, so a pause on top would be a control that
+    reads as meaningful and changes nothing.
+    """
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, "no such agent")
+    if a.status == "disabled":
+        raise HTTPException(409, "this Ghost has been killed; there is no "
+                                 "work to pause")
+    already = a.paused_at is not None
+    if not already:
+        a.paused_at = datetime.now(UTC)
+        # Keyed on the ghost like the rest of its timeline (enroll, ip
+        # rotations, results) rather than on a target, because an Event
+        # hangs off a target and a Ghost is not one. Attributed to the
+        # operator who did it -- `user=` -- since a person made this call.
+        await audit.record(session, "ui", "ghost.pause", user=user,
+                           project_code=pr.code,
+                           detail=f"{a.name} paused — stopped accepting new work",
+                           commit=True)
+        await broker.publish("agents", action="paused", project=pr.code)
+    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+@router.post("/{agent_id}/resume", response_model=AgentOut)
+async def resume_agent(agent_id: int,
+                       pr: Project = Depends(require_project("user")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Let a paused Ghost accept work again.
+
+    Clears the operator pause so the dispatcher may hand it tasks once
+    more. Idempotent: resuming a Ghost that is not paused is a no-op that
+    writes no timeline entry, so a stray click does not litter the log.
+
+    Deliberately does NOT touch `drain_requested_at`: an autoscaler
+    scale-down is a different decision with a different owner, and a
+    resume must not quietly cancel a termination the operator never asked
+    about.
+    """
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, "no such agent")
+    if a.paused_at is not None:
+        a.paused_at = None
+        await audit.record(session, "ui", "ghost.resume", user=user,
+                           project_code=pr.code,
+                           detail=f"{a.name} resumed — accepting work again",
+                           commit=True)
+        await broker.publish("agents", action="resumed", project=pr.code)
+    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+@router.get("/{agent_id}/log", response_model=list[dict])
+async def agent_log(agent_id: int, limit: int = Query(200, ge=1, le=1000),
+                    pr: Project = Depends(require_project("readonly")),
+                    _: User = Depends(get_current_user),
+                    session: AsyncSession = Depends(get_session)):
+    """Everything that has happened to one Ghost, newest first.
+
+    The Ghost's own slice of the audit trail -- its timeline. Two kinds
+    of entry name a Ghost, and both belong here:
+
+      * what the GHOST did, recorded under `username = "ghost:<name>"`:
+        enrolled an identity, (re)registered, rotated its egress IP,
+        returned a task result, retired;
+      * what an OPERATOR did TO it, recorded under their own username
+        with the Ghost named in the message: killed, paused, resumed,
+        proxying turned on or off.
+
+    So the filter is "names this Ghost", by the reliable key OR by the
+    message, and it is scoped to this project first. A Ghost's name is
+    unique within its project and carries a random suffix
+    (`unique_agent_name`), so the message match cannot stray onto another
+    Ghost; the worst a collision could do is show one extra operator line,
+    never another engagement's data, which the project scope already rules
+    out.
+
+    Audit source, NOT the per-target `Event` timeline, for the reason the
+    `kill` handler gives: an Event hangs off a target and a Ghost is not
+    one.
+    """
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, "no such agent")
+    who = f"ghost:{a.name}"
+    rows = (await session.execute(
+        select(AuditEvent)
+        .where(AuditEvent.project_code == pr.code,
+               or_(AuditEvent.username == who,
+                   AuditEvent.detail.ilike(f"%{a.name}%")))
+        .order_by(AuditEvent.at.desc(), AuditEvent.id.desc())
+        .limit(limit))).scalars().all()
+    return [{"id": r.id,
+             "at": r.at.isoformat() if r.at else None,
+             "action": r.action,
+             "username": r.username,
+             # True when the Ghost itself wrote the line, so the UI can
+             # tell "the Ghost did X" from "someone did X to the Ghost".
+             "by_ghost": r.username == who,
+             "detail": r.detail} for r in rows]
 
 
 async def _kill_one(session: AsyncSession, a: Agent) -> dict:
