@@ -21,6 +21,7 @@ import PauseCircleIcon from '@mui/icons-material/PauseCircle'
 import PlayCircleIcon from '@mui/icons-material/PlayCircle'
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
 import LockOpenIcon from '@mui/icons-material/LockOpenOutlined'
+import LockIcon from '@mui/icons-material/LockOutlined'
 import FullscreenIcon from '@mui/icons-material/Fullscreen'
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
@@ -1501,8 +1502,19 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       api.patchAgent(project as string, id, { parallel_override: n }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
   })
-  // Release the hold a confirmed subdomain takeover placed on the egress
-  // IP, freeing it to rotate again. `user` on the project, like cycling.
+  // Pin the egress IP by hand so it will not rotate — the manual twin of
+  // the holds a takeover and an open C2 listener place automatically.
+  // `user` on the project, like cycling.
+  const setHold = useMutation({
+    mutationFn: (id: number) => api.setIpHold(project as string, id),
+    onSuccess: () => {
+      setMenuFor(null)
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    },
+  })
+  // Release the hold a confirmed subdomain takeover or an operator placed
+  // on the egress IP, freeing it to rotate again. Does not lift a live
+  // C2-listener hold. `user` on the project, like cycling.
   const clearHold = useMutation({
     mutationFn: (id: number) => api.clearIpHold(project as string, id),
     onSuccess: () => {
@@ -2384,16 +2396,27 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             <ListItemText primary="View log"
               secondary="Everything that has happened to this Ghost" />
           </MenuItem>,
-          // Only when the IP is actually held — a confirmed subdomain
-          // takeover pinned the address. Clearing it frees it to rotate.
-          ...(menuFor.row.ip_hold ? [
+          // The manual IP hold, keyed on the PERSISTENT hold (`ip_hold_at`),
+          // not the combined `ip_hold` flag: a Ghost held only by a live C2
+          // listener has no row-written hold, so it still offers "IP Hold"
+          // (an operator can pin it on top) and no "Clear" (there is no
+          // manual hold to clear — the listener hold lifts itself when the
+          // listener closes).
+          ...(menuFor.row.ip_hold_at ? [
             <MenuItem key="hold" disabled={clearHold.isPending}
               onClick={() => clearHold.mutate(menuFor.row.id)}>
               <LockOpenIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
               <ListItemText primary="Clear IP Hold"
                 secondary="Let this Ghost's IP rotate again" />
             </MenuItem>,
-          ] : []),
+          ] : [
+            <MenuItem key="hold" disabled={setHold.isPending}
+              onClick={() => setHold.mutate(menuFor.row.id)}>
+              <LockIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
+              <ListItemText primary="IP Hold"
+                secondary="Pin this Ghost's IP so it will not rotate" />
+            </MenuItem>,
+          ]),
           <Divider key="div" />,
           <MenuItem key="kill"
             onClick={() => { setConfirmKill(menuFor.row); setMenuFor(null) }}>

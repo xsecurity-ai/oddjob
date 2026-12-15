@@ -28,10 +28,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import cloudcrypto
-from .models import Agent, CloudAccount, Project
+from .models import Agent, CloudAccount, Project, ShellSession
 from .security import new_agent_key
 
 log = logging.getLogger(__name__)
@@ -1651,6 +1652,44 @@ async def _provision_one(session: AsyncSession, pr: Project,
     return agent
 
 
+#: The two states of a `ShellSession` that mean a listener is live: `open`
+#: once a callback has landed, and `pending` while the Ghost is holding the
+#: port waiting for one. A `pending` listener counts for the IP hold exactly
+#: because that is the window a rotation would ruin -- the payload is already
+#: out carrying the address, and nothing has dialled home yet.
+OPEN_LISTENER_STATES = ("pending", "open")
+
+
+async def _has_open_listener(session: AsyncSession, agent_id: int) -> bool:
+    """Whether this Ghost is holding an OPEN C2 listener right now -- a
+    reverse-shell session in `pending` or `open`.
+
+    This is the live, COMPUTED half of the IP hold. It is never written to
+    `ip_hold_at`: deriving it on demand means the hold releases itself the
+    instant the listener closes, and that it can never clobber a manual or
+    subdomain-takeover hold, which are the persistent kind. A held address
+    that moved out from under a caught shell would cut the session's path
+    home, so while one is open the IP does not rotate."""
+    return bool(await session.scalar(
+        select(ShellSession.id).where(
+            ShellSession.agent_id == agent_id,
+            ShellSession.state.in_(OPEN_LISTENER_STATES)).limit(1)))
+
+
+async def agents_with_open_listener(
+        session: AsyncSession, agent_ids: list[int]) -> set[int]:
+    """Which of these Ghosts hold an open C2 listener -- one query for the
+    whole set, for the callers that have many agents in hand and must not
+    run a probe per row: the fleet list (which colours the IP-hold chip) and
+    the scheduled rotation sweep (which pre-skips them before cycling)."""
+    if not agent_ids:
+        return set()
+    return set((await session.execute(
+        select(ShellSession.agent_id).where(
+            ShellSession.agent_id.in_(agent_ids),
+            ShellSession.state.in_(OPEN_LISTENER_STATES)).distinct())).scalars())
+
+
 async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
                    *, fleet: AwsFleet | None = None) -> str:
     """Bind a fresh public IP to this Ghost's instance, in place. Returns the
@@ -1678,6 +1717,18 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
         raise CloudError(
             "this Ghost's IP is on hold and cannot rotate — "
             + (agent.ip_hold_reason or "clear the hold to rotate it"))
+    # A live C2 listener holds the IP just as a manual hold does, but
+    # computed rather than written: while a reverse shell is caught (or a
+    # listener is waiting for one) the address must not move, or the
+    # callback loses its way home. This releases itself when the listener
+    # closes. Checked here — the one chokepoint every rotation path funnels
+    # through (scheduled, WAF-triggered and manual) — so one guard covers
+    # all three. The scheduled loop also pre-skips these to spare the log a
+    # refusal per tick, but this is the hard wall.
+    if await _has_open_listener(session, agent.id):
+        raise CloudError(
+            "a C2 listener is open on this Ghost; its IP is held until "
+            "the listener closes")
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "cycling"
