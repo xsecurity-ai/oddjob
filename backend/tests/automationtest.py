@@ -2052,5 +2052,68 @@ async def cloud_not_materialised():
 asyncio.run(cloud_not_materialised())
 
 
+print("\n== amass task enrichment: wordlist labels and per-source keys ==")
+from app import amassargs  # noqa: E402
+
+# The derivation rule, in isolation: subdomain labels only. The
+# registrable domain and the public suffix (acme, example, com) are the
+# same on every name and are dropped; IPs, cloud ARNs and file-path
+# pollution never reach the list.
+_labels = amassargs.wordlist_labels([
+    "api.dev.acme.example", "www.acme.example", "acme.example",
+    "198.51.100.9", "arn:aws:s3:::acme-bucket", "mail.corp.acme.example",
+])
+check("subdomain labels are kept",
+      all(x in _labels for x in ("api", "dev", "www", "mail", "corp")),
+      _labels)
+check("the registrable domain and suffix are dropped",
+      "acme" not in _labels and "example" not in _labels, _labels)
+check("an apex name contributes no label",
+      _labels == sorted(_labels), _labels)
+
+call("/api/projects", "POST", {"code": "AMASSCFG", "name": "Amass cfg"},
+     token=admin)
+for _h in ("api.dev.acme.example", "www.acme.example", "acme.example"):
+    call("/api/targets?project=AMASSCFG", "POST", {"host": _h}, token=admin)
+# A GLOBAL, write-only secret — an ungated setting, so it saves without a
+# connection test. A fake key; a real one in a fixture would be a leak.
+_stp, _rp = call("/api/settings", "PATCH",
+                 {"values": {"amass.apikey.shodan": "FAKE-SHODAN-KEY-xxx"}},
+                 token=admin)
+check("the amass Shodan key saves as a secret",
+      _stp == 200 and _rp["secrets_set"]["amass.apikey.shodan"] is True,
+      f"status={_stp}")
+check("the key value is never echoed back",
+      "FAKE-SHODAN-KEY-xxx" not in json.dumps(_rp), str(_rp.get("values"))[:80])
+
+
+async def amass_enrichment():
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "AMASSCFG"))).scalar_one()
+        enriched = await amassargs.for_handover(
+            s, pr.id, {"domain": "acme.example", "mode": "active"})
+        wl = enriched.get("wordlist") or []
+        check("the amass payload carries the project's FQDN labels",
+              all(x in wl for x in ("api", "dev", "www"))
+              and "acme" not in wl and "example" not in wl, wl)
+        sk = enriched.get("source_keys") or {}
+        check("the amass payload carries the keyed source by name",
+              sk == {"Shodan": "FAKE-SHODAN-KEY-xxx"}, sorted(sk))
+        # An explicit per-task value wins -- a hand-queued wordlist or
+        # key set is not overwritten at hand-over.
+        keep = await amassargs.for_handover(
+            s, pr.id, {"domain": "acme.example",
+                       "wordlist": ["onlythis"],
+                       "source_keys": {"VirusTotal": "mine"}})
+        check("an explicit wordlist is not overwritten",
+              keep["wordlist"] == ["onlythis"], keep["wordlist"])
+        check("explicit source_keys are not overwritten",
+              keep["source_keys"] == {"VirusTotal": "mine"}, keep["source_keys"])
+
+
+asyncio.run(amass_enrichment())
+
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

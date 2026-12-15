@@ -54,6 +54,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from .. import (
     agentcrypto,
+    amassargs,
     audit,
     cloudaws,
     cloudblock,
@@ -6408,6 +6409,13 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # The engagement's permission to validate secrets, as it
             # stands NOW. See katanaargs.for_handover.
             targs = katanaargs.for_handover(t.kind, targs, await engagement())
+        if t.kind == "amass":
+            # The project's FQDN-derived brute-force wordlist and the
+            # operator's per-source API keys, filled in HERE rather than
+            # stored on the task: the wordlist should reflect the targets
+            # as they stand now, and the API keys are SECRETS that must
+            # not sit in the AgentTask.args column. See amassargs.
+            targs = await amassargs.for_handover(session, a.project_id, targs)
         out.append({"id": t.id, "kind": t.kind, "args": targs})
     await session.commit()
     # `task` singular is kept alongside `tasks`: an agent built before

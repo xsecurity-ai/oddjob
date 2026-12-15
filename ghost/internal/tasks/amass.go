@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -71,17 +72,80 @@ const (
 	defaultResolversQPS = 100
 )
 
-// Public resolvers used when the task names none.
+// Public resolvers appended after the ghost's own, when the task names
+// none. Google then Cloudflare, in that order.
 //
-// Stated rather than inherited from the host: an agent inside a
-// corporate network picks up a resolver that answers for the internal
-// view of a zone, and an enumeration that silently returns somebody's
-// split-horizon records is a wrong answer that looks like a right one.
-var defaultResolvers = []string{
+// score_resolvers and monitor_resolver_rate were asked for alongside
+// these, but config.Config in amass v4.2.0 / owasp-amass/config v0.1.5
+// has NO field for either — the resolver pool is not scored and its per-
+// resolver rate is not monitored from configuration in this version. So
+// those two knobs are deliberately NOT set here; see the PR body.
+var publicResolvers = []string{
 	"8.8.8.8", "8.8.4.4", // Google
 	"1.1.1.1", "1.0.0.1", // Cloudflare
-	"9.9.9.9", "149.112.112.112", // Quad9
-	"208.67.222.222", "208.67.220.220", // OpenDNS
+}
+
+// resolvConf is the file the ghost's own nameservers are read from.
+// A var so a test can point it at a fixture.
+var resolvConf = "/etc/resolv.conf"
+
+// systemResolvers reads the ghost's own nameservers from resolv.conf.
+//
+// These go FIRST, ahead of the public ones. This REVERSES the older
+// stance (which refused host resolvers outright, to avoid a corporate
+// resolver answering for the internal view of a zone): the operator now
+// wants the ghost's own view of the zone — a ghost deployed inside a
+// client's network must ask that network's resolvers before the public
+// fallbacks, or an internal-only name does not resolve at all. The
+// split-horizon result is the intended one here, not an accident.
+//
+// Parse failures are not fatal: a missing or unreadable resolv.conf
+// just means the public fallbacks carry the enumeration, which is the
+// old behaviour.
+func systemResolvers() []string {
+	data, err := os.ReadFile(resolvConf)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "nameserver" {
+			if ip := net.ParseIP(fields[1]); ip != nil {
+				out = append(out, fields[1])
+			}
+		}
+	}
+	return out
+}
+
+// buildResolvers is the resolver list, de-duplicated, order preserved.
+//
+// An explicit list from the task wins outright. Otherwise it is the
+// ghost's own nameservers (`system`) followed by the public fallbacks.
+// Pure so a test does not depend on the host's /etc/resolv.conf.
+func buildResolvers(system, explicit []string) []string {
+	var src []string
+	if len(explicit) > 0 {
+		src = explicit
+	} else {
+		src = append(append([]string{}, system...), publicResolvers...)
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(src))
+	for _, r := range src {
+		r = strings.TrimSpace(r)
+		if r == "" || seen[r] {
+			continue
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	return out
 }
 
 // runAmassLib enumerates one zone with the amass v4 library.
@@ -114,29 +178,7 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 
 	cfg := config.NewConfig()
 	cfg.AddDomain(dom)
-	// Passive by default. Active enumeration sends traffic to the
-	// target's own infrastructure, which is a scope decision, so it is
-	// asked for rather than assumed.
-	//
-	// Both flags matter: Passive=false lets amass resolve and brute what
-	// the sources turn up, but the genuinely active stages — zone
-	// transfers (AXFR) against the target's name servers and TLS
-	// certificate-name grabs on resolved hosts — run only when Active is
-	// true (amass gates that stage on cfg.Active, not on !Passive). So an
-	// "active" task that merely cleared Passive was active in name only;
-	// set both. config.CheckSettings rejects Passive && Active, which is
-	// why they are kept mutually exclusive here.
-	active := str(args, "mode") == "active"
-	cfg.Passive = !active
-	cfg.Active = active
-	// Recursive: follow what the sources turn up rather than stopping
-	// at the first level. It is the difference between the zone and a
-	// list of the names that happened to be indexed.
-	cfg.Recursive = boolArg(args, "recursive", true)
-	cfg.Verbose = false
-	cfg.MaxDNSQueries = intArg(args, "max_dns_queries", defaultMaxDNSQueries)
-	cfg.ResolversQPS = intArg(args, "resolvers_qps", defaultResolversQPS)
-	cfg.AddResolvers(resolversFor(args)...)
+	plan := applyAmassConfig(cfg, args)
 
 	sys, err := systems.NewLocalSystem(cfg)
 	if err != nil {
@@ -221,10 +263,6 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 		// names exist".
 		note = fmt.Sprintf(" (incomplete: %v)", runErr)
 	}
-	mode := "passive"
-	if !cfg.Passive {
-		mode = "active"
-	}
 	// Sort each name's record types for deterministic output.
 	for n := range recordTypes {
 		sort.Strings(recordTypes[n])
@@ -232,7 +270,7 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 	return Result{
 		Status: "done",
 		Output: recon.JSON(map[string]any{
-			"domain": dom, "names": names, "mode": mode,
+			"domain": dom, "names": names, "mode": plan.mode,
 			"complete":     runErr == nil,
 			"seconds":      int(time.Since(started).Seconds()),
 			"record_types": recordTypes,
@@ -241,11 +279,23 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 			// zero-result run reads very differently once you can see it
 			// was passive with no API keys versus active with brute off.
 			"args": map[string]any{
-				"mode":            mode,
-				"recursive":       cfg.Recursive,
-				"max_dns_queries": cfg.MaxDNSQueries,
-				"resolvers_qps":   cfg.ResolversQPS,
-				"resolvers":       resolversFor(args),
+				"mode":              plan.mode,
+				"recursive":         cfg.Recursive,
+				"min_for_recursive": cfg.MinForRecursive,
+				"bruteforce":        cfg.BruteForcing,
+				"alterations":       cfg.Alterations,
+				// Both unavailable in this amass version (no config
+				// field); reported as false so the block stays a complete
+				// record of the knobs asked for. See publicResolvers.
+				"score_resolvers":       false,
+				"monitor_resolver_rate": false,
+				"max_dns_queries":       cfg.MaxDNSQueries,
+				"resolvers_qps":         cfg.ResolversQPS,
+				"resolvers":             plan.resolvers,
+				"wordlist_count":        len(plan.wordlist),
+				// Which sources a key was set for — NAMES ONLY, never the
+				// key values.
+				"keyed_sources":   plan.keyed,
 				"timeout_seconds": int(runTimeout.Seconds()),
 			},
 		}),
@@ -288,12 +338,133 @@ func boolArg(args map[string]any, key string, def bool) bool {
 	return def
 }
 
-// resolversFor is the task's resolvers, or the defaults.
-func resolversFor(args map[string]any) []string {
-	if rs := subjects(args, "resolver", "resolvers"); len(rs) > 0 {
-		return rs
+// amassPlan records the configuration choices a run made, for the task
+// output. Kept apart from running the enumeration so it can be tested
+// without touching the network.
+type amassPlan struct {
+	mode      string   // "active" or "passive"
+	resolvers []string // the resolver list actually configured
+	wordlist  []string // brute-force labels, after de-dup
+	keyed     []string // data-source names a key was set for (names only)
+}
+
+// applyAmassConfig sets every knob on cfg from the task args and returns
+// a record of the choices. Factored out of runAmassLib so the defaults
+// (active, brute forcing, alterations, min-for-recursive, resolver
+// ordering, the wordlist and the per-source keys) are unit-testable
+// without a live enumeration.
+func applyAmassConfig(cfg *config.Config, args map[string]any) amassPlan {
+	// ACTIVE by default now (operator's call: "running active should be
+	// default"). Active enumeration does send traffic to the target's
+	// own infrastructure — still a scope decision — but it is the scope
+	// gate in Oddjob that decides what a ghost may touch, so the ghost's
+	// own default is active and `mode=="passive"` is the opt-out. Both
+	// stay selectable. amass reads Passive and Active as a pair, so set
+	// both rather than leaving Active at its zero value.
+	cfg.Passive = str(args, "mode") == "passive"
+	cfg.Active = !cfg.Passive
+	// Recursive: follow what the sources turn up rather than stopping
+	// at the first level. It is the difference between the zone and a
+	// list of the names that happened to be indexed.
+	cfg.Recursive = boolArg(args, "recursive", true)
+	// Subdomain labels that must be seen before recursive brute forcing
+	// descends into a name. 2 rather than amass's default of 1: one
+	// stray label off a wildcard should not trigger a full recursive
+	// sweep under it.
+	cfg.MinForRecursive = intArg(args, "min_for_recursive", 2)
+	// Brute forcing and name alterations, both ON by default and both
+	// selectable. These are what turn a passive-source list into an
+	// enumeration; the wordlist below is what brute forcing walks.
+	cfg.BruteForcing = boolArg(args, "bruteforce", true)
+	cfg.Alterations = boolArg(args, "alterations", true)
+	// Brute-force wordlist: the project's known FQDNs split into unique
+	// labels, delivered by Oddjob in `wordlist`. Omitted when none were
+	// sent — an empty wordlist is left unset rather than set empty, so
+	// brute forcing falls back to amass's own embedded list rather than
+	// walking nothing.
+	wordlist := dedupLabels(list(args, "wordlist"))
+	if len(wordlist) > 0 {
+		cfg.Wordlist = wordlist
 	}
-	return defaultResolvers
+	cfg.Verbose = false
+	cfg.MaxDNSQueries = intArg(args, "max_dns_queries", defaultMaxDNSQueries)
+	cfg.ResolversQPS = intArg(args, "resolvers_qps", defaultResolversQPS)
+	resolvers := resolversFor(args)
+	cfg.AddResolvers(resolvers...)
+	// Per-source API keys, so keyed data sources (Shodan, VirusTotal, …)
+	// activate. Keyless sources run regardless; `keyed` is names only —
+	// the key values are never put in the output.
+	keyed := applyDataSourceKeys(cfg, args)
+
+	mode := "active"
+	if cfg.Passive {
+		mode = "passive"
+	}
+	return amassPlan{mode: mode, resolvers: resolvers, wordlist: wordlist, keyed: keyed}
+}
+
+// resolversFor is the task's resolvers, or the ghost's own nameservers
+// ahead of the public fallbacks. See buildResolvers.
+func resolversFor(args map[string]any) []string {
+	explicit := append(list(args, "resolver"), list(args, "resolvers")...)
+	return buildResolvers(systemResolvers(), explicit)
+}
+
+// dedupLabels lower-cases, trims and de-duplicates brute-force wordlist
+// labels, preserving order. Oddjob already splits the project's FQDNs
+// into labels; this is the belt-and-braces clean so a hand-queued task
+// cannot feed amass an empty or repeated label.
+func dedupLabels(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, w := range in {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" || seen[w] {
+			continue
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	return out
+}
+
+// applyDataSourceKeys injects per-source API keys into the amass config
+// so keyed data sources activate, and returns the sorted names a key was
+// set for (names only — never the values).
+//
+// Keys arrive from Oddjob as `source_keys`: {"Shodan": "…"} where the
+// map KEY is amass's exact data-source name — the `name = "…"` in the
+// source's script — which is what config.GetDataSourceConfig and
+// GetCredentials match on. A single apikey per source is set; a source
+// that needs a username/secret pair instead cannot be driven by this and
+// is not in the keyed set Oddjob sends.
+func applyDataSourceKeys(cfg *config.Config, args map[string]any) []string {
+	raw, ok := args["source_keys"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	dsc := &config.DataSourceConfig{}
+	var keyed []string
+	for name, v := range raw {
+		key, _ := v.(string)
+		key = strings.TrimSpace(key)
+		name = strings.TrimSpace(name)
+		if key == "" || name == "" {
+			continue
+		}
+		ds := &config.DataSource{Name: name}
+		// AddCredentials cannot fail for a non-empty account name and a
+		// non-nil DataSource; the error is ignored deliberately.
+		_ = ds.AddCredentials("oddjob", &config.Credentials{Name: name, Apikey: key})
+		dsc.Datasources = append(dsc.Datasources, ds)
+		keyed = append(keyed, name)
+	}
+	if len(keyed) == 0 {
+		return nil
+	}
+	cfg.DataSrcConfigs = dsc
+	sort.Strings(keyed)
+	return keyed
 }
 
 // domainResolves confirms the domain EXISTS in DNS before spending
