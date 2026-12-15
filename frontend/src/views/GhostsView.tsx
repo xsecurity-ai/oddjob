@@ -1879,8 +1879,9 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // and the no-EIP warning are shown; "never connected" is on the
       // Deployed-to cell beside it.
       field: 'cloud_type', headerName: 'Type', width: 170,
-      type: 'singleSelect', valueOptions: ['Manual', 'AWS'],
-      valueGetter: (_v, row) => (row.cloud_account_id != null ? 'AWS' : 'Manual'),
+      type: 'singleSelect', valueOptions: ['Manual', 'AWS', 'AWS Autoscale'],
+      valueGetter: (_v, row) => (row.cloud_account_id == null ? 'Manual'
+        : row.autoscaled ? 'AWS Autoscale' : 'AWS'),
       renderCell: (p) => {
         const row = p.row as GhostAgent
         const blocks = row.active_blocks ?? []
@@ -1930,7 +1931,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
               <Box component="span" onClick={() => setDetailFor(row)} sx={{
                 color: neon.cyan, fontSize: 11.5, cursor: 'pointer',
                 display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                <CloudIcon sx={{ fontSize: 14 }} />AWS
+                <CloudIcon sx={{ fontSize: 14 }} />{row.autoscaled ? 'AWS Autoscale' : 'AWS'}
               </Box>
             </Tooltip>
             {!['running', 'cycling'].includes(state) && (
