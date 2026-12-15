@@ -41,7 +41,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit, collateral
+from . import audit, collateral, targetshare
 from .db import SessionLocal
 from .events import broker
 from .lookups import is_ip
@@ -120,11 +120,13 @@ async def _known_fqdns(session: AsyncSession, project_id: int) -> list[str]:
     """The project's own hostnames — the names most likely to dangle.
 
     `Target.host` for this project, minus bare addresses and the mobile
-    and cloud assets that are not DNS names. Bounded: the inventory can be
-    enormous and this runs on every rotation."""
+    and cloud assets that are not DNS names. Through `targetshare` so a
+    name shared INTO this project counts too — a dangling record is a
+    dangling record whoever first logged it. Bounded: the inventory can
+    be enormous and this runs on every rotation."""
     rows = (await session.execute(
         select(Target.host).where(
-            Target.project_id == project_id,
+            targetshare.in_project(project_id),
             Target.kind == "host").limit(MAX_CANDIDATES * 4))).scalars().all()
     out: list[str] = []
     seen: set[str] = set()
