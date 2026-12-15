@@ -1375,6 +1375,9 @@ export interface GhostAgent {
   /** Set only for a Ghost Oddjob provisioned in the cloud. A
    *  hand-deployed ghost has no account and every cloud_* is null. */
   cloud_account_id?: number | null
+  /** True for a Ghost the autoscaler launched, false for a hand-provisioned
+   *  or manually enrolled one — distinguishes "AWS Autoscale" from "AWS". */
+  autoscaled?: boolean
   cloud_instance_id?: string | null
   cloud_region?: string | null
   cloud_state?: CloudState | null

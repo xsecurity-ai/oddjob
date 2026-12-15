@@ -661,6 +661,12 @@ class AgentOut(BaseModel):
     #: Set only for a Ghost Oddjob provisioned in the cloud; a
     #: hand-deployed one has no account and every cloud_* is null.
     cloud_account_id: int | None = None
+    #: True for a Ghost the autoscaler launched, false for one provisioned by
+    #: hand (the "Deploy with AWS" button) or enrolled manually. Lets the fleet
+    #: tell "AWS Autoscale" from a plain "AWS" deploy, so a fleet that is part
+    #: hand-seeded and part autoscaled reads correctly rather than looking like
+    #: it blew past the autoscale ceiling.
+    autoscaled: bool = False
     cloud_instance_id: str | None = None
     cloud_region: str | None = None
     #: provisioning | running | cycling | error | terminating | terminated
@@ -1103,6 +1109,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         debug=bool(a.debug),
         created_at=a.created_at,
         cloud_account_id=a.cloud_account_id,
+        autoscaled=bool(a.autoscaled),
         cloud_instance_id=a.cloud_instance_id,
         cloud_region=a.cloud_region, cloud_state=a.cloud_state,
         cloud_note=a.cloud_note,
