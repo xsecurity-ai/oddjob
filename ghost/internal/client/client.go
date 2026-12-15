@@ -161,6 +161,12 @@ type RegisterResp struct {
 	Installable []string `json:"installable"`
 	TaskKinds   []string `json:"task_kinds"`
 	Note        string   `json:"note"`
+	// The decoy "Welcome to Oddjob" page the agent serves so a subdomain
+	// takeover of its address can be proved. Sent on every register, so a
+	// toggle or a port change the operator makes takes effect on the next
+	// reconnect. WelcomePort 0 or WelcomeEnabled false means serve nothing.
+	WelcomeEnabled bool `json:"welcome_enabled"`
+	WelcomePort    int  `json:"welcome_port"`
 }
 
 type Task struct {

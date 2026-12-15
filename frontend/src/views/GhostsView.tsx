@@ -2,8 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent,
-  DialogTitle, Divider, IconButton, ListItemText, Menu, MenuItem, Select, Stack,
-  Step, StepLabel, Link,
+  DialogTitle, Divider, FormControlLabel, IconButton, ListItemText, Menu,
+  MenuItem, Select, Stack,
+  Step, StepLabel, Link, Switch,
   Tab, Tabs,
   Stepper, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
@@ -15,6 +16,11 @@ import EditIcon from '@mui/icons-material/EditOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
 import TerminalIcon from '@mui/icons-material/Terminal'
+import MoreVertIcon from '@mui/icons-material/MoreVert'
+import PauseCircleIcon from '@mui/icons-material/PauseCircle'
+import PlayCircleIcon from '@mui/icons-material/PlayCircle'
+import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
+import LockOpenIcon from '@mui/icons-material/LockOpenOutlined'
 import FullscreenIcon from '@mui/icons-material/Fullscreen'
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
@@ -25,7 +31,7 @@ import { splitVersion } from '../lib/cellFacts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api, type AgentEnrolled, type C2Listener, type C2Session, type GhostAgent,
-  type GhostRouting,
+  type GhostLogEntry, type GhostRouting,
 } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
@@ -925,6 +931,12 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
   const [regions, setRegions] = useState((agent.regions ?? []).join(', '))
   const [countries, setCountries] = useState<string[]>(agent.scan_countries ?? [])
   const [notes, setNotes] = useState('')
+  // The decoy page. Defaults from the row (on at 9443 unless an older
+  // build has not reported). `welcomePort` is a string so the field can
+  // be emptied while typing; parsed on save.
+  const [welcomeOn, setWelcomeOn] = useState(agent.welcome_enabled ?? true)
+  const [welcomePort, setWelcomePort] = useState(
+    String(agent.welcome_port ?? 9443))
 
   // The ports this ghost holds for callbacks. Read from the C2
   // listener list rather than from the agent row: a listener is its
@@ -974,6 +986,12 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
       // emptying the box is how the last listener is removed.
       ...(tcp === null ? {} : { listen_tcp: tcp }),
       ...(udp === null ? {} : { listen_udp: udp }),
+      welcome_enabled: welcomeOn,
+      // Only when it parses to a sane port; an empty or junk box leaves
+      // the port unchanged rather than sending 0 (which would disable it).
+      ...(Number.isInteger(Number(welcomePort))
+          && Number(welcomePort) >= 1 && Number(welcomePort) <= 65535
+          ? { welcome_port: Number(welcomePort) } : {}),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
@@ -1065,6 +1083,39 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
           </Box>
 
           <Divider sx={{ borderColor: alpha(neon.cyan, 0.15) }} />
+
+          {/* The decoy page. On by default so a subdomain takeover of
+              this Ghost's address can be proved the moment the cloud
+              reassigns it; an operator can turn it off or move it off
+              9443 where that port is already in use. */}
+          <Box>
+            <Typography sx={{ fontFamily: `'Orbitron', sans-serif`,
+                              fontSize: 11, letterSpacing: '0.12em',
+                              textTransform: 'uppercase', color: neon.cyan,
+                              mb: 0.8 }}>
+              Decoy page
+            </Typography>
+            <Typography sx={{ fontSize: 11.5, color: neon.muted,
+                              lineHeight: 1.6, mb: 1.4 }}>
+              A static “Welcome to Oddjob” page, served over HTTP. When
+              the Ghost is handed a new public address, Oddjob checks
+              whether a client name still resolves to it and fetches this
+              page — a match is a subdomain takeover, filed in Collateral
+              Damage, and the IP is held so it cannot rotate away.
+            </Typography>
+            <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
+              <FormControlLabel
+                control={<Switch size="small" checked={welcomeOn}
+                  onChange={(e) => setWelcomeOn(e.target.checked)} />}
+                label={<Typography sx={{ fontSize: 12.5 }}>
+                  {welcomeOn ? 'Serving' : 'Off'}</Typography>} />
+              <TextField size="small" label="Port" value={welcomePort}
+                type="number" disabled={!welcomeOn} sx={{ width: 120 }}
+                onChange={(e) => setWelcomePort(e.target.value)} />
+            </Stack>
+          </Box>
+
+          <Divider sx={{ borderColor: alpha(neon.cyan, 0.15) }} />
           {!agent.sealed && (
             // The reason most people will press this: an agent
             // enrolled before the channel was encrypted still works,
@@ -1134,6 +1185,72 @@ function EditAgentDialog({ project, agent, mode, geoipAvailable, onClose }: {
  * was watching it. A session the server never heard back on is closed
  * by its own timeout regardless.
  */
+/**
+ * One Ghost's whole timeline in a modal: the audit trail filtered to it.
+ * Both what the Ghost itself did — enrolled, (re)registered, rotated its
+ * egress IP, returned a result — and what operators did to it — paused,
+ * resumed, killed. Read-only; it refetches while open because a rotation
+ * or a result can land mid-read. The chip is green when the Ghost wrote
+ * the line and amber when a person did, so "it did X" reads differently
+ * from "someone did X to it".
+ */
+function GhostLogDialog({ project, agent, onClose }: {
+  project: string; agent: GhostAgent; onClose: () => void
+}) {
+  const { data, isLoading, error } = useQuery<GhostLogEntry[]>({
+    queryKey: ['ghost-log', project, agent.id],
+    queryFn: () => api.ghostLog(project, agent.id),
+    refetchInterval: 10000,
+  })
+  return (
+    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle sx={{ color: neon.cyan, display: 'flex',
+        alignItems: 'center', gap: 1 }}>
+        <ArticleOutlinedIcon sx={{ fontSize: 20 }} />
+        {agent.name} — log
+      </DialogTitle>
+      <DialogContent dividers>
+        {isLoading && (
+          <Stack sx={{ py: 4, alignItems: 'center' }}>
+            <CircularProgress size={22} />
+          </Stack>
+        )}
+        {error ? <Alert severity="error">{String(error)}</Alert> : null}
+        {data && data.length === 0 && (
+          <Typography variant="body2" sx={{ color: neon.muted, py: 2 }}>
+            Nothing has been recorded for this Ghost yet.
+          </Typography>
+        )}
+        {data && data.length > 0 && (
+          <Stack spacing={0}>
+            {data.map((e) => (
+              <Box key={e.id} sx={{ display: 'flex', gap: 1.5, py: 0.85,
+                borderBottom: `1px solid ${alpha(neon.muted, 0.12)}` }}>
+                <Tooltip title={e.at ? new Date(e.at).toLocaleString() : ''}>
+                  <Typography variant="caption"
+                    sx={{ color: neon.muted, minWidth: 84, flexShrink: 0 }}>
+                    {ago(e.at)}
+                  </Typography>
+                </Tooltip>
+                <Chip size="small" label={e.action} sx={{ height: 18,
+                  fontSize: 10, flexShrink: 0,
+                  color: e.by_ghost ? neon.green : neon.yellow,
+                  bgcolor: alpha(e.by_ghost ? neon.green : neon.yellow, 0.12) }} />
+                <Typography variant="body2" sx={{ color: neon.text }}>
+                  {e.detail || '—'}
+                </Typography>
+              </Box>
+            ))}
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} sx={{ color: neon.green }}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
 function GhostShellDialog({ project, agent, onClose }: {
   project: string; agent: GhostAgent; onClose: () => void
 }) {
@@ -1277,6 +1394,11 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const [proxyFor, setProxyFor] = useState<GhostAgent | null>(null)
   const [editing, setEditing] = useState<GhostAgent | null>(null)
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
+  // The per-row actions menu (⋮): its anchor element and which Ghost it
+  // was opened for. One menu, repositioned, rather than one per row.
+  const [menuFor, setMenuFor] = useState<{ el: HTMLElement; row: GhostAgent } | null>(null)
+  // Which Ghost's timeline is open in the log modal, if any.
+  const [logFor, setLogFor] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
   // is deployed" and it no longer is. The record stays — it holds the
   // output of scans that ran — so it is hidden rather than deleted,
@@ -1362,10 +1484,31 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     mutationFn: (id: number) => api.cycleCloudIp(id),
     onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
   })
+  // Stop accepting work / resume. Reversible, non-destructive, and `user`
+  // on the project — pausing a box for a moment is routine, not the admin
+  // decision that killing is. The `pause` flag decides the direction so
+  // one control toggles. Closes the actions menu either way.
+  const pauseResume = useMutation({
+    mutationFn: ({ id, pause }: { id: number; pause: boolean }) =>
+      (pause ? api.pauseAgent : api.resumeAgent)(project as string, id),
+    onSuccess: () => {
+      setMenuFor(null)
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    },
+  })
   const setParallel = useMutation({
     mutationFn: ({ id, n }: { id: number; n: number }) =>
       api.patchAgent(project as string, id, { parallel_override: n }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['ghost-agents', project] }),
+  })
+  // Release the hold a confirmed subdomain takeover placed on the egress
+  // IP, freeing it to rotate again. `user` on the project, like cycling.
+  const clearHold = useMutation({
+    mutationFn: (id: number) => api.clearIpHold(project as string, id),
+    onSuccess: () => {
+      setMenuFor(null)
+      void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
+    },
   })
 
   const all = data ?? []
@@ -1468,11 +1611,14 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 </span>
               </Tooltip>
             )}
-            <Tooltip title={p.row.cloud_account_id != null
-              ? 'Kill this Ghost and terminate its AWS instance'
-              : 'Kill this Ghost'}>
-              <IconButton size="small" onClick={() => setConfirmKill(p.row)}>
-                <PowerSettingsNewIcon sx={{ fontSize: 17, color: neon.red }} />
+            {/* Everything else lives behind one actions menu: the
+                reversible pause, the Ghost's own timeline, and the
+                destructive terminate — the last kept behind a menu and
+                a confirm rather than a hair-trigger icon. */}
+            <Tooltip title="More actions">
+              <IconButton size="small"
+                onClick={(e) => setMenuFor({ el: e.currentTarget, row: p.row })}>
+                <MoreVertIcon sx={{ fontSize: 18, color: neon.cyan }} />
               </IconButton>
             </Tooltip>
           </Stack>
@@ -1492,6 +1638,29 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 bgcolor: STATUS_COLOR[p.row.status] ?? neon.muted,
                 boxShadow: glow(STATUS_COLOR[p.row.status] ?? neon.muted, 0.8) }} />
               <Box sx={{ color: neon.pink, fontWeight: 600 }}>{p.value}</Box>
+              {/* Online but parked. A separate mark from the status dot,
+                  which stays green: a paused Ghost is reachable, it is
+                  just taking no new work. */}
+              {row.paused && (
+                <Tooltip title={`Paused — accepting no new work${
+                  row.paused_at ? ` (since ${ago(row.paused_at)})` : ''}`}>
+                  <Chip size="small" label="paused" sx={{ height: 17,
+                    fontSize: 10, color: neon.yellow,
+                    bgcolor: alpha(neon.yellow, 0.12) }} />
+                </Tooltip>
+              )}
+              {/* The egress IP is pinned — a confirmed subdomain takeover
+                  is holding it still so the evidence is not rotated away.
+                  Clear it from the ⋮ actions menu. */}
+              {row.ip_hold && (
+                <Tooltip title={row.ip_hold_reason
+                  || 'IP on hold — cannot rotate until cleared'}>
+                  <Chip size="small" label="IP HOLD" sx={{ height: 17,
+                    fontSize: 9.5, fontWeight: 700, letterSpacing: 0.3,
+                    color: neon.orange, bgcolor: alpha(neon.orange, 0.14),
+                    border: `1px solid ${alpha(neon.orange, 0.5)}` }} />
+                </Tooltip>
+              )}
             </Stack>
           </Tooltip>
         )
@@ -2187,6 +2356,60 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           mode={routing?.mode}
           geoipAvailable={!!routing?.geoip_available}
           onClose={() => setEditing(null)} />
+      )}
+
+      {/* The per-row actions menu. One instance, anchored to whichever
+          ⋮ was pressed, reading the fresh row from `menuFor`. */}
+      <Menu anchorEl={menuFor?.el ?? null} open={!!menuFor}
+        onClose={() => setMenuFor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+        {menuFor && [
+          <MenuItem key="pause" disabled={pauseResume.isPending}
+            onClick={() => pauseResume.mutate(
+              { id: menuFor.row.id, pause: !menuFor.row.paused })}>
+            {menuFor.row.paused
+              ? <PlayCircleIcon sx={{ fontSize: 18, mr: 1, color: neon.green }} />
+              : <PauseCircleIcon sx={{ fontSize: 18, mr: 1, color: neon.yellow }} />}
+            <ListItemText
+              primary={menuFor.row.paused ? 'Resume work' : 'Stop accepting work'}
+              secondary={menuFor.row.paused
+                ? 'Let it take tasks again'
+                : 'Stay online and finish current work; take nothing new'} />
+          </MenuItem>,
+          <MenuItem key="log"
+            onClick={() => { setLogFor(menuFor.row); setMenuFor(null) }}>
+            <ArticleOutlinedIcon sx={{ fontSize: 18, mr: 1, color: neon.cyan }} />
+            <ListItemText primary="View log"
+              secondary="Everything that has happened to this Ghost" />
+          </MenuItem>,
+          // Only when the IP is actually held — a confirmed subdomain
+          // takeover pinned the address. Clearing it frees it to rotate.
+          ...(menuFor.row.ip_hold ? [
+            <MenuItem key="hold" disabled={clearHold.isPending}
+              onClick={() => clearHold.mutate(menuFor.row.id)}>
+              <LockOpenIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
+              <ListItemText primary="Clear IP Hold"
+                secondary="Let this Ghost's IP rotate again" />
+            </MenuItem>,
+          ] : []),
+          <Divider key="div" />,
+          <MenuItem key="kill"
+            onClick={() => { setConfirmKill(menuFor.row); setMenuFor(null) }}>
+            <PowerSettingsNewIcon sx={{ fontSize: 18, mr: 1, color: neon.red }} />
+            <ListItemText
+              slotProps={{ primary: { sx: { color: neon.red } } }}
+              primary="Terminate"
+              secondary={menuFor.row.cloud_account_id != null
+                ? 'Kill it and terminate its AWS instance'
+                : 'Kill this Ghost'} />
+          </MenuItem>,
+        ]}
+      </Menu>
+
+      {logFor && (
+        <GhostLogDialog project={project as string} agent={logFor}
+          onClose={() => setLogFor(null)} />
       )}
 
       {detail && (

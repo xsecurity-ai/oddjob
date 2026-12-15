@@ -1187,6 +1187,13 @@ def cycle_due(agent: Agent, interval: timedelta, now: datetime) -> bool:
     """Whether a scheduled rotation should cycle this Ghost now: an
     interval after the last successful cycle, or -- while cycles are
     failing -- the backed-off delay after the last failed one."""
+    # An IP ON HOLD never rotates on a schedule. The address is being held
+    # precisely because something — a confirmed subdomain takeover — needs
+    # it to stay put, and the scheduled rotation must not quietly move it
+    # out from under that evidence. `cycle_ip` refuses it too, so a manual
+    # or WAF-triggered cycle hits the same wall; this is the schedule's.
+    if agent.ip_hold_at is not None:
+        return False
     def aware(t: datetime | None) -> datetime | None:
         return t.replace(tzinfo=UTC) if t is not None and t.tzinfo is None else t
     fails = agent.cloud_cycle_failures or 0
@@ -1508,6 +1515,15 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
     instance's auto-assigned public IP, and the next cycle allocates afresh."""
     if not agent.cloud_instance_id:
         raise CloudError("this Ghost is not on a cloud instance Oddjob manages")
+    # An IP on hold does not move, however the cycle was asked for — a
+    # manual "Cycle IP", a WAF-block rotation, or a scheduled one that
+    # slipped past `cycle_due`. Refused rather than silently skipped so
+    # the operator who clicked learns why nothing happened, and told to
+    # clear the hold, which is the deliberate act that releases it.
+    if agent.ip_hold_at is not None:
+        raise CloudError(
+            "this Ghost's IP is on hold and cannot rotate — "
+            + (agent.ip_hold_reason or "clear the hold to rotate it"))
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
     agent.cloud_state = "cycling"

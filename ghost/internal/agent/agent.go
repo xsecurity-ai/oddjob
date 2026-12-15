@@ -30,6 +30,7 @@ import (
 	"github.com/xsecurity-ai/oddjob/ghost/internal/spool"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/tasks"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/tools"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/welcome"
 )
 
 type Agent struct {
@@ -136,6 +137,12 @@ type Agent struct {
 	//: compared against the live one and put back -- see
 	//: `reclaimLogger`, and the library that makes that necessary.
 	logw io.Writer
+
+	// welcome serves the static "Welcome to Oddjob" decoy page, so a
+	// subdomain takeover of this Ghost's address can be proved. Its
+	// enable/port config comes from every register's response and is
+	// applied there; idempotent, so an unchanged config rebinds nothing.
+	welcome *welcome.Server
 }
 
 func New(cfg *config.Config) *Agent {
@@ -171,6 +178,9 @@ func New(cfg *config.Config) *Agent {
 		// inbound HTTP handler — would be worse.
 		wake: make(chan struct{}, 1),
 		bw:   blockwatch.New(),
+		// The decoy page. Nothing is served until a register response
+		// says to (on by default), and Apply there is what starts it.
+		welcome: &welcome.Server{},
 	}
 	// The HTTP fetcher feeds the block tracker. Wired here, the way
 	// AssetsHeld and Parallelism are: browserfetch is a leaf package
@@ -332,6 +342,11 @@ func (a *Agent) Register(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// Bring the decoy page in line with what the server just said.
+		// Done on every register so toggling it or moving its port in
+		// the ghost settings takes effect on the next reconnect, and
+		// idempotent so the usual unchanged config rebinds nothing.
+		a.welcome.Apply(resp.WelcomeEnabled, resp.WelcomePort)
 		if note != "" {
 			log.Printf("registered as agent %d on project %s (%s)",
 				resp.AgentID, resp.Project, note)
@@ -502,6 +517,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.logw = a.dbg.Tee(os.Stderr)
 		log.SetOutput(a.logw)
 	}
+	// Take the decoy page down when the loop exits, so a shut-down Ghost
+	// stops answering on the port and a stale decoy cannot outlive it.
+	defer a.welcome.Stop()
 	// Clear any jailed-shell iptables chains a previous process left behind.
 	// A crash or hard kill skips the per-session teardown, and a stale REJECT
 	// chain would silently keep caging a uid this process may reuse. Only
