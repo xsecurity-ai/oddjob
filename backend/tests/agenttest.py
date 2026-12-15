@@ -5987,6 +5987,87 @@ async def _still_clear():
 check("a decoy that does not answer with our page is not a takeover",
       _m == 0 and _aio.run(_still_clear()) is None, f"confirmed={_m}")
 
+# -------------------------------------------------------------------
+# The manual IP hold, and the live hold a C2 listener computes. The hold
+# is false here (the takeover hold was cleared above), so this starts clean.
+from app.models import ShellSession as _ShellSession  # noqa: E402
+
+
+async def _agent_pid():
+    async with _SL() as s:
+        return (await s.execute(_sel(_P.id).where(_P.code == "AGENT"))).scalar_one()
+
+
+_APID = _aio.run(_agent_pid())
+
+
+async def _open_listener(state="open"):
+    async with _SL() as s:
+        row = _ShellSession(project_id=_APID, agent_id=TKID, kind="reverse",
+                            state=state, peer="203.0.113.9", listen_port=443)
+        s.add(row)
+        await s.flush()
+        rid = row.id
+        await s.commit()
+        return rid
+
+
+async def _set_listener_state(rid, state):
+    async with _SL() as s:
+        (await s.get(_ShellSession, rid)).state = state
+        await s.commit()
+
+
+def _grow(aid):
+    _, lst = call("/api/ghosts?project=AGENT", token=admin)
+    return next((g for g in (lst or []) if g.get("id") == aid), None)
+
+
+# A hold placed by hand, with no listener in play: persistent, "Held by
+# operator", and cleared the same way.
+_st, _sh = call(f"/api/ghosts/{TKID}/set-ip-hold?project=AGENT", "POST", token=admin)
+check("set-ip-hold holds the IP with reason 'Held by operator'",
+      _st == 200 and (_sh or {}).get("ip_hold") is True
+      and (_sh or {}).get("ip_hold_reason") == "Held by operator"
+      and (_sh or {}).get("ip_hold_at") is not None, f"status={_st} {_sh}")
+_st, _cl = call(f"/api/ghosts/{TKID}/clear-ip-hold?project=AGENT", "POST", token=admin)
+check("...and clear-ip-hold releases it", _st == 200
+      and (_cl or {}).get("ip_hold") is False, f"status={_st}")
+
+# An open C2 listener computes a hold without writing one: the fleet row
+# reads IP-held with the listener reason, and ip_hold_at stays null.
+_lid = _aio.run(_open_listener())
+_r = _grow(TKID)
+check("an open C2 listener shows the ghost as IP-held, computed",
+      _r and _r.get("ip_hold") is True
+      and _r.get("ip_hold_reason") == "C2 listener open"
+      and _r.get("ip_hold_at") is None,
+      str(_r and {k: _r.get(k) for k in ("ip_hold", "ip_hold_reason", "ip_hold_at")}))
+
+# A manual hold set on top wins the tooltip reason; both are in force.
+call(f"/api/ghosts/{TKID}/set-ip-hold?project=AGENT", "POST", token=admin)
+_r = _grow(TKID)
+check("a manual hold over a listener wins the reason, writes the row",
+      _r and _r.get("ip_hold") is True
+      and _r.get("ip_hold_reason") == "Held by operator"
+      and _r.get("ip_hold_at") is not None, str(_r and _r.get("ip_hold_reason")))
+
+# Clearing the manual hold does NOT lift the listener hold — the listener
+# is still open, so the computed hold stands and ip_hold_at is null again.
+call(f"/api/ghosts/{TKID}/clear-ip-hold?project=AGENT", "POST", token=admin)
+_r = _grow(TKID)
+check("clearing the manual hold leaves the listener hold standing",
+      _r and _r.get("ip_hold") is True
+      and _r.get("ip_hold_reason") == "C2 listener open"
+      and _r.get("ip_hold_at") is None, str(_r and _r.get("ip_hold_reason")))
+
+# When the listener closes, the hold lifts itself: nothing was ever written.
+_aio.run(_set_listener_state(_lid, "closed"))
+_r = _grow(TKID)
+check("a closed listener releases the computed hold with no clear needed",
+      _r and _r.get("ip_hold") is False and _r.get("ip_hold_reason") is None,
+      str(_r and _r.get("ip_hold")))
+
 # The register response carries the decoy config, so a Ghost knows what
 # to serve without re-enrolling.
 _st, _rr = call("/api/ghosts/register", "POST",

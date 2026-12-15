@@ -1023,7 +1023,8 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
                running: int = 0, completed: int = 0,
                failed: int = 0, ceiling: int | None = None,
                running_rows: list[AgentTask] | None = None,
-               blocks: list[dict] | None = None) -> AgentOut:
+               blocks: list[dict] | None = None,
+               listener_held: bool = False) -> AgentOut:
     """One agent, as the API reports it.
 
     `ceiling` is the project's limit. It used to default to 5, which is
@@ -1124,8 +1125,16 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         paused=a.paused_at is not None, paused_at=a.paused_at,
         welcome_enabled=bool(a.welcome_enabled),
         welcome_port=a.welcome_port or 9443,
-        ip_hold=a.ip_hold_at is not None, ip_hold_at=a.ip_hold_at,
-        ip_hold_reason=a.ip_hold_reason,
+        # The hold is true for EITHER a persistent hold written to the row
+        # (manual, or a confirmed subdomain takeover) OR a live C2 listener
+        # computed by the caller. A manual/takeover reason wins the tooltip
+        # when both are in play; a listener-only hold says so. The listener
+        # half is never written, so it lifts the moment the listener closes
+        # and clearing the manual hold cannot touch it.
+        ip_hold=a.ip_hold_at is not None or listener_held,
+        ip_hold_at=a.ip_hold_at,
+        ip_hold_reason=(a.ip_hold_reason if a.ip_hold_at is not None
+                        else "C2 listener open" if listener_held else None),
         active_blocks=blocks or [])
 
 
@@ -2777,6 +2786,13 @@ async def list_agents(project: str | None = Query(None),
             "first_seen": b.first_seen.isoformat() if b.first_seen else None,
             "last_seen": b.last_seen.isoformat() if b.last_seen else None})
 
+    # Which Ghosts hold an open C2 listener, in one query for the whole
+    # fleet rather than a probe per row. A listener holds the egress IP the
+    # same as a manual hold does, but it is computed live here, never
+    # written, so it releases itself when the listener closes.
+    listener_held = await cloudaws.agents_with_open_listener(
+        session, [a.id for a in rows])
+
     ceiling = _project_ceiling(pr)
     out = []
     for a in rows:
@@ -2789,7 +2805,7 @@ async def list_agents(project: str | None = Query(None),
             completed=counts.get((a.id, "done"), 0),
             failed=counts.get((a.id, "failed"), 0),
             ceiling=ceiling, running_rows=in_flight.get(a.id, []),
-            blocks=blocks.get(a.id)))
+            blocks=blocks.get(a.id), listener_held=a.id in listener_held))
     return out
 
 
@@ -3207,6 +3223,39 @@ async def resume_agent(agent_id: int,
                            detail=f"{a.name} resumed — accepting work again",
                            commit=True)
         await broker.publish("agents", action="resumed", project=pr.code)
+    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+@router.post("/{agent_id}/set-ip-hold", response_model=AgentOut)
+async def set_ip_hold(agent_id: int,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Hold a Ghost's egress IP by hand so it will not rotate.
+
+    The twin of `clear-ip-hold`, and the manual counterpart to the two
+    automatic holds: a confirmed subdomain takeover writes one, and an open
+    C2 listener computes one live. This writes a PERSISTENT hold to the row
+    — `ip_hold_at` with the reason "Held by operator" — for when an operator
+    wants the address pinned for a reason Oddjob cannot see (a phishing
+    lure still in flight, a callback expected on an old address). It does
+    not expire; the operator clears it from the same menu.
+
+    `user` on the project, the same level as cycling and clearing: pinning
+    an address is operational, not the admin decision that terminating is.
+    Idempotent — a hold on an already-held Ghost keeps the existing reason
+    rather than overwriting a takeover's, and writes no line."""
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, "no such agent")
+    if a.ip_hold_at is None:
+        a.ip_hold_at = datetime.now(UTC)
+        a.ip_hold_reason = "Held by operator"
+        await audit.record(session, "ui", "ghost.ip_hold.set", user=user,
+                           project_code=pr.code,
+                           detail=f"{a.name} IP put on hold by operator",
+                           commit=True)
+        await broker.publish("agents", action="ip_hold_set", project=pr.code)
     return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
 
 

@@ -369,6 +369,17 @@ async def lifespan(app: FastAPI):
                             # the last failure (capped): see cloudaws.cycle_due.
                             due = [a for a in live
                                    if cloudaws.cycle_due(a, interval, now)]
+                            # Drop any Ghost holding an open C2 listener
+                            # before we try to cycle it. `cycle_ip` is the
+                            # hard guard and would refuse it anyway, but a
+                            # listener can stay open for hours and the
+                            # scheduled sweep runs every tick -- pre-skipping
+                            # here, in one batched query, keeps it from
+                            # logging the same refusal over and over.
+                            if due:
+                                held = await cloudaws.agents_with_open_listener(
+                                    s, [a.id for a in due])
+                                due = [a for a in due if a.id not in held]
                             for a in due:
                                 try:
                                     ip = await cloudaws.cycle_ip(s, a, acct)

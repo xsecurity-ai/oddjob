@@ -595,7 +595,14 @@ print("\n== provision / cycle / terminate against a fake fleet ==")
 from sqlalchemy import func, select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, AgentTask, CloudAccount, GhostBlock, Project  # noqa: E402
+from app.models import (  # noqa: E402
+    Agent,
+    AgentTask,
+    CloudAccount,
+    GhostBlock,
+    Project,
+    ShellSession,
+)
 from app.routers.agents import BlockReport  # noqa: E402
 
 # _capacity reads the fleet's live task slots, and it must not CRASH doing it.
@@ -1649,6 +1656,71 @@ check("fleet_for with an unopenable secret raises CloudError", r["ff_foreign"] i
 STUCK_CYCLE = stk["alloc"]
 
 
+# =====================================================================
+print("\n== an open C2 listener holds the IP; a closed one releases it ==")
+
+
+async def listener_hold_section():
+    out = {}
+    async with SessionLocal() as s:
+        _, acct = await _load(s)
+        a = await s.get(Agent, CLOUD_AID)
+        # No listener yet: the helper says so and a cycle goes through
+        # (proven by the earlier cycle checks; here we just assert the
+        # starting state before adding one).
+        out["none"] = await cloudaws._has_open_listener(s, a.id)
+        row = ShellSession(project_id=a.project_id, agent_id=a.id,
+                           kind="reverse", state="open",
+                           peer="203.0.113.9", listen_port=443)
+        s.add(row)
+        await s.flush()
+        sid = row.id
+        await s.commit()
+        out["one"] = await cloudaws._has_open_listener(s, a.id)
+        out["batch"] = sorted(await cloudaws.agents_with_open_listener(
+            s, [a.id, a.id + 100000]))
+        out["batch_empty"] = await cloudaws.agents_with_open_listener(s, [])
+        # cycle_ip is the hard guard, and it refuses while the listener
+        # is open however the cycle was asked for.
+        try:
+            await cloudaws.cycle_ip(s, a, acct, fleet=FakeFleet())
+            out["refused"] = None
+        except cloudaws.CloudError as e:
+            out["refused"] = str(e)
+        # A `pending` listener (port up, nothing dialled home yet) is the
+        # window a rotation would ruin, so it counts too.
+        (await s.get(ShellSession, sid)).state = "pending"
+        await s.commit()
+        out["pending"] = await cloudaws._has_open_listener(s, a.id)
+        # Close it: the computed hold lifts itself and a cycle succeeds.
+        (await s.get(ShellSession, sid)).state = "closed"
+        await s.commit()
+        out["closed"] = await cloudaws._has_open_listener(s, a.id)
+        ip = await cloudaws.cycle_ip(s, a, acct, fleet=FakeFleet())
+        await s.refresh(a)
+        out["cycled"] = ip == a.outbound_ip and a.cloud_state == "running"
+        # Leave CLOUD_AID with no listener so later sections that cycle it
+        # (the EIP sweep) are not blocked by this one.
+        await s.delete(await s.get(ShellSession, sid))
+        await s.commit()
+    return out
+
+
+_lh = asyncio.run(listener_hold_section())
+check("no listener: _has_open_listener is False", _lh["none"] is False)
+check("an open listener: _has_open_listener is True", _lh["one"] is True)
+check("agents_with_open_listener returns only the holding agent",
+      _lh["batch"] == [CLOUD_AID], str(_lh["batch"]))
+check("agents_with_open_listener on an empty list is empty, no query",
+      _lh["batch_empty"] == set())
+check("cycle_ip refuses while a C2 listener is open",
+      _lh["refused"] is not None and "listener" in (_lh["refused"] or ""),
+      str(_lh["refused"]))
+check("a pending listener counts as open", _lh["pending"] is True)
+check("a closed listener no longer holds the IP", _lh["closed"] is False)
+check("...and the cycle then succeeds", _lh["cycled"] is True)
+
+
 async def terminate_section():
     out = {}
     async with SessionLocal() as s:
@@ -2676,6 +2748,13 @@ st, _ = call(f"/api/ghosts/cloud/{CLOUD_AID}/cycle", "POST", token=dave)
 check("a non-member cannot cycle", st == 404, f"status={st}")
 check("those refusals touched nothing",
       q("SELECT cloud_state FROM agents WHERE id = %s", (CLOUD_AID,))[0][0] == "running")
+
+# The manual IP hold is `user` on the project (like cycling): a viewer is
+# refused, and the refusal writes no hold.
+st, _ = call(f"/api/ghosts/{CLOUD_AID}/set-ip-hold?project=CLOUD-1", "POST", token=carol)
+check("a viewer cannot set an IP hold", st == 403, f"status={st}")
+check("...and no hold was written",
+      q("SELECT ip_hold_at FROM agents WHERE id = %s", (CLOUD_AID,))[0][0] is None)
 
 # =====================================================================
 print("\n== a block report, through the real heartbeat ==")
