@@ -136,7 +136,33 @@ check("import reuses manually registered endpoint and preserves Intel",
 collision = copy.deepcopy(ng["dossier"]); collision["name"] = "F5 BIG-IP"
 check("rename collision is a useful conflict", call(ngpath, "PUT", {"revision": ng["revision"], "dossier": collision}, admin).status_code == 409)
 check("software deep link serves the SPA", client.get("/projects/ACME/software?tab=handoff", headers={"Authorization": f"Bearer {admin}", "Accept": "text/html"}).status_code == 200)
-check("delete dossier succeeds", call(path + "?revision=2", "DELETE", token=admin).status_code == 204)
+intel_path = path + "/intel"
+check("existing deployments start without an attributed documentation edit",
+      call(intel_path + "?deployment_id=D-1", token=tokens["reader"]).json()["documentation"] == {
+          "status": "not_started", "notes": "", "updated_by": "", "updated_at": None})
+change = {"revision": 2, "deployment_id": "D-1", "change": {
+    "kind": "documentation", "status": "documented", "notes": "Release note archived."}}
+check("reader cannot edit documentation", call(intel_path, "PATCH", change, tokens["reader"]).status_code == 403)
+invalid = copy.deepcopy(change)
+invalid["change"]["status"] = "scanned"
+check("invalid documentation status refused", call(intel_path, "PATCH", invalid, admin).status_code == 422)
+r = call(intel_path, "PATCH", change, tokens["writer"])
+updated = r.json()
+check("documentation is attributed and does not establish the reported version",
+      r.status_code == 200 and updated["documentation"]["updated_by"] == "writer"
+      and updated["documentation"]["updated_at"] and updated["version"] == "Not established"
+      and updated["reported_version"] == "15.1.x–16.1.x" and updated["confidence"] == 50)
+check("stale documentation edit refused", call(intel_path, "PATCH", change, admin).status_code == 409)
+catalog_row = next(x for x in call("/api/software?project=ACME", token=admin).json()["items"] if x["id"] == sid)
+check("catalog summarizes documented deployments", catalog_row["vendor"] == "F5"
+      and catalog_row["deployments"] == 2 and catalog_row["documented"] == 1)
+rows = call("/api/software/deployments?project=ACME", token=admin).json()["items"]
+check("deployment rows expose documentation status", {r["deployment_id"]: r["documentation_status"]
+      for r in rows if r["software_id"] == sid} == {"D-1": "documented", "D-2": "not_started"})
+r = call(path, "PUT", {"revision": updated["revision"], "dossier": doc}, tokens["writer"])
+check("older dossier writers retain documentation", r.status_code == 200 and
+      r.json()["dossier"]["deployments"][0]["documentation"] == updated["documentation"])
+check("delete dossier succeeds", call(path + f"?revision={r.json()['revision']}", "DELETE", token=admin).status_code == 204)
 check("deleted dossier is gone", call(path, token=admin).status_code == 404)
 
 # The same illustrative row used for local review exercises the complete
