@@ -296,6 +296,28 @@ OWNER_TAG = ("oddjob", "ghost")
 #: the tag, never by this text, which anyone can type.
 ENI_DESCRIPTION = "oddjob ghost"
 
+#: The security group Oddjob ensures in a region when a Ghost launches there
+#: without an operator-provided one. An operator's own `security_group_id` is
+#: region-scoped and so applied only in the account's HOME region; a Ghost the
+#: autoscaler launches anywhere else would otherwise land under the VPC's
+#: DEFAULT security group, which drops all inbound from the internet -- and a
+#: Ghost's decoy/takeover page and its out-of-band callbacks EXIST to receive
+#: inbound, so on those Ghosts they are silently dark. This group, looked up by
+#: name within the VPC and created once per region, opens the ports a Ghost
+#: listens on. Found by name, not tag, because the name is the stable identity
+#: EC2 enforces unique per VPC.
+GHOST_SG_NAME = "oddjob-ghost-inbound"
+GHOST_SG_DESCRIPTION = "Oddjob Ghost inbound: decoy page and OOB callbacks"
+
+#: The inbound TCP ports that group opens to 0.0.0.0/0: the out-of-band callback
+#: ports a target must reach (the order the callback runner prefers them --
+#: 443, 80, 8443, 8080, 8000, 10000) and the decoy page's default port (9443,
+#: `CloudAccount.welcome_port`). The account's configured welcome port is added
+#: at launch when it differs. Outbound is left at EC2's default (all), which is
+#: what lets a Ghost dial home. Opening these is the point of the Ghost, not an
+#: exposure to close.
+GHOST_INBOUND_PORTS = (80, 443, 8000, 8080, 8443, 9443, 10000)
+
 #: How long the post-terminate ENI check waits for the instance to reach
 #: `terminated`: 12 polls, 5 s apart, one minute. It runs after the
 #: terminate request has answered (see `terminate`), and one that takes
@@ -334,6 +356,24 @@ def _gone(e: BaseException) -> bool:
     """The address (or association) no longer exists -- someone, possibly
     an earlier attempt of ours, already did what we were about to."""
     return _err_code(e).endswith(".NotFound")
+
+
+def _open_tcp_ports(group: dict) -> set[int]:
+    """The single TCP ports a described security group opens to 0.0.0.0/0:
+    every rule that is tcp, has FromPort == ToPort (a single port, not a
+    range), and lists the anywhere CIDR. Used to add only the ports a reused
+    ghost group is still missing."""
+    out: set[int] = set()
+    for perm in group.get("IpPermissions") or []:
+        if perm.get("IpProtocol") != "tcp":
+            continue
+        fp, tp = perm.get("FromPort"), perm.get("ToPort")
+        if fp is None or fp != tp:
+            continue
+        if any(r.get("CidrIp") == "0.0.0.0/0"
+               for r in perm.get("IpRanges") or []):
+            out.add(int(fp))
+    return out
 
 
 class AwsFleet:
@@ -420,6 +460,94 @@ class AwsFleet:
             kw["KeyName"] = key_name
         r = self._ec2.run_instances(**kw)
         return r["Instances"][0]["InstanceId"]
+
+    def ensure_ghost_sg(self, ports, *, subnet_id: str | None = None) -> str:
+        """Find or create the Ghost inbound security group in THIS fleet's
+        region, open `ports` to the internet on it, and return its id.
+
+        Why this exists: see `GHOST_SG_NAME`. A Ghost launched outside the
+        account's home region gets no operator security group, so without this
+        it has no inbound at all. The group MUST live in the same VPC as the
+        instance -- the instance's subnet's VPC when a subnet is given, else
+        the region's default VPC, which is where a Ghost with no subnet lands.
+
+        Idempotent: the group is reused when it already exists, and only the
+        ports it is missing are added, so changing the port set (an operator
+        moving the welcome port) heals on the next launch rather than needing
+        the group torn down. Runs in a worker thread like the rest of this
+        class; the boto calls are synchronous."""
+        vpc_id = self._vpc_for(subnet_id)
+        gid, present = self._find_ghost_sg(vpc_id)
+        if gid is None:
+            gid = self._create_ghost_sg(vpc_id)
+            present = set()
+        missing = sorted({int(p) for p in ports} - present)
+        if missing:
+            self._open_ghost_ports(gid, missing)
+        return gid
+
+    def _vpc_for(self, subnet_id: str | None) -> str:
+        """The VPC the ensured group must live in: the given subnet's VPC, or
+        the region's default VPC when a Ghost launches with no subnet (the
+        default subnet of that VPC is what EC2 then places it in)."""
+        if subnet_id:
+            r = self._ec2.describe_subnets(SubnetIds=[subnet_id])
+            subs = r.get("Subnets") or []
+            if not subs or not subs[0].get("VpcId"):
+                raise CloudError(f"subnet {subnet_id} has no VPC")
+            return str(subs[0]["VpcId"])
+        r = self._ec2.describe_vpcs(
+            Filters=[{"Name": "isDefault", "Values": ["true"]}])
+        vpcs = r.get("Vpcs") or []
+        if not vpcs:
+            raise CloudError(
+                f"no default VPC in {self.region}; set a subnet on the account")
+        return str(vpcs[0]["VpcId"])
+
+    def _find_ghost_sg(self, vpc_id: str) -> tuple[str | None, set[int]]:
+        """The ghost group's id and the TCP ports it already opens to
+        0.0.0.0/0 in this VPC, or (None, empty) if it is not there yet."""
+        r = self._ec2.describe_security_groups(Filters=[
+            {"Name": "group-name", "Values": [GHOST_SG_NAME]},
+            {"Name": "vpc-id", "Values": [vpc_id]}])
+        groups = r.get("SecurityGroups") or []
+        if not groups:
+            return None, set()
+        return str(groups[0]["GroupId"]), _open_tcp_ports(groups[0])
+
+    def _create_ghost_sg(self, vpc_id: str) -> str:
+        """Create the ghost group in this VPC, tagged as ours. A concurrent
+        launch may have made it first (EC2 answers InvalidGroup.Duplicate):
+        that is success, so look it up and use it."""
+        try:
+            r = self._ec2.create_security_group(
+                GroupName=GHOST_SG_NAME, Description=GHOST_SG_DESCRIPTION,
+                VpcId=vpc_id,
+                TagSpecifications=[{"ResourceType": "security-group",
+                                    "Tags": [{"Key": OWNER_TAG[0],
+                                              "Value": OWNER_TAG[1]}]}])
+            return str(r["GroupId"])
+        except Exception as e:  # noqa: BLE001 — provider errors are opaque
+            if _err_code(e) == "InvalidGroup.Duplicate":
+                gid, _ = self._find_ghost_sg(vpc_id)
+                if gid is not None:
+                    return gid
+            raise
+
+    def _open_ghost_ports(self, group_id: str, ports: list[int]) -> None:
+        """Authorize inbound TCP on each port from anywhere. A port already
+        open (InvalidPermission.Duplicate, from a racing launch) is not an
+        error -- the end state is what we wanted."""
+        perms = [{"IpProtocol": "tcp", "FromPort": p, "ToPort": p,
+                  "IpRanges": [{"CidrIp": "0.0.0.0/0",
+                                "Description": GHOST_SG_DESCRIPTION}]}
+                 for p in ports]
+        try:
+            self._ec2.authorize_security_group_ingress(
+                GroupId=group_id, IpPermissions=perms)
+        except Exception as e:  # noqa: BLE001 — provider errors are opaque
+            if _err_code(e) != "InvalidPermission.Duplicate":
+                raise
 
     def wait_running(self, instance_id: str) -> None:
         """Block (this worker thread, never the event loop) until the
@@ -1445,12 +1573,38 @@ async def _provision_one(session: AsyncSession, pr: Project,
                                 insecure=bool(account.ghost_insecure),
                                 auto_update=bool(account.ghost_auto_update),
                                 memory_limit_mib=account.ghost_memory_limit_mib)
+
+    # Inbound security group. An operator-set `security_group_id` is honoured
+    # in the HOME region (their rules, their call); everywhere else -- and in
+    # the home region when they set none -- ensure Oddjob's own named inbound
+    # group in THIS region, so a Ghost's decoy page and callbacks are reachable
+    # wherever the autoscaler launched it, not only at home. The subnet stays
+    # home-only (the operator's subnet is region-scoped); outside the home
+    # region EC2 uses the region's default subnet, and the group is ensured in
+    # that same default VPC. Never fatal: a Ghost with no inbound group still
+    # scans, so a failure here (a missing ec2:CreateSecurityGroup permission,
+    # no default VPC) is noted on the Ghost and the launch goes on.
+    subnet_id = account.subnet_id if home else None
+    sg_id = account.security_group_id if home else None
+    if not sg_id:
+        # The decoy port is per-Ghost (`Agent.welcome_port`, default 9443,
+        # already in GHOST_INBOUND_PORTS); open this Ghost's if it was moved.
+        want = set(GHOST_INBOUND_PORTS)
+        if agent.welcome_port:
+            want.add(int(agent.welcome_port))
+        want_ports = tuple(sorted(want))
+        try:
+            sg_id = await asyncio.to_thread(
+                fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
+        except Exception as e:   # noqa: BLE001 — provider errors are opaque
+            agent.cloud_note = (
+                f"inbound not opened (decoy/callbacks will be dark): {e}")[:500]
+            sg_id = None
     try:
         iid = await asyncio.to_thread(
             fleet.launch, ami=ami, instance_type=account.instance_type,
             user_data=user_data, name=name,
-            subnet_id=account.subnet_id if home else None,
-            security_group_id=account.security_group_id if home else None,
+            subnet_id=subnet_id, security_group_id=sg_id,
             key_name=account.key_name if home else None)
     except Exception as e:       # noqa: BLE001 — provider errors are opaque
         agent.cloud_state = "error"
