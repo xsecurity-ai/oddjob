@@ -88,6 +88,9 @@ export interface Route {
    *  stale or hand-typed value lands on the first section rather than
    *  an empty pane. */
   section?: string
+  /** The report editor and its selected pane, on the Reports page. */
+  report?: number
+  pane?: string
   /** A Ghost whose own-box terminal is open, by agent id. The same shape
    *  as `finding` — presence is the whole signal — and the same reason: a
    *  terminal is something open ON TOP of the Ghosts view, not an asset
@@ -220,6 +223,13 @@ export function parse(pathname: string, search?: string): Route {
   if (Number.isInteger(jail) && jail > 0) r.jail = jail
   const sessionId = Number(q.get('session'))
   if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
+  if (r.view === 'reports') {
+    const report = Number(q.get('report'))
+    if (Number.isInteger(report) && report > 0) {
+      r.report = report
+      r.pane = q.get('pane') || undefined
+    }
+  }
   return r
 }
 
@@ -324,6 +334,14 @@ function query(r: Route): string {
   else q.delete('jail')
   if (r.session) q.set('session', String(r.session))
   else q.delete('session')
+  if (r.view === 'reports' && r.report) {
+    q.set('report', String(r.report))
+    if (r.pane) q.set('pane', r.pane)
+    else q.delete('pane')
+  } else {
+    q.delete('report')
+    q.delete('pane')
+  }
   const out = q.toString()
   return out ? `?${out}` : ''
 }
@@ -500,7 +518,7 @@ export function useRouteFinding(): number | null {
  *  by hand-editing the URL opens it exactly as clicking would. */
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
-    | 'jail' | 'session',
+    | 'jail' | 'session' | 'pane',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]
@@ -601,4 +619,42 @@ export function useExpandMany(
     replace({ ...parse(window.location.pathname), expand: v || undefined })
   }, [])
   return [new Set(routeExpand ? routeExpand.split(',') : []), setExpand]
+}
+
+/** The report open in the Reports view, in the URL like `finding`.
+ *
+ *  Same reader shape as `useRouteFinding`, and its own key: a report is
+ *  a different record. `set(null)` drops the key rather than leaving an
+ *  empty value, so presence alone says whether anything is open. */
+export function useRouteReport(): [
+  number | null,
+  (id: number | null, pane?: string) => void,
+] {
+  const read = useCallback(() =>
+    parse(window.location.pathname, window.location.search).report ?? null, [])
+  const [id, setId] = useState<number | null>(read)
+  useEffect(() => {
+    const sync = () => setId(read())
+    window.addEventListener('popstate', sync)
+    const off = onNavigate(sync)
+    sync()
+    return () => { window.removeEventListener('popstate', sync); off() }
+  }, [read])
+  const set = useCallback((next: number | null, pane?: string) => {
+    const r = parse(window.location.pathname, window.location.search)
+    if (next) {
+      r.report = next
+      // The pane is set as the report opens, so it describes THIS
+      // opening. Reopening the same report plainly clears it rather
+      // than inheriting the previous one's History intent.
+      if (pane) r.pane = pane
+      else delete r.pane
+      push(r)
+    } else {
+      delete r.report
+      delete r.pane
+      replace(r)
+    }
+  }, [])
+  return [id, set]
 }

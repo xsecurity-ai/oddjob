@@ -1,474 +1,624 @@
-"""Report generation: the three kinds, status flow, both formats, the gate
-on agentic edits, and the email notification."""
+"""The report store: revisions, packs, attachments, sharing, lint, export.
+
+The pieces this suite exists to keep true, one section each:
+
+  * a save built on a stale revision is a 409, not a silent overwrite
+  * a report in one engagement is not reachable from another
+  * archived reports leave the working list and come back
+  * the lint refuses internal tool references and internal finding ids, and
+    SHARE and DOWNLOAD refuse while it does
+  * an uploaded image is re-encoded so its metadata does not survive, and
+    traversal, SVG and a declared-MIME mismatch are refused
+  * the zip holds report.md and the attachment directories
+  * the password-protected zip opens with the right password and fails with
+    the wrong one
+  * a pack pin does not move when the pack is edited, and import/export is a
+    lossless round trip
+  * share state moves Never shared -> Shared -> Changed since shared
+  * a file is reachable only by somebody who can read its report
+
+Everything runs against a throwaway Postgres database and the real server.
+"""
 
 # Run from anywhere: the suites import `app`, which lives one level up.
 import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
+import io
 import json
 import os
-import socket
-import threading
-import time
+import struct
+import sys
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8019")
-SMTP_PORT = int(os.environ.get("ODDJOB_TEST_SMTP_PORT", "8035"))
 ok = fail = 0
-INBOX: list[str] = []
 
 
-def check(l, c, e=""):
+def check(label, cond, extra=""):
     global ok, fail
-    if c: ok += 1; print(f"  PASS  {l} {e}")
-    else: fail += 1; print(f"  FAIL  {l} {e}")
+    if cond:
+        ok += 1
+        print(f"  PASS  {label} {extra}")
+    else:
+        fail += 1
+        print(f"  FAIL  {label} {extra}")
 
 
-def smtp_server():
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", SMTP_PORT)); srv.listen(5)
-    while True:
-        try: c, _ = srv.accept()
-        except OSError: return
-        threading.Thread(target=handle, args=(c,), daemon=True).start()
-
-
-def handle(c):
-    f = c.makefile("rwb")
-
-    def say(s):
-        c.sendall((s + "\r\n").encode())
-
-    say("220 localhost ESMTP test")
-    body, in_data = [], False
-    while True:
-        line = f.readline()
-        if not line: break
-        txt = line.decode(errors="replace").rstrip("\r\n")
-        if in_data:
-            if txt == ".":
-                INBOX.append("\n".join(body)); body, in_data = [], False; say("250 OK")
-            else: body.append(txt)
-            continue
-        up = txt.upper()
-        if up.startswith(("EHLO", "HELO")): say("250-localhost"); say("250 AUTH LOGIN PLAIN")
-        elif up.startswith(("MAIL", "RCPT")): say("250 OK")
-        elif up.startswith("DATA"): say("354 go"); in_data = True
-        elif up.startswith("QUIT"): say("221 bye"); break
-        else: say("250 OK")
-    c.close()
-
-
-threading.Thread(target=smtp_server, daemon=True).start()
-time.sleep(0.3)
-
-
-def call(p, m="GET", b=None, token=None, raw=False):
-    r = urllib.request.Request(BASE + p, method=m)
-    if b is not None:
-        r.data = json.dumps(b).encode(); r.add_header("Content-Type", "application/json")
-    if token: r.add_header("Authorization", f"Bearer {token}")
+def call(path, method="GET", body=None, token=None, raw=False,
+         files=None, form=None):
+    """One request. `raw` returns (status, bytes, headers)."""
+    headers = {}
+    data = None
+    if files is not None:
+        boundary = "----reportsuiteboundary"
+        parts = []
+        for k, v in (form or {}).items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; '
+                         f'name="{k}"\r\n\r\n{v}\r\n'.encode())
+        name, content, ctype = files
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; '
+                     f'name="file"; filename="{name}"\r\n'
+                     f'Content-Type: {ctype}\r\n\r\n'.encode() + content + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        data = b"".join(parts)
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+    elif body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    r = urllib.request.Request(BASE + path, method=method, data=data, headers=headers)
+    if token:
+        r.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(r, timeout=180) as x:
-            data = x.read()
-            if raw: return x.status, data, x.headers
-            # An empty body is not JSON. `b"" in b"[{"` is True, which is
-            # how a 204 ended up being handed to json.loads.
-            if not data: return x.status, None
-            return x.status, (json.loads(data) if data[:1] in (b"[", b"{") else data)
+        with urllib.request.urlopen(r, timeout=120) as x:
+            d = x.read()
+            if raw:
+                return x.status, d, dict(x.headers)
+            if not d:
+                return x.status, None
+            return x.status, (json.loads(d) if d[:1] in (b"[", b"{") else d)
     except urllib.error.HTTPError as e:
         d = e.read()
-        if raw: return e.code, d, e.headers
-        try: return e.code, json.loads(d)
-        except Exception: return e.code, d[:300]
+        if raw:
+            return e.code, d, dict(e.headers)
+        try:
+            return e.code, json.loads(d)
+        except Exception:                                   # noqa: BLE001
+            return e.code, d[:400]
 
 
-admin = call("/api/auth/setup", "POST",
-             {"username": "root", "password": "root-password-1",
-              "email": "root@example.com"})[1]["access_token"]
-call("/api/projects", "POST",
-     {"code": "REP", "name": "Report test", "client": "Acme Corp",
-      "scope": ["10.0.0.0/24", "portal.acme.com", "!10.0.0.5"]}, token=admin)
-call("/api/scans/import?project=REP", "POST", {"format": "auto", "content": json.dumps({
-    "project": "x"})}, token=admin)
+def _hdr(headers, name):
+    """A header by name, whatever case the client stored it under.
 
-# Seed data through the bulk API so there is something to report on.
-call("/api/bulk", "POST", {"project": "REP", "targets": [
-    {"host": "web01.acme.com", "ip_address": "10.0.0.10", "alive": True,
-     "os": "Ubuntu 22.04", "hacked": True},
-    {"host": "db01.acme.com", "ip_address": "10.0.0.11", "alive": True},
-    {"host": "old.acme.com", "ip_address": "10.0.0.12"}],
-    "services": [{"host": "web01.acme.com", "port": 443, "name": "https",
-                  "banner": "nginx 1.25"}],
-    "vulns": [
-     {"host": "web01.acme.com", "title": "RCE in upload handler",
-      "severity": "critical", "description": "Arbitrary file upload leads to RCE.",
-      "remediation": "Validate the content type and store uploads outside the webroot.",
-      "external_id": "A-1", "port": 443},
-     {"host": "web01.acme.com", "title": "Missing HSTS", "severity": "low",
-      "description": "No Strict-Transport-Security header.", "external_id": "A-2"},
-     {"host": "db01.acme.com", "title": "Default credentials",
-      "severity": "high", "description": "postgres/postgres accepted.",
-      "external_id": "A-3"},
-     {"host": "db01.acme.com", "title": "Coverage: port sweep",
-      "severity": "info", "description": "Swept 10.0.0.0/24.", "external_id": "A-4"},
-    ]}, token=admin)
+    `http.client` lowercases the keys of a response it parsed via urlopen,
+    while the server sends `Content-Disposition`. Reading the literal name
+    would pass only when those happen to agree.
+    """
+    for k, v in headers.items():
+        if k.lower() == name.lower():
+            return v
+    return ""
 
 
-def wait(rid, limit=120):
-    for _ in range(limit):
-        time.sleep(0.5)
-        rows = call("/api/reports?project=REP", token=admin)[1]
-        row = next(r for r in rows if r["id"] == rid)
-        if row["status"] in ("ready", "failed"): return row
-    return row
+def png_with_metadata(w=4, h=4):
+    """A real PNG carrying a tEXt chunk, for the sanitiser to remove."""
+    def chunk(t, d):
+        return (struct.pack(">I", len(d)) + t + d
+                + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x10\x60\xa0" * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"tEXt", b"Author\x00operator-laptop-gps-51.5N")
+            + chunk(b"tIME", struct.pack(">HBBBBB", 2026, 12, 13, 1, 2, 3))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-print("== the three kinds, and what each contains ==")
-st, kinds = call("/api/reports/kinds", token=admin)
-by = {k["name"]: k for k in kinds}
-check("three kinds offered", st == 200 and len(kinds) == 3, str(len(kinds)))
-check("full = exec, scope, findings, appendix",
-      by["full"]["sections"] == ["Executive Summary", "Scope", "Findings",
-                                 "Appendix A: Targets Found"], str(by["full"]["sections"]))
-check("executive = exec + top findings",
-      by["executive"]["sections"] == ["Executive Summary", "Top Findings (max 10)"])
-check("findings = findings + appendix",
-      by["findings"]["sections"] == ["Findings", "Appendix A: Targets Found"])
+# =============================================================== fixtures
+_st, _setup = call("/api/auth/setup", "POST",
+                   {"username": "root", "password": "root-password-1",
+                    "email": "root@example.com"})
+# A re-run against a database that already has the first user. runtests.py
+# always hands a fresh one, but a developer running the suite by hand does
+# not, and a KeyError here reads as a broken suite rather than a stale db.
+admin = (_setup or {}).get("access_token") or call(
+    "/api/auth/login", "POST",
+    {"username": "root", "password": "root-password-1"})[1]["access_token"]
 
-print("\n== status flow ==")
-st, r = call("/api/reports?project=REP", "POST", {"kind": "full"}, token=admin)
-check("queued immediately, not after it finishes", st == 202 and r["status"] == "queued",
-      f'{st} {r.get("status")}')
-check("the row exists while it builds",
-      any(x["id"] == r["id"] for x in call("/api/reports?project=REP", token=admin)[1]))
-full = wait(r["id"])
-check("becomes ready", full["status"] == "ready", f'{full["status"]} {full.get("error")}')
-check("records a size", (full["size_bytes"] or 0) > 1000, str(full["size_bytes"]))
-check("records who asked", full["requested_by_name"] == "root")
-check("records when it finished", full["finished_at"] is not None)
+# Unique per run. runtests.py always hands a freshly-created database, but
+# a developer running the suite by hand does not, and re-running it must
+# not fail on "the pack already exists" from the previous run. The codes
+# are still the example vocabulary CLAUDE.md asks for.
+import uuid as _uuid  # noqa: E402
 
-print("\n== download is refused until ready, then works in both formats ==")
-st, body, hdrs = call(f"/api/reports/{full['id']}/download?format=pdf", token=admin, raw=True)
-check("pdf downloads", st == 200, f"status={st}")
-check("it is a real PDF", body[:5] == b"%PDF-" and body.rstrip()[-5:] == b"%%EOF")
-check("served as a pdf attachment",
-      "application/pdf" in hdrs.get("Content-Type", "")
-      and ".pdf" in hdrs.get("Content-Disposition", ""), hdrs.get("Content-Disposition"))
-_pathlib.Path("/tmp/rt-full.pdf").write_bytes(body)
+RUN = _uuid.uuid4().hex[:6].upper()
+P1, P2 = f"ACME{RUN}", f"FALCON{RUN}"
+for code, name in ((P1, "ACME portal assessment"),
+                   (P2, "FALCON internal review")):
+    st, _ = call("/api/projects", "POST",
+                 {"code": code, "name": name, "client": code}, token=admin)
+    if st not in (201, 409):
+        print(f"cannot create {code}: {st} {_}")
+        raise SystemExit(1)
 
-st, body, hdrs = call(f"/api/reports/{full['id']}/download?format=docx", token=admin, raw=True)
-check("docx downloads", st == 200, f"status={st}")
-_pathlib.Path("/tmp/rt-full.docx").write_bytes(body)
-check("it is a real DOCX", zipfile.is_zipfile("/tmp/rt-full.docx"))
-check("with a document part",
-      "word/document.xml" in zipfile.ZipFile("/tmp/rt-full.docx").namelist())
-check("an unknown format is refused",
-      call(f"/api/reports/{full['id']}/download?format=txt", token=admin)[0] == 422)
+st, starters = call("/api/reports/packs/starters", token=admin)
+by_slug = {s["slug"]: s for s in starters}
+check("two starter packs ship", len(starters) == 2, [s["slug"] for s in starters])
+check("they are seeded as rows", all(s["seeded"] for s in starters))
+finding_starter = by_slug["individual-finding"]
 
-print("\n== content ==")
-import sys
+print("\n== packs: the starter is readable and read-only ==")
+st, starter = call(f"/api/reports/packs/{finding_starter['id']}", token=admin)
+check("the starter reads", st == 200, st)
+docs = {d["path"]: d["text"] for d in starter["documents"]}
+check("it carries a template and a voice", "template.md" in docs and "voice.md" in docs,
+      sorted(docs))
+check("its required sections are the finding's headings",
+      "Impact and severity" in starter["manifest"]["required_sections"],
+      starter["manifest"]["required_sections"])
+check("its severity labels are named, not blank",
+      starter["manifest"]["severities"]["high"] == "High")
+st, body = call(f"/api/reports/packs/{finding_starter['id']}/revisions", "POST",
+                {"name": "x", "manifest": starter["manifest"],
+                 "documents": starter["documents"]}, token=admin)
+check("the starter cannot be edited in place", st == 403, st)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+print("\n== packs: clone into a project ==")
+st, cloned = call(f"/api/reports/packs/{finding_starter['id']}/clone", "POST",
+                  {"name": f"ACME finding pack {RUN}", "project": P1}, token=admin)
+check("cloned", st == 201, st)
+check("the clone is editable (not builtin)", cloned["builtin"] is False)
+acme_pack = cloned["id"]
+st, dup = call(f"/api/reports/packs/{finding_starter['id']}/clone", "POST",
+               {"name": f"ACME finding pack {RUN}", "project": P1}, token=admin)
+check("a second clone with the same name is refused, naming why",
+      st == 409 and "already exists" in json.dumps(dup), dup)
 
-from _pg import connect
+# =========================================================== the report
+print("\n== a report: created, saved, conflicted ==")
+fixtures = _pathlib.Path(__file__).with_name("fixtures") / "reports"
+st, rep = call(f"/api/reports?project={P1}", "POST",
+               {"title": "Guest metadata exposure", "pack_revision_id": cloned["latest_revision_id"],
+                "markdown": (fixtures / "finding.md").read_text(encoding="utf-8")},
+               token=admin)
+check("created", st == 201, st)
+check("at revision 1", rep["revision"] == 1, rep.get("revision"))
+check("pinned to the pack revision", rep["pack_revision_id"] == cloned["latest_revision_id"])
+rid = rep["id"]
 
-from app.reports.model import ReportDoc
+st, saved = call(f"/api/reports/{rid}", "PUT",
+                 {"expected_revision": 1,
+                  "markdown": "# Guest metadata exposure\n\n## Impact and severity\n"
+                              "An unauthenticated visitor can read another guest's "
+                              "contact details.\n", "change_note": "write the impact"},
+                 token=admin)
+check("a save on the current revision appends", st == 200 and saved["revision"] == 2,
+      f'{st} {saved.get("revision")}')
+st, stale_body = call(f"/api/reports/{rid}", "PUT",
+                      {"expected_revision": 1, "markdown": "# clobber\n"}, token=admin)
+check("a save on a stale revision is refused", st == 409, st)
+detail = stale_body.get("detail") if isinstance(stale_body, dict) else {}
+detail = detail if isinstance(detail, dict) else {}
+check("...and names the revision it is actually at",
+      detail.get("current_revision") == 2, detail)
+st, after = call(f"/api/reports/{rid}", token=admin)
+check("...and the text is untouched", after["revision"] == 2 and "read another guest" in after["markdown"])
 
-db = connect()
-doc = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=%s", (full["id"],)).fetchone()[0]))
-heads = [s.heading for s in doc.sections]
-check("sections in order", heads == ["Executive Summary", "Scope", "Findings",
-                                     "Appendix A: Targets Found"], str(heads))
-text = doc.plain_text()
-# Four: the three seeded through bulk, plus `portal.acme.com`, which
-# became a target when it was scoped (a named in-scope host does).
-check("the summary counts hosts", "4 hosts" in text, text[:200])
-check("it names the compromised host count", "1 host was compromised" in text
-      or "compromised" in text)
-check("scope entries appear", "portal.acme.com" in text)
-check("an excluded scope entry is shown as excluded", "10.0.0.5" in text)
+st, revs = call(f"/api/reports/{rid}/revisions", token=admin)
+check("both revisions are kept, newest first",
+      [r["revision"] for r in revs] == [2, 1], [r["revision"] for r in revs])
+check("each revision can be read back",
+      call(f"/api/reports/{rid}/revisions/1", token=admin)[1]["markdown"].startswith("# Guest"))
+st, restored = call(f"/api/reports/{rid}/restore?revision=1&expected_revision=2", "POST",
+                    token=admin)
+check("restoring an old revision APPENDS rather than rewinding",
+      st == 200 and restored["revision"] == 3, f'{st} {restored.get("revision")}')
+st, revs = call(f"/api/reports/{rid}/revisions", token=admin)
+check("...so revision 2 is still there",
+      [r["revision"] for r in revs] == [3, 2, 1], [r["revision"] for r in revs])
 
-findings = [f for s in doc.sections for b in s.blocks
-            for f in b.findings if b.kind == "findings"]
-check("critical first", findings[0].severity == "critical", findings[0].severity)
-check("every required column is present",
-      all(f.severity and f.host and f.title for f in findings))
-check("remediation carried through",
-      any("outside the webroot" in (f.remediation or "") for f in findings))
-check("informational excluded by default",
-      not any(f.severity == "info" for f in findings))
-check("and the omission is stated, not silent",
-      "informational" in text and "omitted" in text)
+print("\n== the lint refuses what must not reach a customer ==")
+bad_md = ("# Finding\n\n## Impact and severity\n"
+          "See finding 123 and VULN-12; call /api/projects.\n"
+          "Oddjob found it on http://localhost:8080.\n"
+          "Authorization: Bearer SYNTHETIC_REPORT_LINT_SAMPLE\n")
+st, bad = call(f"/api/reports/{rid}", "PUT",
+               {"expected_revision": 3, "markdown": bad_md}, token=admin)
+rules = {f["rule"] for f in bad["lint"]["findings"]}
+check("the save is accepted but the lint has errors",
+      st == 200 and bad["lint"]["errors"] > 0, bad["lint"]["errors"])
+check("an internal finding id is caught", "internal-id" in rules, sorted(rules))
+check("an internal request path is caught", "internal-url" in rules, sorted(rules))
+check("the tool's own name is caught", "oddjob-reference" in rules, sorted(rules))
+check("a private host is caught", "internal-host" in rules, sorted(rules))
+check("a synthetic bearer token is caught", "token" in rules, sorted(rules))
+lines = {f["rule"]: f["line"] for f in bad["lint"]["findings"]}
+# The bad_md is: line 1 "# Finding", 2 blank, 3 "## Impact...",
+# 4 "See finding 123 and VULN-12; call /api/projects.", 5 "Oddjob found
+# it on http://localhost:8080.", 6 the key. A line number that is off by
+# one sends the reader to the wrong place in a document they edit by hand.
+check("the finding id is reported on its line", lines.get("internal-id") == 4, lines)
+check("the private host is reported on its line", lines.get("internal-host") == 5, lines)
 
-appendix = [b for s in doc.sections if s.heading.startswith("Appendix")
-            for b in s.blocks if b.kind == "table"]
-check("appendix lists every target", len(appendix[0].rows) == 4, str(len(appendix[0].rows)))
-check("a never-probed host is not reported as down",
-      [r for r in appendix[0].rows if r[0] == "old.acme.com"][0][3] == "—",
-      str([r for r in appendix[0].rows if r[0] == "old.acme.com"]))
+st, shared = call(f"/api/reports/{rid}/share", "POST",
+                  {"recipient": "ACME team", "channel": "email"}, token=admin)
+check("sharing is refused while the lint has errors", st == 409, st)
+st, z, _h = call(f"/api/reports/{rid}/download", raw=True, token=admin)
+check("downloading is refused while the lint has errors", st == 409, st)
 
-print("\n== executive is the short one ==")
-ex = wait(call("/api/reports?project=REP", "POST",
-               {"kind": "executive"}, token=admin)[1]["id"])
-check("ready", ex["status"] == "ready", str(ex.get("error")))
-check("smaller than the full report", ex["size_bytes"] < full["size_bytes"],
-      f'{ex["size_bytes"]} < {full["size_bytes"]}')
+print("\n== obfuscation does not get past the lint ==")
+obf = ("# Finding\n\n## Impact and severity\n"
+       "Hidden /**[o&#100;djob](/x)** and a full-width ／ａｐｉ／ｒｅｐｏｒｔｓ here.\n")
+st, obf_r = call(f"/api/reports/{rid}", "PUT",
+                 {"expected_revision": 4, "markdown": obf}, token=admin)
+obf_rules = {f["rule"] for f in obf_r["lint"]["findings"]}
+check("an HTML entity obfuscation is decoded and caught",
+      "oddjob-reference" in obf_rules, sorted(obf_rules) if st == 200 else st)
+check("a full-width path is folded and caught", "internal-url" in obf_rules,
+      sorted(obf_rules) if st == 200 else st)
 
-print("\n== severity threshold ==")
-everything = wait(call("/api/reports?project=REP", "POST",
-                       {"kind": "findings", "min_severity": "info"}, token=admin)[1]["id"])
-d2 = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=%s", (everything["id"],)).fetchone()[0]))
-f2 = [f for s in d2.sections for b in s.blocks for f in b.findings if b.kind == "findings"]
-check("asking for everything includes informational",
-      any(f.severity == "info" for f in f2), str([f.severity for f in f2]))
-crit = wait(call("/api/reports?project=REP", "POST",
-                 {"kind": "findings", "min_severity": "critical"}, token=admin)[1]["id"])
-d3 = ReportDoc.from_json(json.loads(
-    db.execute("select content from reports where id=%s", (crit["id"],)).fetchone()[0]))
-f3 = [f for s in d3.sections for b in s.blocks for f in b.findings if b.kind == "findings"]
-check("critical-only means critical only",
-      [f.severity for f in f3] == ["critical"], str([f.severity for f in f3]))
+print("\n== clean text shares and downloads ==")
+clean = ("# Guest metadata exposure\n\n## Identifier and title\nACME-2026-001\n\n"
+         "## Impact and severity\nAn unauthenticated visitor can read another "
+         "guest's contact details from the booking summary.\n\n"
+         "## Evidence\nThe response below shows the record ids of two unrelated "
+         "guests, retrieved with no session.\n\n"
+         "## Remediation and retest\nScope every booking lookup to the session's "
+         "own guest id, then repeat the request.\n")
+st, clean_r = call(f"/api/reports/{rid}", "PUT",
+                   {"expected_revision": 5, "markdown": clean}, token=admin)
+check("the clean draft has no errors", st == 200 and clean_r["lint"]["errors"] == 0,
+      clean_r["lint"] if st == 200 else st)
 
-print("\n== the agentic guard: edits may not alter figures ==")
-from app.reports.agentic import _apply, _collect, _keeps_numbers, _parse
+print("\n== attachments: refused, and sanitised ==")
+rev = clean_r["revision"]
+png = png_with_metadata()
+st, svg = call(f"/api/reports/{rid}/files", "POST",
+               files=("shot.svg", b'<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                      "image/svg+xml"),
+               form={"kind": "image", "expected_revision": str(rev)}, token=admin)
+check("SVG is refused", st == 422 and "SVG" in json.dumps(svg), svg)
 
-check("an edit that keeps the numbers is allowed",
-      _keeps_numbers("47 hosts were scanned", "A total of 47 hosts were scanned"))
-check("an edit that drops a number is rejected",
-      not _keeps_numbers("47 hosts were scanned", "Several dozen hosts were scanned"))
-check("an edit that changes a number is rejected",
-      not _keeps_numbers("29 critical findings", "28 critical findings"))
-fields, index = _collect(doc)
-check("only prose fields are offered to the model",
-      all(f["id"] in index for f in fields) and len(fields) > 0, str(len(fields)))
-check("no severity, host or title is offered",
-      not any(k in json.dumps(fields) for k in ('"severity_field"', '"host_field"')))
-before = len(findings)
-applied, rejected = _apply(doc, index, [
-    {"id": list(index)[0], "text": "Nonsense with no numbers at all."}])
-check("a numberless rewrite of a numeric passage is rejected",
-      applied == 0 and rejected == 1, f"{applied}/{rejected}")
-check("the agent cannot add a finding — there is no path for it",
-      len([f for s in doc.sections for b in s.blocks
-           for f in b.findings if b.kind == "findings"]) == before)
-check("a reply wrapped in prose and fences still parses",
-      _parse('here you go:\n```json\n{"fields":[{"id":"x","text":"y"}]}\n```')
-      == [{"id": "x", "text": "y"}])
-check("a reply with no JSON yields nothing rather than guessing",
-      _parse("I could not do that") == [])
+st, trav = call(f"/api/reports/{rid}/files", "POST",
+                files=("../../etc/passwd.png", png, "image/png"),
+                form={"kind": "image", "expected_revision": str(rev)}, token=admin)
+check("a path in the name is refused", st == 422 and "path" in json.dumps(trav), trav)
 
-print("\n== email on completion ==")
-n = len(INBOX)
-st, _ = call("/api/settings", "PATCH", {"values": {
-    "smtp.host": "127.0.0.1", "smtp.port": SMTP_PORT, "smtp.security": "none",
-    "smtp.from_address": "noreply@example.com", "site.base_url": BASE}},
-    token=admin)
-check("SMTP needs a passing test even here", st == 409, f"status={st}")
-st, r = call("/api/settings/test/smtp", "POST", {"values": {
-    "smtp.host": "127.0.0.1", "smtp.port": SMTP_PORT, "smtp.security": "none",
-    "smtp.from_address": "noreply@example.com", "site.base_url": BASE},
-    "to": "root@example.com"}, token=admin)
-tok = r.get("token")
-call("/api/settings", "PATCH", {"values": {
-    "smtp.host": "127.0.0.1", "smtp.port": SMTP_PORT, "smtp.security": "none",
-    "smtp.from_address": "noreply@example.com", "site.base_url": BASE},
-    "test_tokens": {"smtp": tok}}, token=admin)
-n = len(INBOX)
-mailed = wait(call("/api/reports?project=REP", "POST", {"kind": "executive"},
-                   token=admin)[1]["id"])
-time.sleep(1.0)
-check("the requester is emailed", mailed["emailed_to"] == "root@example.com",
-      str(mailed.get("emailed_to") or mailed.get("email_error")))
-check("a mail actually went out", len(INBOX) > n, f"inbox grew by {len(INBOX)-n}")
-check("it says the report is ready",
-      "ready to download" in INBOX[-1].lower(), INBOX[-1][-160:].replace("\n", " "))
+st, mism = call(f"/api/reports/{rid}/files", "POST",
+                files=("shot.png", b"#!/bin/sh\necho hi\n", "image/png"),
+                form={"kind": "image", "expected_revision": str(rev)}, token=admin)
+check("a file whose bytes are not what it claims is refused", st == 422, mism)
 
-print("\n== no email address, no silent failure ==")
-call("/api/users", "POST", {"username": "noemail", "password": "noemail-pass-1"},
+st, img = call(f"/api/reports/{rid}/files", "POST",
+               files=("shot.png", png, "image/png"),
+               form={"kind": "image", "expected_revision": str(rev),
+                     "caption": "the booking summary"}, token=admin)
+check("a PNG is accepted", st == 201, img)
+check("...landed in images/", img["path"].startswith("images/"), img.get("path"))
+shot_path = img["path"]
+
+st, blob, hdrs = call(f"/api/reports/{rid}/files/{img['id']}", raw=True, token=admin)
+check("the stored image downloads", st == 200, st)
+check("its metadata is gone", b"tEXt" not in blob and b"operator-laptop" not in blob
+      and b"tIME" not in blob, f"{len(blob)} bytes")
+check("it is still a PNG", blob[:8] == b"\x89PNG\r\n\x1a\n")
+check("it is served as an attachment",
+      "attachment" in _hdr(hdrs, "Content-Disposition"))
+
+observation = (fixtures / "observation.txt").read_bytes()
+st, companion = call(f"/api/reports/{rid}/files", "POST",
+                     files=("observation.txt", observation, "text/plain"),
+                     form={"kind": "companion", "expected_revision": str(rev)},
+                     token=admin)
+check("a companion file is accepted", st == 201, companion)
+check("...under companion/", companion["path"].startswith("companion/"), companion.get("path"))
+st, contents, headers = call(f"/api/reports/{rid}/files/{companion['id']}", raw=True, token=admin)
+check("the companion is downloadable as stored bytes", st == 200 and contents == observation)
+check("the companion is served as an attachment without sniffing",
+      "attachment" in _hdr(headers, "Content-Disposition")
+      and _hdr(headers, "X-Content-Type-Options") == "nosniff")
+
+st, big = call(f"/api/reports/{rid}/files", "POST",
+               files=("huge.png", png + b"\0" * (13 * 1024 * 1024), "image/png"),
+               form={"kind": "image", "expected_revision": str(rev)}, token=admin)
+check("an oversized upload is refused", st == 422, st)
+
+st, same = call(f"/api/reports/{rid}/files", "POST",
+                files=("shot.png", png, "image/png"),
+                form={"kind": "image", "expected_revision": str(rev)}, token=admin)
+check("the same image again is stored once and gets a distinct path",
+      st == 201 and same["sha256"] == img["sha256"]
+      and same["path"] != shot_path, (st, same.get("path"), shot_path))
+
+# Attachments carry to the next revision.
+st, nxt = call(f"/api/reports/{rid}", "PUT",
+               {"expected_revision": rev, "title": "Guest metadata exposure"}, token=admin)
+check("saving keeps the attachments", st == 200
+      and {f["path"] for f in nxt["files_detail"]} >= {shot_path, companion["path"]},
+      [f["path"] for f in nxt["files_detail"]])
+
+print("\n== the zip holds the deliverable ==")
+st, z, hdrs = call(f"/api/reports/{rid}/download", raw=True, token=admin)
+check("the zip downloads", st == 200, st)
+_cd = _hdr(hdrs, "Content-Disposition")
+check("it is served as an attachment ending .zip",
+      "attachment" in _cd and ".zip" in _cd, _cd)
+zf = zipfile.ZipFile(io.BytesIO(z))
+names = zf.namelist()
+check("it has report.md", "report.md" in names, names)
+check("it has the image under images/", shot_path in names, names)
+check("the zip includes the companion unchanged",
+      companion["path"] in names and zf.read(companion["path"]) == observation, names)
+check("report.md is the markdown", zf.read("report.md").decode().startswith("# Guest"))
+check("the image in the zip is sanitised too",
+      b"tEXt" not in zf.read(shot_path))
+
+print("\n== the password-protected zip ==")
+sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
+from app.reports import zipbundle  # noqa: E402
+
+PASSWORD = "correct horse battery"
+st, enc, hdrs = call(f"/api/reports/{rid}/download", "POST",
+                     {"password": PASSWORD}, raw=True, token=admin)
+check("encrypted download succeeds", st == 200, st)
+check("it is a zip", zipfile.is_zipfile(io.BytesIO(enc)))
+got = zipbundle.read_encrypted(enc, PASSWORD)
+check("with the right password it opens", "report.md" in got, sorted(got))
+check("...and holds the image", shot_path in got)
+try:
+    zipbundle.read_encrypted(enc, "the wrong password")
+    check("the wrong password is refused", False, "it opened!")
+except Exception as e:                                   # noqa: BLE001
+    check("the wrong password is refused", True, type(e).__name__)
+st, short = call(f"/api/reports/{rid}/download", "POST", {"password": "short"},
+                 token=admin)
+check("a short password is refused", st == 422, st)
+
+print("\n== share state moves, and says which copy the customer has ==")
+st, fresh = call(f"/api/reports?project={P1}", token=admin)
+row = next(r for r in fresh if r["id"] == rid)
+check("before sharing it is 'never shared'", row["share_state"] == "", row["share_state"])
+st, _ = call(f"/api/reports/{rid}/share", "POST",
+             {"recipient": "ACME security team", "expected_revision": row["revision"] - 1},
+             token=admin)
+check("recording a share from a stale dialog is refused", st == 409, st)
+st, sh = call(f"/api/reports/{rid}/share", "POST",
+              {"recipient": "ACME security team", "channel": "email",
+               "expected_revision": row["revision"], "note": "sent with the weekly pack"},
+              token=admin)
+check("sharing a clean report is recorded", st == 200, st)
+check("it now reads 'shared'", sh["share_state"] == "shared", sh.get("share_state"))
+st, edited = call(f"/api/reports/{rid}", "PUT",
+                  {"expected_revision": sh["revision"],
+                   "markdown": clean + "\nOne more sentence.\n"}, token=admin)
+check("editing after sharing reads 'changed since shared'",
+      edited["share_state"] == "changed", edited.get("share_state"))
+st, acts = call(f"/api/reports/{rid}/activity", token=admin)
+kinds = [a["kind"] for a in acts]
+check("the activity log has the share and the edits",
+      "share" in kinds and "edit" in kinds and "create" in kinds, kinds[:8])
+share = next(a for a in acts if a["kind"] == "share")
+check("the share records who it went to and how",
+      share["recipient"] == "ACME security team" and share["channel"] == "email")
+
+print("\n== a pack pin does not move when the pack is edited ==")
+st, packs = call(f"/api/reports/packs?project={P1}", token=admin)
+mine = next(p for p in packs if p["id"] == acme_pack)
+st, pack = call(f"/api/reports/packs/{acme_pack}", token=admin)
+new_manifest = dict(pack["manifest"])
+new_manifest["required_sections"] = new_manifest["required_sections"] + ["Retest evidence"]
+st, newrev = call(f"/api/reports/packs/{acme_pack}/revisions", "POST",
+                  {"name": pack["name"], "manifest": new_manifest,
+                   "documents": pack["documents"], "note": "add a retest section"},
+                  token=admin)
+check("the pack gains a revision", st == 201, st)
+check("...numbered after the old one",
+      newrev["latest_revision"] == (mine["latest_revision"] or 1) + 1,
+      newrev.get("latest_revision"))
+st, again = call(f"/api/reports/{rid}", token=admin)
+check("the report is still pinned to the OLD revision",
+      again["pack_revision_id"] == cloned["latest_revision_id"],
+      again.get("pack_revision_id"))
+st, usage = call(f"/api/reports/packs/{acme_pack}/usage", token=admin)
+check("the pack's usage shows the report behind the newest revision",
+      any(u["report_id"] == rid and u["behind"] for u in usage), usage)
+st, upg = call(f"/api/reports/{rid}/upgrade?pack_revision_id="
+               f"{newrev['latest_revision_id']}&expected_revision={again['revision']}",
+               "POST", token=admin)
+check("upgrading moves the pin, appending a revision",
+      st == 200 and upg["pack_revision_id"] == newrev["latest_revision_id"], st)
+
+print("\n== a pack exports as a directory and imports back losslessly ==")
+st, exp, _h = call(f"/api/reports/packs/{acme_pack}/export", raw=True, token=admin)
+check("export succeeds", st == 200, st)
+ez = zipfile.ZipFile(io.BytesIO(exp))
+check("it carries pack.json", "pack.json" in ez.namelist(), ez.namelist())
+check("...and the documents as files", "template.md" in ez.namelist(), ez.namelist())
+pack_json = json.loads(ez.read("pack.json"))
+docs = {n: ez.read(n).decode() for n in ez.namelist()
+        if n != "pack.json"}
+st, imported = call(f"/api/reports/packs/import?project={P2}", "POST",
+                    {**pack_json, "documents": docs}, token=admin)
+check("import into another engagement succeeds", st == 201, imported)
+st, back = call(f"/api/reports/packs/{imported['id']}", token=admin)
+check("the imported manifest matches", back["manifest"] == pack_json["manifest"])
+check("the imported documents match",
+      {d["path"]: d["text"] for d in back["documents"]} == docs)
+
+st, tampered = call(f"/api/reports/packs/import?project={P2}", "POST",
+                    {**pack_json, "documents": {**docs, "template.md": "# edited\n"}},
+                    token=admin)
+check("an export edited after export is refused by its sha256",
+      st == 422 and "sha256" in json.dumps(tampered), tampered)
+
+print("\n== archiving takes it out of the list, and brings it back ==")
+st, arch = call(f"/api/reports/{rid}/archive", "POST", token=admin)
+check("archive succeeds for an admin", st == 200 and arch["archived_at"], st)
+st, live = call(f"/api/reports?project={P1}", token=admin)
+check("it is gone from the working list", all(r["id"] != rid for r in live))
+st, archived = call(f"/api/reports?project={P1}&archived=true", token=admin)
+check("...and in the archive", any(r["id"] == rid for r in archived))
+st, un = call(f"/api/reports/{rid}/unarchive", "POST", token=admin)
+check("unarchive brings it back", st == 200 and un["archived_at"] is None, st)
+
+print("\n== project isolation ==")
+call("/api/users", "POST", {"username": f"falconer{RUN}", "password": "falconer-pass-1"},
      token=admin)
-ne = call("/api/auth/login", "POST",
-          {"username": "noemail", "password": "noemail-pass-1"})[1]["access_token"]
-call("/api/projects/REP/acl", "POST", {"username": "noemail", "role": "readonly"},
+fal = call("/api/auth/login", "POST",
+           {"username": f"falconer{RUN}", "password": "falconer-pass-1"})[1]["access_token"]
+call(f"/api/projects/{P2}/acl", "POST", {"username": f"falconer{RUN}", "role": "user"},
      token=admin)
-r2 = wait(call("/api/reports?project=REP", "POST", {"kind": "executive"},
-               token=ne)[1]["id"])
-check("a reader can still produce a report", r2["status"] == "ready", str(r2.get("error")))
-check("and is told why no email arrived",
-      "no email" in (r2["email_error"] or "").lower(), str(r2.get("email_error")))
+check("another engagement cannot read this report",
+      call(f"/api/reports/{rid}", token=fal)[0] == 404)
+check("...nor its revisions", call(f"/api/reports/{rid}/revisions", token=fal)[0] == 404)
+check("...nor download it", call(f"/api/reports/{rid}/download", token=fal)[0] == 404)
+check("...nor read one of its files",
+      call(f"/api/reports/{rid}/files/{img['id']}", token=fal)[0] == 404)
+check("...nor save it",
+      call(f"/api/reports/{rid}", "PUT", {"expected_revision": 1, "markdown": "x"},
+           token=fal)[0] == 404)
+check("...nor clone this engagement's pack",
+      call(f"/api/reports/packs/{acme_pack}/clone", "POST", {"project": P2},
+           token=fal)[0] == 404)
+check("...nor see its reports in a list",
+      all(r["id"] != rid for r in call(f"/api/reports?project={P2}", token=fal)[1]))
 
-print("\n== authorisation ==")
-call("/api/users", "POST", {"username": "outsider", "password": "outsider-pass-1"},
+print("\n== roles ==")
+call("/api/users", "POST", {"username": f"reader{RUN}", "password": "reader-pass-1"},
      token=admin)
-out = call("/api/auth/login", "POST",
-           {"username": "outsider", "password": "outsider-pass-1"})[1]["access_token"]
-check("someone with no grant cannot list", call("/api/reports?project=REP",
-                                                token=out)[0] == 404)
-check("nor download", call(f"/api/reports/{full['id']}/download", token=out)[0] == 404)
-check("a readonly member cannot delete",
-      call(f"/api/reports/{full['id']}", "DELETE", token=ne)[0] == 403)
-check("an admin can", call(f"/api/reports/{ex['id']}", "DELETE", token=admin)[0] == 204)
+reader = call("/api/auth/login", "POST",
+              {"username": f"reader{RUN}", "password": "reader-pass-1"})[1]["access_token"]
+call(f"/api/projects/{P1}/acl", "POST", {"username": f"reader{RUN}", "role": "readonly"},
+     token=admin)
+check("a readonly member can read", call(f"/api/reports/{rid}", token=reader)[0] == 200)
+check("...and download", call(f"/api/reports/{rid}/download", token=reader)[0] == 200)
+check("...but not save",
+      call(f"/api/reports/{rid}", "PUT", {"expected_revision": 1, "markdown": "x"},
+           token=reader)[0] == 403)
+check("...nor create",
+      call(f"/api/reports?project={P1}", "POST", {"title": "x",
+           "pack_revision_id": cloned["latest_revision_id"]}, token=reader)[0] == 403)
+check("...nor archive (admin only)",
+      call(f"/api/reports/{rid}/archive", "POST", token=reader)[0] == 403)
+check("a readonly member cannot clone a report type into the project",
+      call(f"/api/reports/packs/{finding_starter['id']}/clone", "POST",
+           {"project": P1}, token=reader)[0] == 403)
+check("a readonly member cannot import a report type into the project",
+      call(f"/api/reports/packs/import?project={P1}", "POST",
+           {**pack_json, "documents": docs}, token=reader)[0] == 403)
+
+print("\n== report tools ==")
+import asyncio as _asyncio  # noqa: E402
+
+import oddjob_mcp as _mcp  # noqa: E402
+
+_, key = call("/api/auth/keys?name=reports-test", "POST", token=admin)
+observation_text = observation.decode("utf-8")
 
 
-print("\n== listing reports must not read the documents ==")
-# `content` is the whole report as JSON -- twelve megabytes on a real
-# engagement. The list used to load it with the ORM object AND parse
-# it per row to pull out one optional string.
-#
-# Two reports made listing them a sixty-second request. It timed out,
-# the page got nothing, and it rendered as "there are no reports" --
-# the worst way for a slow query to fail, because it looks like data
-# loss rather than slowness.
-import asyncio as _a9  # noqa: E402
-import time as _t9  # noqa: E402
+async def _report_tools():
+    base_token = _mcp._req_base_var.set(BASE)
+    key_token = _mcp._req_key_var.set(key["key"])
+    try:
+        listing = await _mcp.reports_list(P1)
+        check("MCP lists the project's reports", any(r["id"] == rid for r in listing))
+        index = await _mcp.pack_index(P1)
+        check("MCP lists the report types", any(p["id"] == acme_pack for p in index["items"]))
+        doc = await _mcp.pack_read(acme_pack, "template.md")
+        check("MCP reads one document from a report type", "text" in doc)
+        current = await _mcp.report_read(rid)
+        saved = await _mcp.report_save(rid, current["revision"], change_note="Reviewed fixture")
+        check("MCP saves against the expected revision", saved.get("revision") == current["revision"] + 1)
+        attached = await _mcp.report_attach(rid, saved["revision"], "companion",
+                                            "mcp-observation.txt", content_text=observation_text)
+        check("MCP attaches inert text", attached.get("path") == "companion/mcp-observation.txt")
+        same_revision = saved["revision"]
+        choices = await _asyncio.gather(*(
+            _mcp.report_save(rid, same_revision, change_note=note)
+            for note in ("First review", "Second review")
+        ))
+        check("concurrent saves accept one revision and reject the other as stale",
+              sum(result.get("revision") == same_revision + 1 for result in choices) == 1
+              and sum(result.get("error") == "HTTP 409" for result in choices) == 1)
+    finally:
+        _mcp._req_key_var.reset(key_token)
+        _mcp._req_base_var.reset(base_token)
 
-from sqlalchemy import select as _s9  # noqa: E402
 
-from app.db import SessionLocal as _S9  # noqa: E402
-from app.models import Project as _P9  # noqa: E402
-from app.models import Report as _R9  # noqa: E402
+_asyncio.run(_report_tools())
 
-# A document big enough that loading it per row is unmistakable, and
-# small enough not to make the suite slow. The real one was 12 MB.
-_BIG = json.dumps({"kind": "full", "title": "big",
-                   "sections": [{"heading": "h", "body": "x" * 200_000}]})
+print("\n== the guide is the shipped skill ==")
+st, guide = call("/api/reports/guide", token=admin)
+check("the guide reads", st == 200 and guide["skill"] == "oddjob-reports", st)
+check("it says what must not appear in a report",
+      "oddjob-reference" in guide["instructions"])
+
+print("\n== blob storage says whether it is encrypted ==")
+st, storage = call("/api/reports/blob-storage", token=admin)
+check("the storage answer is given", st == 200 and "encrypted" in storage, storage.get("encrypted"))
+check("with no key configured it says plainly that files are plain",
+      storage["encrypted"] is True or "PLAIN" in storage.get("note", "").upper(),
+      storage.get("note"))
+
+print("\n== the list does not load report bodies ==")
+# A body is up to 512 KB. Forty of them in a list is the slow query that
+# renders as "there are no reports" -- the worst way for slowness to fail.
+import time as _time  # noqa: E402
+
+from sqlalchemy import select as _sel  # noqa: E402
+
+from app.agent.tools import build as _build_tools  # noqa: E402
+from app.db import SessionLocal as _Session  # noqa: E402
+from app.models import Project as _Project  # noqa: E402
+from app.models import Report as _Report  # noqa: E402
+from app.models import ReportRevision as _Rev  # noqa: E402
+from app.models import User as _User  # noqa: E402
 
 
-async def _plant_big(n):
-    async with _S9() as s:
-        pr = (await s.execute(_s9(_P9).where(
-            _P9.code == "REP"))).scalar_one_or_none()
-        if pr is None:
-            return None
+async def _assistant_report_tools():
+    async with _Session() as session:
+        project = await session.scalar(_sel(_Project).where(_Project.code == P1))
+        user = await session.scalar(_sel(_User).where(_User.username == f"reader{RUN.lower()}"))
+        tools = {tool.name: tool for tool in _build_tools(
+            session, project, user, allow_writes=True, role="readonly")}
+        stored = await tools["report_read"].fn(report_id=rid)
+        check("the in-product assistant can read a report in the conversation's project",
+              stored.get("id") == rid)
+        check("the in-product assistant offers no report writes to a readonly member",
+              not {"report_save", "report_attach"}.intersection(tools))
+
+
+_asyncio.run(_assistant_report_tools())
+
+_BIG = "# big\n\n" + ("x" * 200_000)
+
+
+async def _plant(n):
+    async with _Session() as s:
+        pr = (await s.execute(_sel(_Project).where(_Project.code == P1))).scalar_one()
         for i in range(n):
-            s.add(_R9(project_id=pr.id, kind="full", fmt="pdf",
-                      title=f"big report {i}", status="ready",
-                      content=_BIG, size_bytes=len(_BIG),
-                      summary=json.dumps({"kind": "full", "stats": {},
-                                          "agent_edited": True,
-                                          "agent_note": "a note"})))
+            r = _Report(project_id=pr.id, title=f"bulk report {i}", slug=f"bulk-{i}",
+                        revision=1, pack_revision_id=None)
+            s.add(r)
+            await s.flush()
+            s.add(_Rev(report_id=r.id, revision=1, title=r.title, markdown=_BIG,
+                       sha256="0" * 64, source="create"))
         await s.commit()
-        return pr.id
 
 
-if _a9.run(_plant_big(6)) is not None:
-    _t0 = _t9.monotonic()
-    st, rows = call("/api/reports?project=REP", token=admin)
-    _took = _t9.monotonic() - _t0
-    check("the list answers at all", st == 200, st)
-    _big = [r for r in (rows or []) if str(r.get("title","")).startswith("big")]
-    check("...and returns every report", len(_big) == 6, len(_big))
-    # 1.2 MB of documents behind six rows. If the list is loading
-    # them this is seconds; if it is not, it is milliseconds.
-    check(f"...without reading the documents ({_took:.2f}s)",
-          _took < 2.0, f"{_took:.2f}s")
-    # The note still arrives -- from `summary`, which is a few
-    # hundred bytes, rather than from the document.
-    check("the agent note survives the change",
-          any(r.get("agent_note") == "a note" for r in _big),
-          [r.get("agent_note") for r in _big[:2]])
-    check("...and so does agent_edited",
-          all(r.get("agent_edited") for r in _big))
-    # The thing that makes the fix stick: `content` must not be in
-    # the response at all, and must not be needed to build it.
-    check("the document itself is never sent to the browser",
-          all("content" not in r for r in _big), list(_big[0])[:6])
-else:
-    check("skipped: no REP project to plant against", True)
+_asyncio.run(_plant(20))
+_t0 = _time.monotonic()
+st, rows = call(f"/api/reports?project={P1}", token=admin)
+_took = _time.monotonic() - _t0
+bulk = [r for r in rows if str(r["title"]).startswith("bulk report")]
+check("the list answers", st == 200, st)
+check("with every report", len(bulk) == 20, len(bulk))
+check(f"and does not load the bodies ({_took:.2f}s)", _took < 2.5, f"{_took:.2f}s")
+check("a body is never in the list response",
+      all("markdown" not in r for r in bulk), list(bulk[0])[:6])
 
-# --- their block below ---
-
-print("\n== a download is a byte read, not a build ==")
-# `download` called `render(doc, fmt)` on EVERY request -- seconds
-# of work over a document that runs to twelve megabytes, repeated
-# for every click, every retry and every person who opened the link.
-#
-# The generator was already rendering the PDF to measure
-# `size_bytes` and throwing the bytes away, so the work was being
-# done twice over and discarded once.
-import asyncio as _a8  # noqa: E402
-import time as _t8  # noqa: E402
-
-from sqlalchemy import select as _s8  # noqa: E402
-
-from app.db import SessionLocal as _S8  # noqa: E402
-from app.models import ReportRender as _RR8  # noqa: E402
-
-
-async def _renders_for(rid):
-    async with _S8() as s:
-        return [(r.fmt, r.bytes) for r in (await s.execute(
-            _s8(_RR8).where(_RR8.report_id == rid))).scalars().all()]
-
-
-# The full report THIS suite generated, named rather than searched
-# for. "the newest ready report" is not the same thing: the block
-# above plants `status="ready"` rows straight into the database with
-# a stub document and no renders, and those now carry the highest
-# ids -- so the search returned a row that generation never touched,
-# and the properties below are about generation.
-_rid = full["id"]
-if _rid:
-    _have = dict(_a8.run(_renders_for(_rid)))
-    # Both formats, from one build. That is the property the old
-    # late-rendering was protecting: the PDF and the DOCX a client
-    # receives are the same report, not two produced separately.
-    check("generating a report renders both formats and keeps them",
-          set(_have) == {"pdf", "docx"}, sorted(_have))
-    check("...and the stored sizes are real", all(v > 0 for v in _have.values()),
-          _have)
-
-    # The first download must not rebuild what generation already built.
-    _t0 = _t8.monotonic()
-    st, _body, _hdr = call(f"/api/reports/{_rid}/download?format=pdf",
-                       token=admin, raw=True)
-    _first = _t8.monotonic() - _t0
-    check("the first download succeeds", st == 200, st)
-    # The bytes served are the bytes that were kept, not a rebuild.
-    check("...and serves exactly what was stored",
-          len(_body) == _have["pdf"], (len(_body), _have["pdf"]))
-    check("...as a PDF", _body[:5] == b"%PDF-", _body[:8])
-    check(f"...and is fast, because nothing was rendered ({_first:.2f}s)",
-          _first < 1.5, f"{_first:.2f}s")
-
-    # And it did not grow a second copy.
-    check("downloading does not add another render",
-          len(_a8.run(_renders_for(_rid))) == 2,
-          _a8.run(_renders_for(_rid)))
-
-    st, _body, _hdr = call(f"/api/reports/{_rid}/download?format=docx",
-                       token=admin, raw=True)
-    check("the other format downloads too", st == 200, st)
-    check("...and is a DOCX, not the PDF again",
-          _body[:2] == b"PK", _body[:8])
-
-    # A report with no cached render -- an old one -- still works.
-    # It renders once, keeps it, and is fast from then on.
-    async def _forget(rid):
-        async with _S8() as s:
-            for r in (await s.execute(_s8(_RR8).where(
-                    _RR8.report_id == rid))).scalars().all():
-                await s.delete(r)
-            await s.commit()
-
-    _a8.run(_forget(_rid))
-    check("a report with no cached render has none",
-          _a8.run(_renders_for(_rid)) == [])
-    st, _body, _hdr = call(f"/api/reports/{_rid}/download?format=pdf",
-                       token=admin, raw=True)
-    check("...downloads anyway, by rendering once", st == 200, st)
-    check("...and keeps what it built",
-          [f for f, _ in _a8.run(_renders_for(_rid))] == ["pdf"],
-          _a8.run(_renders_for(_rid)))
-else:
-    check("skipped: no ready report to download", True)
-
-
-
-print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
+print(f"\n{'=' * 56}\n  {ok} passed, {fail} failed\n{'=' * 56}")
+raise SystemExit(1 if fail else 0)

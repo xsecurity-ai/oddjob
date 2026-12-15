@@ -71,10 +71,20 @@ CLOUD_SWEEP_TIMEOUT = 180       # seconds; one account's EIP/ENI sweep
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    # A report left mid-flight by a restart would otherwise spin forever.
-    from .reports.runner import reap_stale
-    if (n := await reap_stale()):
-        print(f"marked {n} interrupted report(s) as failed")
+    # The built-in report packs, cloned into rows so a report can pin a
+    # revision of them. Idempotent: a restart appends nothing unless the
+    # shipped content actually changed. This replaced the retired report
+    # generator's `reap_stale` -- there is no background report work any
+    # more, so there is nothing to reap.
+    from .db import SessionLocal as _RS
+    from .reports.seed import ensure_starters
+    async with _RS() as _s_r:
+        if (n := await ensure_starters(_s_r)):
+            print(f"seeded {n} report pack revision(s)")
+        # The report blob key is read by synchronous sealing code, so it
+        # is cached once here rather than awaited on every upload.
+        from .securestore import refresh as refresh_secure
+        await refresh_secure(_s_r)
     # Same for an import: a `running` row nothing will ever finish is
     # worse than an honest failure, because the UI cannot tell them
     # apart and the operator waits forever.
