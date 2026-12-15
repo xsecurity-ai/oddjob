@@ -104,11 +104,22 @@ from .roots import walked_zones
 from .scope import ScopeIndex
 from .scopegate import as_host, index_for
 from .targetshare import in_project
-from .tasking import outstanding_subjects, tasked_subjects
+from .tasking import (
+    amass_mode,
+    amass_mode_history,
+    outstanding_subjects,
+    tasked_subjects,
+)
 from .timeline import record
 from .webtargets import WEB_KINDS, crawl_seeds, discoverable
 
 log = logging.getLogger(__name__)
+
+#: The two amass passes the auto_amass policy runs per zone. Passive is
+#: OSINT sources only; active also sends traffic to the zone's own
+#: infrastructure. They are separate work with separate coverage, so the
+#: policy queues both and dedups them per (zone, mode).
+AMASS_MODES = ("passive", "active")
 
 #: How many candidates to gate and insert in one database round trip.
 #:
@@ -401,6 +412,12 @@ class Snapshot:
     #: (kind, subject) this project has ever tasked. See "one attempt
     #: per subject" in the module docstring.
     tasked: set[tuple[str, str]] = field(default_factory=set)
+    #: {(zone, mode)} amass has ever been handed, mode-aware. amass is the
+    #: one kind the policy runs twice per subject -- a passive and an
+    #: active pass -- so a zone-only key (as in `tasked`, which the rest
+    #: of the app keys on the zone alone) would let whichever mode queued
+    #: first suppress the other for ever. Kept separate for that reason.
+    amass_tasked: set[tuple[str, str]] = field(default_factory=set)
     #: {host: auth-args} — credentials on file for each host, folded to
     #: the keys a task runner understands (`headers`, `cookies`,
     #: `username`, `password`). Merged into web tasks by `run_once` so
@@ -630,9 +647,13 @@ def gaps(s: Snapshot) -> list[Gap]:
                     and cleared(s.scope, kind, x)])
 
     if s.auto_amass:
-        add("auto_amass", "in-scope zone(s) never handed to amass",
-            len([z for z in {z for z in s.scope_zones if z} - s.searched
-                 if cleared(s.scope, "amass", z)]))
+        # A passive and an active pass are owed per zone, counted
+        # independently so the report drops to zero only when both have
+        # been handed, matching what `plan` will actually queue.
+        add("auto_amass", "amass pass(es) owed — passive and active per zone",
+            sum(1 for z in {z for z in s.scope_zones if z} - s.searched
+                if cleared(s.scope, "amass", z)
+                for m in AMASS_MODES if (z.lower(), m) not in s.amass_tasked))
     if s.auto_resolve_ips:
         add("auto_resolve_ips", "hostname(s) with no address recorded",
             owed("nslookup", resolvable(s)))
@@ -746,12 +767,24 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
             # is not a zone worth enumerating.
             if not valid_reg_name(z):
                 continue
-            if z in s.searched or ("amass", z) in s.tasked:
+            # A zone a manual enumerate already recorded is left alone,
+            # both modes: if an operator ran amass here by hand the policy
+            # does not pile on. `searched` is zone-level, so this is the
+            # one place the two modes are decided together.
+            if z in s.searched:
                 continue
             zones.append(z)
-        out += [Candidate("amass", z, {"domain": z, "mode": "passive"},
-                          "auto_amass")
-                for z in allow("amass", sorted(zones))[:limit]]
+        # A passive AND an active pass per zone, deduped per (zone, mode)
+        # against `amass_tasked`: queuing one must not suppress the other,
+        # and a mode the backlog cap drops this cycle comes back next
+        # cycle because its (zone, mode) is still untasked. The scope gate
+        # and the cap are on candidates, as before -- a zone just
+        # contributes up to two of them now.
+        pairs = [(z, m) for z in allow("amass", sorted(zones))
+                 for m in AMASS_MODES
+                 if (z.lower(), m) not in s.amass_tasked]
+        out += [Candidate("amass", z, {"domain": z, "mode": m}, "auto_amass")
+                for z, m in pairs[:limit]]
 
     if s.auto_resolve_ips:
         want = sorted(h for h in resolvable(s)
@@ -1049,6 +1082,10 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     # adding a policy kind cannot miss this again -- see the guard in
     # `automationtest.py`, which checks the two agree.
     tasked = await tasked_subjects(session, pr.id, TASKED_KINDS)
+    # amass is tracked a second time, mode-aware, because the policy runs
+    # a passive and an active pass per zone and `tasked` (zone-only) would
+    # collapse them. See `Snapshot.amass_tasked` and `plan`.
+    amass_tasked = await amass_mode_history(session, pr.id, in_flight=False)
 
     # Everywhere web discovery could be pointed. A crawl and a
     # content-discovery run both need a URL to start from -- "scan
@@ -1108,7 +1145,7 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
                                           or "off")),
         kitchen_sink=bool(getattr(pr, "kitchen_sink", False)),
         targets=targets, not_dns_named=not_dns_named, addresses=addresses,
-        searched=searched, tasked=tasked,
+        searched=searched, tasked=tasked, amass_tasked=amass_tasked,
         scope_zones=scope_zones, web_urls=web_urls, seeds=seeds,
         suspected=suspected,
         # Loaded here with the rest of the estate so `gaps` can ask it
@@ -1241,6 +1278,12 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
     # copy impossible rather than merely unplanned.
     in_flight = await outstanding_subjects(
         session, pr.id, tuple({c.kind for c in want}))
+    # amass again, mode-aware: `in_flight` keys on the zone alone, so it
+    # would block an active pass because a passive one is running. Loaded
+    # only when amass is in play.
+    amass_in_flight = (
+        await amass_mode_history(session, pr.id, in_flight=True)
+        if any(c.kind == "amass" for c in want) else set())
     # Room left under the backlog cap, per capped kind. See
     # AUTO_BACKLOG_CAP.
     room = await backlog_room(
@@ -1262,7 +1305,15 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         # form had by accident and this form has to keep on purpose.
         aimed = ([c.subject] if c.kind == "amass"
                  else [str(x) for x in (c.args.get("targets") or [c.subject])])
-        if any((c.kind, a.lower()) in in_flight for a in aimed):
+        if c.kind == "amass":
+            # Per (zone, mode): a passive pass in flight must not block the
+            # active one. The sibling queued earlier THIS cycle is not in
+            # `amass_in_flight` (a snapshot taken before the loop), so both
+            # modes queue on the first cycle and neither re-queues after.
+            if (c.subject.lower(), amass_mode(c.args.get("mode"))) \
+                    in amass_in_flight:
+                continue
+        elif any((c.kind, a.lower()) in in_flight for a in aimed):
             continue
         # `cleared` holds which question each kind is asked and why.
         # It is shared with the gap report so the two cannot drift.

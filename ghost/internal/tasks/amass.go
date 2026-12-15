@@ -117,7 +117,18 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 	// Passive by default. Active enumeration sends traffic to the
 	// target's own infrastructure, which is a scope decision, so it is
 	// asked for rather than assumed.
-	cfg.Passive = str(args, "mode") != "active"
+	//
+	// Both flags matter: Passive=false lets amass resolve and brute what
+	// the sources turn up, but the genuinely active stages — zone
+	// transfers (AXFR) against the target's name servers and TLS
+	// certificate-name grabs on resolved hosts — run only when Active is
+	// true (amass gates that stage on cfg.Active, not on !Passive). So an
+	// "active" task that merely cleared Passive was active in name only;
+	// set both. config.CheckSettings rejects Passive && Active, which is
+	// why they are kept mutually exclusive here.
+	active := str(args, "mode") == "active"
+	cfg.Passive = !active
+	cfg.Active = active
 	// Recursive: follow what the sources turn up rather than stopping
 	// at the first level. It is the difference between the zone and a
 	// list of the names that happened to be indexed.
