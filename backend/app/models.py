@@ -52,6 +52,7 @@ from sqlalchemy import (
     false,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -2553,39 +2554,48 @@ class DiscoveredAsset(Base, TimestampMixin):
 
 
 #: queued -> running -> ready | failed. Nothing moves backwards.
+#: The retired generator's statuses. Nothing writes these any more; the
+#: reader in app/reports/legacy.py still displays rows that carry them.
 REPORT_STATUSES = ("queued", "running", "ready", "failed")
 REPORT_KINDS = ("executive", "findings", "full")
 
+#: The `reports.*` columns the retired generator owned. Kept on the table
+#: (dropping them would destroy data on a populated install) and never
+#: written by the new store. Named once here so the reader and the
+#: migration-adjacent tools agree on what "legacy" means.
+LEGACY_REPORT_COLUMNS = ("kind", "fmt", "status", "requested_by", "started_at",
+                         "finished_at", "error", "content", "size_bytes",
+                         "summary", "emailed_to", "email_error")
 
-class ReportRender(Base):
-    """One report, rendered to one format, kept.
+#: A report with any of these set is a record of the generator's work. The
+#: new store sets none of them, so "does this row have a status?" is the
+#: question that separates the two without a flag column nobody backfills.
+LEGACY_REPORT_MARKER = "status"
 
-    Rendering a report is seconds of work over a document that can
-    run to twelve megabytes, and the download endpoint used to do it
-    on EVERY request -- so the same bytes were built again for every
-    click, every retry and every person who opened the link.
 
-    The generator was already rendering the PDF to measure
-    `size_bytes` and throwing the result away. This keeps it, and
-    renders the other format beside it, so a download is a byte read
-    rather than a build.
+class LegacyReportRender(Base):
+    """A generated PDF or DOCX, as the retired generator kept it.
 
-    `data` is LargeBinary and not Text on purpose: a PDF is binary,
-    it contains NUL, and Postgres rejects NUL in a text column while
-    SQLite accepts it happily. That difference has bitten this
-    project before.
+    Renamed from `report_renders` by migration a7c1e4d92b60 -- a rename,
+    not a drop, because the bytes are the only copy some installs have of
+    a deliverable they sent. Nothing reads this table through the API any
+    more; `app/reports/legacy.py` reads it for the one thing still owed:
+    letting somebody fetch a file the tool generated for them.
 
-    Rows are disposable. Deleting one costs a re-render on the next
-    download and nothing else, which is why there is no migration
-    backfilling them -- an old report renders once more, the first
-    time somebody asks for it, and is fast from then on.
+    LargeBinary rather than Text: a PDF contains NUL, and Postgres rejects
+    NUL in a text column. That difference has bitten this project before.
     """
-    __tablename__ = "report_renders"
+    __tablename__ = "legacy_report_renders"
     __table_args__ = (
         UniqueConstraint("report_id", "fmt", name="uq_report_render"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # A real FK, and `index=True` so the model asks for exactly the index
+    # the migration leaves behind. Both were renamed with the table (see
+    # the migration) rather than left carrying `report_renders` in their
+    # names, because a differently-named index reads to `alembic check`
+    # as missing, and the fix someone reaches for next is to add a second.
     report_id: Mapped[int] = mapped_column(
         ForeignKey("reports.id", ondelete="CASCADE"), index=True)
     fmt: Mapped[str] = mapped_column(String(8))
@@ -2595,29 +2605,149 @@ class ReportRender(Base):
         DateTime(timezone=True), nullable=False)
 
 
+class ReportPack(Base, TimestampMixin):
+    """A pack's identity. Its rules live in `report_pack_revisions`.
+
+    A pack is either global (project_id NULL, managed by an admin on the
+    config screen) or owned by one project. The slug is unique *within*
+    that scope -- two projects may both have a pack called
+    `individual-finding`, because each cloned the starter independently.
+
+    **Scope uniqueness is an expression index**, `uq_report_packs_scope_slug`
+    over `(COALESCE(project_id, 0), slug)`, because a plain UNIQUE does not
+    stop two globals sharing a slug: in SQL NULL <> NULL, so the constraint
+    would never fire for the rows it matters most for. SQLAlchemy cannot
+    describe that index from the model, so it is declared here as a raw
+    Index and named in `REPORT_PACK_BTREE_TEXT` for Alembic to ignore.
+    """
+    __tablename__ = "report_packs"
+    __table_args__ = (
+        Index("uq_report_packs_scope_slug",
+              text("COALESCE(project_id, 0)"), "slug", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    slug: Mapped[str] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(200))
+    #: True for the clone of a shipped starter. Read-only through the API:
+    #: editing it would change the meaning of "this report followed the
+    #: starter" for every report pinned to it.
+    builtin: Mapped[bool] = mapped_column(Boolean, default=False,
+                                          server_default=false())
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ReportPackRevision(Base):
+    """One immutable version of a pack: manifest, documents, and a digest.
+
+    Immutable on purpose. A report pins one of these ids, and the whole
+    value of that pin is that the rules it cites cannot change underneath
+    it. Editing a pack appends a revision; it never updates one.
+    """
+    __tablename__ = "report_pack_revisions"
+    __table_args__ = (
+        UniqueConstraint("pack_id", "revision",
+                         name="uq_report_pack_revisions_pack_rev"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pack_id: Mapped[int] = mapped_column(
+        ForeignKey("report_packs.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    #: The PackManifest as JSON: required sections, severity labels,
+    #: language, and any free-form rules. JSONB so an operator can query
+    #: "which packs require an Evidence section" without a migration.
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    #: path -> text for every document in the pack.
+    documents: Mapped[dict] = mapped_column(JSONB)
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    note: Mapped[str | None] = mapped_column(Text)
+    author: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ReportBlob(Base):
+    """File content, stored once per distinct sha256.
+
+    Content-addressed because the same screenshot attached to three
+    revisions is one blob. That is not an optimisation here so much as a
+    correctness property: deduplication is by what the bytes ARE, never
+    by name, so two files called `screenshot.png` with different content
+    cannot collide.
+
+    **Encryption.** When a blob key is configured (env
+    `ODDJOB_REPORT_KEY` or the `report.blob_key` setting, supplied
+    externally -- this never generates one), `ciphertext` holds AES-256-GCM
+    output, `nonce` the 12-byte IV as hex, and `key_version` the version
+    the key was registered under. With no key the plain bytes are stored
+    and `key_version` is NULL: that is a decision the operator made by not
+    configuring one, and the API says so on every response rather than
+    implying encryption that is not there. See app/reports/blobs.py.
+    """
+    __tablename__ = "report_blobs"
+    __table_args__ = (UniqueConstraint("sha256", name="uq_report_blobs_sha256"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    mime: Mapped[str] = mapped_column(String(120))
+    size: Mapped[int] = mapped_column(Integer)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[str | None] = mapped_column(String(64))
+    key_version: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class Report(Base, TimestampMixin):
-    """A generated report, and the record of generating it.
+    """A customer-facing report. The row is the report's identity and
+    current state; its text is in `ReportRevision`.
 
-    The artifact is stored in the row rather than on disk. It is tens of
-    kestrelbytes of HTML, it has to survive the same backup as the findings it
-    describes, and a file path in a database is a promise about a
-    filesystem that a container restart does not keep.
-
-    The row exists from the moment it is requested, in `queued`, so the
-    table can show the work in progress. A request that dies mid-generation
-    leaves a `running` row rather than silently nothing — which is the
-    point: an absent report and a failed one look identical otherwise.
+    **This is the table the retired generator wrote to as well.** Those
+    columns (`kind`, `status`, `content`, ...) are still here and still
+    populated on an older install, because a generated deliverable is a
+    record of work done and dropping it silently is not on. The new store
+    leaves them null. `LEGACY_REPORT_MARKER` is how the two are told
+    apart; `app/reports/legacy.py` is the only reader.
     """
     __tablename__ = "reports"
-    __table_args__ = (Index("ix_reports_project_status", "project_id", "status"),)
+    __table_args__ = (
+        Index("ix_reports_project_status", "project_id", "status"),
+        Index("ix_reports_project_archived", "project_id", "archived_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(16), index=True)
-    fmt: Mapped[str] = mapped_column(String(8), default="html")
+
+    # ---- the new store. `title` is shared with the generator on purpose:
+    # it is the one column both understand, and reusing it means the list
+    # can sort and display generated rows beside authored ones without a
+    # union of two shapes.
     title: Mapped[str] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    slug: Mapped[str | None] = mapped_column(String(120))
+    #: The revision number of the newest ReportRevision. Optimistic
+    #: concurrency reads against this: a save carrying a different
+    #: `expected_revision` is a 409, not a silent overwrite. Carries a
+    #: server default because the migration had to add it to a populated
+    #: table, and a model that says otherwise makes `alembic check` report
+    #: a drift that is only a disagreement about spelling.
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    pack_revision_id: Mapped[int | None] = mapped_column(
+        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+    # ---- the retired generator's columns. Never written by this store.
+    kind: Mapped[str | None] = mapped_column(String(16), index=True)
+    fmt: Mapped[str | None] = mapped_column(String(8))
+    status: Mapped[str | None] = mapped_column(String(16), index=True)
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -2625,12 +2755,115 @@ class Report(Base, TimestampMixin):
     error: Mapped[str | None] = mapped_column(Text)
     content: Mapped[str | None] = mapped_column(Text)
     size_bytes: Mapped[int | None] = mapped_column(Integer)
-    #: What went into it, so a reader six months later knows whether the
-    #: numbers in it still mean anything.
-    summary: Mapped[str | None] = mapped_column(Text)      # JSON
-    #: Whether the requester was told it was ready, and why not if not.
+    summary: Mapped[str | None] = mapped_column(Text)
     emailed_to: Mapped[str | None] = mapped_column(String(255))
     email_error: Mapped[str | None] = mapped_column(String(500))
+
+
+class ReportRevision(Base):
+    """One immutable version of a report's text.
+
+    Every save appends one. The alternative -- a single mutable body -- is
+    what makes "restore" impossible and "what did we send them" unanswerable
+    six months later. `sha256` is over the exact markdown bytes, so a
+    revision's content can be checked without trusting the row.
+    """
+    __tablename__ = "report_revisions"
+    __table_args__ = (
+        UniqueConstraint("report_id", "revision",
+                         name="uq_report_revisions_report_rev"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300))
+    # The server defaults match the migration, which had to give them
+    # because the column is NOT NULL on a table that may already have rows.
+    # A model that omits them makes `alembic check` call it drift.
+    markdown: Mapped[str] = mapped_column(Text, default="", server_default="")
+    sha256: Mapped[str] = mapped_column(String(64))
+    #: The pack revision this text was written under, pinned. SET NULL only
+    #: if the pack revision is ever deleted, which the API refuses; the
+    #: report keeps its text either way.
+    pack_revision_id: Mapped[int | None] = mapped_column(
+        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+    author: Mapped[str | None] = mapped_column(String(200))
+    #: Where the text came from: "create" | "edit" | "restore" | "import".
+    source: Mapped[str] = mapped_column(String(16), default="edit",
+                                        server_default="edit")
+    change_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ReportFile(Base):
+    """A file attached to one report revision, under a path inside the pack.
+
+    `path` is what the zip lays out under images/, evidence/ or
+    companion/, and it is unique per revision so two attachments cannot
+    silently overwrite each other on export.
+    """
+    __tablename__ = "report_files"
+    __table_args__ = (
+        UniqueConstraint("revision_id", "path", name="uq_report_files_rev_path"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision_id: Mapped[int] = mapped_column(
+        ForeignKey("report_revisions.id", ondelete="CASCADE"), index=True)
+    #: RESTRICT, not CASCADE: a blob may be shared by several attachments,
+    #: and deleting one attachment must not remove bytes another still
+    #: points at. The API never deletes a blob directly.
+    blob_id: Mapped[int] = mapped_column(
+        ForeignKey("report_blobs.id", ondelete="RESTRICT"), index=True)
+    path: Mapped[str] = mapped_column(String(255))
+    #: "image" | "evidence" | "companion" -- which directory it lands in.
+    kind: Mapped[str] = mapped_column(String(16))
+    caption: Mapped[str | None] = mapped_column(String(500))
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+#: What a report event can be. Share state is derived from `share` events
+#: AND the current revision -- never stored, so it cannot drift.
+REPORT_EVENT_KINDS = ("share", "edit", "restore", "archive", "download",
+                      "attach", "create")
+
+
+class ReportEvent(Base):
+    """Append-only history for one report: shares, edits, downloads, restores.
+
+    Two readers, one table, on purpose. The activity panel shows all of
+    it; the share state ("Never shared" / "Shared" / "Changed since
+    shared") is the newest `share` event's revision compared against the
+    report's current one. Storing the share state instead would mean
+    updating it on every save and getting it wrong the first time a save
+    path was added.
+    """
+    __tablename__ = "report_events"
+    __table_args__ = (
+        Index("ix_report_events_report_at", "report_id", "at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)
+    #: The report revision in effect when the event happened. Nullable
+    #: because a create precedes any revision and a download of an
+    #: archived row has none.
+    revision: Mapped[int | None] = mapped_column(Integer)
+    actor: Mapped[str | None] = mapped_column(String(200))
+    #: For a share: who it went to, as a LABEL the caller supplied
+    #: ("ACME security team"), never an address this tool would mail.
+    recipient: Mapped[str | None] = mapped_column(String(200))
+    channel: Mapped[str | None] = mapped_column(String(40))
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text)
 
 
 #: What a shell session can be. `open` means the socket is up and a

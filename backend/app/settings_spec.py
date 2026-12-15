@@ -205,6 +205,16 @@ SPEC = [
              "person to rule on and are never crawled on their own — an "
              "archive records what a crawler saw, not what anybody "
              "authorised, and a path that existed in 2019 may be gone."},
+    {"key": "report.blob_key", "group": "Site", "type": "secret",
+     "label": "Report attachment encryption key",
+     "help": "AES-256-GCM key for report attachments, as 64 hex characters or "
+             "base64 for 32 bytes. SUPPLIED BY YOU and never generated here: a "
+             "key this tool invented would sit beside the data it protects, and "
+             "a key you lose makes every stored attachment unreadable. Only used "
+             "when ODDJOB_REPORT_KEY is not set in the environment (the "
+             "environment wins, so a container can be given one without it "
+             "reaching the database). EMPTY MEANS ATTACHMENTS ARE STORED PLAIN, "
+             "and the Reports screen says so on every file it shows."},
     {"key": "audit.retain_days", "group": "Site",
      "label": "Audit retention (days)", "type": "number", "default": 7,
      "help": "How long /audit/<type>/<format> keeps entries, where type is "

@@ -36,6 +36,7 @@ import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
 import { KnownSoftwareView } from '../src/views/KnownSoftwareView'
 import { ExposureDetail, SoftwareExposure } from '../src/components/SoftwareExposure'
 import { SoftwarePivot } from '../src/components/SoftwarePivot'
+import { MarkdownView } from '../src/components/reportMarkdown'
 import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
 import softwareFixture from '../../scripts/fixtures/known-software.json'
@@ -402,6 +403,18 @@ const unknownDetail = renderToString(<QueryClientProvider client={software}>
 </QueryClientProvider>)
 check('an unknown version offers no confirmation and asks for the version',
       !unknownDetail.includes('Queue nuclei confirmation') && unknownDetail.includes('establish the version'))
+
+console.log('\n== report preview ==')
+const reportPreview = renderToString(<MarkdownView markdown={
+  '# ACME review\n\n**Observation**\n\n<script>example</script>\n\n'
+  + '![remote](https://images.acme.example/shot.png)\n\n[companion](companion/observation.txt)'
+} />)
+check('report headings and emphasis render', /<h2[^>]*>.*ACME review<.*<\/h2>/.test(reportPreview)
+  && /<strong[^>]*>.*Observation<.*<\/strong>/.test(reportPreview))
+check('the preview escapes HTML instead of rendering scripts', !reportPreview.includes('<script')
+  && reportPreview.includes('&lt;script&gt;'))
+check('the preview does not load remote images or navigate to relative files',
+  !reportPreview.includes('<img') && !reportPreview.includes('href="companion/'))
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

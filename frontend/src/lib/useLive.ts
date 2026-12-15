@@ -81,7 +81,7 @@ const KIND_KEYS: Record<string, string[]> = {
   credentials: [...DATA, 'credentials', 'secret'],
   tags: [...DATA, 'tags', 'tagged'],
   projects: [...DATA, 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
-  reports: ['reports'],
+  reports: ['report', 'pack-history', 'pack-usage'],
   // A log book write also lands on the target's timeline (DATA).
   logbook: [...DATA, 'logbook'],
   actions: ['actions', 'audit'],

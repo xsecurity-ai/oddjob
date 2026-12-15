@@ -245,6 +245,12 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
     # security headers; recompute rather than making them need a restart.
     from ..headers import refresh as refresh_headers
     await refresh_headers(session)
+    # The report blob key is read from a cache by the synchronous sealing
+    # path, so a newly typed key has to be adopted here or the next upload
+    # would still be stored plain under a screen that says encrypted.
+    if "report.blob_key" in body.values:
+        from ..securestore import refresh as refresh_secure
+        await refresh_secure(session)
     # No project: settings are installation-wide and the view is
     # site-admin only, so unlabelled delivery is the right audience.
     await broker.publish("settings", action="update")
@@ -270,6 +276,9 @@ async def clear_setting(key: str, user: User = Depends(require_site_admin),
             if flag is not None:
                 flag.value, flag.updated_by = "0", user.id
     await session.commit()
+    if key == "report.blob_key":
+        from ..securestore import refresh as refresh_secure
+        await refresh_secure(session)
     # No project: settings are installation-wide and the view is
     # site-admin only, so unlabelled delivery is the right audience.
     await broker.publish("settings", action="clear")
