@@ -891,6 +891,11 @@ class FakeAws:
         self.delay = 0.0
         self.inflight = self.max_inflight = 0
         self.mu = threading.Lock()
+        # Networking for the ghost inbound security-group ensure: one default
+        # VPC per region, and no subnets or groups until something makes them.
+        self.vpcs = {"vpc-default": {"default": True}}
+        self.subnets = {}     # subnet-id -> vpc-id
+        self.sgs = {}         # group-id -> {"name", "vpc", "tags", "perms"}
 
     def next(self):
         self.n += 1
@@ -956,6 +961,75 @@ class FakeEc2:
             "desc": nic.get("Description", ""),
             "subnet": nic.get("SubnetId"), "groups": nic.get("Groups")}
         return {"Instances": [{"InstanceId": iid, "State": {"Name": "pending"}}]}
+
+    # --- ghost inbound security group (ensure_ghost_sg) -----------------
+    def describe_vpcs(self, Filters=None):
+        self.calls.append(("describe_vpcs", Filters))
+        self._f("describe_vpcs")
+        want_default = any(f.get("Name") == "isDefault"
+                           and "true" in (f.get("Values") or [])
+                           for f in (Filters or []))
+        return {"Vpcs": [{"VpcId": v, "IsDefault": m.get("default", False)}
+                         for v, m in self.w.vpcs.items()
+                         if not want_default or m.get("default")]}
+
+    def describe_subnets(self, SubnetIds=None):
+        self.calls.append(("describe_subnets", SubnetIds))
+        self._f("describe_subnets")
+        out = []
+        for sid in SubnetIds or []:
+            vpc = self.w.subnets.get(sid)
+            if vpc is None:
+                raise FakeClientError("InvalidSubnetID.NotFound", sid)
+            out.append({"SubnetId": sid, "VpcId": vpc})
+        return {"Subnets": out}
+
+    def describe_security_groups(self, Filters=None):
+        self.calls.append(("describe_security_groups", Filters))
+        self._f("describe_security_groups")
+        fd = {f["Name"]: (f.get("Values") or []) for f in (Filters or [])}
+        name, vpc = fd.get("group-name"), fd.get("vpc-id")
+        out = []
+        for gid, g in self.w.sgs.items():
+            if name is not None and g["name"] not in name:
+                continue
+            if vpc is not None and g["vpc"] not in vpc:
+                continue
+            out.append({
+                "GroupId": gid, "GroupName": g["name"], "VpcId": g["vpc"],
+                "IpPermissions": [
+                    {"IpProtocol": "tcp", "FromPort": p, "ToPort": p,
+                     "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+                    for p in sorted(g["perms"])]})
+        return {"SecurityGroups": out}
+
+    def create_security_group(self, GroupName, Description, VpcId,
+                              TagSpecifications=None):
+        self.calls.append(("create_security_group",
+                           {"GroupName": GroupName, "VpcId": VpcId}))
+        self._f("create_security_group")
+        for g in self.w.sgs.values():       # EC2 enforces unique name per VPC
+            if g["name"] == GroupName and g["vpc"] == VpcId:
+                raise FakeClientError("InvalidGroup.Duplicate", GroupName)
+        gid = f"sg-fake{self.w.next():04d}"
+        self.w.sgs[gid] = {"name": GroupName, "vpc": VpcId,
+                           "tags": _tags(TagSpecifications, "security-group"),
+                           "perms": set()}
+        return {"GroupId": gid}
+
+    def authorize_security_group_ingress(self, GroupId, IpPermissions):
+        self.calls.append(("authorize_security_group_ingress",
+                           {"GroupId": GroupId,
+                            "ports": [p["FromPort"] for p in IpPermissions]}))
+        self._f("authorize_security_group_ingress")
+        g = self.w.sgs.get(GroupId)
+        if g is None:
+            raise FakeClientError("InvalidGroup.NotFound", GroupId)
+        new = {p["FromPort"] for p in IpPermissions}
+        if new & g["perms"]:                # EC2 rejects the whole call on any dup
+            raise FakeClientError("InvalidPermission.Duplicate",
+                                  str(sorted(new & g["perms"])))
+        g["perms"] |= new
 
     def get_waiter(self, name):
         ec2 = self
@@ -2469,10 +2543,18 @@ eu_calls = [c for reg, cs in r["eu_fleets"] for c in cs]
 eu_launch = [c[1] for c in eu_calls if c[0] == "run_instances"]
 check("...through a fleet for that region",
       {reg for reg, _ in r["eu_fleets"]} == {"eu-west-1"}, str([x[0] for x in r["eu_fleets"]]))
-check("...in its default VPC: no subnet, security group or key pair from the account",
-      len(eu_launch) == 1 and "SubnetId" not in eu_launch[0]["NetworkInterfaces"][0]
-      and "Groups" not in eu_launch[0]["NetworkInterfaces"][0]
+_eu_nic = eu_launch[0]["NetworkInterfaces"][0] if eu_launch else {}
+_eu_groups = _eu_nic.get("Groups") or []
+check("...in its default VPC: no subnet or key pair from the account",
+      len(eu_launch) == 1 and "SubnetId" not in _eu_nic
       and "KeyName" not in eu_launch[0], str(eu_launch))
+check("...but Oddjob's own inbound security group ensured in that region "
+      "and attached, so the decoy page and callbacks are reachable",
+      len(_eu_groups) == 1 and _eu_groups[0] in RW["eu-west-1"].sgs
+      and RW["eu-west-1"].sgs[_eu_groups[0]]["name"] == cloudaws.GHOST_SG_NAME
+      and RW["eu-west-1"].sgs[_eu_groups[0]]["perms"]
+          == set(cloudaws.GHOST_INBOUND_PORTS),
+      str([(g, RW["eu-west-1"].sgs.get(g)) for g in _eu_groups]))
 check("...on that region's AMI (SSM), not the default region's pinned one",
       "get_parameter" in names(eu_calls) and eu_launch
       and eu_launch[0]["ImageId"] == "ami-resolved0001", str(eu_launch[:1]))
@@ -2488,6 +2570,51 @@ check("provision in the default region keeps the account's subnet, group, key an
       and home_launch[0]["NetworkInterfaces"][0].get("Groups") == ["sg-0acme"]
       and home_launch[0].get("KeyName") == "acme-key"
       and home_launch[0]["ImageId"] == "ami-pinned0001", f"{st_} {home_launch}")
+
+# ensure_ghost_sg directly: the inbound group a Ghost outside the home region
+# needs, made once per region and reused, opening exactly the asked-for ports.
+_sgw = FakeAws()
+_sgcalls = []
+_sgfleet = cloudaws.AwsFleet(region="ap-northeast-2",
+                             ec2=FakeEc2(_sgw, _sgcalls), ssm=FakeSsm(_sgcalls))
+_PORTS = (80, 443, 9443)
+_gid1 = _sgfleet.ensure_ghost_sg(_PORTS)
+check("ensure_ghost_sg: creates the named group in the region's default VPC",
+      _gid1 in _sgw.sgs and _sgw.sgs[_gid1]["name"] == cloudaws.GHOST_SG_NAME
+      and _sgw.sgs[_gid1]["vpc"] == "vpc-default", str(_sgw.sgs))
+check("ensure_ghost_sg: opens exactly the asked-for ports to 0.0.0.0/0, tagged ours",
+      _sgw.sgs[_gid1]["perms"] == set(_PORTS)
+      and _sgw.sgs[_gid1]["tags"].get("oddjob") == "ghost", str(_sgw.sgs[_gid1]))
+_c0 = len([c for c in _sgcalls if c[0] == "create_security_group"])
+_a0 = len([c for c in _sgcalls if c[0] == "authorize_security_group_ingress"])
+_gid2 = _sgfleet.ensure_ghost_sg(_PORTS)
+check("ensure_ghost_sg: reuses the group (no second create, no re-authorize)",
+      _gid2 == _gid1
+      and len([c for c in _sgcalls if c[0] == "create_security_group"]) == _c0
+      and len([c for c in _sgcalls
+               if c[0] == "authorize_security_group_ingress"]) == _a0, str(_sgcalls))
+_gid3 = _sgfleet.ensure_ghost_sg(_PORTS + (10000,))
+check("ensure_ghost_sg: adds only the port the group is missing",
+      _gid3 == _gid1 and _sgw.sgs[_gid1]["perms"] == set(_PORTS) | {10000}
+      and _sgcalls[-1][0] == "authorize_security_group_ingress"
+      and _sgcalls[-1][1]["ports"] == [10000], str(_sgcalls[-1]))
+# InvalidGroup.Duplicate from create (another launch won the race) is success.
+_sgw2 = FakeAws()
+_fleetb = cloudaws.AwsFleet(region="ap-northeast-1",
+                            ec2=FakeEc2(_sgw2, []), ssm=FakeSsm([]))
+_racer = _fleetb._ec2.create_security_group(
+    GroupName=cloudaws.GHOST_SG_NAME, Description="x", VpcId="vpc-default")["GroupId"]
+check("_create_ghost_sg: a duplicate-group race resolves to the existing group",
+      _fleetb._create_ghost_sg("vpc-default") == _racer, _racer)
+# A subnet pins the group to that subnet's VPC, not the region default.
+_sgw3 = FakeAws()
+_sgw3.vpcs["vpc-custom"] = {"default": False}
+_sgw3.subnets["subnet-xyz"] = "vpc-custom"
+_fleetc = cloudaws.AwsFleet(region="us-east-1",
+                            ec2=FakeEc2(_sgw3, []), ssm=FakeSsm([]))
+_gid5 = _fleetc.ensure_ghost_sg((443,), subnet_id="subnet-xyz")
+check("ensure_ghost_sg: a subnet pins the group to that subnet's VPC",
+      _sgw3.sgs[_gid5]["vpc"] == "vpc-custom", str(_sgw3.sgs[_gid5]))
 st_, d_ = r["over"]
 check("count past the region's free Elastic IPs is 409, naming room and region",
       st_ == 409 and d_ == "only 2 Elastic IPs available in eu-west-1; request "
