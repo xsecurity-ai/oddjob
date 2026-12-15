@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 
 from _pg import connect, create_database, drop_database, sa_url
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 #: The backend root: where alembic.ini is, and what every subprocess
@@ -133,16 +135,21 @@ with scratch("fromscratch") as (url, env):
           ((r.stdout or "") + (r.stderr or ""))[-400:] if r.returncode else "")
 
     print("\n== downgrading the newest migration is reversible ==")
-    r = subprocess.run([sys.executable, "-m", "alembic", "downgrade", "-1"],
+    scripts = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
+    head = scripts.get_revision("head")
+    # A merge has no unique relative downgrade. Roll back both branches so
+    # the round trip still exercises their schema changes.
+    target = "base" if head.is_merge_point else "-1"
+    r = subprocess.run([sys.executable, "-m", "alembic", "downgrade", target],
                        cwd=BACKEND, env=env,
                        capture_output=True, text=True, timeout=300)
-    check("downgrade -1 succeeds", r.returncode == 0,
-          (r.stderr or "")[-200:] if r.returncode else "")
+    check(f"downgrade {target} succeeds", r.returncode == 0,
+          (r.stderr or r.stdout)[-300:] if r.returncode else "")
     r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        cwd=BACKEND, env=env,
                        capture_output=True, text=True, timeout=300)
     check("and upgrading again succeeds", r.returncode == 0,
-          (r.stderr or "")[-200:] if r.returncode else "")
+          (r.stderr or r.stdout)[-300:] if r.returncode else "")
 
     engine.dispose()
 
