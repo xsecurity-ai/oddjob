@@ -1170,6 +1170,19 @@ export interface GhostDebugOut {
   keep: number
 }
 
+/** One line in a ghost's timeline (the `/api/ghosts/:id/log` feed). */
+export interface GhostLogEntry {
+  id: number
+  at: string | null
+  action: string
+  username: string | null
+  /** True when the ghost itself wrote the line (it enrolled, registered,
+   *  rotated its IP, returned a result); false when an operator did
+   *  something to it (created, paused, resumed, killed). */
+  by_ghost: boolean
+  detail: string | null
+}
+
 export interface GhostAgent {
   /** False when the ghost says it cannot bind below 1024, so 443 and
    *  80 will fail. `null` means it has not told us — warning on null
@@ -1188,6 +1201,14 @@ export interface GhostAgent {
   project_code: string
   name: string
   status: string
+  /** Whether an operator has told this ghost to stop accepting work.
+   *  Separate from `status`, which stays `online`: a paused ghost is
+   *  reachable and healthy, just parked — handed nothing new until it
+   *  is resumed. */
+  paused?: boolean
+  /** When it was paused, for a "paused 10m ago" tooltip. null unless
+   *  `paused`. */
+  paused_at?: string | null
   /** Whether this ghost is shipping its own log back right now. */
   debug?: boolean
   platform: string | null
@@ -2886,6 +2907,18 @@ export const api = {
    *  route for why this is not a delete. */
   killAgent: (project: string, id: number) =>
     req<GhostAgent>(`/api/ghosts/${id}/kill` + qs({ project }), { method: 'POST' }),
+  /** Stop a ghost accepting new work, reversibly. It stays online and
+   *  finishes what it holds. */
+  pauseAgent: (project: string, id: number) =>
+    req<GhostAgent>(`/api/ghosts/${id}/pause` + qs({ project }), { method: 'POST' }),
+  /** Let a paused ghost take work again. */
+  resumeAgent: (project: string, id: number) =>
+    req<GhostAgent>(`/api/ghosts/${id}/resume` + qs({ project }), { method: 'POST' }),
+  /** One ghost's slice of the audit trail — its whole timeline, newest
+   *  first. Both what the ghost did and what operators did to it. */
+  ghostLog: (project: string, id: number, limit = 200) =>
+    req<GhostLogEntry[]>(
+      `/api/ghosts/${id}/log` + qs({ project, limit })),
   deleteAgent: (project: string, id: number) =>
     req<void>(`/api/ghosts/${id}` + qs({ project }), { method: 'DELETE' }),
 
