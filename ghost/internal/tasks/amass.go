@@ -117,7 +117,18 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 	// Passive by default. Active enumeration sends traffic to the
 	// target's own infrastructure, which is a scope decision, so it is
 	// asked for rather than assumed.
-	cfg.Passive = str(args, "mode") != "active"
+	//
+	// Both flags matter: Passive=false lets amass resolve and brute what
+	// the sources turn up, but the genuinely active stages — zone
+	// transfers (AXFR) against the target's name servers and TLS
+	// certificate-name grabs on resolved hosts — run only when Active is
+	// true (amass gates that stage on cfg.Active, not on !Passive). So an
+	// "active" task that merely cleared Passive was active in name only;
+	// set both. config.CheckSettings rejects Passive && Active, which is
+	// why they are kept mutually exclusive here.
+	active := str(args, "mode") == "active"
+	cfg.Passive = !active
+	cfg.Active = active
 	// Recursive: follow what the sources turn up rather than stopping
 	// at the first level. It is the difference between the zone and a
 	// list of the names that happened to be indexed.
@@ -147,7 +158,8 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 	// graph is read either way — a run that was cut off has still
 	// found most of what it was going to find, and discarding that was
 	// the old behaviour.
-	runCtx, cancel := context.WithTimeout(ctx, timeout(args, 45*time.Minute))
+	runTimeout := timeout(args, 45*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 
 	started := time.Now()
@@ -224,6 +236,18 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 			"complete":     runErr == nil,
 			"seconds":      int(time.Since(started).Seconds()),
 			"record_types": recordTypes,
+			// The configuration this run actually used, so the task output
+			// says not just WHAT was found but HOW it was looked for — a
+			// zero-result run reads very differently once you can see it
+			// was passive with no API keys versus active with brute off.
+			"args": map[string]any{
+				"mode":            mode,
+				"recursive":       cfg.Recursive,
+				"max_dns_queries": cfg.MaxDNSQueries,
+				"resolvers_qps":   cfg.ResolversQPS,
+				"resolvers":       resolversFor(args),
+				"timeout_seconds": int(runTimeout.Seconds()),
+			},
 		}),
 		Stderr: strings.TrimSpace(note),
 		Summary: fmt.Sprintf("amass found %d name(s) under %s in %ds%s",
@@ -272,16 +296,38 @@ func resolversFor(args map[string]any) []string {
 	return defaultResolvers
 }
 
-// domainResolves performs a quick A/AAAA lookup to confirm the domain
-// exists in DNS before spending minutes on passive-source enumeration.
-// Returns true if any record is found, false for NXDOMAIN or empty.
-// Network errors (timeout, SERVFAIL) return true: we cannot distinguish
-// "does not exist" from "resolver is slow", and a real zone is better
-// enumerated than skipped.
+// domainResolves confirms the domain EXISTS in DNS before spending
+// minutes on passive-source enumeration. It must answer "is this a real
+// zone", not "does its apex have an address" — those are different
+// questions, and conflating them skipped exactly the zones amass exists
+// to enumerate. A large domain commonly has NO A/AAAA on the apex yet
+// has NS, MX, SOA and thousands of subdomains (acme.example is precisely this:
+// no apex address, AWS name servers, Proofpoint MX). The old check
+// looked only at A/AAAA, so it reported "no DNS records, skipped" and
+// found nothing, while a manual amass of the same zone returned a full
+// list.
+//
+// So accept any sign the zone exists — NS, MX, or an apex address — and
+// skip only a name that does not exist at all (NXDOMAIN), which is what
+// the vhost-sweep artefacts this guard was added for (e.g.
+// `robots.txt.example.com`) actually are. Network errors (timeout,
+// SERVFAIL) still enumerate: we cannot tell "does not exist" from
+// "resolver is slow", and a real zone is better enumerated than skipped.
 func domainResolves(ctx context.Context, dom string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, dom)
+	r := net.DefaultResolver
+	// NS is the definitive "this is a delegated zone" signal and is what
+	// every real zone has whether or not its apex resolves to an address.
+	if ns, err := r.LookupNS(ctx, dom); err == nil && len(ns) > 0 {
+		return true
+	}
+	// MX catches a mail domain whose apex has neither an address nor NS
+	// visible to this resolver.
+	if mx, err := r.LookupMX(ctx, dom); err == nil && len(mx) > 0 {
+		return true
+	}
+	ips, err := r.LookupIPAddr(ctx, dom)
 	if err != nil {
 		// NXDOMAIN is definitive; other errors are not.
 		// errors.As, not a type assertion: the resolver may wrap it.

@@ -134,10 +134,14 @@ check("addresses do nothing while the policy is off",
       plan(Snapshot(addresses={"198.51.100.7"})) == [])
 
 p = plan(Snapshot(auto_amass=True, targets=ESTATE))
-check("amass picks the zone once, not once per host",
-      [c.subject for c in p] == ["acme.example"], [c.subject for c in p])
-check("...and passes the domain, not a target list",
-      p[0].args.get("domain") == "acme.example", p[0].args)
+check("amass picks the zone, not once per host",
+      {c.subject for c in p} == {"acme.example"}, [c.subject for c in p])
+check("...and runs both a passive and an active pass over it",
+      sorted(c.args.get("mode") for c in p) == ["active", "passive"],
+      [c.args for c in p])
+check("...each passing the domain, not a target list",
+      all(c.args.get("domain") == "acme.example" for c in p),
+      [c.args for c in p])
 
 # A cloud resource's identifier is not a name. An ARN, a bucket name,
 # a resource path -- `registrable()` on one invents a zone belonging to
@@ -438,12 +442,17 @@ check("...but only for the kind that was tried",
       ("nmap", "api.acme.example") in kinds
       and ("nslookup", "api.acme.example") not in kinds, sorted(kinds))
 
-check("a zone already handed to amass is not handed again",
+check("a zone a manual enumerate already recorded is left alone, both passes",
       plan(Snapshot(auto_amass=True, targets=ESTATE,
                     searched={"acme.example"})) == [])
-check("...whether it was recorded as a search or as a task",
+check("...and so is one whose passive AND active pass are both tasked",
       plan(Snapshot(auto_amass=True, targets=ESTATE,
-                    tasked={("amass", "acme.example")})) == [])
+                    amass_tasked={("acme.example", "passive"),
+                                  ("acme.example", "active")})) == [])
+check("...but a zone with only its passive pass tasked still owes active",
+      [c.args.get("mode") for c in plan(Snapshot(
+          auto_amass=True, targets=ESTATE,
+          amass_tasked={("acme.example", "passive")}))] == ["active"])
 
 # =====================================================================
 # Part 3 — a cycle does the whole backlog
@@ -636,8 +645,9 @@ async def zones():
         # parent above the wildcard and is refused by the gate. Amass on
         # `zone.acme.example` finds everything under that zone; running
         # it on the deeper name would be redundant.
-        check("amass is queued for the zone the scope names",
-              sorted(got.get("amass") or []) == ["zone.acme.example"],
+        check("amass runs both passes for the zone the scope names",
+              sorted(got.get("amass") or [])
+              == ["zone.acme.example", "zone.acme.example"],
               got.get("amass"))
         # ...and is still not a host anything may be done to.
         check("nmap is NOT queued for that apex",
@@ -754,6 +764,43 @@ async def walk_gap():
 
 
 asyncio.run(walk_gap())
+
+print("\n--- auto_amass runs passive AND active, once each, across cycles ---")
+# The whole point of the mode-aware dedup: the first cycle queues both
+# passes, and a second cycle adds neither -- so the active pass is real
+# (not suppressed by the passive one) and nothing re-queues for ever.
+call("/api/projects", "POST", {"code": "DUAL", "name": "Dual amass"},
+     token=admin)
+call("/api/projects/DUAL/scope", "POST",
+     {"lines": ["*.dual.acme.example"]}, token=admin)
+call("/api/targets?project=DUAL", "POST",
+     {"host": "one.dual.acme.example"}, token=admin)
+
+
+async def dual_modes():
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "DUAL"))).scalar_one()
+        s.add(Agent(project_id=pr.id, name="dual-ghost", status="online",
+                    callback_key_hash="d" * 64))
+        pr.auto_amass = True
+        await s.commit()
+
+        async def modes():
+            rows = (await s.execute(select(AgentTask.args).where(
+                AgentTask.project_id == pr.id,
+                AgentTask.kind == "amass"))).all()
+            return sorted(json.loads(r)["mode"] for (r,) in rows)
+
+        await run_once(s, pr)
+        check("the first cycle queues both passes for the zone",
+              await modes() == ["active", "passive"], await modes())
+        await run_once(s, pr)
+        check("...and a second cycle adds no duplicate of either",
+              await modes() == ["active", "passive"], await modes())
+
+
+asyncio.run(dual_modes())
 
 # =====================================================================
 # web discovery: crawl, gobuster, or both

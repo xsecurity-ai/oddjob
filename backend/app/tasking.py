@@ -148,6 +148,46 @@ async def outstanding_subjects(
             out.add((kind, str(sub).lower()))
     return out
 
+
+def amass_mode(mode: str | None) -> str:
+    """Normalise an amass task's mode to the two the Ghost acts on.
+
+    The Ghost reads anything but the exact string ``active`` as passive
+    (``ghost/internal/tasks/amass.go``: ``cfg.Passive = mode != "active"``),
+    so this collapses to the same two values -- used as the key that tells
+    a zone's passive pass from its active one.
+    """
+    return "active" if (mode or "").strip().lower() == "active" else "passive"
+
+
+async def amass_mode_history(
+        session: AsyncSession, project_id: int, *, in_flight: bool,
+) -> set[tuple[str, str]]:
+    """``{(zone, mode)}`` for this project's amass tasks, mode-aware.
+
+    amass is the one kind the standing order runs more than once per
+    subject -- a passive AND an active pass per zone -- so the zone-only
+    key in `tasked_subjects` / `outstanding_subjects` cannot tell the two
+    apart, and keying on the zone alone would let the first mode queued
+    suppress the other for ever. This asks the same two questions those
+    functions do, but per mode: with ``in_flight`` it counts only work not
+    yet finished (the `outstanding_subjects` question), otherwise
+    everything ever sent (the `tasked_subjects` question).
+    """
+    where = AgentTask.status.in_(OUTSTANDING) if in_flight else was_sent()
+    out: set[tuple[str, str]] = set()
+    for (raw,) in (await session.execute(
+            select(AgentTask.args).where(
+                AgentTask.project_id == project_id,
+                AgentTask.kind == "amass", where))).all():
+        try:
+            a = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if d := a.get("domain"):
+            out.add((str(d).lower(), amass_mode(a.get("mode"))))
+    return out
+
 # ----------------------------------------------------- output retention
 #
 # A finished task keeps the scanner's raw stdout. That is the right
