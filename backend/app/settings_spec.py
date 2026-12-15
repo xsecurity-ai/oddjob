@@ -6,6 +6,8 @@ migration.
 """
 from __future__ import annotations
 
+from .amassargs import spec_entries as _amass_spec_entries
+
 SPEC = [
     # ---------------------------------------------------------------- site
     {"key": "site.name", "group": "Site", "label": "Site name",
@@ -407,6 +409,11 @@ SPEC = [
              "changing anyone's role additionally requires the person who "
              "sent the message to hold admin on that engagement."},
 ]
+
+# Per-source amass API keys, one write-only secret each. Generated from
+# amass v4's own keyed data-source list rather than hand-listed here, so
+# the settings form and the ghost that consumes the keys cannot drift.
+SPEC += _amass_spec_entries()
 
 for _s in SPEC:
     # Which Test button, if any, governs this field. Drives the UI grouping
