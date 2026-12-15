@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 from datetime import UTC, datetime
 
@@ -63,6 +64,60 @@ MARKER = "Welcome to Oddjob"
 MAX_CANDIDATES = 2000
 RESOLVE_CONCURRENCY = 50
 FETCH_TIMEOUT_S = 5.0
+
+#: Domain suffixes that belong to a hosting or cloud provider, not to a
+#: client. A name under one of these is the provider's OWN name for an
+#: address — `ec2-203-0-113-77.compute-1.amazonaws.com`, a `*.cloudapp.net`
+#: vanity — reassigned together with the IP and never a takeover. These
+#: matter most on the PTR path: our own EIP's reverse name forward-resolves
+#: straight back to us and our decoy answers it, so without this filter we
+#: would file our own cloud hostname as a finding. A real takeover is a
+#: COMPANY name (dbtlabs.com) that still points at us. Matched on a dotted
+#: boundary, so "notamazonaws.com" is not caught.
+PROVIDER_SUFFIXES = (
+    # AWS
+    "amazonaws.com", "amazonaws.com.cn", "aws.dev", "compute.internal",
+    "ec2.internal", "awsglobalaccelerator.com", "elasticbeanstalk.com",
+    # Azure
+    "cloudapp.net", "cloudapp.azure.com", "azure.com", "azurewebsites.net",
+    "azure-dns.com", "azure-dns.net", "azureedge.net", "trafficmanager.net",
+    "windows.net", "azurecontainer.io", "azurefd.net",
+    # GCP
+    "googleusercontent.com", "appspot.com", "google.internal", "gcp.gvt2.com",
+    "run.app", "cloudfunctions.net",
+    # Other hosting / CDN / IaaS
+    "cloudfront.net", "akamaitechnologies.com", "akamaiedge.net",
+    "digitaloceanspaces.com", "ondigitalocean.app", "linodeusercontent.com",
+    "members.linode.com", "vultrusercontent.com", "vultr.com",
+    "your-server.de", "hetzner.com", "oraclecloud.com", "oraclevcn.com",
+    "cloudflare.net", "fastly.net", "herokuapp.com", "rackspacecloud.com",
+    "ovh.net", "scw.cloud",
+)
+
+#: A reverse/auto hostname that encodes the IP itself, e.g.
+#: `ip-10-0-1-7.…`, `ec2-203-0-113-77.…`, `host-1-2-3-4.…`. Provider or
+#: ISP machinery, never a client's chosen name. Anchored at the start.
+_AUTO_PTR = re.compile(
+    r"^(?:ip|ec2|host|static|dynamic|dhcp|cpe|pool|nat|vps|srv)"
+    r"[-.]?\d{1,3}[-.]\d{1,3}[-.]\d{1,3}[-.]\d{1,3}\b", re.I)
+
+
+def is_company_name(name: str) -> bool:
+    """Whether `name` is a client's own FQDN, and so a real takeover
+    candidate — not a provider/reverse name reassigned with the address.
+
+    Rejects bare addresses, the IP-encoding reverse names, and anything
+    under a known hosting/cloud suffix. A wildcard record is fine: it is a
+    concrete name like `app.dbtlabs.example` that happens to resolve via a
+    `*.dbtlabs.example` entry, which this accepts and the resolve step then
+    confirms actually lands on us."""
+    n = (name or "").strip().rstrip(".").lower()
+    if not n or is_ip(n):
+        return False
+    if _AUTO_PTR.match(n):
+        return False
+    return not any(n == suf or n.endswith("." + suf)
+                   for suf in PROVIDER_SUFFIXES)
 
 
 def is_public_ip(ip: str | None) -> bool:
@@ -149,8 +204,14 @@ async def candidates_for(session: AsyncSession, project_id: int,
     HERE" — and the same method: resolve the names we know forward and
     keep the ones on the address. A third-party reverse-IP API would
     answer "what is in this IP's reverse zone", the owner's choice and not
-    the client's dangling record, so it is deliberately not used."""
-    names = await _known_fqdns(session, project_id)
+    the client's dangling record, so it is deliberately not used.
+
+    Only COMPANY names survive: a provider/reverse name (our own EIP's
+    `ec2-….amazonaws.com`, a `*.cloudapp.net`) resolves back to us and our
+    decoy answers it, but it moved with the address and is not a takeover.
+    `is_company_name` drops those before they can be filed."""
+    names = [n for n in await _known_fqdns(session, project_id)
+             if is_company_name(n)]
     hits: list[str] = []
     sem = asyncio.Semaphore(RESOLVE_CONCURRENCY)
 
@@ -161,11 +222,13 @@ async def candidates_for(session: AsyncSession, project_id: int,
 
     await asyncio.gather(*(check(n) for n in names))
 
-    # The PTR name is a candidate only if it ALSO forward-resolves onto
-    # the IP: a reverse zone can say anything, and a name that does not
-    # resolve back is not one a client's traffic would reach.
+    # The PTR name is a candidate only if it is a client's own name AND
+    # forward-resolves onto the IP: a reverse zone can say anything, the
+    # provider's own reverse name is not a finding, and a name that does
+    # not resolve back is not one a client's traffic would reach.
     for ptr in await _reverse_ptr(ip):
-        if ptr not in hits and ip in await _resolve_forward(ptr):
+        if (ptr not in hits and is_company_name(ptr)
+                and ip in await _resolve_forward(ptr)):
             hits.append(ptr)
     return sorted(set(hits))
 

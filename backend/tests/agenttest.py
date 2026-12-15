@@ -5830,6 +5830,10 @@ check("a probe ghost enrolls", _st == 201 and TKID and TK_KEY, f"status={_st}")
 
 _HELD_IP = "203.0.113.77"       # reserved TEST-NET-3; stand-in for a real EIP
 _FQDN = "dangling.acme.example"
+# The provider's OWN reverse name for the same address: it resolves back
+# to us and our decoy answers it, but it moved with the EIP and is NOT a
+# takeover. Must be filtered out even though it "confirms".
+_PROV = "ec2-203-0-113-77.compute-1.amazonaws.com"
 
 
 async def _arm_probe():
@@ -5841,13 +5845,25 @@ async def _arm_probe():
         a.ip_hold_at = None
         pr = (await s.execute(_sel(_P).where(_P.code == "AGENT"))).scalars().first()
         s.add(_Target(project_id=pr.id, host=_FQDN, kind="host"))
+        s.add(_Target(project_id=pr.id, host=_PROV, kind="host"))
         await s.commit()
 
 
 _aio.run(_arm_probe())
 
-# Stub DNS and the probe. Only _FQDN lands on the held address, and only
-# its decoy answers with the marker — so exactly one takeover is found.
+# The company-vs-provider gate itself.
+check("is_company_name accepts a client FQDN and a wildcard-served name",
+      _decoy.is_company_name("dangling.acme.example")
+      and _decoy.is_company_name("app.dbtlabs.example"))
+check("is_company_name rejects provider and IP-encoded reverse names",
+      not _decoy.is_company_name(_PROV)
+      and not _decoy.is_company_name("host-1-2-3-4.isp.example")
+      and not _decoy.is_company_name("foo.cloudapp.net")
+      and not _decoy.is_company_name("203.0.113.77"))
+
+# Stub DNS and the probe. BOTH names land on the held address and BOTH
+# serve the marker — but only the company name is a takeover, so exactly
+# one is found and the provider reverse name is never filed.
 _orig_resolve = _decoy._resolve_forward
 _orig_ptr = _decoy._reverse_ptr
 _orig_fetch = _decoy._fetch
@@ -5855,16 +5871,17 @@ _orig_pub = _decoy.is_public_ip
 
 
 async def _stub_resolve(name):
-    return {_HELD_IP} if name == _FQDN else set()
+    return {_HELD_IP} if name in (_FQDN, _PROV) else set()
 
 
 async def _stub_ptr(ip):
-    return set()
+    return {_PROV}
 
 
 async def _stub_fetch(url):
     return (f"<html><body>{_decoy.MARKER}</body></html>"
-            if f"{_FQDN}:9443" in url else "someone else's server")
+            if (f"{_FQDN}:9443" in url or f"{_PROV}:9443" in url)
+            else "someone else's server")
 
 
 # The held address is a documentation range, which `is_global` (rightly)
@@ -5894,15 +5911,20 @@ async def _probe_state():
         da = (await s.execute(_sel(_DA).where(
             _DA.project_id == pr.id, _DA.kind == "fqdn",
             _DA.value == _FQDN))).scalars().first()
-        return a.ip_hold_at, a.ip_hold_reason, da
+        prov = (await s.execute(_sel(_DA).where(
+            _DA.project_id == pr.id, _DA.kind == "fqdn",
+            _DA.value == _PROV))).scalars().first()
+        return a.ip_hold_at, a.ip_hold_reason, da, prov
 
 
-_hold_at, _hold_why, _da = _aio.run(_probe_state())
+_hold_at, _hold_why, _da, _prov_da = _aio.run(_probe_state())
 check("the takeover is filed in Collateral Damage as the FQDN",
       _da is not None and _da.source == "reverse_ip"
       and "TAKEOVER" in (_da.reason or ""), str(_da and _da.reason)[:160])
 check("...noting the address it was seen on",
       _da is not None and _da.seen_near == _HELD_IP, str(_da and _da.seen_near))
+check("the provider's own reverse name is NOT filed as a takeover",
+      _prov_da is None, str(_prov_da and _prov_da.value))
 check("the Ghost's IP is put on hold, with a reason",
       _hold_at is not None and _FQDN in (_hold_why or ""), str(_hold_why)[:160])
 
