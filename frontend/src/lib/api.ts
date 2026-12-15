@@ -1209,6 +1209,19 @@ export interface GhostAgent {
   /** When it was paused, for a "paused 10m ago" tooltip. null unless
    *  `paused`. */
   paused_at?: string | null
+  /** Whether this ghost serves the static "Welcome to Oddjob" decoy
+   *  page, and on which port. On by default at 9443 so a subdomain
+   *  takeover of a freshly-acquired address can be proved at once. */
+  welcome_enabled?: boolean
+  welcome_port?: number
+  /** Whether this ghost's egress IP is ON HOLD — forbidden from
+   *  rotating. Set automatically when a subdomain takeover is confirmed
+   *  so the evidence is not moved out from under the finding; cleared
+   *  only by an operator via "Clear IP Hold". `ip_hold_reason` says
+   *  why, for the tooltip and the banner. */
+  ip_hold?: boolean
+  ip_hold_at?: string | null
+  ip_hold_reason?: string | null
   /** Whether this ghost is shipping its own log back right now. */
   debug?: boolean
   platform: string | null
@@ -2885,6 +2898,11 @@ export const api = {
      *  stops 443. Omitting the field leaves that protocol alone. */
     listen_tcp?: number[]
     listen_udp?: number[]
+    /** The decoy "Welcome to Oddjob" page. On by default; turn it off
+     *  per ghost, or move it off 9443 where that port is in use.
+     *  Omitting each leaves it unchanged. */
+    welcome_enabled?: boolean
+    welcome_port?: number
   }) =>
     req<GhostAgent>(`/api/ghosts/${id}` + qs({ project }),
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -2914,6 +2932,12 @@ export const api = {
   /** Let a paused ghost take work again. */
   resumeAgent: (project: string, id: number) =>
     req<GhostAgent>(`/api/ghosts/${id}/resume` + qs({ project }), { method: 'POST' }),
+  /** Release the hold on a ghost's egress IP so it may rotate again. A
+   *  hold is set when a subdomain takeover is confirmed; clearing it is
+   *  the deliberate act that frees the address to move. Idempotent. */
+  clearIpHold: (project: string, id: number) =>
+    req<GhostAgent>(`/api/ghosts/${id}/clear-ip-hold` + qs({ project }),
+      { method: 'POST' }),
   /** One ghost's slice of the audit trail — its whole timeline, newest
    *  first. Both what the ghost did and what operators did to it. */
   ghostLog: (project: string, id: number, limit = 200) =>

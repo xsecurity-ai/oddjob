@@ -3614,6 +3614,30 @@ class Agent(Base, TimestampMixin):
     paused_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
 
+    #: The decoy web page. A Ghost serves a 100%-static "Welcome to
+    #: Oddjob" page on `welcome_port` so that, the moment the Ghost's
+    #: public address is handed to it, a client FQDN still pointing at
+    #: that address (a dangling DNS record — a subdomain takeover) can be
+    #: PROVED: resolve the names that land on the new IP, fetch the page,
+    #: and a body of "Welcome to Oddjob" is the page only our Ghost
+    #: serves. On by default so the proof is available without anyone
+    #: turning it on; a port because 9443 is the default but an operator
+    #: may already be using it.
+    welcome_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False)
+    welcome_port: Mapped[int] = mapped_column(
+        Integer, default=9443, server_default="9443", nullable=False)
+    #: When the Ghost's egress IP was put ON HOLD, and why. While set, the
+    #: address MUST NOT rotate -- `cloudaws.cycle_due`/`cycle_ip` refuse
+    #: it -- so the evidence of a subdomain takeover (the dangling record
+    #: still resolving to us, the page still answering) is preserved
+    #: rather than moved out from under the finding on the next scheduled
+    #: cycle. Set automatically when a takeover is confirmed, cleared only
+    #: by an operator through "Clear IP Hold". NULL means not held.
+    ip_hold_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    ip_hold_reason: Mapped[str | None] = mapped_column(Text)
+
 
 class CloudAccount(Base, TimestampMixin):
     """Credentials and launch defaults for provisioning Ghosts in a cloud.

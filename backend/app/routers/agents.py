@@ -59,6 +59,7 @@ from .. import (
     cloudblock,
     clouds,
     countrygate,
+    decoy,
     geoip,
     heap,
     katanaargs,
@@ -690,6 +691,18 @@ class AgentOut(BaseModel):
     #: When it was paused, for a "paused 10m ago" tooltip. Null unless
     #: `paused` is true.
     paused_at: datetime | None = None
+    #: The decoy "Welcome to Oddjob" page: whether this Ghost serves it,
+    #: and on which port. On by default at 9443 so a subdomain takeover of
+    #: a freshly-acquired address can be proved the moment it happens.
+    welcome_enabled: bool = True
+    welcome_port: int = 9443
+    #: Whether this Ghost's egress IP is ON HOLD — forbidden from rotating.
+    #: Set automatically when a subdomain takeover is confirmed so the
+    #: evidence is not moved out from under the finding; cleared only by an
+    #: operator. `ip_hold_reason` says why, for the tooltip and the banner.
+    ip_hold: bool = False
+    ip_hold_at: datetime | None = None
+    ip_hold_reason: str | None = None
     #: Hosts currently refusing this Ghost (open, within the cooldown):
     #: [{host, waf, status, evidence, hits, first_seen, last_seen}].
     #: Only filled on the fleet list, which loads them in one query.
@@ -813,6 +826,12 @@ class AgentPatch(BaseModel):
     #: every listener on the next name change.
     listen_tcp: list[int] | None = None
     listen_udp: list[int] | None = None
+    #: The decoy "Welcome to Oddjob" page. On by default; turn it off per
+    #: Ghost, or move it off 9443 where that port is already in use. Takes
+    #: effect on the Ghost's next register (seconds). None leaves each
+    #: unchanged, so an older client sending neither keeps what it has.
+    welcome_enabled: bool | None = None
+    welcome_port: int | None = Field(None, ge=1, le=65535)
 
 
 class RoutingIn(BaseModel):
@@ -1096,6 +1115,10 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         cloud_cycle_failed_at=a.cloud_cycle_failed_at,
         cloud_hint=cloudaws.cloud_hint(a),
         paused=a.paused_at is not None, paused_at=a.paused_at,
+        welcome_enabled=bool(a.welcome_enabled),
+        welcome_port=a.welcome_port or 9443,
+        ip_hold=a.ip_hold_at is not None, ip_hold_at=a.ip_hold_at,
+        ip_hold_reason=a.ip_hold_reason,
         active_blocks=blocks or [])
 
 
@@ -2829,6 +2852,13 @@ async def set_agent(agent_id: int, body: AgentPatch | None = None,
                 await session.execute(
                     delete(AgentDebugLog).where(
                         AgentDebugLog.agent_id == a.id))
+        # The decoy page. Each None leaves its field alone, so a client
+        # sending neither keeps what it has; the Ghost reads the new value
+        # on its next register.
+        if body.welcome_enabled is not None:
+            a.welcome_enabled = bool(body.welcome_enabled)
+        if body.welcome_port is not None:
+            a.welcome_port = body.welcome_port
     await session.commit()
     await broker.publish("agents", action="update", project=pr.code)
     return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
@@ -3170,6 +3200,37 @@ async def resume_agent(agent_id: int,
                            detail=f"{a.name} resumed — accepting work again",
                            commit=True)
         await broker.publish("agents", action="resumed", project=pr.code)
+    return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
+
+
+@router.post("/{agent_id}/clear-ip-hold", response_model=AgentOut)
+async def clear_ip_hold(agent_id: int,
+                        pr: Project = Depends(require_project("user")),
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """Release the hold on a Ghost's egress IP so it may rotate again.
+
+    A hold is set automatically when a subdomain takeover is confirmed, to
+    stop the next scheduled rotation moving the address out from under the
+    evidence. Clearing it is the deliberate act that says the finding has
+    been captured (or dismissed) and the address is free to move — which is
+    why it is a button an operator presses, not something that lapses on a
+    timer. `user` on the project: releasing a hold is operational, the same
+    level as pausing. Idempotent; a clear on a Ghost that is not held is a
+    no-op that writes no line."""
+    a = await session.get(Agent, agent_id)
+    if a is None or a.project_id != pr.id:
+        raise HTTPException(404, "no such agent")
+    if a.ip_hold_at is not None:
+        was = a.ip_hold_reason
+        a.ip_hold_at = None
+        a.ip_hold_reason = None
+        await audit.record(session, "ui", "ghost.ip_hold.clear", user=user,
+                           project_code=pr.code,
+                           detail=f"{a.name} IP hold cleared"
+                                  + (f" (was: {was})" if was else ""),
+                           commit=True)
+        await broker.publish("agents", action="ip_hold_cleared", project=pr.code)
     return _agent_out(a, pr.code, ceiling=_project_ceiling(pr))
 
 
@@ -5248,6 +5309,13 @@ async def register(body: RegisterIn, request: Request,
         await audit.record(session, "ghost", "ghost.ip",
                            username=f"ghost:{a.name}", project_code=code,
                            detail=detail, commit=True)
+        # The first thing to do with a NEW public egress address: check
+        # whether a client FQDN still points at it — a subdomain takeover
+        # the cloud just handed us. Backgrounded so registration returns
+        # at once; it resolves the known names against the address and
+        # fetches the decoy page, and on a hit files Collateral Damage and
+        # holds the IP. A no-op for a private or container address.
+        decoy.schedule(a.id, a.outbound_ip)
     await broker.publish("agents", action="register", project=code)
     if announces_online(was_status, "online"):
         pr_ = await session.get(Project, a.project_id)
@@ -5258,6 +5326,11 @@ async def register(body: RegisterIn, request: Request,
     return {"ok": True, "agent_id": a.id, "project": code,
             "installable": list(INSTALLABLE),
             "task_kinds": sorted(TASK_KINDS),
+            # The decoy page config the Ghost serves. Sent on every
+            # register so an operator toggling it or moving the port takes
+            # effect on the next reconnect without re-enrolling.
+            "welcome_enabled": bool(a.welcome_enabled),
+            "welcome_port": a.welcome_port or 9443,
             # Said plainly so the operator sees it in the agent list
             # rather than discovering it in a report six weeks later.
             "note": ("running unprivileged — SYN scans and OS detection "

@@ -5805,5 +5805,176 @@ check("the log is one project's and names only this ghost",
           for e in _log), str(_log[:2])[:240])
 
 
+print("\n== a subdomain takeover is proved by the decoy page, and holds the IP ==")
+# A Ghost is handed a new public address that a client name still points
+# at. Oddjob resolves the known names against the address, fetches the
+# decoy, and on "Welcome to Oddjob" files Collateral Damage and holds the
+# IP so a rotation cannot move it out from under the finding. DNS and the
+# HTTP fetch are stubbed: the logic under test is what Oddjob does with
+# the answers, not that the network gives them.
+from datetime import UTC as _UTC  # noqa: E402
+from datetime import datetime as _dt
+from datetime import timedelta as _td
+
+from app import cloudaws as _cloudaws  # noqa: E402
+from app import decoy as _decoy  # noqa: E402
+from app.models import DiscoveredAsset as _DA  # noqa: E402
+from app.models import Target as _Target  # noqa: E402
+
+# A clean Ghost so nothing else interferes with its hold state.
+_st, _tk = call("/api/ghosts?project=AGENT", "POST",
+                {"name": "takeover-probe"}, token=admin)
+TKID = ((_tk or {}).get("agent") or {}).get("id")
+TK_KEY = (_tk or {}).get("callback_key")
+check("a probe ghost enrolls", _st == 201 and TKID and TK_KEY, f"status={_st}")
+
+_HELD_IP = "203.0.113.77"       # reserved TEST-NET-3; stand-in for a real EIP
+_FQDN = "dangling.acme.example"
+
+
+async def _arm_probe():
+    async with _SL() as s:
+        a = await s.get(_Agent, TKID)
+        a.outbound_ip = _HELD_IP
+        a.welcome_enabled = True
+        a.welcome_port = 9443
+        a.ip_hold_at = None
+        pr = (await s.execute(_sel(_P).where(_P.code == "AGENT"))).scalars().first()
+        s.add(_Target(project_id=pr.id, host=_FQDN, kind="host"))
+        await s.commit()
+
+
+_aio.run(_arm_probe())
+
+# Stub DNS and the probe. Only _FQDN lands on the held address, and only
+# its decoy answers with the marker — so exactly one takeover is found.
+_orig_resolve = _decoy._resolve_forward
+_orig_ptr = _decoy._reverse_ptr
+_orig_fetch = _decoy._fetch
+_orig_pub = _decoy.is_public_ip
+
+
+async def _stub_resolve(name):
+    return {_HELD_IP} if name == _FQDN else set()
+
+
+async def _stub_ptr(ip):
+    return set()
+
+
+async def _stub_fetch(url):
+    return (f"<html><body>{_decoy.MARKER}</body></html>"
+            if f"{_FQDN}:9443" in url else "someone else's server")
+
+
+# The held address is a documentation range, which `is_global` (rightly)
+# rejects; force the gate True for the flow and test the real gate below.
+_decoy._resolve_forward = _stub_resolve
+_decoy._reverse_ptr = _stub_ptr
+_decoy._fetch = _stub_fetch
+_decoy.is_public_ip = lambda ip: True
+try:
+    async def _run_check():
+        async with _SL() as s:
+            return await _decoy.check(s, TKID, _HELD_IP)
+    _n = _aio.run(_run_check())
+finally:
+    _decoy._resolve_forward = _orig_resolve
+    _decoy._reverse_ptr = _orig_ptr
+    _decoy._fetch = _orig_fetch
+    _decoy.is_public_ip = _orig_pub
+
+check("the decoy probe confirms exactly one takeover", _n == 1, f"confirmed={_n}")
+
+
+async def _probe_state():
+    async with _SL() as s:
+        a = await s.get(_Agent, TKID)
+        pr = (await s.execute(_sel(_P).where(_P.code == "AGENT"))).scalars().first()
+        da = (await s.execute(_sel(_DA).where(
+            _DA.project_id == pr.id, _DA.kind == "fqdn",
+            _DA.value == _FQDN))).scalars().first()
+        return a.ip_hold_at, a.ip_hold_reason, da
+
+
+_hold_at, _hold_why, _da = _aio.run(_probe_state())
+check("the takeover is filed in Collateral Damage as the FQDN",
+      _da is not None and _da.source == "reverse_ip"
+      and "TAKEOVER" in (_da.reason or ""), str(_da and _da.reason)[:160])
+check("...noting the address it was seen on",
+      _da is not None and _da.seen_near == _HELD_IP, str(_da and _da.seen_near))
+check("the Ghost's IP is put on hold, with a reason",
+      _hold_at is not None and _FQDN in (_hold_why or ""), str(_hold_why)[:160])
+
+# A held IP does not rotate on a schedule: `cycle_due` refuses it.
+async def _due():
+    async with _SL() as s:
+        a = await s.get(_Agent, TKID)
+        return _cloudaws.cycle_due(a, _td(hours=1), _dt.now(_UTC))
+
+
+check("a held IP is not due for a scheduled rotation",
+      _aio.run(_due()) is False)
+
+# The real public-IP gate: private, loopback and the documentation ranges
+# are not takeover candidates; a genuinely global address is.
+check("is_public_ip rejects private and documentation addresses",
+      not _decoy.is_public_ip("10.0.0.1")
+      and not _decoy.is_public_ip("127.0.0.1")
+      and not _decoy.is_public_ip("203.0.113.77"))
+check("is_public_ip accepts a globally-routable address",
+      _decoy.is_public_ip("8.8.8.8"))
+
+# Clearing the hold through the actions endpoint frees the IP to rotate.
+_st, _cl = call(f"/api/ghosts/{TKID}/clear-ip-hold?project=AGENT", "POST",
+                token=admin)
+check("clear-ip-hold returns the ghost with the hold gone",
+      _st == 200 and (_cl or {}).get("ip_hold") is False, f"status={_st}")
+check("...and a scheduled rotation is no longer blocked",
+      _aio.run(_due()) is True)
+
+# A fetch that does NOT return the marker is not a takeover: no file, no
+# hold. (A different name resolving to the same IP but serving a real
+# site — the common, benign case.)
+async def _nomarker(url):
+    return "<html>a real client site</html>"
+
+
+_decoy._resolve_forward = _stub_resolve
+_decoy._reverse_ptr = _stub_ptr
+_decoy._fetch = _nomarker
+_decoy.is_public_ip = lambda ip: True
+try:
+    async def _run_clean():
+        async with _SL() as s:
+            return await _decoy.check(s, TKID, _HELD_IP)
+    _m = _aio.run(_run_clean())
+finally:
+    _decoy._resolve_forward = _orig_resolve
+    _decoy._reverse_ptr = _orig_ptr
+    _decoy._fetch = _orig_fetch
+    _decoy.is_public_ip = _orig_pub
+
+
+async def _still_clear():
+    async with _SL() as s:
+        a = await s.get(_Agent, TKID)
+        return a.ip_hold_at
+
+
+check("a decoy that does not answer with our page is not a takeover",
+      _m == 0 and _aio.run(_still_clear()) is None, f"confirmed={_m}")
+
+# The register response carries the decoy config, so a Ghost knows what
+# to serve without re-enrolling.
+_st, _rr = call("/api/ghosts/register", "POST",
+                {"platform": "linux", "arch": "amd64", "version": "test",
+                 "hostname": "droplet", "privileged": True}, key=TK_KEY)
+check("register tells the Ghost its decoy config",
+      _st == 200 and isinstance((_rr or {}).get("welcome_port"), int)
+      and (_rr or {}).get("welcome_enabled") is True,
+      f"welcome_port={(_rr or {}).get('welcome_port')}")
+
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
