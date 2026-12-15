@@ -3082,9 +3082,18 @@ export const api = {
   /** Let a paused ghost take work again. */
   resumeAgent: (project: string, id: number) =>
     req<GhostAgent>(`/api/ghosts/${id}/resume` + qs({ project }), { method: 'POST' }),
+  /** Hold a ghost's egress IP by hand so it will not rotate — the manual
+   *  counterpart to the automatic holds a takeover and an open C2 listener
+   *  place. Writes a persistent hold ("Held by operator"); the operator
+   *  clears it with `clearIpHold`. Idempotent. */
+  setIpHold: (project: string, id: number) =>
+    req<GhostAgent>(`/api/ghosts/${id}/set-ip-hold` + qs({ project }),
+      { method: 'POST' }),
   /** Release the hold on a ghost's egress IP so it may rotate again. A
-   *  hold is set when a subdomain takeover is confirmed; clearing it is
-   *  the deliberate act that frees the address to move. Idempotent. */
+   *  hold is set when a subdomain takeover is confirmed, or by hand;
+   *  clearing it is the deliberate act that frees the address to move.
+   *  Does NOT lift a live C2-listener hold, which is computed and releases
+   *  itself when the listener closes. Idempotent. */
   clearIpHold: (project: string, id: number) =>
     req<GhostAgent>(`/api/ghosts/${id}/clear-ip-hold` + qs({ project }),
       { method: 'POST' }),
