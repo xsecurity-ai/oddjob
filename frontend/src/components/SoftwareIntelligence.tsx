@@ -1,23 +1,23 @@
 import { useState, type ReactNode } from 'react'
 import {
   Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent,
-  DialogTitle, IconButton, Link, MenuItem, Stack, Tab, Table, TableBody, TableCell,
-  TableContainer, TableHead, TableRow, Tabs, TextField, Typography,
+  DialogTitle, IconButton, Link, Menu, MenuItem, Stack, Table, TableBody, TableCell,
+  TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
 import { parse, replace, useRouteParam, useTab } from '../lib/route'
 import {
-  currentAssessment, downloadText, softwareApi,
+  currentAssessment, DOCUMENTATION_LABELS, downloadText, softwareApi,
+  type DocumentationStatus, type SoftwareDeployment,
   type RelatedLink, type ResearchArtifact, type SoftwareDeploymentRow, type SoftwareRecord,
   type VersionKnowledge,
 } from '../lib/software'
 
-const TABS = ['links', 'templates', 'files'] as const
-const LABELS = { links: 'Related links', templates: 'Nuclei templates', files: 'Intel' }
+const TABS = ['documentation', 'links', 'templates', 'files'] as const
+const LABELS = { links: 'Related links', documentation: 'Documentation', templates: 'Nuclei templates', files: 'Files' }
 const README_GUIDANCE = 'README.md is the entrypoint: keep it brief and link to detailed files for progressive disclosure; it may be blank.'
-const compactButton = { minWidth: 0, px: 0.75, py: 0.25, fontSize: 12, textTransform: 'none' } as const
 const sentence = (text: string) => {
   const flat = text.trim().replace(/\s+/g, ' ')
   return (flat.match(/^.*?[.!?](?:\s|$)/)?.[0] ?? flat).trim()
@@ -31,7 +31,6 @@ const sourceLabel = (url: string) => {
 type Column<T> = { label: string; width?: string; cell: (row: T) => ReactNode }
 function Rows<T extends {id: string}>({ label, rows, columns }: {label: string; rows: T[]; columns: Column<T>[]}) {
   return <TableContainer><Table size="small" aria-label={label} sx={{ tableLayout: 'fixed',
-    '& td, & th': { py: 0.4, px: 1, fontSize: 12, lineHeight: 1.5 },
     '& td': { verticalAlign: 'middle', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
     '& th': { whiteSpace: 'nowrap' },
   }}><TableHead><TableRow>{columns.map(c => <TableCell key={c.label} sx={{ width: c.width }}>{c.label}</TableCell>)}</TableRow></TableHead>
@@ -53,21 +52,25 @@ function ResearchText({ file, files, open }: {file: ResearchArtifact; files: Res
     offset = match.index + match[0].length
   }
   parts.push(file.content.slice(offset))
-  return <Box component="pre" sx={{ m: 0, p: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, lineHeight: 1.5 }}>{file.content ? parts : 'This file is blank.'}</Box>
+  return <Box component="pre" sx={{ m: 0, p: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{file.content ? parts : 'This file is blank.'}</Box>
 }
 
 export function SoftwareIntelligence({ row, onClose }: {row: SoftwareDeploymentRow; onClose?: () => void}) {
   const { canWrite } = useAuth()
   const [tab] = useTab(TABS, 'links', useRouteParam('tab'))
   const section = useRouteParam('section')
+  const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [editing, setEditing] = useState<{kind: 'artifact' | 'template'; record: SoftwareRecord; artifact?: ResearchArtifact} | null>(null)
   const [editLink, setEditLink] = useState<SoftwareRecord | null>(null)
   const query = useQuery({ queryKey: ['software-detail', row.software_id], queryFn: () => softwareApi.get(row.software_id) })
   const record = query.data
   const deployment = record?.dossier.deployments.find(d => d.id === row.deployment_id)
-  if (query.isLoading) return <CircularProgress size={20} sx={{ m: 2 }} />
-  if (query.error) return <Alert severity="error">{query.error.message}</Alert>
-  if (!record || !deployment) return <Alert severity="info">This software deployment is no longer available.</Alert>
+  if (!record || !deployment) return <Stack sx={{ alignItems: 'flex-start' }}>
+    {onClose && <Button size="small" onClick={onClose}>Close software details</Button>}
+    {query.isLoading ? <CircularProgress size={20} sx={{ m: 2 }} />
+      : query.error ? <Alert severity="error">{query.error.message}</Alert>
+      : <Alert severity="info">This software deployment is no longer available.</Alert>}
+  </Stack>
   const intel = deployment.intelligence
   const primaryId = currentAssessment(intel)?.template.id
   const writable = canWrite(record.project_code)
@@ -76,29 +79,38 @@ export function SoftwareIntelligence({ row, onClose }: {row: SoftwareDeploymentR
   const file = intel.artifacts.find(a => a.id === section) ?? intel.artifacts.find(a => a.filename === 'README.md')
   return <Box sx={{ minHeight: 0, flex: 1, display: 'flex', flexDirection: 'column' }}>
     <Stack direction="row" sx={{ px: 1, py: 0.25, alignItems: 'center', gap: 1, flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}>
-      <Typography sx={{ flex: 1, fontSize: 12.5 }}>{row.software} on {row.target}</Typography>
+      <Typography sx={{ flex: 1 }}>{row.software} on {row.target}</Typography>
       {record.dossier.sample && <Typography variant="caption" color="text.secondary">Illustrative data</Typography>}
-      {onClose && <IconButton size="small" aria-label="Close software details" onClick={onClose}><CloseIcon sx={{ fontSize: 16 }} /></IconButton>}
+      {tab === 'documentation' ? <Button size="small" aria-haspopup="menu" aria-expanded={!!menu}
+        onClick={e => setMenu(e.currentTarget)}>More</Button>
+        : <Button size="small" onClick={() => open('documentation')}>Back to details</Button>}
+      <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
+        {TABS.filter(t => t !== 'documentation').map(t => <MenuItem key={t} onClick={() => {
+          setMenu(null)
+          open(t)
+        }}>{LABELS[t]}</MenuItem>)}
+      </Menu>
+      {onClose && <IconButton size="small" aria-label="Close software details" onClick={onClose}><CloseIcon fontSize="small" /></IconButton>}
     </Stack>
-    <Tabs value={tab} onChange={(_, value) => open(value)} variant="scrollable" scrollButtons="auto" aria-label="Software details tabs" sx={{ flexShrink: 0, minHeight: 30 }}>
-      {TABS.map(t => <Tab key={t} value={t} label={LABELS[t]} id={`intel-${row.id}-${t}`} aria-controls={`intel-panel-${row.id}-${t}`} sx={{ minHeight: 30, py: 0.25, px: 1.5, fontSize: 12 }} />)}
-    </Tabs>
-    <Box role="tabpanel" id={`intel-panel-${row.id}-${tab}`} aria-labelledby={`intel-${row.id}-${tab}`} sx={{ flex: 1, minHeight: 0, overflow: tab === 'files' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column' }}>
+    {query.error && <Alert severity="warning">Showing cached details: {query.error.message}</Alert>}
+    <Box role="region" aria-label={LABELS[tab]} sx={{ flex: 1, minHeight: 0, overflow: tab === 'files' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column' }}>
       {tab === 'links' && <>
-        {writable && <Box sx={{ display: 'flex', justifyContent: 'flex-end', px: 0.5 }}><Button sx={compactButton} onClick={() => setEditLink(record)}>Add link</Button></Box>}
+        {writable && <Box sx={{ display: 'flex', justifyContent: 'flex-end', px: 0.5 }}><Button size="small" onClick={() => setEditLink(record)}>Add link</Button></Box>}
         <Rows label="Related links" rows={intel.related_links} columns={[
           { label: 'Link', width: '32%', cell: l => <Link href={l.url} title={l.url} target="_blank" rel="noopener noreferrer">{l.title}</Link> },
           { label: 'Details', cell: l => detail(l.description) },
         ]} />
       </>}
+      {tab === 'documentation' && <DeploymentDocumentation key={`${deployment.id}:${record.revision}`}
+        record={record} row={row} deployment={deployment} writable={writable} />}
       {tab === 'templates' && <>
         <Stack direction="row" sx={{ px: 1, alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
           <Typography variant="caption" color="text.secondary">Nuclei execution is not available.</Typography>
-          {writable && <Button sx={compactButton} onClick={() => setEditing({kind: 'template', record})}>Attach template</Button>}
+          {writable && <Button size="small" onClick={() => setEditing({kind: 'template', record})}>Attach template</Button>}
         </Stack>
         <Rows label="Nuclei templates" rows={intel.templates} columns={[
           { label: 'Template', width: '32%', cell: t => <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-            {t.id === primaryId && <Box component="span" role="img" aria-label="Primary version template" title="Used to generate the displayed version" sx={{ fontSize: 13 }}>★</Box>}
+            {t.id === primaryId && <Box component="span" role="img" aria-label="Primary version template" title="Used to generate the displayed version">★</Box>}
             <Link component="button" onClick={() => open('templates', t.id)} sx={{ font: 'inherit', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name} · r{t.revision}</Link>
           </Box> },
           { label: 'Description', cell: t => detail(t.description || t.interpretations[0]?.reasoning || '') },
@@ -108,19 +120,19 @@ export function SoftwareIntelligence({ row, onClose }: {row: SoftwareDeploymentR
       {tab === 'files' && <>
         <Stack direction="row" sx={{ px: 1, alignItems: 'center', justifyContent: 'space-between', gap: 1, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
           <Typography variant="caption" color="text.secondary">{README_GUIDANCE}</Typography>
-          {writable && <Button sx={{ ...compactButton, flexShrink: 0 }} onClick={() => setEditing({kind: 'artifact', record})}>Add file</Button>}
+          {writable && <Button size="small" sx={{ flexShrink: 0 }} onClick={() => setEditing({kind: 'artifact', record})}>Add file</Button>}
         </Stack>
         <Box sx={{ display: 'flex', flex: 1, minHeight: 0 }}>
           <Box component="nav" aria-label="Intel files" sx={{ width: 220, flexShrink: 0, borderRight: 1, borderColor: 'divider', overflow: 'auto', py: 0.5 }}>
             {[...intel.artifacts].sort((a, b) => a.filename === 'README.md' ? -1 : b.filename === 'README.md' ? 1 : a.filename.localeCompare(b.filename)).map(a =>
               <Box component="button" key={a.id} aria-current={file?.id === a.id ? 'page' : undefined} onClick={() => open('files', a.id)}
-                sx={{ display: 'block', width: '100%', border: 0, px: 1, py: 0.35, textAlign: 'left', cursor: 'pointer', fontFamily: 'monospace', fontSize: 12, color: 'text.primary', whiteSpace: 'nowrap', bgcolor: file?.id === a.id ? 'action.selected' : 'transparent', '&:hover': { bgcolor: 'action.hover' } }}>{a.filename}</Box>)}
+                sx={{ display: 'block', width: '100%', border: 0, px: 1, py: 0.35, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'text.primary', whiteSpace: 'nowrap', bgcolor: file?.id === a.id ? 'action.selected' : 'transparent', '&:hover': { bgcolor: 'action.hover' } }}>{a.filename}</Box>)}
           </Box>
           {file && <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             <Stack direction="row" sx={{ px: 1, alignItems: 'center', gap: 1, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
-              <Typography sx={{ flex: 1, fontFamily: 'monospace', fontSize: 12 }}>{file.filename}</Typography>
-              <Button sx={compactButton} onClick={() => downloadText(file.filename, file.content)}>Download</Button>
-              {writable && <Button sx={compactButton} onClick={() => setEditing({kind: 'artifact', record, artifact: file})}>Edit</Button>}
+              <Typography sx={{ flex: 1, font: 'inherit' }}>{file.filename}</Typography>
+              <Button size="small" onClick={() => downloadText(file.filename, file.content)}>Download</Button>
+              {writable && <Button size="small" onClick={() => setEditing({kind: 'artifact', record, artifact: file})}>Edit</Button>}
             </Stack>
             <Box aria-label="Intel file preview" sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
               <ResearchText file={file} files={intel.artifacts} open={id => open('files', id)} />
@@ -130,21 +142,93 @@ export function SoftwareIntelligence({ row, onClose }: {row: SoftwareDeploymentR
       </>}
     </Box>
     <Dialog open={!!template} onClose={() => open('templates')} fullWidth maxWidth="md" aria-labelledby="template-preview-title">
-      <DialogTitle id="template-preview-title" sx={{ py: 1, fontSize: 14 }}>{template?.name} · r{template?.revision}</DialogTitle>
+      <DialogTitle id="template-preview-title">{template?.name} · r{template?.revision}</DialogTitle>
       <DialogContent dividers>
         {template && <>
-          <Typography sx={{ fontSize: 12, mb: 1 }}>{sentence(template.description || template.interpretations[0]?.reasoning || '')}</Typography>
-          <Box component="pre" aria-label="Nuclei template source" sx={{ m: 0, fontSize: 12, lineHeight: 1.5 }}>{template.yaml}</Box>
+          <Typography sx={{ mb: 1 }}>{sentence(template.description || template.interpretations[0]?.reasoning || '')}</Typography>
+          <Box component="pre" aria-label="Nuclei template source" sx={{ m: 0 }}>{template.yaml}</Box>
         </>}
       </DialogContent>
       <DialogActions sx={{ py: 0.5 }}>
-        <Button sx={compactButton} onClick={() => template && downloadText(`${template.name}-r${template.revision}.yaml`, template.yaml)}>Download YAML</Button>
-        <Button sx={compactButton} onClick={() => open('templates')}>Close</Button>
+        <Button size="small" onClick={() => template && downloadText(`${template.name}-r${template.revision}.yaml`, template.yaml)}>Download YAML</Button>
+        <Button size="small" onClick={() => open('templates')}>Close</Button>
       </DialogActions>
     </Dialog>
     {editing && <AttachDialog {...editing} deploymentId={row.deployment_id} onClose={() => setEditing(null)} />}
     {editLink && <LinkDialog record={editLink} deploymentId={row.deployment_id} onClose={() => setEditLink(null)} />}
   </Box>
+}
+
+function DeploymentDocumentation({ record, row, deployment, writable }: {
+  record: SoftwareRecord; row: SoftwareDeploymentRow; deployment: SoftwareDeployment; writable: boolean
+}) {
+  const qc = useQueryClient()
+  const doc = deployment.documentation
+  const [editing, setEditing] = useState(false)
+  const [status, setStatus] = useState<DocumentationStatus>(doc.status)
+  const [notes, setNotes] = useState(doc.notes)
+  const save = useMutation({
+    mutationFn: () => softwareApi.saveDocumentation(record, deployment.id, status, notes),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['software-detail', record.id] }),
+      qc.invalidateQueries({ queryKey: ['software-deployments'] }),
+      qc.invalidateQueries({ queryKey: ['software-catalog'] }),
+    ]),
+  })
+  const evidenceIds = new Set(deployment.evidence_ids)
+  const evidence = record.dossier.evidence.filter(item => evidenceIds.has(item.id))
+  return <Stack spacing={1.5} sx={{ p: 1.5 }}>
+    {writable && editing ? <Box component="form" onSubmit={e => { e.preventDefault(); save.mutate() }}>
+      <Stack spacing={1}>
+        <TextField select size="small" label="Documentation status" value={status}
+          onChange={e => setStatus(e.target.value as DocumentationStatus)} disabled={save.isPending}
+          sx={{ maxWidth: 250 }}>
+          {Object.entries(DOCUMENTATION_LABELS).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+        </TextField>
+        <TextField size="small" label="Documentation notes" value={notes} onChange={e => setNotes(e.target.value)}
+          multiline minRows={2} disabled={save.isPending} slotProps={{ htmlInput: { maxLength: 65536 } }} />
+        {save.error && <Alert severity="error" action={<Button color="inherit" onClick={() => void qc.invalidateQueries({
+          queryKey: ['software-detail', record.id],
+        })}>Reload</Button>}>{save.error.message}</Alert>}
+        <Stack direction="row" spacing={1}>
+          <Button type="submit" size="small" variant="contained"
+            disabled={save.isPending || (doc.status === status && doc.notes === notes)}>Save documentation</Button>
+          <Button size="small" disabled={save.isPending} onClick={() => {
+            setStatus(doc.status)
+            setNotes(doc.notes)
+            save.reset()
+            setEditing(false)
+          }}>Cancel</Button>
+        </Stack>
+      </Stack>
+    </Box> : <>
+      <Stack direction="row" spacing={2} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Typography variant="body2">Reported version (unverified): {deployment.version}</Typography>
+        <Typography variant="body2">Established version: {row.version}</Typography>
+      </Stack>
+      <Stack direction="row" spacing={2} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Typography variant="body2">Documentation: {DOCUMENTATION_LABELS[doc.status]}</Typography>
+        {writable && <Button size="small" variant="outlined" onClick={() => setEditing(true)}>Edit documentation</Button>}
+      </Stack>
+      <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{doc.notes || 'No documentation notes.'}</Typography>
+    </>}
+    {doc.updated_at && <Typography variant="caption" color="text.secondary">
+      Updated by {doc.updated_by} · {new Date(doc.updated_at).toLocaleString()}
+    </Typography>}
+    <Box component="details">
+      <Box component="summary" sx={{ cursor: 'pointer' }}>Version and provenance</Box>
+      {deployment.basis && <Typography variant="body2">Basis: {deployment.basis}</Typography>}
+      {deployment.confidence !== null && <Typography variant="body2">Confidence estimate: {deployment.confidence}%</Typography>}
+      {deployment.reasoning && <Typography variant="body2">Reasoning: {deployment.reasoning}</Typography>}
+      {deployment.unknowns && <Typography variant="body2">Unknowns: {deployment.unknowns}</Typography>}
+      <Rows label="Version evidence" rows={evidence} columns={[
+        { label: 'Observation', width: '35%', cell: item => detail(item.title) },
+        { label: 'Source', width: '25%', cell: item => detail(item.source) },
+        { label: 'Recorded', width: '18%', cell: item => new Date(item.recorded_at).toLocaleDateString() },
+        { label: 'Claim', cell: item => detail(item.claim || item.detail) },
+      ]} />
+    </Box>
+  </Stack>
 }
 
 function useSave(record: SoftwareRecord, onClose: () => void) {

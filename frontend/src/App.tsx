@@ -40,7 +40,7 @@ import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
 const TargetsView = lazy(() => import('./views/TargetsView').then((m) => ({ default: m.TargetsView })))
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
-const KnownSoftwareView = lazy(() => import('./views/KnownSoftwareView').then((m) => ({ default: m.KnownSoftwareView })))
+const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
 const ProfileView = lazy(() => import('./views/ProfileView').then((m) => ({ default: m.ProfileView })))
@@ -326,7 +326,7 @@ export default function App() {
           : []),
       ],
     },
-    { key: 'software', label: 'Known Software', icon: <SoftwareIcon fontSize="small" /> },
+    { key: 'software', label: 'Software', icon: <SoftwareIcon fontSize="small" /> },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
@@ -389,7 +389,7 @@ export default function App() {
       }} />,
     targets: <TargetsView project={scope} />,
     services: <ServicesView project={scope} />,
-    software: <KnownSoftwareView key={scope ?? 'all'} project={scope} />,
+    software: <SoftwareView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
