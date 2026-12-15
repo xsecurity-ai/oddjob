@@ -240,6 +240,18 @@ def current_interpretation(intel: RowIntelligence) -> FingerprintInterpretation 
     return next(i for i in template.interpretations if i.matcher == assessment.matcher)
 
 
+DocumentationStatus = Literal[
+    "not_started", "in_progress", "blocked", "documented", "not_applicable",
+]
+
+
+class Documentation(Record):
+    status: DocumentationStatus = "not_started"
+    notes: Note = ""
+    updated_by: Short = ""
+    updated_at: datetime | None = None
+
+
 class Deployment(Record):
     id: Identifier
     endpoint: Annotated[str, Field(min_length=1, max_length=8192)]
@@ -252,6 +264,7 @@ class Deployment(Record):
     assessed_at: datetime = Field(default_factory=utcnow)
     evidence_ids: list[Identifier] = Field(default_factory=list, max_length=10000)
     intelligence: RowIntelligence = Field(default_factory=RowIntelligence)
+    documentation: Documentation = Field(default_factory=Documentation)
 
 
 def deployment_summary(deployment: Deployment) -> dict:
@@ -276,6 +289,7 @@ def deployment_summary(deployment: Deployment) -> dict:
         "template_has_result": template is not None,
         "source_count": sum(link.kind == "source" for link in intel.related_links),
         "binary_count": sum(link.kind == "binary" for link in intel.related_links),
+        "documentation_status": deployment.documentation.status,
     }
 
 
@@ -659,8 +673,14 @@ class ConfidenceChange(Record):
     reasoning: Note
 
 
+class DocumentationChange(Record):
+    kind: Literal["documentation"]
+    status: DocumentationStatus
+    notes: Note
+
+
 IntelChange = Annotated[
-    FileChange | LinkChange | TemplateChange | ConfidenceChange,
+    FileChange | LinkChange | TemplateChange | ConfidenceChange | DocumentationChange,
     Field(discriminator="kind"),
 ]
 
@@ -686,6 +706,7 @@ def intel_summary(row_id: int, code: str, revision: int, doc: Dossier,
         "confidence_reasoning": deployment.reasoning,
         "basis": deployment.basis,
         "unknowns": deployment.unknowns,
+        "documentation": deployment.documentation.model_dump(mode="json"),
         "current_assessment": next((a.model_dump(mode="json") for a in intel.assessments
                                     if a.id == intel.current_assessment_id), None),
         "evidence": [e.model_dump(mode="json", exclude={"detail", "artifact"})

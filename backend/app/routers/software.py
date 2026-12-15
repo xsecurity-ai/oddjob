@@ -18,6 +18,7 @@ from ..security import effective_role, get_current_user, require_project, visibl
 from ..software import (
     README_GUIDANCE,
     Deployment,
+    Documentation,
     Dossier,
     InventoryConflict,
     ResearchArtifact,
@@ -30,7 +31,7 @@ from ..software import (
 )
 from ..software import import_inventory as merge_inventory
 
-router = APIRouter(prefix="/api/software", tags=["known software"])
+router = APIRouter(prefix="/api/software", tags=["software"])
 
 
 def _out(row: KnownSoftware, code: str):
@@ -86,6 +87,8 @@ async def list_software(project: str | None = None,
                             if confidence is not None else version)
         items.append({"id": row.id, "project_code": code, "name": doc.name, "vendor": doc.vendor,
                           "deployments": len(doc.deployments), "evidence": len(doc.evidence),
+                          "documented": sum(d.documentation.status == "documented"
+                                            for d in doc.deployments),
                           "attempts": len(doc.attempts), "fingerprints": len(doc.fingerprints),
                           "version_assessments": "; ".join(dict.fromkeys(versions)),
                           "research_question": doc.research_question,
@@ -146,6 +149,8 @@ async def software_exposure(project: str = Query(...),
 async def create_software(body: Dossier, project: str = Query(...),
                           pr: Project = Depends(require_project("user")),
                           session: AsyncSession = Depends(get_session)):
+    for deployment in body.deployments:
+        deployment.documentation = Documentation()
     row = KnownSoftware(project_id=pr.id, name=body.name, name_key=name_key(body.name),
                         document=body.model_dump_json())
     session.add(row)
@@ -309,10 +314,11 @@ async def read_software_artifact(software_id: int, deployment_id: str,
 async def update_software_intel(software_id: int, body: SoftwareIntelWrite,
                                 user: User = Depends(get_current_user),
                                 session: AsyncSession = Depends(get_session)):
-    """Change one file, link, template, or agent confidence; 409 requires rereading the revision.
+    """Change one file, link, template, agent confidence, or documentation record.
 
     File writes upsert by filename. Links upsert by id. Template revisions are appended;
     use a new id for a changed revision. This operation never modifies scanner runs or version.
+    Documentation records the authenticated author and time. On 409, reread before editing again.
     """
     row, code = await _get(session, user, software_id, write=True)
     if row.revision != body.revision:
@@ -342,6 +348,9 @@ async def update_software_intel(software_id: int, body: SoftwareIntelWrite,
         deployment.reasoning = change.reasoning
         deployment.assessed_by = user.username
         deployment.assessed_at = utcnow()
+    elif change.kind == "documentation":
+        deployment.documentation = Documentation(
+            status=change.status, notes=change.notes, updated_by=user.username, updated_at=utcnow())
     # Revalidate collection bounds and cross-references before writing.
     from pydantic import ValidationError
     try:
@@ -370,6 +379,12 @@ async def update_software(software_id: int, body: SoftwareWrite,
                           user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_session)):
     row, code = await _get(session, user, software_id, write=True)
+    # Documentation has its own revision-checked edit with authenticated provenance.
+    # Older clients replacing a dossier may not send the field at all.
+    current = Dossier.model_validate_json(row.document)
+    documentation = {d.id: d.documentation for d in current.deployments}
+    for deployment in body.dossier.deployments:
+        deployment.documentation = documentation.get(deployment.id) or Documentation()
     try:
         result = await session.execute(update(KnownSoftware).where(
             KnownSoftware.id == row.id, KnownSoftware.revision == body.revision).values(

@@ -33,7 +33,7 @@ import { TableGrid, EmptyRows } from '../src/components/TableGrid'
 import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentPanel } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
-import { KnownSoftwareView } from '../src/views/KnownSoftwareView'
+import { SoftwareView } from '../src/views/SoftwareView'
 import { ExposureDetail, SoftwareExposure } from '../src/components/SoftwareExposure'
 import { SoftwarePivot } from '../src/components/SoftwarePivot'
 import { MarkdownView } from '../src/components/reportMarkdown'
@@ -278,16 +278,22 @@ check('and popping out changes the width, not the threads under it',
 // Review the actual intelligence panels with cached API data. This catches
 // missing provenance and empty tabs without pretending to click in a browser.
 const software = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+const dossier = structuredClone(softwareFixture.find(d => d.name === 'Drupal')!)
 software.setQueryData(['software-detail', 4], {
   id: 4, project_code: 'ACME', revision: 1,
-  dossier: softwareFixture.find(d => d.name === 'Drupal'),
+  dossier: { ...dossier, evidence: [{ id: 'passive-observation', title: 'Example inventory export',
+    source: 'Release manifest', claim: 'Reported version only.', recorded_at: '2026-01-01T12:00:00Z' }],
+  deployments: dossier.deployments.map(deployment => ({ ...deployment, evidence_ids: ['passive-observation'],
+    documentation: { status: 'blocked', notes: 'Waiting for inventory export.', updated_by: 'reviewer',
+      updated_at: '2026-01-01T12:00:00Z' },
+  })) },
 })
 software.setQueryData(['setup-required', 0], { setup_required: false })
 software.setQueryData(['me', 0], { user: { username: 'researcher' }, projects: { ACME: 'user' } })
 const softwareRow: SoftwareDeploymentRow = { id: '4:DRUPAL-1', software_id: 4, deployment_id: 'DRUPAL-1',
   software: 'Drupal', version: '≥10.1.0, <10.3.0', confidence: 50, confidence_by: 'Example research agent',
   target: 'www.acme.example', project_code: 'ACME', template_id: 'TPL-DRUPAL-2', template_revision: '2',
-  template_has_result: true, source_count: 1, binary_count: 1 }
+  template_has_result: true, source_count: 1, binary_count: 1, documentation_status: 'blocked' }
 function intelligence(tab: string, section = '') {
   window.location.pathname = '/projects/ACME/software'
   window.location.search = `?expand=4:DRUPAL-1&tab=${tab}&section=${section}`
@@ -325,18 +331,37 @@ const references = intelligence('links')
 check('related links use one two-column table', (references.match(/<th\b/g) ?? []).length === 2
       && references.includes('>Link<') && references.includes('>Details<')
       && references.includes('Drupal release packages') && references.includes('Drupal security advisories'))
+const documentation = intelligence('documentation')
+check('documentation shows passive status, notes and version provenance',
+      documentation.includes('Waiting for inventory export.') && /Updated by (?:<!-- -->)?reviewer/.test(documentation)
+      && documentation.includes('Reported version (unverified)') && documentation.includes('Release manifest'))
+software.setQueryData(['me', 0], { user: { username: 'reader' }, projects: { ACME: 'readonly' } })
+const readOnlyDocs = intelligence('documentation')
+check('documentation opens in reading mode, with editing available only to writers',
+      documentation.includes('Edit documentation') && !documentation.includes('Save documentation')
+      && readOnlyDocs.includes('Waiting for inventory export.') && !readOnlyDocs.includes('Edit documentation'))
+software.setQueryData(['me', 0], { user: { username: 'researcher' }, projects: { ACME: 'user' } })
 
 software.setQueryData(['software-deployments', 'ACME'], { items: [softwareRow, {
   ...softwareRow, id: '5:EMPTY', software: 'nginx', template_id: null, source_count: 0, binary_count: 0,
 }], total: 2 })
 const split = renderToString(<QueryClientProvider client={software}><AuthProvider>
-  <KnownSoftwareView project="ACME" />
+  <SoftwareView project="ACME" />
 </AuthProvider></QueryClientProvider>)
 check('selection opens a separate resizable pane with no inline dropdown',
       split.includes('aria-label="Resize software details"') && split.includes('aria-label="Software details"')
       && !split.includes('class="detail"') && !split.includes('class="chev"'))
-check('missing template is disabled and selected row is highlighted',
-      /disabled=""[^>]*>No template/.test(split) && split.includes('aria-selected="true"'))
+check('selected deployment is highlighted without per-row template controls',
+      !split.includes('No template') && split.includes('aria-selected="true"'))
+software.setQueryData(['software-catalog', 'ACME'], {
+  items: [{ id: 4, project_code: 'ACME', name: 'Drupal', vendor: 'Drupal Association', deployments: 2, documented: 1 }], total: 1,
+})
+window.location.search = '?tab=catalog'
+const catalog = renderToString(<QueryClientProvider client={software}><AuthProvider>
+  <SoftwareView project="ACME" />
+</AuthProvider></QueryClientProvider>)
+check('direct catalog tab shows product, vendor and documentation counts',
+      catalog.includes('Drupal Association') && catalog.includes('Documented') && catalog.includes('>2<'))
 
 const apacheRow: ExposureRow = {
   id: 'apache:http_server@2.4.49', key: 'apache:http_server@2.4.49', product: 'Apache HTTP Server',
@@ -360,19 +385,16 @@ software.setQueryData(['software-exposure', 'ACME', false], { items: [apacheRow,
   caveat: 'Ranked from what this engagement has RECORDED.', summary: { groups: 2, with_affected_cves: 1, kev: 1,
   version_unknown: 1, ranges_missing: true } })
 window.location.search = ''
-// By Version is the default tab: the deployment inventory read one row per
-// unique software + version, with By Target alongside it.
-const byVersion = renderToString(<QueryClientProvider client={software}><AuthProvider>
-  <KnownSoftwareView project="ACME" />
+const inventory = renderToString(<QueryClientProvider client={software}><AuthProvider>
+  <SoftwareView project="ACME" />
 </AuthProvider></QueryClientProvider>)
-check('By Version is the default tab, listing unique software and version',
-      byVersion.includes('By Version') && byVersion.includes('By Target')
-      && byVersion.includes('One row per unique product and version')
-      && byVersion.includes('Drupal') && byVersion.includes('>nginx<'))
-// By Target is the inverse grouping: one row per target. Rendered directly --
-// the tab is local state renderToString cannot click, and the grouping, not
-// the toggle, is what this covers. Two products on one target collapse to a
-// single row whose Software count is 2.
+check('inventory joins vendor by product ID and links each deployment to documentation',
+      inventory.includes('Drupal Association') && inventory.includes('www.acme.example')
+      && inventory.includes('Reported version') && !inventory.includes('>Established<')
+      && !inventory.includes('>Documentation<') && !inventory.includes('Software view')
+      && inventory.includes('tab=documentation') && inventory.includes('expand=4%3ADRUPAL-1')
+      && inventory.includes('>nginx<') && !inventory.includes('By Version'))
+// Two products on one target collapse to one row in the target summary.
 const byTarget = renderToString(<QueryClientProvider client={software}>
   <SoftwarePivot axis="target" loading={false} error={null} onIntel={() => {}}
     rows={[softwareRow, { ...softwareRow, id: '5:EMPTY', software: 'nginx' }]} />
