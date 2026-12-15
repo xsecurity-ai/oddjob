@@ -97,11 +97,14 @@ DEAD_AFTER = timedelta(minutes=10)
 #: autoscaler thinks the floor is met and never launches a real replacement,
 #: while the dead-on-arrival box burns an instance and an Elastic IP. `_is_dead`
 #: will not reap it (it never beat, so there is no stopped heartbeat); this
-#: deadline is the "launch timeout" that docstring defers to. Generous enough
-#: for a slow t3 cold boot plus a Ghost-image docker pull plus enrol, short
-#: enough that a stuck launch does not hold the floor hostage for long. See
-#: `_launch_stalled`.
-ENROLL_DEADLINE = timedelta(minutes=15)
+#: deadline is the "launch timeout" that docstring defers to. Ten minutes: a
+#: Ghost that has not dialled home within ten minutes of its instance coming up
+#: is treated as dead on arrival and cycled -- terminated, with the floor/scale-
+#: up launching a fresh one in its place. That is enough for a t3 cold boot, a
+#: Ghost-image docker pull and enrol in the ordinary case, and short enough that
+#: a stuck launch does not hold the floor hostage or burn an instance and an
+#: Elastic IP for long. See `_launch_stalled`.
+ENROLL_DEADLINE = timedelta(minutes=10)
 
 #: Task statuses that are still work: queued (waiting), claimed (handed out,
 #: not started), running. Matches the dispatcher's own "owes work" set.

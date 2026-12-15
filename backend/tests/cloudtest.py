@@ -481,13 +481,18 @@ def _sag(state, created_min_ago, seen=None, drain=False):
                   drain_requested_at=(_rnow if drain else None))
 
 
-check("_is_launch_stalled: running, never enrolled, past 15m is stalled",
-      _autoscale._is_launch_stalled(_sag("running", 20), _rnow) is True)
-check("_is_launch_stalled: provisioning, never enrolled, past 15m is stalled",
-      _autoscale._is_launch_stalled(_sag("provisioning", 20), _rnow) is True)
+check("_is_launch_stalled: running, never enrolled, past 10m is stalled",
+      _autoscale._is_launch_stalled(_sag("running", 12), _rnow) is True)
+check("_is_launch_stalled: provisioning, never enrolled, past 10m is stalled",
+      _autoscale._is_launch_stalled(_sag("provisioning", 12), _rnow) is True)
 check("_is_launch_stalled: still inside the deadline is NOT stalled (still booting)",
       _autoscale._is_launch_stalled(_sag("running", 2), _rnow) is False
-      and _autoscale._is_launch_stalled(_sag("running", 14), _rnow) is False)
+      and _autoscale._is_launch_stalled(_sag("running", 9), _rnow) is False)
+# The boundary moved from 15 to 10 minutes: a Ghost that never dialled home
+# within ten minutes of its instance coming up is dead on arrival and cycled.
+check("_is_launch_stalled: just past 10m is stalled, just inside is not",
+      _autoscale._is_launch_stalled(_sag("running", 11), _rnow) is True
+      and _autoscale._is_launch_stalled(_sag("running", 10), _rnow) is False)
 check("_is_launch_stalled: a Ghost that enrolled (has last_seen) is not stalled",
       _autoscale._is_launch_stalled(_sag("running", 20, seen=_rnow), _rnow) is False)
 check("_is_launch_stalled: cycling is excluded -- it enrolled on an earlier address",
