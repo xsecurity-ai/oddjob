@@ -62,7 +62,7 @@ export const blankCloudDraft = (): CloudDraft => ({
   server_url: '', ghost_insecure: false, ghost_auto_update: true,
   ghost_memory_limit_mib: '',
   max_instances: '10', rotate_minutes: '10',
-  autoscale_enabled: false, autoscale_hours: '6', autoscale_regions: [],
+  autoscale_enabled: false, autoscale_hours: '0.25', autoscale_regions: [],
   autoscale_min: '1', autoscale_max: '',
 })
 
@@ -143,7 +143,7 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
     autoscale_enabled: d.autoscale_enabled,
-    autoscale_hours: Number(d.autoscale_hours) || 6,
+    autoscale_hours: Number(d.autoscale_hours) || 0.25,
     autoscale_regions: d.autoscale_regions.map((r) => r.trim()).filter(Boolean),
     autoscale_min: Number(d.autoscale_min) || 1,
     autoscale_max: d.autoscale_max.trim() === '' ? null : Number(d.autoscale_max),

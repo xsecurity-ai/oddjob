@@ -331,7 +331,8 @@ st, a = call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.examp
              token=admin)
 check("autoscale_enabled defaults off", st == 200
       and (a or {}).get("autoscale_enabled") is False, f"status={st} {str(a)[:200]}")
-check("autoscale_hours defaults to 6", (a or {}).get("autoscale_hours") == 6)
+check("autoscale_hours defaults to 0.25 (fifteen minutes)",
+      (a or {}).get("autoscale_hours") == 0.25, str(a)[:200])
 check("autoscale_min defaults to 1", (a or {}).get("autoscale_min") == 1)
 check("autoscale_max defaults to unset", (a or {}).get("autoscale_max") is None)
 check("autoscale_regions defaults to all (empty list)",
@@ -387,9 +388,9 @@ check("eta_seconds: capacity floors at 1 (scale from zero)",
 check("wants_scale_up: 7h of work over a 6h threshold",
       _autoscale.wants_scale_up(7 * 3600, 6) is True
       and _autoscale.wants_scale_up(5 * 3600, 6) is False)
-check("wants_scale_down: under 30 min of work left",
-      _autoscale.wants_scale_down(20 * 60) is True
-      and _autoscale.wants_scale_down(40 * 60) is False)
+check("wants_scale_down: under 15 min of work left",
+      _autoscale.wants_scale_down(10 * 60) is True
+      and _autoscale.wants_scale_down(20 * 60) is False)
 
 # Staleness is a pure policy too: a Ghost a MINOR behind the server is stale
 # (patch drift is watchtower's job and would thrash on the per-commit build

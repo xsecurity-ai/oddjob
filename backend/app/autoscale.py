@@ -64,7 +64,12 @@ from .version import VERSION
 #: Scale-DOWN thresholds. Constants, not settings: the operator sets only the
 #: scale-up threshold (`autoscale_hours`); these are the "it's basically done"
 #: and "this one is doing nothing" lines, which do not vary by engagement.
-SCALE_DOWN_ETA = timedelta(minutes=30)   # whole project clears within this
+#: Fifteen minutes, matching the scale-up default (`autoscale_hours` 0.25h): the
+#: fleet grows while more than fifteen minutes of work is queued and winds back
+#: down once less than that remains. It does not flap at the boundary -- an idle
+#: Ghost is the only one scale-down ever cordons (a busy one is left alone), so
+#: near the line a working fleet simply holds.
+SCALE_DOWN_ETA = timedelta(minutes=15)   # whole project clears within this
 IDLE_GRACE = timedelta(minutes=15)       # a Ghost claimed nothing for this long
 
 #: ETA model. A kind with fewer than MIN_SAMPLES recent finishes has no trusted
