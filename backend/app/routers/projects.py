@@ -1205,6 +1205,20 @@ async def delete_contact(project: str, contact_id: int,
     await session.commit()
 
 
+#: The standing-order columns the automation worker acts on. A boolean is
+#: ON when true; a mode column is ON when it is anything but "off".
+_STANDING_ORDER_FIELDS = (
+    "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
+    "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei")
+
+
+def _order_on(field: str, value: object) -> bool:
+    """Whether a standing-order column's value counts as switched on."""
+    if field in ("auto_nmap", "auto_web", "auto_nuclei"):
+        return value not in (None, "off")
+    return bool(value)
+
+
 @router.patch("/{project}", response_model=ProjectOut)
 async def update_project(project: str, body: ProjectUpdate,
                          pr: Project = Depends(require_project("admin")),
@@ -1228,6 +1242,11 @@ async def update_project(project: str, body: ProjectUpdate,
     # all -- but a change to it is worth recording the way a change to the
     # technique ceiling is. Captured before the write; audited after.
     hook_before = pr.ghost_post_install
+    # Standing-order states before this edit, so a real off->on flip can
+    # be told from a form that merely re-saved an already-on policy.
+    # Captured before the setattr loop overwrites them.
+    orders_before = {f: _order_on(f, getattr(pr, f, None))
+                     for f in _STANDING_ORDER_FIELDS}
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
         # show the stored value, so saving any other field would wipe it.
@@ -1285,6 +1304,16 @@ async def update_project(project: str, body: ProjectUpdate,
         elif was == "active":
             await slack.announce(session, pr, slack.engagement_stopped(label))
     await broker.publish("projects", action="update", project=pr.code)
+    # A standing order that just turned ON should start working its
+    # backlog NOW, not on the next minute's worker cycle: poke the one
+    # worker so the operator who flipped the switch sees tasks queue
+    # within a moment rather than wondering whether it took. Only on a
+    # real off->on transition, so re-saving a form does not kick a cycle
+    # for a policy that was already running.
+    if any(f in data and _order_on(f, data[f]) and not orders_before[f]
+           for f in _STANDING_ORDER_FIELDS):
+        from ..automation import worker as _orders_worker
+        _orders_worker.wake()
     row = (await session.execute(_counts_query().where(Project.id == pr.id))).first()
     return _out(row, await load_all(session))
 

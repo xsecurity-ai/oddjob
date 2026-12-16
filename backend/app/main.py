@@ -334,7 +334,7 @@ async def lifespan(app: FastAPI):
 
         from sqlalchemy import select
 
-        from . import cloudaws
+        from . import autoscale, cloudaws
         from .cloud_loop_health import record as _clh
         from .db import SessionLocal as _Sess
         from .events import broker
@@ -492,9 +492,19 @@ async def lifespan(app: FastAPI):
             # errored): stamp the heartbeat so a frozen loop shows a stale one
             # in site_health. A true hang never reaches this line.
             _clh.mark_heartbeat()
-            # Re-check each minute; the per-Ghost interval is enforced by
-            # the cutoff above, not by this cadence.
-            await asyncio.sleep(60)
+            # Re-check each minute, OR at once when an operator just turned
+            # autoscaling on (autoscale.wake). The per-Ghost rotation
+            # interval is enforced by the cutoff above, not by this
+            # cadence, so a poked early sweep rotates nothing before its
+            # time -- it just lets a freshly enabled fleet start moving
+            # without a minute's wait. A wake that arrived mid-sweep is
+            # still set here, so the next sweep runs at once.
+            try:
+                await asyncio.wait_for(autoscale.wake_event.wait(), timeout=60)
+            except TimeoutError:
+                pass
+            finally:
+                autoscale.wake_event.clear()
 
     cloud_rotate_task = asyncio.create_task(_cloud_ip_rotation())
 

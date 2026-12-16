@@ -459,6 +459,7 @@ async def set_account(body: CloudAccountIn, request: Request,
     if acct is None:
         acct = CloudAccount(project_id=pr.id, provider="aws")
         session.add(acct)
+    was_on = bool(acct.autoscale_enabled)
     _apply(acct, body)
     # Same reason as set_autoscale: if this PUT turns autoscaling on but leaves
     # Server URL blank, pin the one this request resolves to so the unattended
@@ -469,6 +470,12 @@ async def set_account(body: CloudAccountIn, request: Request,
     await session.commit()
     await session.refresh(acct)
     await broker.publish("agents", action="cloud", project=pr.code)
+    # Autoscaling just turned on via the account PUT: poke the cloud loop
+    # so the fleet starts scaling to its floor at once, not on the next
+    # minute's sweep. Only on a real off->on change.
+    if acct.autoscale_enabled and not was_on:
+        from .. import autoscale
+        autoscale.wake()
     return _out(acct, await _live_count(session, acct.id), request)
 
 
@@ -638,6 +645,7 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     if own is None:
         own = _clone_account(eff, pr.id)
         session.add(own)
+    was_on = bool(own.autoscale_enabled)
     own.autoscale_enabled = body.enabled
     own.autoscale_min = body.min
     own.autoscale_max = body.max
@@ -663,6 +671,13 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     await session.commit()
     await session.refresh(own)
     await broker.publish("agents", action="cloud", project=pr.code)
+    # Autoscaling just turned on: poke the cloud-management loop so the
+    # fleet starts scaling to its floor within a moment, rather than
+    # waiting out the next minute's sweep. Only on a real off->on change,
+    # so re-saving the bounds on an already-on account does not poke.
+    if body.enabled and not was_on:
+        from .. import autoscale
+        autoscale.wake()
     return _effective_out(own, request, await _live_count(session, own.id))
 
 
