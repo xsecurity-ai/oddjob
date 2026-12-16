@@ -174,6 +174,55 @@ func TestBrokenTemplateIsUntestedNotFixed(t *testing.T) {
 	}
 }
 
+// When a template fails validation the operator must be told WHY, not
+// handed nuclei's contentless summary buried under an environment
+// warning. validateDetail keeps the specific [ERR] line and drops both
+// kinds of noise.
+func TestValidateDetailKeepsTheReasonAndDropsNoise(t *testing.T) {
+	v := execResult{
+		stderr: "WARNING: sonic/ast only supports (go1.17~1.26 and amd64 CPU)" +
+			" or (go1.20~1.26 and arm64 CPU), but your environment is not" +
+			" suitable and will fallback to encoding/json\n" +
+			`[ERR] Could not parse template poc.yaml: unknown field "matchers-condition"` + "\n" +
+			"[FTL] Could not validate templates: errors occurred during template validation\n",
+	}
+	got := validateDetail(v)
+	if strings.Contains(got, "sonic/ast") ||
+		strings.Contains(got, "fallback to encoding/json") {
+		t.Errorf("the sonic environment warning should be dropped: %q", got)
+	}
+	if strings.Contains(got, "Could not validate templates") {
+		t.Errorf("the contentless [FTL] summary should be dropped: %q", got)
+	}
+	if !strings.Contains(got, "unknown field") {
+		t.Errorf("the specific [ERR] reason must survive: %q", got)
+	}
+}
+
+// The specific error can land on stdout rather than stderr; keep both.
+func TestValidateDetailReadsStdoutToo(t *testing.T) {
+	v := execResult{
+		stderr: "WARNING: sonic/ast only supports ... fallback to encoding/json\n",
+		stdout: `[ERR] invalid template: matcher "status" has no values` + "\n",
+	}
+	got := validateDetail(v)
+	if !strings.Contains(got, "has no values") {
+		t.Errorf("a reason on stdout must survive: %q", got)
+	}
+}
+
+// With only noise present, report the raw tail rather than an empty
+// reason: "no detail" is worse hidden than shown.
+func TestValidateDetailNeverReturnsEmpty(t *testing.T) {
+	v := execResult{
+		stderr: "WARNING: sonic/ast only supports ... fallback to encoding/json\n" +
+			"[FTL] Could not validate templates: errors occurred during template validation\n",
+	}
+	if strings.TrimSpace(validateDetail(v)) == "" {
+		t.Error("an all-noise failure should still return the raw tail, not empty")
+	}
+}
+
 func TestPocRefusesWithNothingToRun(t *testing.T) {
 	r := runPoc(context.Background(), map[string]any{"url": "https://a.example"},
 		t.TempDir())

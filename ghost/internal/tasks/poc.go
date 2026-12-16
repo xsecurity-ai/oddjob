@@ -172,22 +172,37 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 	// `-dast` is NOT passed and `-code` is NOT enabled. A code
 	// template executes arbitrary commands on this host, which is
 	// the one thing choosing nuclei was meant to rule out.
-	argv := []string{
+	runArgv := []string{
 		"-t", tpath, "-u", target, "-jsonl", "-o", out,
 		"-silent", "-duc", "-irr",
-		// Validate before running: a template the model got slightly
-		// wrong otherwise reports "no match", which reads as FIXED.
-		// That is the single worst wrong answer this task can give.
-		"-validate",
 	}
-	if v := runCmd(ctx, 30*time.Second, "nuclei", argv...); v.code != 0 {
+
+	// Validate before running: a template the model got slightly wrong
+	// otherwise runs, matches nothing, and reads as FIXED -- the single
+	// worst wrong answer this task can give.
+	//
+	// Validation runs LOUD, deliberately not `-silent`. With `-silent`
+	// nuclei swallows the per-template `[ERR]` line that names the field
+	// that is wrong and prints only its generic
+	// `[FTL] errors occurred during template validation` -- a summary
+	// that is byte-for-byte identical for every broken template. So the
+	// operator sees a PoC that "could not test" and cannot tell what to
+	// fix, and the model asked to repair it on retest is handed no
+	// reason at all. `-v` restores the detail. Both streams are kept
+	// because the specific line can land on either, and the result is
+	// scrubbed below, so a credentialed template's quoted body stays
+	// redacted.
+	validateArgv := []string{
+		"-t", tpath, "-u", target, "-duc", "-irr", "-v", "-validate",
+	}
+	if v := runCmd(ctx, 30*time.Second, "nuclei", validateArgv...); v.code != 0 {
 		// Scrubbed too: a validation error quotes the offending
 		// template, which at this point has the credential in it.
 		return scrub(Result{
 			Status: "done", ExitCode: PocUnknown,
 			Output: pocJSON(target, PocUnknown, nil,
 				"the template did not validate, so it was never run: "+
-					tail(v.stderr, 400)),
+					validateDetail(v)),
 			Summary: "poc: template invalid, nothing was sent",
 		}, secret)
 	}
@@ -215,8 +230,7 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 		}
 	}
 
-	argv = argv[:len(argv)-1] // drop -validate; now actually run it
-	r := runCmd(ctx, timeout(args, PocTimeout), "nuclei", argv...)
+	r := runCmd(ctx, timeout(args, PocTimeout), "nuclei", runArgv...)
 	// `out` is filepath.Join of a MkdirTemp we created and a
 	// constant; nothing from the task reaches it.
 	body, _ := os.ReadFile(out) //nolint:gosec // G304: path is ours, not the caller's
@@ -251,6 +265,42 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 			Summary: fmt.Sprintf("poc: did not reproduce on %s", target),
 		}, secret)
 	}
+}
+
+// validateDetail pulls the useful reason out of a failed `nuclei
+// -validate`, across both of its streams, with the noise removed.
+//
+// Two kinds of noise crowd out the one line that matters. The first is
+// the `sonic/ast only supports …` WARNING: it prints on every nuclei run
+// on a Go build sonic has no fast path for (go>1.26 as of this writing),
+// nuclei falls back to encoding/json and carries on, so it says nothing
+// about the template and must not eat the character budget that the real
+// error needs. The second is nuclei's own
+// `[FTL] errors occurred during template validation` summary -- true but
+// contentless, identical for every broken template. Both are dropped
+// when anything more specific survives; if nothing does, the raw stderr
+// tail is returned rather than an empty string, because "no detail" is
+// still better reported than hidden.
+func validateDetail(v execResult) string {
+	keep := make([]string, 0, 8)
+	for _, line := range strings.Split(v.stderr+"\n"+v.stdout, "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case t == "":
+		case strings.Contains(t, "sonic/ast only supports"),
+			strings.Contains(t, "fallback to encoding/json"):
+		case strings.Contains(t, "Could not validate templates"):
+		default:
+			keep = append(keep, t)
+		}
+	}
+	joined := strings.Join(keep, "\n")
+	if strings.TrimSpace(joined) == "" {
+		// Nothing specific survived -- show the raw tail rather than
+		// claim there was no reason at all.
+		return tail(v.stderr, 400)
+	}
+	return tail(joined, 600)
 }
 
 // pocUnreachable -> why the host could not be reached, or "".
