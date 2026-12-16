@@ -359,6 +359,93 @@ async def _resolve(session: AsyncSession,
     return provider, token, model, source, base_url, cfg
 
 
+async def _resolve_with_failover(
+        session: AsyncSession,
+        pr: Project | None,
+) -> list[tuple[str, str, str, str, str | None, dict]]:
+    """-> list of (provider, token, model, source, base_url, cfg) tuples.
+
+    Returns the failover chain: the first tuple is the primary, the second
+    is the first fallback, and so on. The agent tries each in order until
+    one succeeds.
+
+    If the project has LLM profiles configured, they form the chain. If
+    not, the chain is just the single resolved configuration from _resolve.
+
+    A profile's token is NULL-inherits: if the profile's token column is
+    NULL, it inherits the project's default token for that provider. This
+    lets a project use different models on the same account without
+    duplicating the token.
+    """
+    # Get the default resolution (what _resolve would return).
+    default_provider, default_token, default_model, default_source, default_base_url, cfg = \
+        await _resolve(session, pr)
+
+    # If no project, there are no profiles -- just the default.
+    if not pr:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    # Load the project's profiles, ordered by priority.
+    from ..models import LlmProfile
+    result = await session.execute(
+        select(LlmProfile)
+        .where(LlmProfile.project_id == pr.id)
+        .order_by(LlmProfile.priority)
+    )
+    profiles = result.scalars().all()
+
+    # If no profiles, just the default.
+    if not profiles:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    # Build the failover chain from the profiles.
+    chain = []
+    for profile in profiles:
+        provider = profile.provider.lower()
+        if provider not in ("anthropic", "openai", "local"):
+            continue  # Skip invalid providers.
+
+        # Token: profile's token, or inherit the project's default for this provider.
+        if profile.token:
+            token = profile.token.strip()
+            source = "profile"
+        else:
+            # Inherit from the project's default token for this provider.
+            proj_token = {"anthropic": pr.agent_anthropic_token,
+                          "openai": pr.agent_openai_token,
+                          "local": pr.agent_local_token}[provider]
+            token = (proj_token or "").strip()
+            source = "project" if token else "site"
+            if not token:
+                # Fall back to site token.
+                site_token = str(cfg.get(f"agent.{provider}_token") or "")
+                token = site_token.strip()
+
+        # Model: profile's model, or the project's default for this provider.
+        model = profile.model.strip() or DEFAULT_MODEL[provider]
+
+        # Base URL: only for local providers.
+        base_url = None
+        if provider == "local":
+            if profile.base_url:
+                base_url = profile.base_url.strip() or None
+            elif pr.agent_local_base_url:
+                base_url = str(pr.agent_local_base_url).strip() or None
+            if not base_url:
+                base_url = str(cfg.get("agent.local_base_url") or "").strip() or None
+
+        chain.append((provider, token, model, source, base_url, cfg))
+
+    # If no valid profiles, fall back to the default.
+    if not chain:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    return chain
+
+
 def thread_messages(raw: Iterable[str]) -> list[dict]:
     """A stored thread, back in the shape a provider accepts.
 
@@ -943,7 +1030,10 @@ async def chat(body: ChatRequest, project: str = Query(...),
     are governed separately by `agent.allow_writes`, and a reader asking
     questions about data they can already see adds no access.
     """
-    provider, token, model, source, base_url, cfg = await _resolve(session, pr)
+    # Resolve the failover chain. The first entry is the primary; the rest
+    # are fallbacks tried in order if the primary fails.
+    chain = await _resolve_with_failover(session, pr)
+    provider, token, model, source, base_url, cfg = chain[0]
     if provider == "local" and not base_url:
         raise HTTPException(
             422, "no local model server URL configured. Set it in "
@@ -1080,20 +1170,39 @@ async def chat(body: ChatRequest, project: str = Query(...),
         project_id=(pr.id if pr else None),
         session_id=(sess.id if sess else None),
         turbo=bool(sess is not None and getattr(sess, "turbo", False)))
-    try:
-        with gate.active(gate_ctx):
-            if provider == "anthropic":
-                reply = await anthropic_chat(token, model, system, messages,
-                                             tools, run, max_steps)
-            else:
-                # openai and local share the API; only the base URL differs.
-                reply = await openai_chat(token, model, system, messages,
-                                          tools, run, max_steps,
-                                          base_url=base_url)
-    except AgentError as e:
-        raise HTTPException(502, str(e)) from e
-    except Exception as e:
-        raise HTTPException(502, f"{type(e).__name__}: {e}") from e
+    # Try each profile in the failover chain until one succeeds.
+    reply = None
+    last_error = None
+    for prov, tok, mdl, _src, burl, _cfg in chain:
+        try:
+            with gate.active(gate_ctx):
+                if prov == "anthropic":
+                    reply = await anthropic_chat(tok, mdl, system, messages,
+                                                 tools, run, max_steps)
+                else:
+                    # openai and local share the API; only the base URL differs.
+                    reply = await openai_chat(tok, mdl, system, messages,
+                                              tools, run, max_steps,
+                                              base_url=burl)
+            # Success: update the provider/model for the usage row and response.
+            provider, token, model = prov, tok, mdl
+            break
+        except AgentError as e:
+            last_error = e
+            log.warning("agent: %s failed, trying next profile: %s",
+                        f"{prov}/{mdl}", e)
+            continue
+        except Exception as e:
+            last_error = e
+            log.warning("agent: %s failed with %s, trying next profile",
+                        f"{prov}/{mdl}", type(e).__name__)
+            continue
+
+    if reply is None:
+        # All profiles failed.
+        if isinstance(last_error, AgentError):
+            raise HTTPException(502, str(last_error)) from last_error
+        raise HTTPException(502, f"{type(last_error).__name__}: {last_error}") from last_error
 
     steps_out = _redact_steps(reply.steps)
 
