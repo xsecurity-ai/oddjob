@@ -1,0 +1,752 @@
+"""The `/oddjob` slash command -- the operator's console in the channel.
+
+Transport lives in `slack_socket` (it ACKs the envelope and hands the
+payload here); every DECISION is in this module, so the whole surface can
+be driven in a test with a plain dict and no websocket -- the same split
+`slackchat` keeps for the @mention path.
+
+**One command, `/oddjob`, with subcommands.** Replies are EPHEMERAL (only
+the caller sees them, `response_type` left at Slack's default) so an
+engagement channel does not fill with query output. The exception is
+`question`, which is a conversation: it posts the question into the
+channel and threads the agent's answer under it, exactly like a mention.
+
+**Authorization is the same two gates the mention path uses**
+(`slackchat.authorise`): the CHANNEL decides which engagement is in play,
+the caller's linked Oddjob user decides what they may do, and a caller
+whose Slack account is not linked is told to link it. On top of that:
+
+    get_target / get_vulns / get_vuln_by_id / get_ghosts (reads)  readonly
+    verbosity / pause_operations / resume_operations             user
+    get_ghosts autoscale_* (writes)                              admin
+    add_user                                                     admin + the
+                                                                site write
+                                                                switch
+    question                                                    any role, and
+                                                                the answer
+                                                                switch
+
+Nothing here reads a credential value or runs a scanner: the slash
+command is a console over what Oddjob already knows plus the few controls
+(pause, autoscale, membership) the mention path already exposes as tools.
+"""
+from __future__ import annotations
+
+import logging
+
+import httpx
+
+from .db import SessionLocal
+
+log = logging.getLogger("oddjob.slackcmd")
+
+#: One place the help text lives, shown for `help`, no subcommand, or an
+#: unknown one. Kept terse: it is posted into a chat, not a manual.
+HELP = (
+    "*`/oddjob` — the engagement console for this channel.*\n"
+    "• `question <text>` — ask the agent; answer threads in the channel\n"
+    "• `get_target <host>` — what Oddjob knows about one host\n"
+    "• `get_vulns <severity>` — findings at a severity "
+    "(critical/high/medium/low/info)\n"
+    "• `get_vuln_by_id <id>` — everything about one finding\n"
+    "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
+    " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
+    "• `pause_operations` / `resume_operations` — stop/start this "
+    "project's Ghosts taking new work\n"
+    "• `verbosity [debug|default|quality]` — how much this channel hears\n"
+    "• `add_user <@slack|handle> <email> [role]` — grant someone access\n"
+    "_Reads need read-only; pause and verbosity need user; autoscale and "
+    "add_user need admin._")
+
+
+# ====================================================================
+# Posting back
+# ====================================================================
+async def _respond(response_url: str, text: str, *, in_channel: bool = False
+                   ) -> None:
+    """Answer the slash command through its `response_url`.
+
+    Ephemeral by default -- a query result is for the person who asked,
+    not the room. Never raises: a console that 500s the websocket worker
+    because Slack was briefly unreachable is worse than a dropped reply.
+    """
+    if not response_url:
+        return
+    body = {"response_type": "in_channel" if in_channel else "ephemeral",
+            "text": text}
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post(response_url, json=body)
+    except Exception as e:                           # noqa: BLE001
+        log.warning("slack slash-command response failed: %s", e)
+
+
+# ====================================================================
+# Links back into the UI
+# ====================================================================
+def _ui_vuln(base: str | None, code: str | None, vuln_id: int) -> str | None:
+    from .slack import finding_link
+    return finding_link(base, code, vuln_id)
+
+
+def _ui_target(base: str | None, code: str | None, host: str) -> str | None:
+    if not base or not code or not host:
+        return None
+    return f"{base.rstrip('/')}/projects/{code.upper()}/targets/{host}"
+
+
+def _ui_ghosts(base: str | None, code: str | None) -> str | None:
+    if not base or not code:
+        return None
+    return f"{base.rstrip('/')}/projects/{code.upper()}/ghosts"
+
+
+def _need(role: str | None, level: str) -> bool:
+    """True when `role` is at least `level` on this project."""
+    from .models import ROLE_ORDER
+    return ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER.get(level, 99)
+
+
+# ====================================================================
+# Entry point
+# ====================================================================
+async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
+                     cfg: dict) -> None:
+    """One `/oddjob` invocation, start to posted reply.
+
+    `cfg` is read fresh by the socket per invocation, so a toggle in the
+    UI takes effect without waiting for the socket to rotate.
+    """
+    text = (payload.get("text") or "").strip()
+    response_url = payload.get("response_url") or ""
+    channel_id = payload.get("channel_id") or ""
+    channel_name = payload.get("channel_name") or ""
+    user_id = payload.get("user_id") or ""
+
+    sub, _, rest = text.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if not sub or sub in ("help", "?", "-h", "--help"):
+        await _respond(response_url, HELP)
+        return
+
+    known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
+             "get_ghosts", "pause_operations", "resume_operations",
+             "verbosity", "add_user"}
+    if sub not in known:
+        await _respond(response_url,
+                       f"Unknown subcommand `{sub}`.\n\n{HELP}")
+        return
+
+    from .slack import workspace_key
+    from .slackchat import authorise
+
+    async with SessionLocal() as session:
+        authz = await authorise(
+            session, cfg, workspace_key=workspace_key(bot_token),
+            channel_id=channel_id, channel_name=channel_name,
+            slack_user_id=user_id)
+        if not authz.ok:
+            await _respond(response_url, authz.refusal)
+            return
+
+        base = cfg.get("site.base_url")
+        try:
+            if sub == "question":
+                await _cmd_question(session, authz, rest, cfg=cfg,
+                                    bot_token=bot_token, bot_user_id=bot_user_id,
+                                    channel_id=channel_id, user_id=user_id,
+                                    response_url=response_url)
+            elif sub == "get_target":
+                await _respond(response_url,
+                               await _cmd_get_target(session, authz, rest, base))
+            elif sub == "get_vulns":
+                await _respond(response_url,
+                               await _cmd_get_vulns(session, authz, rest, base))
+            elif sub == "get_vuln_by_id":
+                await _respond(response_url,
+                               await _cmd_get_vuln_by_id(session, authz, rest,
+                                                         base))
+            elif sub == "get_ghosts":
+                await _respond(response_url,
+                               await _cmd_get_ghosts(session, authz, rest, cfg,
+                                                     base))
+            elif sub in ("pause_operations", "resume_operations"):
+                await _respond(response_url,
+                               await _cmd_pause(session, authz,
+                                                resume=(sub == "resume_operations")))
+            elif sub == "verbosity":
+                await _respond(response_url,
+                               await _cmd_verbosity(session, authz, rest, cfg))
+            elif sub == "add_user":
+                await _respond(response_url,
+                               await _cmd_add_user(session, authz, rest,
+                                                   bot_token=bot_token))
+        except Exception:                            # noqa: BLE001
+            log.exception("slack /oddjob %s failed", sub)
+            await _respond(response_url,
+                           ":warning: Something went wrong running that. The "
+                           "error is in Oddjob's log.")
+
+
+# ====================================================================
+# question -- reuses the whole mention path
+# ====================================================================
+async def _cmd_question(session, authz, rest, *, cfg, bot_token, bot_user_id,
+                        channel_id, user_id, response_url) -> None:
+    """Ask the agent, and thread the answer under the question.
+
+    Delegates to `slackchat.handle`, so the identity, confinement, tool
+    set, model and multi-ask guarantee are exactly the mention path's --
+    there is no second agent implementation to drift. The answer-questions
+    switch is checked here because `handle` does not (the socket checks it
+    for mentions before `handle` is ever reached)."""
+    q = rest.strip()
+    if not q:
+        await _respond(response_url, "_Usage:_ `/oddjob question <your "
+                                     "question>`")
+        return
+    if not bool(cfg.get("slack.answer_questions", False)):
+        await _respond(response_url, "Answering questions from Slack is "
+                                     "switched off for this install "
+                                     "(Site Config → Slack).")
+        return
+
+    from . import slack
+    from .slackchat import Incoming, handle
+
+    # A visible root for the thread, so the answer has somewhere to hang
+    # and the room sees what was asked. Ephemeral would thread under
+    # nothing.
+    head = await slack.post(bot_token, channel_id,
+                            f":question: <@{user_id}> asked: {q}")
+    thread = head.ts or None
+    inc = Incoming(channel=channel_id, ts=head.ts or "",
+                   thread_ts=head.ts or "", user=user_id, text=q,
+                   history=[{"user": user_id, "text": q}])
+    answer = await handle(inc, bot_token, bot_user_id, cfg)
+    if answer:
+        await slack.post(bot_token, channel_id, answer, thread_ts=thread)
+    # Nothing ephemeral: the thread carries the whole exchange.
+
+
+# ====================================================================
+# get_target
+# ====================================================================
+async def _cmd_get_target(session, authz, rest, base) -> str:
+    from sqlalchemy import func, select
+
+    from .models import Service, Target, Vuln, WebAddress
+    from .targetshare import in_project
+
+    host = rest.strip().split()[0] if rest.strip() else ""
+    if not host:
+        return "_Usage:_ `/oddjob get_target <hostname>`"
+    pr = authz.project
+    t = (await session.execute(
+        select(Target).where(in_project(pr.id), Target.host == host))
+    ).scalar_one_or_none()
+    if t is None:
+        return (f"No target `{host}` in *{pr.code}*. (The host must already "
+                f"be in the engagement.)")
+
+    # `Target.addresses` is a selectin relationship, so it is already
+    # loaded with the row -- no lazy IO on this async session.
+    ips = sorted(t.ip_addresses)
+    ports = (await session.execute(
+        select(Service.port, Service.protocol, Service.name)
+        .where(Service.target_id == t.id)
+        .order_by(Service.port))).all()
+    nweb = await session.scalar(select(func.count()).select_from(WebAddress)
+                                .where(WebAddress.target_id == t.id))
+    nvuln = await session.scalar(select(func.count()).select_from(Vuln)
+                                 .where(Vuln.target_id == t.id))
+
+    if t.alive is None:
+        scanned = "never probed"
+    elif t.alive:
+        scanned = "alive"
+    else:
+        scanned = "probed, no response"
+
+    lines = [f"*{host}* · _{t.kind}_ in *{pr.code}*"]
+    lines.append(f"*IPs:* {', '.join(f'`{a}`' for a in ips) if ips else '_none resolved_'}")
+    lines.append(f"*Scanned:* {scanned}")
+    if ports:
+        shown = ", ".join(
+            f"`{p}/{proto}`" + (f" {name}" if name else "")
+            for p, proto, name in ports[:20])
+        more = f" (+{len(ports) - 20} more)" if len(ports) > 20 else ""
+        lines.append(f"*Open ports:* {shown}{more}")
+    else:
+        lines.append("*Open ports:* _none recorded_")
+    lines.append(f"*Web enum:* {nweb or 0} captured exchange(s)")
+    lines.append(f"*Findings:* {nvuln or 0}")
+    link = _ui_target(base, pr.code, host)
+    if link:
+        lines.append(f"<{link}|open {host} in Oddjob>")
+    return "\n".join(lines)
+
+
+# ====================================================================
+# get_vulns
+# ====================================================================
+#: What the words map to. `info` is spelled a couple of ways people reach
+#: for; everything else is the stored value.
+_SEV_ALIASES = {"crit": "critical", "critical": "critical", "high": "high",
+                "med": "medium", "medium": "medium", "low": "low",
+                "info": "info", "informational": "info", "none": "info"}
+
+
+async def _cmd_get_vulns(session, authz, rest, base) -> str:
+    from sqlalchemy import select
+
+    from .models import Target, Vuln
+    from .targetshare import in_project
+
+    want = rest.strip().split()[0].lower() if rest.strip() else ""
+    sev = _SEV_ALIASES.get(want)
+    if sev is None:
+        return ("_Usage:_ `/oddjob get_vulns <severity>` — one of "
+                "critical, high, medium, low, info.")
+    pr = authz.project
+    rows = (await session.execute(
+        select(Vuln.id, Vuln.title, Vuln.severity, Vuln.triage, Target.host)
+        .join(Target, Target.id == Vuln.target_id)
+        .where(in_project(pr.id), Vuln.severity == sev)
+        .order_by(Vuln.id.desc()).limit(60))).all()
+    if not rows:
+        return f"No *{sev}* findings in *{pr.code}*."
+
+    # triage -> a short TP/FP tag. The three non-default states are the
+    # ones worth a word; `needs_investigating` is the quiet default.
+    tag = {"true_positive": "TP", "false_positive": "FP",
+           "verified_benign": "benign"}
+    lines = [f"*{sev.upper()} findings in {pr.code}* "
+             f"({len(rows)}{'+' if len(rows) == 60 else ''}):"]
+    for vid, title, _sev, triage, host in rows:
+        link = _ui_vuln(base, pr.code, vid)
+        head = f"<{link}|#{vid}>" if link else f"#{vid}"
+        t = tag.get(triage)
+        suffix = f" · {t}" if t else ""
+        lines.append(f"{head} `{host}` — {title[:90]}{suffix}")
+    return "\n".join(lines)
+
+
+# ====================================================================
+# get_vuln_by_id
+# ====================================================================
+async def _cmd_get_vuln_by_id(session, authz, rest, base) -> str:
+    from sqlalchemy import select
+
+    from .models import Poc, Target, Vuln
+    from .targetshare import in_project
+
+    raw = rest.strip().split()[0] if rest.strip() else ""
+    raw = raw.lstrip("#")
+    if not raw.isdigit():
+        return "_Usage:_ `/oddjob get_vuln_by_id <id>`"
+    vid = int(raw)
+    pr = authz.project
+    row = (await session.execute(
+        select(Vuln, Target.host)
+        .join(Target, Target.id == Vuln.target_id)
+        .where(in_project(pr.id), Vuln.id == vid))).first()
+    if row is None:
+        return f"No finding `#{vid}` in *{pr.code}* (or it is not yours to see)."
+    v, host = row
+
+    triage_label = {"true_positive": "true positive",
+                    "false_positive": "false positive",
+                    "verified_benign": "verified benign",
+                    "needs_investigating": "needs investigating"}
+    where = "/".join(x for x in (str(v.port) if v.port else None,
+                                 v.protocol) if x)
+    lines = [f"*#{v.id} — {v.title}*",
+             f"*Severity:* {v.severity.upper()} · *Host:* `{host}`"
+             + (f" · *Port:* `{where}`" if where else ""),
+             f"*Status:* {v.status} · *Triage:* "
+             f"{triage_label.get(v.triage, v.triage)} · *Verification:* "
+             f"{v.verification_status} · *POE:* {v.poe_level}"]
+
+    npoc = await session.scalar(
+        select(Poc.id).where(Poc.vuln_id == v.id).limit(1))
+    if npoc is not None:
+        from . import pocwork
+        poc = (await session.execute(
+            select(Poc).where(Poc.vuln_id == v.id)
+            .order_by(Poc.id.desc()).limit(1))).scalar_one()
+        lines.append(f"*PoC:* {pocwork.availability(poc)}")
+    if v.description:
+        d = v.description.strip()
+        lines.append(d[:1500] + ("\n…(truncated — see Oddjob)"
+                                 if len(d) > 1500 else ""))
+    link = _ui_vuln(base, pr.code, v.id)
+    if link:
+        lines.append(f"<{link}|open #{v.id} in Oddjob>")
+    return "\n".join(lines)
+
+
+# ====================================================================
+# pause_operations / resume_operations
+# ====================================================================
+async def _cmd_pause(session, authz, *, resume: bool) -> str:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from . import audit
+    from .events import broker
+    from .models import Agent
+
+    if not _need(authz.role, "user"):
+        return "Pausing operations needs the *user* role on this project."
+    pr = authz.project
+    # This project's live Ghosts only: a running fleet, not the disabled
+    # or retired rows. Scoped to the one engagement the channel owns, so a
+    # pause in one client's channel never reaches another's Ghosts.
+    agents = (await session.execute(
+        select(Agent).where(
+            Agent.project_id == pr.id, Agent.status != "disabled",
+            Agent.retired_at.is_(None)))).scalars().all()
+    now = datetime.now(UTC)
+    changed = 0
+    for a in agents:
+        if resume and a.paused_at is not None:
+            a.paused_at = None
+            changed += 1
+        elif not resume and a.paused_at is None:
+            a.paused_at = now
+            changed += 1
+    if changed:
+        await audit.record(
+            session, "ui", "ghost.pause", user=authz.user,
+            project_code=pr.code,
+            detail=(f"via slack: {'resumed' if resume else 'paused'} "
+                    f"{changed} of {len(agents)} live ghost(s)"))
+    await session.commit()
+    await broker.publish("agents", action="pause", project=pr.code)
+    verb = "resumed" if resume else "paused"
+    if not agents:
+        return f"*{pr.code}* has no live Ghosts to {verb.rstrip('d')}."
+    return (f"{verb.capitalize()} *{changed}* of {len(agents)} live Ghost(s) "
+            f"in *{pr.code}*. "
+            + ("They will take new work again."
+               if resume else "They will finish current tasks but take no new "
+                              "work until resumed."))
+
+
+# ====================================================================
+# verbosity
+# ====================================================================
+async def _cmd_verbosity(session, authz, rest, cfg) -> str:
+    from .models import SLACK_VERBOSITY_LEVELS
+
+    pr = authz.project
+    want = rest.strip().split()[0].lower() if rest.strip() else ""
+    site_default = (cfg.get("slack.verbosity") or "debug")
+    if not want:
+        cur = pr.slack_verbosity or f"{site_default} (site default)"
+        return (f"*{pr.code}* verbosity: *{cur}*\n"
+                f"Set with `/oddjob verbosity <{'|'.join(SLACK_VERBOSITY_LEVELS)}>`"
+                f".\n_debug_ = everything · _default_ = findings, new users, "
+                f"permission changes · _quality_ = only validated findings.")
+    if not _need(authz.role, "user"):
+        return "Changing verbosity needs the *user* role on this project."
+    if want not in SLACK_VERBOSITY_LEVELS:
+        return (f"`{want}` is not a level. Choose one of "
+                f"{', '.join(SLACK_VERBOSITY_LEVELS)}.")
+    pr.slack_verbosity = want
+    await session.commit()
+    return (f"*{pr.code}* verbosity set to *{want}*. "
+            f"This channel now hears "
+            + {"debug": "everything.",
+               "default": "findings, new users and permission changes.",
+               "quality": "only validated findings."}[want])
+
+
+# ====================================================================
+# get_ghosts
+# ====================================================================
+async def _cmd_get_ghosts(session, authz, rest, cfg, base) -> str:
+    fn, _, arg = rest.strip().partition(" ")
+    fn = fn.strip().lower()
+    arg = arg.strip()
+    if not fn:
+        return ("_Usage:_ `/oddjob get_ghosts <function>` — "
+                "`autoscale_detail`, `autoscale enable|disable`, "
+                "`autoscale_min <n>`, `autoscale_max <n>`, `get_ips`.")
+    if fn == "get_ips":
+        return await _ghosts_get_ips(session, authz)
+    if fn == "autoscale_detail":
+        return await _ghosts_autoscale_detail(session, authz, base)
+    if fn in ("autoscale_min", "autoscale_max"):
+        return await _ghosts_autoscale_bound(session, authz, cfg, fn, arg)
+    if fn == "autoscale":
+        a = arg.lower()
+        if a in ("enable", "enabled", "on"):
+            return await _ghosts_autoscale_toggle(session, authz, cfg, True)
+        if a in ("disable", "disabled", "off"):
+            return await _ghosts_autoscale_toggle(session, authz, cfg, False)
+        return "_Usage:_ `/oddjob get_ghosts autoscale enable|disable`"
+    return (f"Unknown ghosts function `{fn}`. Try `autoscale_detail`, "
+            f"`autoscale enable|disable`, `autoscale_min <n>`, "
+            f"`autoscale_max <n>`, `get_ips`.")
+
+
+async def _ghosts_get_ips(session, authz) -> str:
+    from . import ghostip
+
+    pr = authz.project
+    rows = await ghostip.history_for_project(session, pr.id)
+    if not rows:
+        return f"No recorded Ghost IPs for *{pr.code}* yet."
+    out = ["Ghost Name,Ghost IP,IP Allocated,IP Released"]
+    for r in rows:
+        alloc = r.allocated_at.isoformat() if r.allocated_at else ""
+        released = r.released_at.isoformat() if r.released_at else "active"
+        # Names/IPs do not contain commas, but be safe about it.
+        name = (r.ghost_name or "").replace(",", " ")
+        out.append(f"{name},{r.ip or ''},{alloc},{released}")
+    body = "\n".join(out)
+    if len(body) > 3500:
+        body = body[:3500] + "\n… (truncated — export from Oddjob for the rest)"
+    return f"*Ghost IPs for {pr.code}* ({len(rows)} row(s)):\n```\n{body}\n```"
+
+
+async def _ghosts_autoscale_detail(session, authz, base) -> str:
+    from sqlalchemy import func, select
+
+    from . import cloudaws
+    from .models import Agent
+
+    pr = authz.project
+    acct = await cloudaws.effective_account(session, pr.id)
+    if acct is None:
+        return f"*{pr.code}* has no cloud account configured."
+    live = await session.scalar(
+        select(func.count()).select_from(Agent).where(
+            Agent.cloud_account_id == acct.id,
+            Agent.cloud_state.in_(("provisioning", "running", "cycling"))))
+    scope = "site" if acct.project_id is None else "project"
+    on = bool(acct.autoscale_enabled)
+    mx = acct.autoscale_max if acct.autoscale_max is not None \
+        else "account ceiling"
+    lines = [f"*Autoscale for {pr.code}* (account scope: _{scope}_)",
+             f"*Enabled:* {'yes' if on else 'no'}",
+             f"*Min:* {acct.autoscale_min} · *Max:* {mx}",
+             f"*Live instances:* {int(live or 0)}",
+             f"*Region:* {acct.region} · *Type:* {acct.instance_type}"]
+    link = _ui_ghosts(base, pr.code)
+    if link:
+        lines.append(f"<{link}|open Ghosts in Oddjob>")
+    return "\n".join(lines)
+
+
+async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool) -> str:
+    if not _need(authz.role, "admin"):
+        return "Changing autoscaling needs the *admin* role on this project."
+    own, err = await _apply_autoscale(session, authz, cfg, enabled=enabled)
+    if err:
+        return err
+    return (f"Autoscaling *{'enabled' if enabled else 'disabled'}* for "
+            f"*{authz.project.code}* (min={own.autoscale_min}, "
+            f"max={own.autoscale_max if own.autoscale_max is not None else 'account ceiling'})."
+            + ("" if own.server_url or not enabled else
+               " ⚠️ No server URL is set, so the unattended floor cannot "
+               "launch — set one on the Ghosts page."))
+
+
+async def _ghosts_autoscale_bound(session, authz, cfg, which, arg) -> str:
+    if not _need(authz.role, "admin"):
+        return "Changing autoscaling needs the *admin* role on this project."
+    if not arg.strip().isdigit():
+        return f"_Usage:_ `/oddjob get_ghosts {which} <whole number>`"
+    n = int(arg.strip())
+    if which == "autoscale_min":
+        own, err = await _apply_autoscale(session, authz, cfg, amin=n)
+    else:
+        own, err = await _apply_autoscale(session, authz, cfg, amax=n)
+    if err:
+        return err
+    return (f"*{authz.project.code}* autoscale min={own.autoscale_min}, "
+            f"max={own.autoscale_max if own.autoscale_max is not None else 'account ceiling'} "
+            f"(enabled: {'yes' if own.autoscale_enabled else 'no'}).")
+
+
+async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
+                           amax=None):
+    """Turn autoscaling on/off or set a bound for THIS project. -> (own, err).
+
+    Mirrors `routers/cloud.set_autoscale`: it clones the site account into
+    a project override on the first change (one project's autoscaling must
+    not change another's), holds the strict min<max rule, pins a server URL
+    so the unattended floor can launch, audits with a slack-sourced detail,
+    and wakes the cloud loop on a real off->on. The one difference is the
+    pinned URL: the router infers it from the HTTP request, which a slash
+    command does not have, so it uses the configured `site.base_url`.
+    """
+    from . import audit, cloudaws
+    from .events import broker
+    from .routers.cloud import _clone_account
+
+    pr = authz.project
+    eff = await cloudaws.effective_account(session, pr.id)
+    if eff is None:
+        return None, f"*{pr.code}* has no cloud account configured."
+    own = await cloudaws.project_account(session, pr.id)
+    cloned = own is None
+    if own is None:
+        own = _clone_account(eff, pr.id)
+        session.add(own)
+
+    new_min = own.autoscale_min if amin is None else amin
+    new_max = own.autoscale_max if amax is None else amax
+    if new_min < 1:
+        return None, "Minimum must be at least 1."
+    if new_max is not None and new_max <= new_min:
+        return None, (f"Maximum ({new_max}) must be greater than minimum "
+                      f"({new_min}).")
+
+    was_on = bool(own.autoscale_enabled)
+    if enabled is not None:
+        own.autoscale_enabled = enabled
+    own.autoscale_min = new_min
+    own.autoscale_max = new_max
+
+    base = (cfg.get("site.base_url") or "").strip()
+    pinned = False
+    if own.autoscale_enabled and not own.server_url \
+            and base.startswith(("http://", "https://")):
+        own.server_url = base.rstrip("/")
+        pinned = True
+
+    await audit.record(
+        session, "ui", "cloud.autoscale", user=authz.user,
+        project_code=pr.code,
+        detail=(f"via slack: autoscaling "
+                f"{'on' if own.autoscale_enabled else 'off'} "
+                f"min={own.autoscale_min} "
+                f"max={own.autoscale_max if own.autoscale_max is not None else 'account ceiling'}"
+                + (" (created project override from the site account)"
+                   if cloned else "")
+                + (f" (pinned server_url={own.server_url})" if pinned else "")))
+    await session.commit()
+    await session.refresh(own)
+    await broker.publish("agents", action="cloud", project=pr.code)
+    if own.autoscale_enabled and not was_on:
+        from . import autoscale
+        autoscale.wake()
+    return own, None
+
+
+# ====================================================================
+# add_user
+# ====================================================================
+async def _cmd_add_user(session, authz, rest, *, bot_token) -> str:
+    """Grant someone access to this engagement, and link their Slack id.
+
+    Admin-gated and behind the site write switch, exactly like the
+    membership tool on the mention path -- the grant itself goes through
+    `slackchat.apply_grant`, which audits and announces, so a permission
+    change made from chat is as findable as one made in the UI. The role
+    defaults to `user`.
+    """
+    from sqlalchemy import select
+
+    from . import slack
+    from .models import ROLES, User, UserSlackIdentity
+    from .security import hash_password
+    from .slackchat import apply_grant
+
+    if not authz.members:
+        return ("Adding users from Slack is switched off for this install "
+                "(it needs the site write switch).")
+    if not authz.project_admin:
+        return "Adding a user needs *admin* on this project."
+
+    parts = rest.split()
+    if len(parts) < 2:
+        return ("_Usage:_ `/oddjob add_user <@slack|handle> <email> [role]`")
+    handle_raw, email = parts[0], parts[1]
+    role = parts[2].lower() if len(parts) >= 3 else "user"
+    if role not in ROLES:
+        return f"`{role}` is not a role. One of {', '.join(ROLES)}."
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return f"`{email}` does not look like an email address."
+
+    # Strip a Slack mention wrapper (<@U123|name> or <@U123>) down to the id
+    # or handle a person typed.
+    handle = handle_raw.strip().lstrip("@")
+    if handle.startswith("<") and handle.endswith(">"):
+        handle = handle[1:-1].split("|")[-1].lstrip("@")
+
+    pr = authz.project
+    email = email.strip().lower()
+
+    # Find or create the Oddjob user by email -- the email is the identity
+    # that outlives any one engagement, so a second grant re-uses the same
+    # account rather than making a duplicate.
+    target = (await session.execute(
+        select(User).where(User.email == email))).scalar_one_or_none()
+    created_user = False
+    if target is None:
+        # The same username derivation the UI's invite uses, collision
+        # resolved the same way, so an account made from chat is
+        # indistinguishable from one made on the form.
+        import secrets as _secrets
+
+        from .routers.auth import _free_username, username_from_email
+        uname = username_from_email(email)
+        clash = (await session.execute(
+            select(User).where(User.username == uname))).scalar_one_or_none()
+        if clash is not None:
+            uname = await _free_username(session, uname) or uname
+        # No usable password: the account exists so it can be granted and
+        # can sign in through SSO / a reset, not so it can be logged into
+        # with a secret typed in a chat message.
+        target = User(username=uname, email=email,
+                      password_hash=hash_password(_secrets.token_urlsafe(24)))
+        session.add(target)
+        await session.flush()
+        created_user = True
+
+    grant = await apply_grant(session, pr, target, role, actor=authz.user,
+                              channel=authz.channel,
+                              slack_user_id=authz.slack_user_id)
+
+    # Best-effort Slack identity link, so the person can then use the bot
+    # themselves. Confirmed here because an admin naming them is the
+    # authority the self-serve `/slack/me` flow otherwise supplies; a
+    # lookup miss is not fatal to the grant that already happened.
+    linked = ""
+    try:
+        from datetime import UTC, datetime
+        uid, _why = await slack.find_user(bot_token, handle, email)
+        if uid:
+            wk = slack.workspace_key(bot_token)
+            exists = (await session.execute(
+                select(UserSlackIdentity).where(
+                    UserSlackIdentity.user_id == target.id,
+                    UserSlackIdentity.workspace_key == wk))
+            ).scalar_one_or_none()
+            if exists is None:
+                session.add(UserSlackIdentity(
+                    user_id=target.id, workspace_key=wk, handle=handle,
+                    slack_user_id=uid, confirmed_at=datetime.now(UTC)))
+                await session.commit()
+                linked = " Slack account linked."
+            elif exists.slack_user_id == uid:
+                linked = " Slack account already linked."
+        else:
+            linked = " (Could not match a Slack account to link — they can " \
+                     "link it themselves later.)"
+    except Exception as e:                           # noqa: BLE001
+        log.warning("add_user slack link failed: %s", e)
+
+    was = grant.get("was")
+    how = "created and granted" if created_user else (
+        "re-roled" if was else "granted")
+    return (f"*{target.username}* ({email}) {how} *{role}* on "
+            f"*{pr.code}*.{linked}")

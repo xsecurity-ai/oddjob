@@ -33,6 +33,7 @@ from .models import (
     POC_CHOICES,
     PROJECT_STATUSES,
     SEVERITIES,
+    SLACK_VERBOSITY_LEVELS,
     WEB_CHOICES,
 )
 from .noise import NOISE_PROFILES
@@ -157,6 +158,11 @@ class ProjectUpdate(BaseModel):
     slack_channel: str | None = None
     slack_delivery: str | None = None
     slack_private: bool | None = None
+    #: How much this engagement's channel is told: debug | default |
+    #: quality. None leaves it alone (a partial update does not touch it);
+    #: "" clears it back to inheriting the site default. See
+    #: models.Project.slack_verbosity.
+    slack_verbosity: str | None = None
 
     # Standing orders. See app/automation.py -- each one queues scans
     # against the client, so each is explicit and defaults to off.
@@ -246,6 +252,24 @@ class ProjectUpdate(BaseModel):
         if v not in NOISE_PROFILES:
             raise ValueError(
                 f"noise_profile must be one of {', '.join(NOISE_PROFILES)}")
+        return v
+
+    @field_validator("slack_verbosity")
+    @classmethod
+    def _slack_verbosity(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = (v or "").strip().lower()
+        # "" is kept, not refused: it is the explicit "clear back to the
+        # site default" the way an empty slack_token is. A typo is refused
+        # rather than coerced -- an operator who meant `quality` and typed
+        # `qualuty` must hear about it, not silently stay on `debug`.
+        if v == "":
+            return ""
+        if v not in SLACK_VERBOSITY_LEVELS:
+            raise ValueError(
+                "slack_verbosity must be one of "
+                f"{', '.join(SLACK_VERBOSITY_LEVELS)}")
         return v
 
     @field_validator("max_impact")
@@ -448,6 +472,10 @@ class ProjectOut(ProjectBase):
     # so a caller does not have to fetch site settings to know what happens.
     slack_private: bool | None = None
     slack_private_effective: bool = True
+    #: debug | default | quality, or None when the project inherits the
+    #: site default (`slack.verbosity`). Raw, as stored: the resolved
+    #: level is applied server-side by the slack.py filter.
+    slack_verbosity: str | None = None
     total_targets: int = 0
     total_services: int = 0
     total_vulns: int = 0

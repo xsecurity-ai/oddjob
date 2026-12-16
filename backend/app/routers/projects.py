@@ -1253,6 +1253,12 @@ async def update_project(project: str, body: ProjectUpdate,
         # show the stored value, so saving any other field would wipe it.
         if k == "slack_token" and not v:
             continue
+        # An empty verbosity is the "clear back to the site default" the
+        # validator kept as "": stored as NULL, which is what "inherit"
+        # is. (A null here is also "inherit", so both arrive the same.)
+        if k == "slack_verbosity" and not v:
+            pr.slack_verbosity = None
+            continue
         # Same rule, different reason. `exclude_unset` keeps an
         # explicit `null`, so a form that posts every field would
         # remove an engagement's expiry on the way past while saving

@@ -726,10 +726,13 @@ async def announce_membership(session, project, username: str, *,
     if was == now:
         return []
     if was is None and now is not None:
-        return await announce(session, project, user_joined(username, now))
+        return await announce(session, project, user_joined(username, now),
+                              category="membership")
     if now is None:
-        return await announce(session, project, user_removed(username))
-    return await announce(session, project, user_role_changed(username, was, now))
+        return await announce(session, project, user_removed(username),
+                              category="membership")
+    return await announce(session, project, user_role_changed(username, was, now),
+                          category="membership")
 
 
 def report_requested(report_type: str) -> str:
@@ -903,10 +906,95 @@ def channel_state(pr) -> str:
     return CHANNEL_MISSING if not pr.slack_channel_error else CHANNEL_UNKNOWN
 
 
+# ------------------------------------------------- verbosity filter
+#
+# How much a channel is told. Three levels (models.SLACK_VERBOSITY_LEVELS),
+# resolved per project against a site default, applied as a gate on every
+# announcer. The levels and categories are the operator's words:
+#
+#   debug    everything -- the behaviour before this existed, so an
+#            install that never sets it keeps sending exactly as before.
+#   default  findings as they are recorded, plus membership and permission
+#            changes. No ghost lifecycle, no imports/digests.
+#   quality  only findings that have been VERIFIED.
+#
+# `announce_finding` is gated here too but calls this directly, because it
+# posts through `post` rather than through `announce` (it threads a detail
+# line under its head, which `announce` has no shape for).
+
+
+def _effective_verbosity(level_raw: str | None, site: str | None) -> str:
+    """A project's stored level, resolved against the site default.
+
+    The project's own choice wins; else the site default; else `debug`,
+    which is the pre-setting behaviour -- so nothing goes quiet by
+    surprise on upgrade.
+    """
+    from .models import SLACK_VERBOSITY_LEVELS
+    lvl = (level_raw or "").strip().lower()
+    if lvl in SLACK_VERBOSITY_LEVELS:
+        return lvl
+    site = (site or "").strip().lower()
+    return site if site in SLACK_VERBOSITY_LEVELS else "debug"
+
+
+async def _verbosity_for(session, project, cfg: dict | None = None) -> str:
+    """The effective level for one project. Reads the site default once."""
+    raw = getattr(project, "slack_verbosity", None)
+    site = None
+    if cfg is not None:
+        site = cfg.get("slack.verbosity")
+    else:
+        try:
+            from .routers.settings import load_all
+            site = (await load_all(session)).get("slack.verbosity")
+        except Exception as e:                   # noqa: BLE001
+            log.debug("could not read the site verbosity default: %s", e)
+    return _effective_verbosity(raw, site)
+
+
+def _verbosity_allows(level: str, category: str, *,
+                      verified: bool = False, transition: bool = False) -> bool:
+    """Whether a `category` message is sent at this `level`.
+
+    `category` is one of finding | membership | ghost | other. A finding
+    is gated on whether it is verified and on whether this is the later
+    "now verified" line (`transition`) rather than the finding being
+    recorded; the rest are gated on the level alone.
+    """
+    if category == "finding":
+        # The "now verified" status line is NOT part of debug's historical
+        # behaviour (no such announce existed), so it is withheld from
+        # debug and default alike -- the finding was already announced when
+        # it was recorded. Only quality, which skipped the recording line,
+        # wants it.
+        if transition:
+            return level == "quality"
+        # A finding being recorded: quality wants it only if it is already
+        # verified; debug and default always.
+        if level == "quality":
+            return verified
+        return True
+    if category == "membership":
+        return level in ("debug", "default")
+    # ghost, other, and anything unrecognised: the loudest level only.
+    return level == "debug"
+
+
 async def announce(session, project, text: str,
-                   thread: str | None = None) -> list[Posted]:
-    """Post one line to every destination the project has. Never raises."""
+                   thread: str | None = None, *,
+                   category: str = "other") -> list[Posted]:
+    """Post one line to every destination the project has. Never raises.
+
+    `category` drives the verbosity filter: membership and ghost lines
+    flow through here and are gated by it, and a plain `announce` (an
+    import, a digest, an engagement boundary) is `other` -- sent only at
+    `debug`.
+    """
     try:
+        if not _verbosity_allows(await _verbosity_for(session, project),
+                                 category):
+            return []
         dests = await targets_for(session, project)
     except Exception as e:                       # noqa: BLE001
         log.warning("could not resolve slack destinations: %s", e)
@@ -1254,7 +1342,8 @@ async def announce_ghost(session, project, line_for, *, name: str,
         except Exception as e:                   # noqa: BLE001
             log.debug("ghost geolocation failed for %s: %s", name, e)
     try:
-        return await announce(session, project, line_for(name, country, ip, **kw))
+        return await announce(session, project, line_for(name, country, ip, **kw),
+                              category="ghost")
     except Exception as e:                       # noqa: BLE001
         log.warning("could not announce ghost %s: %s", name, e)
         return []
@@ -1262,8 +1351,17 @@ async def announce_ghost(session, project, line_for, *, name: str,
 
 async def announce_finding(session, project, *, severity: str, host: str,
                            title: str, port=None, protocol=None,
-                           detail=None, url=None, vuln_id=None) -> list[Posted]:
+                           detail=None, url=None, vuln_id=None,
+                           verified: bool = False,
+                           transition: bool = False) -> list[Posted]:
     """The one-liner in the channel, the detail in its thread.
+
+    `verified` is the finding's verification state at the call site, and
+    `transition` says this is the later "now verified" line rather than
+    the finding being recorded. Both feed the verbosity filter: `quality`
+    sends only verified findings, and the "now verified" line is what it
+    sends them AS, so a channel on quality hears about a finding once, when
+    it is confirmed, rather than when a scanner first guessed at it.
 
     Two calls rather than one long message: the channel stays scannable
     and the detail is still one click away. If the first fails there is
@@ -1276,13 +1374,19 @@ async def announce_finding(session, project, *, severity: str, host: str,
     a title repeats across hosts and a host carries many findings, so
     guessing an address would be worse than giving none.
     """
-    base = None
+    # One settings read, used for both the gate's site default and the
+    # link's base URL.
+    cfg: dict = {}
     try:
         from .routers.settings import load_all
-        base = (await load_all(session)).get("site.base_url")
+        cfg = await load_all(session)
     except Exception as e:                   # noqa: BLE001
-        log.debug("could not read site settings for a finding link: %s", e)
-    link = finding_link(base, getattr(project, "code", None), vuln_id)
+        log.debug("could not read site settings for a finding: %s", e)
+    if not _verbosity_allows(await _verbosity_for(session, project, cfg),
+                             "finding", verified=verified, transition=transition):
+        return []
+    link = finding_link(cfg.get("site.base_url"),
+                        getattr(project, "code", None), vuln_id)
     results = []
     for tok, ch in await targets_for(session, project):
         head = await post(tok, ch, finding_line(severity, host, title))
