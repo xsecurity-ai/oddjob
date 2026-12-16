@@ -38,6 +38,7 @@ from .routers import (
     logbook,
     magic,
     meta,
+    planner,
     projects,
     reports,
     research,
@@ -701,7 +702,8 @@ setup_tracing(app)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
-          explore.router, exploration.router, actions.router, settings.router, bulk.router,
+          explore.router, exploration.router, planner.router, actions.router,
+          settings.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
           approvals.router,
