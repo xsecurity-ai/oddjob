@@ -526,6 +526,19 @@ class Project(Base, TimestampMixin):
     # NULL inherits the site default rather than hard-coding one here, so
     # changing the site policy moves every project that never chose.
     slack_private: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    #: The autonomous planner's opt-in switch (feat-06). How many bounded
+    #: planner cycles this engagement MAY run unattended. 0 is OFF, and it
+    #: is the default on purpose: an engine that drives agent actions
+    #: against a client's estate must never start because a column was
+    #: forgotten. With it 0 the planner only PROPOSES; a positive value is
+    #: the ceiling the step loop stops at.
+    #:
+    #: server_default, not just default=: a Python-side default emits
+    #: `ADD COLUMN ... NOT NULL` with no DDL default, which Postgres
+    #: refuses against a populated table. "0" (off) leaves every existing
+    #: engagement exactly as it was -- proposing only, never acting.
+    autonomy_max_cycles: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
 
     targets: Mapped[list[Target]] = relationship(
         back_populates="project", cascade="all, delete-orphan", passive_deletes=True
@@ -2657,8 +2670,11 @@ class Tag(Base, TimestampMixin):
 #: Who wrote a log book entry. `manual` is a person in the UI or the
 #: API with a session; `assistant` the in-product agent; `mcp` an API
 #: key (the operator's own MCP client, usually); `ghost` and `system`
-#: are the automatic entries `app/logbook.record_auto` writes.
-LOGBOOK_SOURCES = ("manual", "assistant", "mcp", "ghost", "system")
+#: are the automatic entries `app/logbook.record_auto` writes; `planner`
+#: is the autonomous planner (feat-06), kept distinct so a goal/intent it
+#: wrote on its own is never read as an operator's or the chat agent's.
+LOGBOOK_SOURCES = ("manual", "assistant", "mcp", "ghost", "system",
+                   "planner")
 #: What came of the attempt. `inconclusive` is "it ran and proved
 #: nothing" -- the could-not-test answer -- and must stay distinct from
 #: `failure`, which is "it ran and did not work". `info` is a record
