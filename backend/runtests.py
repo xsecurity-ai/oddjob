@@ -107,6 +107,10 @@ SUITES = [
     # Server: the approval gate end to end -- rules over HTTP, and the
     # enforcement/turbo/provenance through the tool chokepoint.
     "tests/approvaltest.py",
+    # feat-10: the scope-aware egress guard -- destinations() as a pure
+    # function, and the ruling driven in-process against a real project's
+    # scope and through the tool chokepoint (in/out/fail-closed/warn).
+    "tests/egresstest.py",
     "tests/usagetest.py",
     # feat-02: per-task LLM budgets (enforced against the usage above)
     # and the per-project noise governor profile.
