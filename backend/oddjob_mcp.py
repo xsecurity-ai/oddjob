@@ -1387,6 +1387,47 @@ async def find_by_technology(technology: str, project: str | None = None,
                       "and never scanned does not appear."}
 
 
+# ------------------------------------------------------------------- skills
+@tool(agent_equivalent="list_skills")
+async def list_skills(query: str = "", host: str | None = None,
+                      project: str | None = None) -> Any:
+    """Attack-technique playbooks the operator ships: identify → exploit →
+    verify → report for a class of target.
+
+    Pass a host to rank them by what that host is fingerprinted to run (best
+    first), ranked here from the same /api/services and /api/web the rest of
+    the recon reads; or a query to search; or neither to browse. Rows are
+    one-liners — call get_skill(slug) for the method once you pick one.
+    """
+    cat = await _req("GET", "/api/skills", params={"q": query or None})
+    if _failed(cat):
+        return cat
+    if not host:
+        return cat
+    from app import skillindex
+    svc = await _req("GET", "/api/services",
+                     params={"host": host, "project": project, "limit": 20000})
+    if _failed(svc):
+        return svc
+    web = await _req("GET", "/api/web",
+                     params={"host": host, "project": project, "limit": 10000})
+    if _failed(web):
+        return web
+    exp, blob = skillindex.host_signals(svc.get("items", []), web.get("items", []))
+    rows = skillindex.rank(cat.get("items", []), exp, blob)
+    return {"host": host, "matched": len(rows), "items": rows,
+            "note": "ranked by fingerprint match; get_skill(slug) for the method"
+                    if rows else
+                    "nothing recorded for this host matched a technique trigger"}
+
+
+@tool(agent_equivalent="get_skill")
+async def get_skill(slug: str) -> Any:
+    """One technique playbook in full, by slug (from list_skills): the
+    payloads, the verify step and the RoE tier."""
+    return await _req("GET", f"/api/skills/{slug}")
+
+
 # --------------------------------------------------------- ports and services
 @tool(agent_equivalent="list_ports")
 async def list_ports(project: str | None = None, host: str | None = None,

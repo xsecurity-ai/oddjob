@@ -97,6 +97,8 @@ SUITES = [
     # No server and no database: the skill loader/validator and the shipped
     # skill tree (usage guides + technique skills), a pure parser over text.
     "tests/skillstest.py",
+    # No server and no database: the skill index + fingerprint ranking, pure.
+    "tests/skillindextest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
@@ -108,6 +110,7 @@ SUITES = [
     "tests/webtest.py",
     "tests/sockstest.py",
     "tests/reporttest.py",
+    "tests/skillsapitest.py",
     "tests/slacktest.py",
     "tests/slackchattest.py",
     # Server + DB: the /oddjob slash command's handlers (confined reads,
