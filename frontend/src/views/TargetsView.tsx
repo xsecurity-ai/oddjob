@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Alert, Badge, Box, Button, Checkbox, Chip, Dialog, DialogContent,
+  Alert, Badge, Box, Button, ButtonBase, Checkbox, Chip, Dialog, DialogContent,
   DialogTitle, Divider, IconButton, ListItemButton, Snackbar, Stack, Tab, Tabs, Tooltip,
   Typography, alpha,
 } from '@mui/material'
@@ -40,6 +40,42 @@ import TerminalIcon from '@mui/icons-material/Terminal'
 import { TargetTerminal } from '../components/TargetTerminal'
 import { neon, glow, TAB_SX } from '../theme'
 import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
+import {
+  MARKED_REACHABILITY, REACHABILITY, REACHABILITY_OPTIONS, wafMarkerLabel,
+} from '../lib/waf'
+import type { MarkedReachability } from '../lib/waf'
+import { WafSummary } from '../components/WafSummary'
+
+const HIDDEN_WAF_COLUMNS = { observed_waf: false, reachability: false }
+
+/** The one test for "this row is marked", shared by the room reserved
+ *  for the marker and the marker itself. */
+function isMarkedReachability(
+  state: string | null | undefined,
+): state is MarkedReachability {
+  return (MARKED_REACHABILITY as readonly string[]).includes(state ?? '')
+}
+
+// This preview previously offered both columns by default. Reset just those
+// visibility overrides before DataTable reads its saved preferences. Once
+// migrated, enabling either column is an explicit choice we keep.
+function adoptCompactWafLayout() {
+  if (typeof window === 'undefined') return
+  const tableKey = 'oddjob.table.v1.targets'
+  const migrationKey = `${tableKey}.compact-waf`
+  try {
+    const storage = window.localStorage
+    if (storage.getItem(migrationKey)) return
+    const saved = JSON.parse(storage.getItem(tableKey) ?? '{}')
+    if (saved?.columns) {
+      for (const field of Object.keys(HIDDEN_WAF_COLUMNS)) delete saved.columns[field]
+      storage.setItem(tableKey, JSON.stringify(saved))
+    }
+    storage.setItem(migrationKey, '1')
+  } catch { /* table preferences are optional */ }
+}
+
+adoptCompactWafLayout()
 
 /** Zero is muted so the eye lands on the non-zero numbers. */
 function Count({ n, color }: { n: number; color?: string }) {
@@ -190,7 +226,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const table = useServerTable('targets', {
     sort: 'host', order: 'asc', pageSize: 100,
     filterable: ['host', 'kind', 'geo_country', 'tag', 'ip_address', 'alive',
-                 'hacked', 'color'],
+                 'hacked', 'color', 'observed_waf', 'reachability'],
   })
   const { data, isLoading, error } = useQuery({
     queryKey: ['targets', project, tab, table.query],
@@ -594,43 +630,192 @@ export function TargetsView({ project }: { project: string | null }) {
     },
     {
       field: 'host', headerName: 'Host', flex: 2, minWidth: 230,
-      renderCell: (p) => (
-        // The name gives way, not the buttons. Without `minWidth: 0` a
-        // flex item will not shrink below its text, so a long hostname
-        // pushed the agent button past the cell's clipped edge, where
-        // it existed and could not be seen.
-        <Stack direction="row" spacing={0.8} sx={{ alignItems: 'center', minWidth: 0, width: '100%' }}>
-          <Box
-            onClick={() => open(p.row.project_code, p.row.host)}
-            title={String(p.value ?? '')}
-            sx={{
-              color: neon.pink, textShadow: glow(neon.pink, 0.35), fontWeight: 600,
-              cursor: 'pointer', '&:hover': { textShadow: glow(neon.pink, 1) },
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              minWidth: 0, flexShrink: 1,
-            }}
-          >{p.value}</Box>
-          {/* Web on this host: pages recorded or an open web service.
-              One server opens directly; several offer a choice. */}
-          {((p.row.web_count ?? 0) > 0 || (p.row.web_services ?? 0) > 0) && (
-            <Box sx={{ flexShrink: 0, display: 'flex' }}>
-              <OpenWebButton project={p.row.project_code} host={p.row.host} />
-            </Box>
-          )}
-          {/* Said on the row, because a shared host behaves differently
-              in one way that matters: work on it shows up in another
-              engagement too. */}
-          {(p.row.shared_projects?.length ?? 0) > 1 && (
-            <Tooltip title={`Shared: one target in ${p.row.shared_projects!.join(
-              ', ')}. Services, findings and Ghost results are the same in each.`}>
-              <Chip size="small" label="shared" sx={{
-                height: 17, fontSize: 9.5, letterSpacing: '0.06em', flexShrink: 0,
-                bgcolor: alpha(neon.yellow, 0.14), color: neon.yellow,
-                border: `1px solid ${alpha(neon.yellow, 0.5)}` }} />
+      renderCell: (p) => {
+        const reachability = p.row.reachability
+        const marked = isMarkedReachability(reachability)
+        return (
+          // The hostname is the first thing in the cell, so its text
+          // begins on the cell's own left inset -- the same pixel the
+          // "Host" header label does. A fixed slot AHEAD of the name
+          // (which this cell used to have) pushed every name 60px to the
+          // right and left the column reading as if it were titled with
+          // empty space. Everything after the name -- the web button, the
+          // "shared" chip and the WAF note -- FOLLOWS it in one flex row
+          // and the note is pushed to the edge with `marginLeft: 'auto'`.
+          //
+          // In FLOW, not absolutely positioned over the cell. An absolute
+          // note is not a flex item, so the row's other content laid itself
+          // out through the space it occupies: on a shared host with a web
+          // button the two could sit under the label, and only the name was
+          // ever padded to avoid it. As flex items nothing overlaps by
+          // construction, and the name alone shrinks when the room runs out
+          // (`minWidth: 0` + ellipsis), so an unmarked name keeps its full
+          // width and a long one ellipsises BEFORE it can reach anything.
+          //
+          // The marker is positioned against the CELL, not this box.
+          // TableGrid wraps a custom cell in a flex container that centres
+          // it, and that wrapper takes the column's width (`flex: 1` in
+          // its SHEET) so this box does too, which is what makes `auto`
+          // below resolve to the same pixel on every row.
+          <Box sx={{ display: 'flex', alignItems: 'center',
+                     minWidth: 0, width: '100%' }}>
+              <Box
+                onClick={() => open(p.row.project_code, p.row.host)}
+                title={marked ? p.row.host : `${p.row.host}\nAn unmarked target may still have a WAF.`}
+                role="button"
+                tabIndex={0}
+                aria-label={`Open details for ${p.row.host}`}
+                onKeyDown={(event) => {
+                  // A name you can click is a name you can reach. This is
+                  // the row's PRIMARY target -- the one that opens the
+                  // host -- so it takes focus before the trailing marker
+                  // in reading order; leaving it out of the tab order
+                  // would hand the keyboard a WAF note with no way to the
+                  // ordinary details. Enter and Space only: the row itself
+                  // listens for clicks, and a handler on every key would
+                  // fire on them too.
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  open(p.row.project_code, p.row.host)
+                }}
+                sx={{
+                  color: neon.pink, textShadow: glow(neon.pink, 0.35), fontWeight: 600,
+                  cursor: 'pointer', '&:hover': { textShadow: glow(neon.pink, 1) },
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  // The one shrinkable item in the row: with no room the
+                  // name ellipsises and everything after it keeps its
+                  // width. No trailing padding -- a reserve here was a gap
+                  // taken out of EVERY name, including the unmarked ones
+                  // that have no note to be clear of.
+                  minWidth: 0, flexShrink: 1,
+                  '&.Mui-focusVisible, &:focus-visible': {
+                    outline: `2px solid ${neon.cyan}`, outlineOffset: 1,
+                    textShadow: glow(neon.pink, 1),
+                  },
+                }}
+              >{p.value}</Box>
+            {/* Web on this host: pages recorded or an open web service.
+                One server opens directly; several offer a choice. */}
+            {((p.row.web_count ?? 0) > 0 || (p.row.web_services ?? 0) > 0) && (
+              <Box sx={{ flexShrink: 0, display: 'flex' }}>
+                <OpenWebButton project={p.row.project_code} host={p.row.host} />
+              </Box>
+            )}
+            {/* Work on a shared target shows up in another engagement too. */}
+            {(p.row.shared_projects?.length ?? 0) > 1 && (
+              <Tooltip title={`Shared: one target in ${p.row.shared_projects!.join(
+                ', ')}. Services, findings and Ghost results are the same in each.`}>
+                <Chip size="small" label="shared" sx={{
+                  height: 17, fontSize: 9.5, letterSpacing: '0.06em', flexShrink: 0,
+                  bgcolor: alpha(neon.yellow, 0.14), color: neon.yellow,
+                  border: `1px solid ${alpha(neon.yellow, 0.5)}` }} />
+              </Tooltip>
+            )}
+            {marked && (
+              // A note, not a control competing with the name: a plain
+              // word at the cell's trailing edge, quiet until hovered or
+              // focused. It is a real button -- Tab reaches it, Enter or
+              // Space opens the evidence -- and its accessible name says
+              // which host and what is known, because "WAF: Blocked" alone
+              // tells a screen reader nothing about what it belongs to.
+              // The name underneath stays the ordinary details target.
+              //
+              // `marginLeft: 'auto'` is what pins it to the cell's trailing
+              // edge: it takes every pixel the row has left over, so every
+              // marked row's label ends on one pixel however long its name
+              // or however many controls precede it -- without an absolute
+              // position that the siblings could be laid out under.
+              <Tooltip title={`${REACHABILITY[reachability].meaning} Open the saved WAF evidence.`} describeChild>
+                <ButtonBase
+                  aria-label={`Open WAF evidence for ${p.row.host}: ${wafMarkerLabel(reachability).text}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    open(p.row.project_code, p.row.host, { waf: true })
+                  }}
+                  sx={{
+                    // Pushed to the trailing edge, and never shrunk.
+                    marginLeft: 'auto', flexShrink: 0, ml: 0.75,
+                    minHeight: 22, px: 0.5, borderRadius: 1, alignSelf: 'center',
+                    bgcolor: neon.bgDeep,
+                    color: alpha(neon.muted, 0.95), whiteSpace: 'nowrap',
+                    textDecoration: 'underline', textUnderlineOffset: '0.2em',
+                    textDecorationColor: alpha(neon.muted, 0.5),
+                    '&:hover': { color: neon.text,
+                                 textDecorationColor: neon.text,
+                                 bgcolor: alpha(neon.cyan, 0.16) },
+                    '&.Mui-focusVisible': {
+                      color: neon.text, textDecorationColor: neon.text,
+                      bgcolor: alpha(neon.cyan, 0.16),
+                      outline: `2px solid ${neon.cyan}`, outlineOffset: 1,
+                    },
+                  }}>
+                  {/* The context quiet, the verdict as it was: the note
+                      stays secondary without losing what it says. */}
+                  {(() => {
+                    const { context, verdict } = wafMarkerLabel(reachability)
+                    return <>
+                      <Box component="span" sx={{
+                        color: alpha(neon.muted, 0.8),
+                        fontWeight: 400 }}>{context}</Box>
+                      <Box component="span" sx={{ mx: '0.35em' }}>:</Box>
+                      {verdict}
+                    </>
+                  })()}
+                </ButtonBase>
+              </Tooltip>
+            )}
+          </Box>
+        )
+      },
+    },
+    // Hidden by default; available for sorting and filtering when needed.
+    { field: 'observed_waf', headerName: 'Observed WAF', width: 224,
+      renderCell: ({ row }) => (
+        <Tooltip title={row.observed_waf ?? 'No WAF product or signature recorded'}>
+          <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {row.observed_waf ?? 'Not recorded'}
+          </Box>
+        </Tooltip>
+      ) },
+    { field: 'reachability', headerName: 'App Reachability', width: 175,
+      type: 'singleSelect', valueOptions: REACHABILITY_OPTIONS,
+      renderCell: ({ row }) => {
+        const status = REACHABILITY[row.reachability]
+        return <Tooltip title={status.meaning}><span>{status.label}</span></Tooltip>
+      } },
+    {
+      // Tri-state. "Not probed" is shown as a dash, deliberately distinct from
+      // a red DOWN: absence of a probe is not evidence the host is dead.
+      field: 'alive', headerName: 'Alive', width: widths.alive,
+      type: 'singleSelect', valueOptions: [
+        { value: true, label: 'Up' }, { value: false, label: 'Down' },
+      ],
+      renderCell: (p) => {
+        // Liveness is meaningless for an application — there is nothing
+        // to probe — so it is not left looking like an unscanned host.
+        if (p.row.kind === 'mobile') {
+          return <Box sx={{ color: alpha(neon.muted, 0.7), fontStyle: 'italic' }}>N/A</Box>
+        }
+        if (p.value === null || p.value === undefined) {
+          return (
+            <Tooltip title="Not probed yet">
+              <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
             </Tooltip>
-          )}
-        </Stack>
-      ),
+          )
+        }
+        const up = p.value === true
+        const c = up ? neon.green : neon.red
+        return (
+          <Tooltip title={up ? 'Responding' : 'Probed — no response'}>
+            <Chip size="small" label={up ? 'UP' : 'DOWN'} sx={{
+              height: 20, fontSize: 10, letterSpacing: '0.1em',
+              bgcolor: alpha(c, 0.16), color: c,
+              border: `1px solid ${alpha(c, 0.65)}`, textShadow: glow(c, 0.5),
+            }} />
+          </Tooltip>
+        )
+      },
     },
     {
       field: 'kind', headerName: 'Type', width: widths.kind,
@@ -775,39 +960,6 @@ export function TargetsView({ project }: { project: string | null }) {
           </Stack>
         );
       } },
-    {
-      // Tri-state. "Not probed" is shown as a dash, deliberately distinct from
-      // a red DOWN: absence of a probe is not evidence the host is dead.
-      field: 'alive', headerName: 'Alive', width: widths.alive,
-      type: 'singleSelect', valueOptions: [
-        { value: true, label: 'Up' }, { value: false, label: 'Down' },
-      ],
-      renderCell: (p) => {
-        // Liveness is meaningless for an application — there is nothing
-        // to probe — so it is not left looking like an unscanned host.
-        if (p.row.kind === 'mobile') {
-          return <Box sx={{ color: alpha(neon.muted, 0.7), fontStyle: 'italic' }}>N/A</Box>
-        }
-        if (p.value === null || p.value === undefined) {
-          return (
-            <Tooltip title="Not probed yet">
-              <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
-            </Tooltip>
-          )
-        }
-        const up = p.value === true
-        const c = up ? neon.green : neon.red
-        return (
-          <Tooltip title={up ? 'Responding' : 'Probed — no response'}>
-            <Chip size="small" label={up ? 'UP' : 'DOWN'} sx={{
-              height: 20, fontSize: 10, letterSpacing: '0.1em',
-              bgcolor: alpha(c, 0.16), color: c,
-              border: `1px solid ${alpha(c, 0.65)}`, textShadow: glow(c, 0.5),
-            }} />
-          </Tooltip>
-        )
-      },
-    },
     { field: 'total_vulns', headerName: 'Vulns', width: 88, type: 'number',
       renderCell: (p) => <Count n={p.value} /> },
     { field: 'total_criticals', headerName: 'Crit', width: 80, type: 'number',
@@ -994,14 +1146,16 @@ export function TargetsView({ project }: { project: string | null }) {
         error={error as Error | null}
         server={table}
         initialSort={{ field: 'host', sort: 'asc' }}
-        hiddenColumns={project ? { project_code: false } : undefined}
+        hiddenColumns={{ ...HIDDEN_WAF_COLUMNS, ...(project ? { project_code: false } : {}) }}
         kind="targets"
         project={project}
         canWrite={writable}
         onSelectionChange={setSelected}
         note={writable ? undefined : 'read-only'}
-        extraActions={writable && project ? (
+        extraActions={project && (
           <>
+            <WafSummary key={project} project={project} table={table} />
+            {writable && <>
             <EnumerateMenu onPick={onEnumerate}
               liveAgents={live.length}
               enrolledAgents={enrolled}
@@ -1062,8 +1216,9 @@ export function TargetsView({ project }: { project: string | null }) {
                 </Button>
               </span>
             </Tooltip>
+            </>}
           </>
-        ) : undefined}
+        )}
       />
       </>
       )}

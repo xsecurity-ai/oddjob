@@ -706,6 +706,7 @@ project" may mean "not yours".
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
