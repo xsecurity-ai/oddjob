@@ -1146,6 +1146,12 @@ async def update_project(project: str, body: ProjectUpdate,
     before = {k: getattr(pr, k, None)
               for k in ("max_impact", "engagement_starts_at",
                         "engagement_ends_at", "validate_secrets")}
+    # The Ghost post-install hook is root-level RCE on every instance this
+    # project provisions. The whole route is already admin-only
+    # (require_project("admin")), so a plain `user` cannot reach here at
+    # all -- but a change to it is worth recording the way a change to the
+    # technique ceiling is. Captured before the write; audited after.
+    hook_before = pr.ghost_post_install
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
         # show the stored value, so saving any other field would wipe it.
@@ -1180,6 +1186,18 @@ async def update_project(project: str, body: ProjectUpdate,
                 project_code=pr.code,
                 detail=f"{label}: {before.get(field) or 'unset'} "
                        f"-> {data[field] or 'unset'}")
+    # Record that the RCE-on-provision hook changed, without dumping the
+    # commands into the audit detail. "Who set/cleared it, and when" is the
+    # question; the value itself lives on the project row and in the
+    # user-data of each instance launched after.
+    if "ghost_post_install" in data and data["ghost_post_install"] != hook_before:
+        new_hook = (data["ghost_post_install"] or "").strip()
+        await audit.record(
+            session, "ui", "project.ghost_post_install", user=user,
+            project_code=pr.code,
+            detail=("set the Ghost post-install hook (root commands run on "
+                    "every AWS Ghost's EC2 host at provision)"
+                    if new_hook else "cleared the Ghost post-install hook"))
     await session.commit()
     # Only on a real transition: saving the form with the status
     # unchanged must not announce the engagement starting again.
