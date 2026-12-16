@@ -359,8 +359,10 @@ async def _resolve(session: AsyncSession,
     return provider, token, model, source, base_url, cfg
 
 
-async def _resolve_with_failover(session: AsyncSession,
-                                  pr: Project | None) -> list[tuple[str, str, str, str, str | None, dict]]:
+async def _resolve_with_failover(
+        session: AsyncSession,
+        pr: Project | None,
+) -> list[tuple[str, str, str, str, str | None, dict]]:
     """-> list of (provider, token, model, source, base_url, cfg) tuples.
 
     Returns the failover chain: the first tuple is the primary, the second
@@ -1171,7 +1173,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
     # Try each profile in the failover chain until one succeeds.
     reply = None
     last_error = None
-    for prov, tok, mdl, src, burl, _cfg in chain:
+    for prov, tok, mdl, _src, burl, _cfg in chain:
         try:
             with gate.active(gate_ctx):
                 if prov == "anthropic":
