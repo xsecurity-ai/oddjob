@@ -1426,7 +1426,29 @@ class Poc(Base, TimestampMixin):
     #: matcher fired, why the template was refused.
     verdict: Mapped[str | None] = mapped_column(Text)
 
+    # ---- retest: was this proof run again, and what did it say? ----
+    #
+    # A retest is a NEW Poc row that points back at the original. The
+    # original is never overwritten: the evidence that a finding was
+    # real is preserved, and the retest is an ADDITIONAL data point.
+    #
+    #: The Poc this one retests. NULL for the original; set for a retest.
+    #: SET NULL rather than CASCADE: deleting the original should not
+    #: destroy the retest record.
+    retest_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pocs.id", ondelete="SET NULL"), index=True)
+    #: What the retest concluded, in the words the UI shows.
+    #: One of: still_reproducible, fixed, cannot_confirm.
+    retest_verdict: Mapped[str | None] = mapped_column(String(32), index=True)
+    #: When the retest was run. NULL for the original.
+    retested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
     target: Mapped[Target] = relationship(back_populates="pocs")
+    retest_of: Mapped["Poc"] = relationship(
+        remote_side="Poc.id", back_populates="retests")
+    retests: Mapped[list["Poc"]] = relationship(
+        back_populates="retest_of", remote_side="Poc.retest_of_id")
 
 
 # ===================================================================== auth
