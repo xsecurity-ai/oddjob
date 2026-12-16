@@ -92,7 +92,8 @@ _WATCHTOWER_RUN = f"""docker run -d --name watchtower --restart unless-stopped \
 def build_user_data(server_url: str, enroll_token: str, agent_name: str,
                     image: str, insecure: bool = False,
                     auto_update: bool = True, *,
-                    memory_limit_mib: int | None = None) -> str:
+                    memory_limit_mib: int | None = None,
+                    post_install: str | None = None) -> str:
     """The cloud-init script that turns a bare instance into a Ghost.
 
     Installs Docker and runs the Ghost container exactly as the deploy docs
@@ -118,6 +119,16 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     byte-for-byte what it was: the Ghost is pinned to the image it launched
     with. See `_WATCHTOWER_RUN` for the trade this grant makes and why it is
     one we can make on our own instances.
+
+    `post_install` is the operator's own bash (Project.ghost_post_install),
+    appended VERBATIM after the `docker run` block so it runs on the instance
+    HOST as root in the cloud-init context -- after the Ghost container is up,
+    and NOT inside it (no `docker exec`; more bash in this same script already
+    runs on the host). Empty or None appends nothing, so the script is
+    byte-for-byte what it was -- the no-op is the default. This is
+    root-level RCE on every instance the project launches; it is admin-gated
+    at the API and lands in instance user-data, which is readable on the box
+    by design (the enrolment-token note above covers the same exposure).
     """
     # The agent name is ours (unique_agent_name) and the token is base64url;
     # neither can carry a shell metacharacter, but they are still single-
@@ -143,6 +154,18 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
     # from a single-Ghost share of host RAM.
     memory_env = (f"  -e GOMEMLIMIT={memory_limit_mib:d}MiB \\\n"
                   if memory_limit_mib is not None else "")
+    # The operator's commands run AFTER the Ghost is up, on the host, as
+    # root. Appended verbatim under a clear marker and only when there is
+    # something to append -- an empty hook leaves the script untouched, so
+    # a project that set nothing gets exactly the byte stream it got before
+    # this feature existed. Not `docker exec`'d: the point is the host, and
+    # a `set -e` script that failed here would already have provisioned the
+    # Ghost, so the hook's own failures do not unstart the scanner.
+    hook = ""
+    if post_install and post_install.strip():
+        hook = ("\n# --- operator post-install (Project.ghost_post_install) "
+                "---\n# Runs on the EC2 host as root, after the Ghost "
+                "container is started.\n" + post_install.strip() + "\n")
     return f"""#!/bin/bash
 set -euo pipefail
 if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
@@ -157,7 +180,7 @@ systemctl enable --now docker
   -v ghost-state:/var/lib/ghost/work \\
 {label}  '{image}' \\
   run --name '{agent_name}' --workdir /var/lib/ghost/work{extra}
-"""
+{hook}"""
 
 
 #: Where `probe_server` knocks. Not a public health check -- there is none
@@ -1573,7 +1596,11 @@ async def _provision_one(session: AsyncSession, pr: Project,
                                 account.ghost_image,
                                 insecure=bool(account.ghost_insecure),
                                 auto_update=bool(account.ghost_auto_update),
-                                memory_limit_mib=account.ghost_memory_limit_mib)
+                                memory_limit_mib=account.ghost_memory_limit_mib,
+                                # Same hook on every Ghost this project
+                                # launches -- hand-provisioned and
+                                # autoscaled both reach here.
+                                post_install=pr.ghost_post_install)
 
     # Inbound security group. An operator-set `security_group_id` is honoured
     # in the HOME region (their rules, their call); everywhere else -- and in

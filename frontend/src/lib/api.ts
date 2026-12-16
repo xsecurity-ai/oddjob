@@ -82,6 +82,12 @@ export interface Project {
   /** What tools that send a User-Agent should call themselves. null
    *  means the agent's own attributable default. */
   user_agent: string | null
+  /** Bash run as root on every AWS Ghost's EC2 host after the Ghost
+   *  container starts, during provisioning. null or empty is a no-op.
+   *  Setting it is admin-only (root RCE on each instance); it is
+   *  readable on the instance by design, so it is not treated as a
+   *  secret here. */
+  ghost_post_install: string | null
   /** The other two sentences in the authorisation letter. The scope
    *  list has always been enforced config; these are now too.
    *
@@ -3671,6 +3677,11 @@ export const api = {
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
     url_wordlist?: string | null; user_agent?: string | null
+    /** Bash run as root on each AWS Ghost's EC2 host at provision.
+     *  Admin only — the server answers 403 to anyone else, because it
+     *  is root-level RCE on every instance the project launches.
+     *  `null` CLEARS it; omit to leave alone; empty is a no-op. */
+    ghost_post_install?: string | null
     /** The rules of engagement. ISO-8601 UTC for the dates.
      *
      *  `null` here means LEAVE ALONE, not clear — the server skips

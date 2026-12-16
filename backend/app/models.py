@@ -193,6 +193,29 @@ class Project(Base, TimestampMixin):
     #: were OOM-killed in turn. NULL or {} is no per-kind limits.
     ghost_kind_limits: Mapped[str | None] = mapped_column(Text)
 
+    #: Operator-supplied bash run on EVERY AWS-deployed Ghost's EC2 host
+    #: during provisioning, AFTER the Ghost container has been started.
+    #:
+    #: It is appended verbatim to the cloud-init user-data (see
+    #: app/cloudaws.build_user_data), so it runs on the INSTANCE HOST as
+    #: root in the cloud-init context -- NOT inside the Ghost container.
+    #: It covers both hand-provisioned and autoscaled Ghosts, because
+    #: every launch goes through `_provision_one`.
+    #:
+    #: NULL or empty is a complete no-op: nothing is appended and the
+    #: script is byte-for-byte what it was. Nullable for exactly that
+    #: reason -- adding the column changes no existing behaviour and
+    #: needs no backfill.
+    #:
+    #: This is root-level remote code execution on every instance this
+    #: project launches, so SETTING it is gated behind the project ADMIN
+    #: role (the whole project PATCH route is admin-only) and the change
+    #: is audited. The commands land in instance user-data, which is
+    #: readable on the box through the metadata service by design -- the
+    #: same exposure the enrolment token already documents. Do not put a
+    #: long-lived secret here.
+    ghost_post_install: Mapped[str | None] = mapped_column(Text)
+
     #: What each target color means on THIS engagement: JSON object of
     #: palette key -> label, e.g. {"red": "Hacked", "green": "Nothing
     #: found"}. See app/targetcolors.py.
