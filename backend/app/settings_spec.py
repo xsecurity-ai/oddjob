@@ -466,6 +466,16 @@ SPEC = [
              "no channels created, no answering in chat -- for the site-wide "
              "bot and every engagement's own token alike. Tokens and channel "
              "settings are kept, so turning it back on resumes where it was."},
+    {"key": "slack.verbosity", "group": "Slack", "label": "Channel verbosity",
+     "type": "select", "options": ["debug", "default", "quality"],
+     "default": "debug",
+     "help": "How much every engagement's channel is told, unless a project "
+             "sets its own level (Project settings, or the /oddjob verbosity "
+             "slash command). debug: everything -- the behaviour before this "
+             "setting existed, so leaving it here changes nothing. default: "
+             "findings, new users, and permission changes. quality: only "
+             "findings that have been verified. A project with its own level "
+             "ignores this."},
     {"key": "slack.bot_token", "group": "Slack", "label": "Bot token", "type": "secret",
      "help": "xoxb-… Used to create a channel per engagement."},
     {"key": "slack.channel_prefix", "group": "Slack", "label": "Channel prefix",

@@ -771,12 +771,14 @@ async def apply_grant(session, project, target_user, role: str, *,
     await broker.publish("acl", action="grant", project=project.code)
     if before is None:
         await slack.announce(session, project,
-                             slack.user_joined(target_user.username, role))
+                             slack.user_joined(target_user.username, role),
+                             category="membership")
     else:
         await slack.announce(
             session, project,
             f":lock: Role changed. `{target_user.username}`: "
-            f"`{before}` → `{role}` (by `{actor.username}` from Slack)")
+            f"`{before}` → `{role}` (by `{actor.username}` from Slack)",
+            category="membership")
     return {"ok": True, "username": target_user.username,
             "role": role, "was": before}
 
