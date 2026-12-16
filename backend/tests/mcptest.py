@@ -1513,6 +1513,13 @@ NEVER_EXPOSED = {
     "/secrets": "the secret VALUES themselves -- see get_finding_secret",
     "/agent": "the in-product assistant; an MCP client calling it would "
               "be a model driving a model",
+    "/approvals": "the interception/approval gate -- deciding a held action "
+                  "and switching turbo on are an operator's control OVER the "
+                  "agent, so a model reaching them would be approving its own "
+                  "actions, which is the one thing the gate exists to stop",
+    "/approval-rules": "the rules that gate the agent; writing them is a "
+                       "project admin's decision about what the model may do, "
+                       "not the model's",
     "/events": "a server-sent event stream, which has no MCP shape",
     "/c2": "live shells on client hosts. Three of the five routes write -- "
            "send, close, relabel -- and typing into a shell on an "
