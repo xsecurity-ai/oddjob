@@ -566,22 +566,44 @@ def url_host_port(endpoint: str) -> tuple[str, int | None]:
 
 
 def add_observation(doc: Dossier, endpoint: str, version: str | None,
-                    source: str, observed: datetime, detail: str) -> bool:
+                    source: str, observed: datetime, detail: str,
+                    *, seen_ev: set[str] | None = None,
+                    dep_by_ep: dict[str, Deployment] | None = None) -> bool:
+    """Record one observation on a dossier; True if it was new.
+
+    `seen_ev` and `dep_by_ep` are O(1) indexes of the dossier's existing
+    evidence ids and of endpoint -> deployment, kept up to date by a
+    caller that loops (import_inventory). Without them this scans
+    `doc.evidence` and `doc.deployments` linearly -- fine for a single
+    add, but O(observations * evidence) and quadratic when one dossier
+    takes thousands of observations in a single import, which pinned the
+    software-refresh loop's event-loop thread at 100% on a large
+    project. The two paths decide identically; only the cost differs."""
     eid = "obs-" + _digest(source, endpoint, detail, observed.isoformat())
-    if any(e.id == eid for e in doc.evidence):
+    duplicate = (eid in seen_ev if seen_ev is not None
+                 else any(e.id == eid for e in doc.evidence))
+    if duplicate:
         return False
     doc.evidence.append(Evidence(
         id=eid, title=source, source=source, applies_to=endpoint,
         claim=f"Reported {doc.name}; version {version or 'unknown'}. Not independently verified.",
         detail=detail, recorded_at=observed))
+    if seen_ev is not None:
+        seen_ev.add(eid)
     did = "dep-" + _digest(endpoint)
-    deployment = next((d for d in doc.deployments if d.endpoint == endpoint), None)
+    if dep_by_ep is not None:
+        deployment = dep_by_ep.get(endpoint)
+    else:
+        deployment = next((d for d in doc.deployments if d.endpoint == endpoint), None)
     if deployment is None:
-        doc.deployments.append(Deployment(
+        new_dep = Deployment(
             id=did, endpoint=endpoint, version=version or "Unknown",
             basis="Imported inventory · unverified", assessed_by=source,
             assessed_at=observed, evidence_ids=[eid],
-            unknowns="Independent product/version verification and deployment configuration."))
+            unknowns="Independent product/version verification and deployment configuration.")
+        doc.deployments.append(new_dep)
+        if dep_by_ep is not None:
+            dep_by_ep[endpoint] = new_dep
     else:
         # New observations may contradict a human assessment. Keep the claim
         # intact and add evidence for review instead of silently replacing it.
@@ -607,11 +629,24 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
     docs = {key: Dossier.model_validate_json(row.document) for key, row in rows.items()}
     changed: set[str] = set()
     observations = 0
+    # O(1) dedup indexes per dossier, built lazily from what each already
+    # holds: without them add_observation rescans the whole evidence list
+    # on every call, so a product observed on many endpoints turns one
+    # import into O(observations * evidence) -- quadratic, and it pinned
+    # the software-refresh loop's event-loop thread at 100% on a large
+    # project (profiled: ~33% of all samples here).
+    ev_seen: dict[str, set[str]] = {}
+    dep_by_ep: dict[str, dict[str, Deployment]] = {}
     async for name, endpoint, version, source, observed, detail in inventory(session, project_id):
         key = name_key(name)
         if key not in docs:
             docs[key] = Dossier(name=name.strip())
-        if add_observation(docs[key], endpoint, version, source, observed, detail):
+        if key not in ev_seen:
+            d = docs[key]
+            ev_seen[key] = {e.id for e in d.evidence}
+            dep_by_ep[key] = {dep.endpoint: dep for dep in d.deployments}
+        if add_observation(docs[key], endpoint, version, source, observed, detail,
+                           seen_ev=ev_seen[key], dep_by_ep=dep_by_ep[key]):
             changed.add(key)
             observations += 1
     created = 0
