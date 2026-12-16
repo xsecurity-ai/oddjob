@@ -1,0 +1,212 @@
+"""The exploration graph, first slice: fact write-back and the coverage ledger.
+
+Covers the one wired seam (`logbook.create` emits a `fact` node anchored
+to the touched target, for success AND failure), the coverage endpoint's
+three-state folding (untouched / unscanned / clean / findings, with the
+pre-feature FindingSweep and PortScanCoverage tables folded in so an
+already-scanned host does not read as untouched), the in-scope
+denominator coming from the scope document, and cross-project isolation
+on the read -- the ACL it shares verbatim with explore.py.
+"""
+import pathlib as _pathlib
+import sys as _sys
+
+_sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import UTC
+
+BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8097")
+ok = fail = 0
+
+
+def check(label, cond, extra=""):
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  PASS  {label}")
+    else:
+        fail += 1
+        print(f"  FAIL  {label} {extra}")
+
+
+def call(p, m="GET", b=None, token=None):
+    r = urllib.request.Request(BASE + p, method=m)
+    if b is not None:
+        r.data = json.dumps(b).encode()
+        r.add_header("Content-Type", "application/json")
+    if token:
+        r.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(r, timeout=60) as x:
+            raw = x.read()
+            return x.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, raw[:300]
+
+
+def qs(**kw):
+    return "?" + urllib.parse.urlencode({k: v for k, v in kw.items() if v is not None})
+
+
+def user(name, project, role):
+    call("/api/users", "POST", {"username": name, "password": f"{name}-password-1"},
+         token=admin)
+    if project:
+        call(f"/api/projects/{project}/acl", "POST", {"username": name, "role": role},
+             token=admin)
+    return call("/api/auth/login", "POST",
+                {"username": name, "password": f"{name}-password-1"})[1]["access_token"]
+
+
+admin = call("/api/auth/setup", "POST",
+             {"username": "root", "password": "root-password-1"})[1]["access_token"]
+for code, client in (("EXPA", "Acme"), ("EXPB", "Falcon")):
+    call("/api/projects", "POST", {"code": code, "name": code, "client": client},
+         token=admin)
+
+# A host added BEFORE any scope list exists: it stays a target but reads
+# OUTSIDE once the list lands, which is exactly how the coverage
+# denominator must treat it -- present in the project, not in scope.
+OUT = "legacy.other.example"
+call("/api/targets?project=EXPA", "POST", {"host": OUT}, token=admin)
+
+st, r = call("/api/projects/EXPA/scope", "POST", {"lines": ["*.acme.example"]},
+             token=admin)
+check("set up: an in-scope wildcard is accepted", st == 200, f"{st} {r}")
+
+CLEAN = "clean.acme.example"
+AMBER = "amber.acme.example"
+DARK = "dark.acme.example"
+SWEPT = "swept.acme.example"
+SCANNED = "scanned.acme.example"
+for h in (CLEAN, AMBER, DARK, SWEPT, SCANNED):
+    st, _ = call("/api/targets?project=EXPA", "POST", {"host": h}, token=admin)
+    check(f"set up: {h} added (in scope by the wildcard)", st == 201, f"{st} {_}")
+st, _ = call("/api/targets?project=EXPA", "POST", {"host": "elsewhere.example"},
+             token=admin)
+check("a host outside the wildcard is refused, so the scope list is in force",
+      st == 422, st)
+
+writer = user("expwriter", "EXPA", "user")
+reader = user("expreader", "EXPA", "readonly")
+outsider = user("expoutsider", "EXPB", "user")
+
+print("\n== write-back: a logbook entry becomes a fact node ==")
+st, e_ok = call(f"/api/targets/EXPA/{CLEAN}/logbook", "POST",
+                {"action": "Default creds on admin panel", "outcome": "success",
+                 "technique": "auth", "port": 443,
+                 "url": "https://clean.acme.example/admin"}, token=writer)
+check("a logbook entry is written", st == 201 and e_ok.get("id"), f"{st} {e_ok}")
+st, e_bad = call(f"/api/targets/EXPA/{AMBER}/logbook", "POST",
+                 {"action": "SQLi on /search", "outcome": "inconclusive",
+                  "technique": "sqli"}, token=writer)
+check("an inconclusive attempt is written too", st == 201, f"{st} {e_bad}")
+
+
+async def _facts():
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import ExplorationAnchor, ExplorationNode, Project, Target
+    out = {}
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "EXPA"))).scalar_one()
+        tgt = {t.host: t for t in (await s.execute(select(Target).where(
+            Target.project_id == pr.id))).scalars().all()}
+        n = (await s.execute(select(ExplorationNode).where(
+            ExplorationNode.logbook_id == e_ok["id"]))).scalar_one_or_none()
+        out["node"] = None if n is None else (
+            n.node_type, n.outcome, n.source, n.actor, n.project_id == pr.id)
+        if n is not None:
+            a = (await s.execute(select(ExplorationAnchor).where(
+                ExplorationAnchor.node_id == n.id))).scalars().all()
+            out["anchor"] = [(x.target_id == tgt[CLEAN].id, x.endpoint,
+                              x.endpoint_hash is not None) for x in a]
+        # The inconclusive attempt is also a fact, carrying its outcome.
+        n2 = (await s.execute(select(ExplorationNode).where(
+            ExplorationNode.logbook_id == e_bad["id"]))).scalar_one_or_none()
+        out["amber_node"] = None if n2 is None else (n2.node_type, n2.outcome)
+        out["ids"] = {h: t.id for h, t in tgt.items()}
+    return out
+
+f = asyncio.run(_facts())
+check("the success entry emitted one fact node, assistant-source off a manual write",
+      f["node"] is not None and f["node"][0] == "fact"
+      and f["node"][1] == "success" and f["node"][4], f["node"])
+check("...anchored to the touched target, with the url snapshotted and hashed",
+      f.get("anchor") == [(True, "https://clean.acme.example/admin", True)],
+      f.get("anchor"))
+check("a failed/inconclusive attempt is a fact too, carrying its outcome",
+      f["amber_node"] == ("fact", "inconclusive"), f["amber_node"])
+
+
+async def _sweeps(ids):
+    """Fold-in fixtures: a FindingSweep (looked for findings, none) and a
+    PortScanCoverage row (ports scanned), on hosts with no lineage."""
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import FindingSweep, PortScanCoverage, Project
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "EXPA"))).scalar_one()
+        s.add(FindingSweep(project_id=pr.id, target_id=ids[SWEPT],
+                           scanner="nuclei",
+                           at=datetime(2026, 1, 1, tzinfo=UTC)))
+        s.add(PortScanCoverage(target_id=ids[SCANNED], protocol="tcp",
+                               technique="syn", port_lo=1, port_hi=1024))
+        await s.commit()
+
+asyncio.run(_sweeps(f["ids"]))
+
+print("\n== the coverage ledger ==")
+st, cov = call("/api/exploration/coverage" + qs(project="EXPA"), token=reader)
+check("a readonly user may read coverage", st == 200, f"{st} {cov}")
+states = {r["host"]: r for r in (cov or {}).get("rows", [])}
+check("the in-scope denominator is the five scoped hosts, not the OUTSIDE one",
+      cov["total_in_scope"] == 5 and OUT not in states, f"{cov.get('total_in_scope')} {list(states)}")
+check("a conclusive fact reads clean (0), with its fact counted",
+      states.get(CLEAN, {}).get("state") == "clean"
+      and states[CLEAN]["facts"] == 1 and states[CLEAN]["findings"] == 0, states.get(CLEAN))
+check("...and carries a last_fact_at timestamp",
+      states.get(CLEAN, {}).get("last_fact_at"), states.get(CLEAN))
+check("an only-inconclusive fact reads unscanned (amber)",
+      states.get(AMBER, {}).get("state") == "unscanned", states.get(AMBER))
+check("a host with nothing at all reads untouched",
+      states.get(DARK, {}).get("state") == "untouched"
+      and states[DARK]["facts"] == 0, states.get(DARK))
+check("a pre-feature FindingSweep folds in as clean, not untouched",
+      states.get(SWEPT, {}).get("state") == "clean", states.get(SWEPT))
+check("a pre-feature PortScanCoverage folds in as unscanned, not untouched",
+      states.get(SCANNED, {}).get("state") == "unscanned", states.get(SCANNED))
+check("tested vs untested: four touched, one dark",
+      cov["tested"] == 4 and cov["untested"] == 1, f"{cov['tested']}/{cov['untested']}")
+
+print("\n== cross-project isolation ==")
+st, _ = call("/api/exploration/coverage" + qs(project="EXPA"), token=outsider)
+check("an outsider cannot read another engagement's coverage (404)", st == 404, st)
+# EXPB has its own host and its own fact; it must not see EXPA's.
+call("/api/targets?project=EXPB", "POST", {"host": "b1.falcon.example"}, token=admin)
+call("/api/targets/EXPB/b1.falcon.example/logbook", "POST",
+     {"action": "recon", "outcome": "success"}, token=outsider)
+st, covb = call("/api/exploration/coverage" + qs(project="EXPB"), token=outsider)
+hostsb = {r["host"] for r in (covb or {}).get("rows", [])}
+check("EXPB's ledger holds only EXPB's host, none of EXPA's",
+      st == 200 and hostsb == {"b1.falcon.example"}, f"{st} {hostsb}")
+st, _ = call("/api/exploration/coverage", token=reader)
+check("coverage requires a project (422 without one)", st == 422, st)
+
+print(f"\n{ok} passed, {fail} failed")
+raise SystemExit(1 if fail else 0)

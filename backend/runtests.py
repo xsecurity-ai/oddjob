@@ -111,6 +111,7 @@ SUITES = [
     "tests/colortest.py",
     "tests/weborigintest.py",
     "tests/logbooktest.py",
+    "tests/explorationtest.py",
     "tests/tagtest.py",
     "tests/pocrequesttest.py",
     "tests/vulnlifecycletest.py",
