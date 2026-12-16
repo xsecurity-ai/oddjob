@@ -25,6 +25,7 @@ from .. import (
     manifest,
     pocscript,
     pocwork,
+    secretcrypto,
     slack,
     timeline,
     verification,
@@ -1462,6 +1463,36 @@ class SecretOut(BaseModel):
     detector: str | None = None
 
 
+def _reveal_or_409(sec) -> str:
+    """The plaintext of a stored credential, preferring the sealed column.
+
+    A row sealed under a key this instance no longer holds -- rotated, or a
+    database moved to a host with a different key -- is an operational fact to
+    surface, not a crash in the request that read it. `secretcrypto.reveal`
+    raises for exactly that case and this turns it into a clear 409; a plain
+    or openable row returns its value unchanged, so when encryption is off
+    this is `sec.secret` and nothing more.
+    """
+    try:
+        return secretcrypto.reveal(sec)
+    except secretcrypto.SecretDecryptError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+#: Shown in a list in place of a sealed value that will not open, so one
+#: unreadable row does not fail the whole page. Not a credential shape, and
+#: the single-reveal endpoint still gives the real reason with a 409.
+_UNOPENABLE = "⚠ encrypted — key missing or mismatched"
+
+
+def _reveal_display(sec) -> str:
+    """Plaintext for a bulk list, or a placeholder when it will not open."""
+    try:
+        return secretcrypto.reveal(sec)
+    except secretcrypto.SecretDecryptError:
+        return _UNOPENABLE
+
+
 @router.get("/vulns/{vuln_id}/secret", response_model=SecretOut)
 async def reveal_secret(vuln_id: int,
                         user: User = Depends(get_current_user),
@@ -1513,13 +1544,16 @@ async def reveal_secret(vuln_id: int,
                  "them being kept, or the detector reported a location "
                  "rather than a value")
 
+    # Decrypt before the audit entry, so a row that cannot be opened fails
+    # with a 409 and leaves no "revealed" record for a value nobody saw.
+    plain = _reveal_or_409(sec)
     await audit.record(
         session, "ui", "finding.secret.reveal", user=user, commit=True,
         project_code=None,
         detail=(f"revealed the credential on finding {vuln_id} "
                 f"({sec.detector or 'unknown detector'}) on "
                 f"{target.host or target.id}"))
-    return SecretOut(secret=sec.secret, detector=sec.detector)
+    return SecretOut(secret=plain, detector=sec.detector)
 
 
 class SecretIn(BaseModel):
@@ -1563,7 +1597,8 @@ async def store_secret(vuln_id: int, body: SecretIn,
     if sec is None:
         sec = FindingSecret(vuln_id=vuln_id)
         session.add(sec)
-    sec.secret = body.secret[:8000]
+    # Sealed when a key is configured, plaintext as before when it is not.
+    secretcrypto.apply(sec, body.secret[:8000])
     sec.detector = body.detector[:128] if body.detector else "manual"
     sec.asset_url = body.asset_url[:2000] if body.asset_url else None
     sec.path = body.path[:2000] if body.path else None
@@ -1575,7 +1610,9 @@ async def store_secret(vuln_id: int, body: SecretIn,
         project_code=None,
         detail=(f"stored a credential on finding {vuln_id} "
                 f"({sec.detector}) on {target.host or target.id}"))
-    return SecretOut(secret=sec.secret, detector=sec.detector)
+    # Echo the value just stored; when sealed, `sec.secret` is the empty
+    # placeholder, so return what the caller gave rather than re-reading.
+    return SecretOut(secret=body.secret[:8000], detector=sec.detector)
 
 
 #: How much of a file the modal is given at once.
@@ -1666,8 +1703,13 @@ class SecretSourceOut(BaseModel):
     located: str
 
 
-def _locate(body: str, sec, is_recorded: bool):
+def _locate(body: str, sec, is_recorded: bool, value: str):
     """Where the credential sits in this text, and a window round it.
+
+    `value` is the plaintext credential (decrypted by the caller), kept a
+    parameter rather than read from `sec` so this stays a pure function and
+    the one decryption happens once, at the endpoint boundary, where an
+    unopenable row can be turned into a clear error.
 
     Shared by the asset path and the page path. They differ in how
     the text was obtained and in nothing else, and two copies of
@@ -1681,15 +1723,15 @@ def _locate(body: str, sec, is_recorded: bool):
     start = end_ = None
     located = "absent"
     if is_recorded and sec.line and 1 <= sec.line <= len(lines):
-        at = lines[sec.line - 1].find(sec.secret)
+        at = lines[sec.line - 1].find(value)
         if at >= 0:
             start = sum(len(x) + 1 for x in lines[:sec.line - 1]) + at
-            end_ = start + len(sec.secret)
+            end_ = start + len(value)
             located = "confirmed"
     if start is None:
-        at = body.find(sec.secret)
+        at = body.find(value)
         if at >= 0:
-            start, end_ = at, at + len(sec.secret)
+            start, end_ = at, at + len(value)
             located = "moved" if is_recorded else "found"
 
     # Window around the match when the file is too big to send. An
@@ -1711,7 +1753,7 @@ def _locate(body: str, sec, is_recorded: bool):
 
 
 async def _page_source(session, user, vuln_id: int, target, sec,
-                       body: str) -> SecretSourceOut:
+                       body: str, value: str) -> SecretSourceOut:
     """The captured page a credential was found in.
 
     One view and no choice of renderings: a page body is the bytes
@@ -1724,7 +1766,7 @@ async def _page_source(session, user, vuln_id: int, target, sec,
     the recorded line is trusted the same way a recorded file's is.
     """
     body, total, start, end_, located, offset, truncated, first_line = \
-        _locate(body, sec, True)
+        _locate(body, sec, True, value)
     await audit.record(
         session, "ui", "finding.secret.source", user=user, commit=True,
         project_code=None,
@@ -1811,6 +1853,10 @@ async def secret_source(vuln_id: int,
         raise HTTPException(
             404, "this finding predates the origin being stored as columns, "
                  "so the file it came from cannot be identified")
+    # The plaintext, decrypted once: both the page path and the asset path
+    # need it to locate the value in the source, and an unopenable row stops
+    # here with a clear 409 rather than mislocating or crashing downstream.
+    value = _reveal_or_409(sec)
 
     asset = (await session.execute(select(WebAsset).where(
         WebAsset.project_id == target.project_id,
@@ -1901,7 +1947,7 @@ async def secret_source(vuln_id: int,
                      "project re-imported since the scan")
         return await _page_source(
             session, user, vuln_id, target, sec,
-            assetwork.response_body(page.response or ""))
+            assetwork.response_body(page.response or ""), value)
 
     # Every stored file of this asset that has contents. Ordered so a
     # scanned row comes first, which is the one a line number came
@@ -1977,7 +2023,7 @@ async def secret_source(vuln_id: int,
     # reports `confirmed` when the same value appears more than once,
     # instead of resolving to whichever copy came first.
     body, total, start, end_, located, offset, truncated, first_line = \
-        _locate(body, sec, is_recorded)
+        _locate(body, sec, is_recorded, value)
 
     await audit.record(
         session, "ui", "finding.secret.source", user=user, commit=True,
@@ -2128,7 +2174,7 @@ async def list_secrets(project: str | None = Query(None),
         if not allowed[pid]:
             continue
         out.append(SecretRow(
-            vuln_id=vuln.id, secret=sec.secret, detector=sec.detector,
+            vuln_id=vuln.id, secret=_reveal_display(sec), detector=sec.detector,
             asset_url=sec.asset_url, path=sec.path, line=sec.line,
             host=host, project_code=code, severity=vuln.severity,
             triage=vuln.triage, title=vuln.title,
@@ -2268,10 +2314,12 @@ async def create_secret_finding(body: SecretFindingCreate,
              protocol=body.protocol, description=body.description,
              remediation=body.remediation, external_id=body.external_id,
              file_path=body.file_path, line_number=body.line_number)
-    sec = FindingSecret(vuln_id=None, secret=body.secret[:8000],
+    sec = FindingSecret(vuln_id=None,
                         detector=(body.detector or "manual")[:128],
                         asset_url=body.asset_url[:2000] if body.asset_url else None,
                         path=body.path[:2000] if body.path else None, line=body.line)
+    # Sealed when a key is configured, plaintext as before when it is not.
+    secretcrypto.apply(sec, body.secret[:8000])
     session.add(v)
     await session.flush()                    # the id, so the secret can name it
     sec.vuln_id = v.id
@@ -2299,7 +2347,7 @@ async def create_secret_finding(body: SecretFindingCreate,
     row = (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first()
     return SecretFindingOut(
         finding=_vuln_out(row),
-        secret=SecretOut(secret=sec.secret, detector=sec.detector))
+        secret=SecretOut(secret=body.secret[:8000], detector=sec.detector))
 
 
 @router.delete("/vulns/{vuln_id}", status_code=204)

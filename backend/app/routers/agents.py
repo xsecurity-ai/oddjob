@@ -74,6 +74,7 @@ from .. import (
     proxytunnel,
     roe,
     scopegate,
+    secretcrypto,
     shellhub,
     shellwork,
     slack,
@@ -6805,12 +6806,20 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
     if sec is None:
         raise HTTPException(404, "no credential is stored for that finding")
 
+    # Decrypt before the audit entry, so a row sealed under a key this
+    # instance no longer holds fails with a clear 409 and leaves no
+    # "released" record for a value the agent never got. When encryption is
+    # off this is `sec.secret` unchanged.
+    try:
+        value = secretcrypto.reveal(sec)
+    except secretcrypto.SecretDecryptError as exc:
+        raise HTTPException(409, str(exc)) from exc
     await audit.record(
         session, "agent", "finding.secret.release", commit=True,
         project_code=(await session.get(Project, t.project_id)).code,
         detail=(f"released the credential on finding {poc.vuln_id} to agent "
                 f"{a.name!r} for proof {poc.id}"))
-    return {"secret": sec.secret}
+    return {"secret": value}
 
 
 async def _late_cancelled_result(session: AsyncSession, a: Agent,

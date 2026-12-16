@@ -31,6 +31,7 @@ from .. import (
     lifecycle,
     manifest,
     nsefindings,
+    secretcrypto,
     slack,
 )
 from ..db import SessionLocal, get_session
@@ -470,12 +471,14 @@ async def _keep_secret(session: AsyncSession, vuln_id: int,
     detector = (pv.secret_detector or "")[:128] or None
     url = (pv.secret_url or "")[:2000] or None
     if row is None:
-        session.add(FindingSecret(vuln_id=vuln_id, secret=secret,
-                                  detector=detector, asset_url=url,
-                                  path=url, line=pv.line_number))
+        row = FindingSecret(vuln_id=vuln_id, detector=detector, asset_url=url,
+                            path=url, line=pv.line_number)
+        session.add(row)
     else:
-        row.secret, row.detector = secret, detector
+        row.detector = detector
         row.asset_url, row.path, row.line = url, url, pv.line_number
+    # Sealed when a key is configured, plaintext as before when it is not.
+    secretcrypto.apply(row, secret)
 
 
 async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
