@@ -89,6 +89,10 @@ class Reply:
     steps: list[Step] = field(default_factory=list)
     stop_reason: str = "end_turn"
     usage: dict = field(default_factory=dict)
+    #: Model round-trips this reply took -- one per response the provider
+    #: returned, including the ones that only asked for a tool. The usage
+    #: above is the sum across all of them; this is how many there were.
+    turns: int = 0
     #: The provider-shaped message list, handed back so the next request
     #: continues the same conversation without the UI having to model it.
     history: list = field(default_factory=list)
@@ -107,6 +111,7 @@ async def anthropic_chat(token: str, model: str, system: str,
     by_name = {t.name: t for t in tools}
     steps: list[Step] = []
     usage: dict[str, Any] = {}
+    turns = 0
     convo = list(messages)
 
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
@@ -119,6 +124,7 @@ async def anthropic_chat(token: str, model: str, system: str,
             if r.status_code != 200:
                 raise AgentError(_http_error("Anthropic", r))
             data = r.json()
+            turns += 1
             for k, v in (data.get("usage") or {}).items():
                 usage[k] = usage.get(k, 0) + v if isinstance(v, int) else v
 
@@ -132,7 +138,7 @@ async def anthropic_chat(token: str, model: str, system: str,
             if not calls or data.get("stop_reason") != "tool_use":
                 return Reply(text=text, steps=steps,
                              stop_reason=data.get("stop_reason") or "end_turn",
-                             usage=usage, history=convo)
+                             usage=usage, turns=turns, history=convo)
 
             results = []
             for c in calls:
@@ -150,7 +156,7 @@ async def anthropic_chat(token: str, model: str, system: str,
     # The cap exists so a confused model cannot spend an afternoon in a
     # loop; hitting it is reported rather than hidden.
     return Reply(text=_capped(max_steps), steps=steps, stop_reason="max_steps",
-                 usage=usage, history=convo)
+                 usage=usage, turns=turns, history=convo)
 
 
 # ----------------------------------------------------------------- openai
@@ -181,6 +187,7 @@ async def openai_chat(token: str, model: str, system: str,
     by_name = {t.name: t for t in tools}
     steps: list[Step] = []
     usage: dict[str, Any] = {}
+    turns = 0
     convo = [{"role": "system", "content": system}] + list(messages)
 
     async with httpx.AsyncClient(timeout=LOCAL_TIMEOUT if local else TIMEOUT) as client:
@@ -202,6 +209,7 @@ async def openai_chat(token: str, model: str, system: str,
                 raise AgentError(_http_error("the local server" if local
                                              else "OpenAI", r))
             data = r.json()
+            turns += 1
             for k, v in (data.get("usage") or {}).items():
                 if isinstance(v, int):
                     usage[k] = usage.get(k, 0) + v
@@ -226,7 +234,7 @@ async def openai_chat(token: str, model: str, system: str,
                         f"try a model that does (qwen3, llama3.1, mistral-nemo).")
                 return Reply(text=text, steps=steps,
                              stop_reason=choice.get("finish_reason") or "stop",
-                             usage=usage, history=convo[1:])
+                             usage=usage, turns=turns, history=convo[1:])
 
             for c in calls:
                 fn = (c.get("function") or {})
@@ -245,7 +253,7 @@ async def openai_chat(token: str, model: str, system: str,
                               "content": out})
 
     return Reply(text=_capped(max_steps), steps=steps, stop_reason="max_steps",
-                 usage=usage, history=convo[1:])
+                 usage=usage, turns=turns, history=convo[1:])
 
 
 def _capped(n: int) -> str:

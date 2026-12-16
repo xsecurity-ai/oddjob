@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -47,10 +47,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import logbook
 from ..agent import AgentError, Focus, build, run, token_kind
+from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.providers import anthropic_chat, openai_chat
 from ..db import get_session
-from ..models import AgentSession, AgentTurn, Project, Target, User
+from ..models import AgentSession, AgentTurn, LlmCall, Project, Target, User
 from ..security import (
     effective_role,
     get_current_user,
@@ -1046,6 +1047,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
         log.info("agent: dropped %d old tool result(s) to fit %d tokens",
                  shed, budget)
 
+    started = datetime.now(UTC)
     try:
         if provider == "anthropic":
             reply = await anthropic_chat(token, model, system, messages,
@@ -1060,6 +1062,17 @@ async def chat(body: ChatRequest, project: str = Query(...),
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
     steps_out = _redact_steps(reply.steps)
+
+    # One usage row per call, whatever it landed in. Recorded in the
+    # same transaction as the turns below when there is a thread, so a
+    # stored answer and its cost commit together; on its own in the
+    # all-engagements mode, which has no thread to carry it.
+    session.add(llm_call_from_reply(
+        reply, provider=provider, model=model,
+        project_id=(pr.id if pr else None),
+        session_id=(sess.id if sess else None),
+        user_id=user.id, started_at=started, finished_at=datetime.now(UTC),
+        kind="chat"))
 
     if sess is not None:
         # Both turns, in one transaction, so a thread cannot end up
@@ -1084,12 +1097,96 @@ async def chat(body: ChatRequest, project: str = Query(...),
             sess.title = body.message.strip()[:200]
         sess.last_at = now
         await session.commit()
+    else:
+        # No thread to co-commit with, but the usage row still has to
+        # land -- the all-engagements call spent real tokens.
+        await session.commit()
 
     return ChatResponse(
         text=reply.text, provider=provider, model=model,
         steps=[StepOut(**d) for d in steps_out],
         stop_reason=reply.stop_reason, usage=reply.usage,
         history=reply.history, session_id=(sess.id if sess else None))
+
+
+# ----------------------------------------------------- usage / call-log
+#: Datetime columns on `LlmCall`, serialised as ISO strings. Named so
+#: the serialiser below stays a loop over the table's own columns rather
+#: than a hand-written field list -- CLAUDE.md records two columns
+#: silently dropped by exactly that kind of hand list.
+_LLM_CALL_TIMES = {"created_at", "updated_at", "started_at"}
+
+
+def _llm_call_row(c: LlmCall) -> dict:
+    """One call-log row, every column derived from the schema."""
+    d = {}
+    for col in LlmCall.__table__.columns:
+        v = getattr(c, col.name)
+        if col.name in _LLM_CALL_TIMES and v is not None:
+            v = v.isoformat()
+        d[col.name] = v
+    return d
+
+
+@router.get("/usage", response_model=list[dict])
+async def list_usage(project: str = Query(...),
+                     thread: int | None = Query(
+                         None, description="Limit to one thread's calls"),
+                     kind: str | None = Query(
+                         None, description="chat | remediation | poc | slack"),
+                     limit: int = Query(500, ge=1, le=2000),
+                     pr: Project = Depends(require_project("readonly")),
+                     _: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Every LLM call this project made, newest first.
+
+    The call-log feat-08 exists to expose: one row per model call, with
+    its usage, model, timing and the task it served. Readonly on the
+    project is enough -- it is this engagement's own spend, nothing from
+    the client's estate. A call made in the all-engagements chat has no
+    project and so appears in no project's log, by design.
+    """
+    q = (select(LlmCall)
+         .where(LlmCall.project_id == pr.id)
+         .order_by(LlmCall.created_at.desc(), LlmCall.id.desc())
+         .limit(limit))
+    if thread is not None:
+        q = q.where(LlmCall.session_id == thread)
+    if kind is not None:
+        q = q.where(LlmCall.kind == kind)
+    rows = (await session.execute(q)).scalars().all()
+    return [_llm_call_row(c) for c in rows]
+
+
+@router.get("/usage/summary", response_model=dict)
+async def usage_summary(project: str = Query(...),
+                        thread: int | None = Query(None),
+                        days: int | None = Query(
+                            None, ge=1, le=3650,
+                            description="Window, in days back from now"),
+                        pr: Project = Depends(require_project("readonly")),
+                        _: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """This project's spend, totalled -- the shape feat-02 budgets read.
+
+    `total` is the same sum a budget enforces a cap against; `by_kind`
+    breaks it out so an operator can see where the tokens went. `days`
+    windows it the way a daily or monthly cap would.
+    """
+    since = (datetime.now(UTC) - timedelta(days=days)) if days else None
+    total = await usage_totals(session, project_id=pr.id, since=since,
+                               agent_session_id=thread)
+    q = (select(LlmCall.kind, func.count(),
+                func.coalesce(func.sum(LlmCall.total_tokens), 0))
+         .where(LlmCall.project_id == pr.id)
+         .group_by(LlmCall.kind))
+    if since is not None:
+        q = q.where(LlmCall.created_at >= since)
+    if thread is not None:
+        q = q.where(LlmCall.session_id == thread)
+    by_kind = [{"kind": k, "calls": int(n), "total_tokens": int(t)}
+               for k, n, t in (await session.execute(q)).all()]
+    return {"total": total, "by_kind": by_kind}
 
 
 # ------------------------------------------------- automatic remediation

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -128,6 +129,7 @@ async def _next(session: AsyncSession, min_severity: str) -> Vuln | None:
 async def _ask(session: AsyncSession, project: Project, vuln: Vuln,
                host: str) -> str:
     from ..routers.agent import _resolve
+    from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
     provider, token, model, _src, base_url, _cfg = await _resolve(session, project)
@@ -142,8 +144,14 @@ async def _ask(session: AsyncSession, project: Project, vuln: Vuln,
 
     args = (token, model, SYSTEM, [{"role": "user", "content": body}],
             [], _no_tools, 0)
+    started = datetime.now(UTC)
     reply = (await anthropic_chat(*args) if provider == "anthropic"
              else await openai_chat(*args, base_url=base_url))
+    # The worker's own commit (see `_one`) carries this to disk.
+    session.add(llm_call_from_reply(
+        reply, provider=provider, model=model, project_id=project.id,
+        kind="remediation", label=f"vuln:{vuln.id}",
+        started_at=started, finished_at=datetime.now(UTC)))
     return (reply.text or "").strip()
 
 

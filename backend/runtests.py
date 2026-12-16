@@ -97,6 +97,7 @@ SUITES = [
     "tests/slacktest.py",
     "tests/slackchattest.py",
     "tests/agenttest.py",
+    "tests/usagetest.py",
     "tests/claimracetest.py",
     "tests/enumeratetest.py",
     "tests/scopetest.py",
