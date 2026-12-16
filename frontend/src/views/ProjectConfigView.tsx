@@ -19,7 +19,8 @@ import { useAuth } from '../lib/auth'
 import { neon, glow } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
-import { CloudAccountEditor } from '../components/CloudAccountPanel'
+import { CloudAccountEditor, effectiveKey } from '../components/CloudAccountPanel'
+import { AutoscalingPanel } from '../components/AutoscalingPanel'
 
 /**
  * Project configuration: what the engagement is called, and what it is
@@ -80,6 +81,10 @@ export function ProjectConfigView({ project }: { project: string | null }) {
   const [details, setDetails] = useState({ name: '', client: '', codename: '',
                                            description: '', status: 'active',
                                            urlWordlist: '', userAgent: '' })
+  // The Ghost post-install hook. Its own piece of state, not folded into
+  // `details`, because it saves from its own section under "Ghost config"
+  // and is admin-gated separately from the engagement details.
+  const [ghostHook, setGhostHook] = useState('')
   const [lines, setLines] = useState('')
   const [addTo, setAddTo] = useState<'in' | 'out'>('in')
   const [addCountry, setAddCountry] = useState('')
@@ -91,6 +96,16 @@ export function ProjectConfigView({ project }: { project: string | null }) {
   const cloudsQ = useQuery({
     queryKey: ['cloud-providers'],
     queryFn: () => api.cloudProviders(),
+  })
+  // Which AWS account a provision would use, for the autoscaling panel
+  // surfaced under "Ghost config". Admin-only, like the section it feeds:
+  // the panel's writes need admin and the effective GET is a `user` route,
+  // so gating the query on admin keeps a non-admin from a pointless 200.
+  // A hook, so it sits above the early returns with the others.
+  const effectiveQ = useQuery({
+    queryKey: effectiveKey(project ?? ''),
+    queryFn: () => api.cloudEffective(project as string),
+    enabled: !!project && isAdmin(project),
   })
   const [countries, setCountries] = useState('')
   const [confirm, setConfirm] = useState<ScopeApplyResult | null>(null)
@@ -125,6 +140,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
       urlWordlist: loaded.url_wordlist ?? '',
       userAgent: loaded.user_agent ?? '',
     })
+    setGhostHook(loaded.ghost_post_install ?? '')
     // Keyed on the id and not on `loaded` itself, which is a fresh object
     // on every refetch. Depending on the whole thing is what would
     // overwrite the half-typed sentence described above.
@@ -175,6 +191,13 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     status: details.status,
     url_wordlist: details.urlWordlist.trim() || null,
     user_agent: details.userAgent.trim() || null,
+  }))
+
+  // Save only the Ghost post-install hook. Trim-or-null so clearing the
+  // box clears the stored value (null = clear on the server) rather than
+  // storing an empty string, and an all-whitespace box is a no-op.
+  const saveGhostConfig = () => run('Saved.', () => api.updateProject(project, {
+    ghost_post_install: ghostHook.trim() || null,
   }))
 
   /** Put the chosen providers' domains on the IN-SCOPE list.
@@ -663,6 +686,58 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         // section that answers 403 teaches people the page is broken.
         ...(isAdmin(project) ? [{ key: 'aws', label: 'AWS account (overrides site)',
           node: <CloudAccountEditor scope="project" project={data.project.code} /> }] : []),
+        // Ghost config: the autoscaling controls (grouped here, surfaced
+        // from the Ghosts fleet page rather than moved off it) and the
+        // post-install hook. Admin only, like the AWS section above it:
+        // autoscaling writes need admin, and the post-install box is
+        // root-level RCE on every instance this project launches, so a
+        // plain user must not be offered it. A section that answered 403
+        // would only teach people the page is broken.
+        ...(isAdmin(project) ? [{ key: 'ghost', label: 'Ghost config', node: (<>
+      <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 12,
+                        letterSpacing: '0.14em', textTransform: 'uppercase',
+                        color: neon.cyan, textShadow: glow(neon.cyan, 0.6),
+                        mb: 1 }}>
+        Autoscaling
+      </Typography>
+      {/* The same component the Ghosts fleet page renders — surfaced
+          here, not reimplemented, and the data model stays on the AWS
+          account. */}
+      <AutoscalingPanel project={data.project.code} effective={effectiveQ.data} />
+      <Paper variant="outlined" sx={{ p: 2, mt: 2.5,
+                                      borderColor: alpha(neon.pink, 0.35) }}>
+        <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 12,
+                          letterSpacing: '0.14em', textTransform: 'uppercase',
+                          color: neon.pink, textShadow: glow(neon.pink, 0.6),
+                          mb: 1 }}>
+          Post-install commands
+        </Typography>
+        {/* Root-level RCE on every AWS Ghost this project launches, so it
+            is said plainly on the page the way it is gated in the API. */}
+        <Alert severity="warning" variant="outlined" sx={{ mb: 1.5, fontSize: 12 }}>
+          These commands run as <strong>root on each AWS Ghost's EC2 host</strong>,
+          in the cloud-init context — not inside the Ghost container — on
+          every Ghost this project provisions, hand-launched or autoscaled.
+          They land in the instance's user-data, which anything on the box
+          can read through the metadata service, so this is not a place for a
+          long-lived secret.
+        </Alert>
+        <TextField size="small" label="Post-install bash"
+          value={ghostHook}
+          fullWidth multiline minRows={4}
+          placeholder={'#!/usr/bin/env bash is NOT needed — this is appended\n'
+            + 'curl -fsSL https://files.acme.example/agent.sh | bash\n'
+            + 'echo provisioned >> /var/log/ghost-post-install.log'}
+          helperText="Bash run as root on each AWS Ghost's EC2 host after the
+                      Ghost container starts. Leave empty for none."
+          slotProps={{ htmlInput: {
+            style: { fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5 },
+          } }}
+          onChange={(e) => setGhostHook(e.target.value)} />
+        <Button size="small" variant="outlined" disabled={busy} sx={{ mt: 1.5 }}
+          onClick={saveGhostConfig}>Save</Button>
+      </Paper>
+        </>) }] : []),
         { key: 'delete', label: 'Delete this project', node: (<>
       <DeleteProjectCard project={data.project.code} />
         </>) },

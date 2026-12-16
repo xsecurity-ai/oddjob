@@ -172,6 +172,12 @@ class ProjectUpdate(BaseModel):
     #: What tools that send a User-Agent should call themselves.
     #: None or "" leaves the agent's own attributable default alone.
     user_agent: str | None = None
+    #: Bash run as root on every AWS Ghost's EC2 host after the Ghost
+    #: container starts. None (unset) leaves it alone; "" clears it;
+    #: either way an empty hook is a no-op at provision. Setting this is
+    #: root-level RCE on every instance the project launches, so the
+    #: route that accepts it is admin-only -- see routers/projects.py.
+    ghost_post_install: str | None = None
 
     #: The rules of engagement. None means "leave it alone", like
     #: every other field here, so there is no way to CLEAR a date
@@ -341,6 +347,11 @@ class ProjectOut(ProjectBase):
     kitchen_sink: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
+    #: Operator bash run on each AWS Ghost's EC2 host at provision.
+    #: Serialized back so the settings UI shows the stored value; it is
+    #: not a secret (it is readable on the instance by design), but it
+    #: is admin-gated to WRITE. None/empty means no hook.
+    ghost_post_install: str | None = None
     #: The authorisation letter's other two sentences. See app/roe.py.
     #: NULL dates mean unbounded, which is what every project had
     #: before these existed -- not "starts now".
