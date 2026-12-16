@@ -87,7 +87,7 @@ export function VulnsView({ project }: { project: string | null }) {
     filterable: ['host', 'project_code', 'title', 'severity', 'status',
                  'port', 'updated_at', 'created_at', 'triage',
                  'external_id', 'poc_state', 'description',
-                 'severity_name'],
+                 'severity_name', 'verification_status'],
   })
 
   const { data, isLoading, error } = useQuery({

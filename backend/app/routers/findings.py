@@ -187,6 +187,9 @@ SORTABLE = {
     "created_at": Vuln.created_at, "triage": Vuln.triage,
     "external_id": Vuln.external_id, "poc_state": _POC_RANK,
     "lifecycle": _LIFECYCLE_RANK,
+    # A short enum column, so a plain ORDER BY on the string is what the
+    # operator means by "sort by verification".
+    "verification_status": Vuln.verification_status,
 }
 
 #: What a chained column filter may reference. Deliberately a list and
