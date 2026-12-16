@@ -386,6 +386,44 @@ SPEC = [
              "and Oddjob sheds the oldest tool output to fit, saying so in "
              "the thread. 131072 is common for a local model; leave it at "
              "0 for a hosted one with room to spare."},
+    # ---- per-task LLM budgets (feat-02) ---------------------------------
+    # Enforced against feat-08's accounting: the cap is a ceiling on the
+    # SUM of what this engagement has already spent, read from the call
+    # log, so a restart cannot forget it. 0 is "no limit" everywhere,
+    # like max_steps and context_tokens above. Each also reads an
+    # ODDJOB_*_BUDGET environment variable when left at 0 here, for a
+    # deployment that sets limits from the container -- see
+    # app/agent/taskbudget.py.
+    {"key": "agent.task_token_budget", "group": "Agent",
+     "label": "Task token budget (0 for no limit)", "type": "number",
+     "default": 0,
+     "help": "A ceiling on the TOTAL tokens this engagement's agent may "
+             "spend -- every call charged to the project, summed from the "
+             "call log. Once it is reached the agent refuses to start a new "
+             "run and says why. 0 is no limit. Needs the call log (feat-08), "
+             "which records every call already."},
+    {"key": "agent.task_turn_budget", "group": "Agent",
+     "label": "Task turn budget (0 for no limit)", "type": "number",
+     "default": 0,
+     "help": "The same ceiling, counted in turns (model round-trips) rather "
+             "than tokens, for a model whose token cost is hard to predict. "
+             "As the task nears it, each run is handed fewer steps so it "
+             "wraps up inside what is left rather than being cut off."},
+    {"key": "agent.run_token_budget", "group": "Agent",
+     "label": "Per-run token budget (0 for no limit)", "type": "number",
+     "default": 0,
+     "help": "The most one answer may cost, so a single confused question "
+             "cannot eat the whole task budget in one loop. It also sets the "
+             "headroom a run needs to begin: if the task budget left is "
+             "below this, no run starts, because one that must stop halfway "
+             "spends tokens for a cut-off answer."},
+    {"key": "agent.run_turn_budget", "group": "Agent",
+     "label": "Per-run turn budget (0 for no limit)", "type": "number",
+     "default": 0,
+     "help": "A per-run step ceiling on top of ‘Maximum tool calls per "
+             "message’ above, expressed as a budget so it reads with the "
+             "others. The run's actual ceiling is the lowest of this, that "
+             "setting, and whatever the task budget has left."},
     {"key": "agent.auto_remediation", "group": "Agent",
      "label": "Write remediation for findings that have none", "type": "bool",
      "default": True,

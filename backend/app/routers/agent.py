@@ -50,6 +50,7 @@ from ..agent import AgentError, Focus, build, run, token_kind
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.providers import anthropic_chat, openai_chat
+from ..agent.taskbudget import Budget as TaskBudget
 from ..db import get_session
 from ..models import AgentSession, AgentTurn, LlmCall, Project, Target, User
 from ..security import (
@@ -1029,6 +1030,26 @@ async def chat(body: ChatRequest, project: str = Query(...),
         messages = [m.model_dump() for m in body.history]
     messages.append({"role": "user", "content": body.message})
     max_steps = max(1, min(int(cfg.get("agent.max_steps") or 12), 50))
+
+    # Per-task LLM budget (feat-02). The caps are on the ENGAGEMENT's
+    # whole spend, read from feat-08's accounting -- `usage_totals` sums
+    # the call log -- so a restart cannot forget what has already been
+    # spent: it is in the table. A run the remaining budget cannot cover
+    # is refused rather than started (409), because one that stops
+    # halfway spends tokens for a cut-off answer; and as the ceiling
+    # nears the step limit is tightened so the agent wraps up instead of
+    # looping into the red. Skipped entirely, with no extra query, when
+    # nothing is capped (the common case) and in the all-engagements
+    # mode, which has no single project to charge. See
+    # app/agent/taskbudget.py.
+    if pr is not None:
+        bud = TaskBudget.from_config(cfg, hard_step_cap=max_steps)
+        if bud.active:
+            spent = await usage_totals(session, project_id=pr.id)
+            verdict = bud.assess(spent)
+            if not verdict.may_start:
+                raise HTTPException(409, verdict.reason)
+            max_steps = verdict.step_ceiling
 
     # Make it fit before sending it. The thread is the engagement's
     # and is re-sent whole on every message, tool results included --

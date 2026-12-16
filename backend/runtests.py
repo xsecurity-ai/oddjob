@@ -101,6 +101,9 @@ SUITES = [
     "tests/slackchattest.py",
     "tests/agenttest.py",
     "tests/usagetest.py",
+    # feat-02: per-task LLM budgets (enforced against the usage above)
+    # and the per-project noise governor profile.
+    "tests/taskbudgettest.py",
     "tests/claimracetest.py",
     "tests/enumeratetest.py",
     "tests/scopetest.py",
