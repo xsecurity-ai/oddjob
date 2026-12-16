@@ -2415,6 +2415,66 @@ class LlmCall(Base, TimestampMixin):
         DateTime(timezone=True))
 
 
+class LlmProfile(Base, TimestampMixin):
+    """A named LLM configuration a project can use, with failover order.
+
+    **One row per provider+model+token combination.** A project might
+    configure Anthropic Sonnet as primary, OpenAI GPT-4o as secondary,
+    and a local Ollama as tertiary. The `priority` column orders them:
+    the agent tries priority 0 first, then 1, then 2, and so on, until
+    one succeeds or the list is exhausted.
+
+    **Tokens are stored per-profile, not inherited from the project.**
+    A project's `agent_anthropic_token` is the *default* when no profile
+    is configured. Once profiles exist, each one carries its own token
+    (or inherits the project's if the token column is NULL). This lets
+    a project use different accounts for different providers without
+    duplicating the token in the project row.
+
+    **`priority` is the failover order, not a weight.** The agent walks
+    the list in order and stops at the first success. A profile that
+    fails (401, 429, timeout) moves to the next. This is simpler than
+    weighted routing and matches how people actually think about
+    failover: "try this, then that, then the other."
+
+    **Local profiles carry a base URL.** The `base_url` column is only
+    used when `provider` is `local`; it is NULL for Anthropic and
+    OpenAI. A local profile usually has no token at all, so `token` is
+    nullable.
+    """
+    __tablename__ = "llm_profiles"
+    __table_args__ = (
+        # The agent reads "this project's profiles, in priority order"
+        # on every call. project_id leads so the index covers the delete
+        # through the project FK.
+        Index("ix_llm_profiles_project_priority", "project_id", "priority"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: The engagement this profile belongs to. CASCADE: deleting a project
+    #: deletes its profiles.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: Failover order. 0 is tried first, 1 second, and so on. NOT NULL
+    #: with a server_default so the migration does not fail on a populated
+    #: table (though there are no rows yet).
+    priority: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    #: A human-readable name for the profile, shown in the UI. "Primary
+    #: Anthropic", "OpenAI fallback", "Local Ollama". Bounded, not indexed.
+    name: Mapped[str] = mapped_column(String(128))
+    #: Which provider: anthropic | openai | local.
+    provider: Mapped[str] = mapped_column(String(16))
+    #: The model to use, e.g. "claude-sonnet-5-5", "gpt-4o", "qwen3".
+    model: Mapped[str] = mapped_column(String(128))
+    #: The token for this provider. NULL inherits the project's
+    #: `agent_<provider>_token`. A local profile usually has no token.
+    token: Mapped[str | None] = mapped_column(Text)
+    #: For a local provider, the base URL of the OpenAI-compatible server.
+    #: NULL for Anthropic and OpenAI.
+    base_url: Mapped[str | None] = mapped_column(Text)
+
+
 class WebAsset(Base, TimestampMixin):
     """A script, stylesheet or font a page pulls in, and what it is.
 
