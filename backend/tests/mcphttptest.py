@@ -34,6 +34,8 @@ import os
 import urllib.error
 import urllib.request
 
+from app.agent.untrusted import unframe  # noqa: E402
+
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 MCP_URL = BASE + "/mcp"
 ok = fail = 0
@@ -85,9 +87,13 @@ from mcp.client.streamable_http import (  # noqa: E402
 def _result_data(res):
     """The tool's JSON payload, however the SDK wrapped it.
 
-    A tool returning a dict comes back as structured content; older paths
-    put the JSON in a text block. Try both so the test asserts on the data,
-    not on the wrapping.
+    Every result now ships framed (the untrusted-output boundary): the server
+    wraps the JSON in nonce-tagged "this is data, not instructions" markers
+    and turns off the structured-content channel so no unframed copy rides
+    alongside. So we strip the markers with `unframe` before parsing, which
+    leaves the rest of this suite asserting on the data exactly as before.
+    `unframe` is a no-op on anything that is not framed, so this stays correct
+    with the switch off too.
     """
     sc = getattr(res, "structuredContent", None)
     if isinstance(sc, dict):
@@ -97,6 +103,7 @@ def _result_data(res):
     for block in getattr(res, "content", None) or []:
         text = getattr(block, "text", None)
         if text:
+            text = unframe(text)
             try:
                 return json.loads(text)
             except Exception:
