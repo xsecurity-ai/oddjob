@@ -16,7 +16,6 @@ import EditIcon from '@mui/icons-material/EditOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew'
 import TerminalIcon from '@mui/icons-material/Terminal'
-import MoreVertIcon from '@mui/icons-material/MoreVert'
 import PauseCircleIcon from '@mui/icons-material/PauseCircle'
 import PlayCircleIcon from '@mui/icons-material/PlayCircle'
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
@@ -1397,7 +1396,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const [detailFor, setDetailFor] = useState<GhostAgent | null>(null)
   // The per-row actions menu (⋮): its anchor element and which Ghost it
   // was opened for. One menu, repositioned, rather than one per row.
-  const [menuFor, setMenuFor] = useState<{ el: HTMLElement; row: GhostAgent } | null>(null)
+  const [confirmPause, setConfirmPause] = useState<GhostAgent | null>(null)
   // Which Ghost's timeline is open in the log modal, if any.
   const [logFor, setLogFor] = useState<GhostAgent | null>(null)
   // A killed agent leaves the table, because the table answers "what
@@ -1493,7 +1492,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     mutationFn: ({ id, pause }: { id: number; pause: boolean }) =>
       (pause ? api.pauseAgent : api.resumeAgent)(project as string, id),
     onSuccess: () => {
-      setMenuFor(null)
+      setConfirmPause(null)
       void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
     },
   })
@@ -1508,7 +1507,6 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const setHold = useMutation({
     mutationFn: (id: number) => api.setIpHold(project as string, id),
     onSuccess: () => {
-      setMenuFor(null)
       void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
     },
   })
@@ -1518,7 +1516,6 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
   const clearHold = useMutation({
     mutationFn: (id: number) => api.clearIpHold(project as string, id),
     onSuccess: () => {
-      setMenuFor(null)
       void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
     },
   })
@@ -1539,14 +1536,14 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // scrolling a table whose horizontal bar is at the bottom of
       // 60vh of rows.
       //
-      // 86 was too narrow for its own contents and the overflow was
-      // SILENT. An admin gets up to four buttons -- proxy, edit,
-      // terminal, kill -- at roughly 27px each plus the gaps; cells are
-      // `overflow: hidden`, so a track too short just cut the last
-      // button in half. The terminal button (host_shell ghosts only)
-      // took it past the old 132, so this is widened to fit four. A
-      // non-admin gets none of these and fits regardless.
-      field: 'actions', headerName: '', width: 164, sortable: false,
+      // Cells are `overflow: hidden`, so a track too short cuts the last
+      // button in half SILENTLY -- the width has to fit the widest row.
+      // The actions are all inline now (the three-dots menu is gone): an
+      // admin on a cloud, shell-capable ghost gets up to seven -- proxy,
+      // edit, terminal, IP-hold, pause/resume, log, terminate -- at
+      // roughly 30px each plus gaps, so this is widened to 260. A
+      // non-admin gets a smaller subset and fits inside it.
+      field: 'actions', headerName: '', width: 260, sortable: false,
       filterable: false,
       renderCell: (p) => {
         if (!canWrite(project)) return null
@@ -1571,6 +1568,12 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             </Tooltip>
           )
         }
+        const ipHeld = !!p.row.ip_hold_at
+        // The manual IP hold only means something on a ghost whose address
+        // Oddjob manages, i.e. a cloud one. A hand-deployed ghost's IP is
+        // the operator's to pin, so the control is shown greyed, not hidden.
+        const canHold = p.row.cloud_account_id != null
+        const holdBusy = setHold.isPending || clearHold.isPending
         return (
           <Stack direction="row" spacing={0.2}>
             {/* Proxying, per ghost and off by default. Admin only,
@@ -1623,16 +1626,57 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 </span>
               </Tooltip>
             )}
-            {/* Everything else lives behind one actions menu: the
-                reversible pause, the Ghost's own timeline, and the
-                destructive terminate — the last kept behind a menu and
-                a confirm rather than a hair-trigger icon. */}
-            <Tooltip title="More actions">
-              <IconButton size="small"
-                onClick={(e) => setMenuFor({ el: e.currentTarget, row: p.row })}>
-                <MoreVertIcon sx={{ fontSize: 18, color: neon.cyan }} />
+            {/* IP hold. A closed red lock means the egress IP is pinned so
+                it will not rotate; an open lock means it is free to. The
+                click toggles it. Greyed and inert on a hand-deployed ghost
+                (cloud_account_id == null) -- Oddjob does not manage that
+                box's address, so there is nothing to hold. */}
+            <Tooltip title={!canHold
+              ? 'Hand-deployed — Oddjob does not manage this Ghost’s IP, so there is nothing to hold'
+              : ipHeld
+                ? 'IP held: pinned so it will not rotate. Click to release.'
+                : 'IP is free to rotate. Click to pin it (IP Hold).'}>
+              <span>
+                <IconButton size="small" disabled={!canHold || holdBusy}
+                  onClick={() => (ipHeld ? clearHold : setHold).mutate(p.row.id)}>
+                  {ipHeld
+                    ? <LockIcon sx={{ fontSize: 17,
+                        color: canHold ? neon.red : alpha(neon.muted, 0.35) }} />
+                    : <LockOpenIcon sx={{ fontSize: 17,
+                        color: canHold ? neon.muted : alpha(neon.muted, 0.35) }} />}
+                </IconButton>
+              </span>
+            </Tooltip>
+            {/* Accepting work, or parked. A green play while it is taking
+                tasks, a red pause while it is not; clicking either opens a
+                confirm rather than toggling on a single press. */}
+            <Tooltip title={p.row.paused
+              ? 'Not accepting work — click to resume'
+              : 'Accepting work — click to stop accepting new work'}>
+              <IconButton size="small" onClick={() => setConfirmPause(p.row)}>
+                {p.row.paused
+                  ? <PauseCircleIcon sx={{ fontSize: 18, color: neon.red }} />
+                  : <PlayCircleIcon sx={{ fontSize: 18, color: neon.green }} />}
               </IconButton>
             </Tooltip>
+            {/* The Ghost's own timeline. */}
+            <Tooltip title="View this Ghost’s log">
+              <IconButton size="small" onClick={() => setLogFor(p.row)}>
+                <ArticleOutlinedIcon sx={{ fontSize: 17, color: neon.cyan }} />
+              </IconButton>
+            </Tooltip>
+            {/* Destructive terminate: admin-only (the server requires it) and
+                behind a confirm, never a hair-trigger icon. On a cloud ghost
+                the confirm also terminates the instance and releases its EIP. */}
+            {admin && (
+              <Tooltip title={p.row.cloud_account_id != null
+                ? 'Terminate: kill it and terminate its AWS instance'
+                : 'Terminate this Ghost'}>
+                <IconButton size="small" onClick={() => setConfirmKill(p.row)}>
+                  <PowerSettingsNewIcon sx={{ fontSize: 17, color: neon.red }} />
+                </IconButton>
+              </Tooltip>
+            )}
           </Stack>
         )
       },
@@ -2371,65 +2415,43 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           onClose={() => setEditing(null)} />
       )}
 
-      {/* The per-row actions menu. One instance, anchored to whichever
-          ⋮ was pressed, reading the fresh row from `menuFor`. */}
-      <Menu anchorEl={menuFor?.el ?? null} open={!!menuFor}
-        onClose={() => setMenuFor(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
-        {menuFor && [
-          <MenuItem key="pause" disabled={pauseResume.isPending}
-            onClick={() => pauseResume.mutate(
-              { id: menuFor.row.id, pause: !menuFor.row.paused })}>
-            {menuFor.row.paused
-              ? <PlayCircleIcon sx={{ fontSize: 18, mr: 1, color: neon.green }} />
-              : <PauseCircleIcon sx={{ fontSize: 18, mr: 1, color: neon.yellow }} />}
-            <ListItemText
-              primary={menuFor.row.paused ? 'Resume work' : 'Stop accepting work'}
-              secondary={menuFor.row.paused
-                ? 'Let it take tasks again'
-                : 'Stay online and finish current work; take nothing new'} />
-          </MenuItem>,
-          <MenuItem key="log"
-            onClick={() => { setLogFor(menuFor.row); setMenuFor(null) }}>
-            <ArticleOutlinedIcon sx={{ fontSize: 18, mr: 1, color: neon.cyan }} />
-            <ListItemText primary="View log"
-              secondary="Everything that has happened to this Ghost" />
-          </MenuItem>,
-          // The manual IP hold, keyed on the PERSISTENT hold (`ip_hold_at`),
-          // not the combined `ip_hold` flag: a Ghost held only by a live C2
-          // listener has no row-written hold, so it still offers "IP Hold"
-          // (an operator can pin it on top) and no "Clear" (there is no
-          // manual hold to clear — the listener hold lifts itself when the
-          // listener closes).
-          ...(menuFor.row.ip_hold_at ? [
-            <MenuItem key="hold" disabled={clearHold.isPending}
-              onClick={() => clearHold.mutate(menuFor.row.id)}>
-              <LockOpenIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
-              <ListItemText primary="Clear IP Hold"
-                secondary="Let this Ghost's IP rotate again" />
-            </MenuItem>,
-          ] : [
-            <MenuItem key="hold" disabled={setHold.isPending}
-              onClick={() => setHold.mutate(menuFor.row.id)}>
-              <LockIcon sx={{ fontSize: 18, mr: 1, color: neon.orange }} />
-              <ListItemText primary="IP Hold"
-                secondary="Pin this Ghost's IP so it will not rotate" />
-            </MenuItem>,
-          ]),
-          <Divider key="div" />,
-          <MenuItem key="kill"
-            onClick={() => { setConfirmKill(menuFor.row); setMenuFor(null) }}>
-            <PowerSettingsNewIcon sx={{ fontSize: 18, mr: 1, color: neon.red }} />
-            <ListItemText
-              slotProps={{ primary: { sx: { color: neon.red } } }}
-              primary="Terminate"
-              secondary={menuFor.row.cloud_account_id != null
-                ? 'Kill it and terminate its AWS instance'
-                : 'Kill this Ghost'} />
-          </MenuItem>,
-        ]}
-      </Menu>
+      {/* Confirm before parking or un-parking a Ghost. The three-dots menu
+          that used to hold this is gone; the row's play/pause icon opens it. */}
+      <Dialog open={!!confirmPause} onClose={() => setConfirmPause(null)}>
+        <DialogTitle sx={{ color: confirmPause?.paused ? neon.green : neon.yellow }}>
+          {confirmPause?.paused
+            ? `Resume ${confirmPause?.name}?`
+            : `Stop ${confirmPause?.name} accepting work?`}
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ color: neon.text }}>
+            {confirmPause?.paused
+              ? 'It starts taking queued and new tasking again at its next check-in.'
+              : 'It stays online and finishes work it has already started, but takes nothing new until it is resumed.'}
+          </Typography>
+          {(confirmPause?.running_tasks ?? 0) > 0 && !confirmPause?.paused && (
+            <Alert severity="info" sx={{ mt: 1.5, fontSize: 12.5 }}>
+              {confirmPause?.running_tasks} task(s) are running now — those are
+              left to finish; only new tasking is held.
+            </Alert>
+          )}
+          {pauseResume.error ? <Alert severity="error" sx={{ mt: 1.5 }}>
+            {String(pauseResume.error)}</Alert> : null}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirmPause(null)} sx={{ color: neon.muted }}>
+            Cancel
+          </Button>
+          <Button disabled={pauseResume.isPending}
+            onClick={() => confirmPause && pauseResume.mutate(
+              { id: confirmPause.id, pause: !confirmPause.paused })}
+            sx={{ color: confirmPause?.paused ? neon.green : neon.yellow }}>
+            {pauseResume.isPending
+              ? (confirmPause?.paused ? 'Resuming…' : 'Pausing…')
+              : (confirmPause?.paused ? 'Resume' : 'Stop accepting work')}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {logFor && (
         <GhostLogDialog project={project as string} agent={logFor}
