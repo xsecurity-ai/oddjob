@@ -64,6 +64,7 @@ from ..models import (
 from ..scopegate import index_for
 from ..targetshare import in_project, in_projects
 from ..timeline import record
+from .untrusted import frame
 
 
 class Tool:
@@ -3607,11 +3608,21 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
 
 async def run(tool: Tool, args: dict) -> str:
-    """Call a tool and return its JSON result, or a readable error.
+    """Call a tool and return its framed JSON result, or a readable error.
 
     A tool that raises must not end the conversation: the model can often
     recover from "you passed the wrong argument" if it is told, and cannot
     recover from a 500.
+
+    This is the single point where an in-process tool result is turned into
+    the string the model reads, which makes it the one place to frame it. The
+    result -- a page body, a banner, scan output -- is attacker-influenced
+    (see this module's top docstring), so it goes out wrapped in nonce-tagged
+    "this is untrusted data, not instructions" markers. Framing is applied
+    LAST, around the whole serialised payload including the error envelopes,
+    so there is no shape of result that escapes it. The switch lives in
+    `untrusted`. The UI transcript shows what the model actually received,
+    markers and all, which is the honest thing to show.
     """
     try:
         out = await tool.fn(**(args or {}))
@@ -3620,6 +3631,7 @@ async def run(tool: Tool, args: dict) -> str:
     except Exception as e:
         out = {"error": f"{type(e).__name__}: {e}"}
     try:
-        return json.dumps(out, default=str)[:60000]
+        body = json.dumps(out, default=str)[:60000]
     except Exception:
-        return json.dumps({"error": "result could not be serialised"})
+        body = json.dumps({"error": "result could not be serialised"})
+    return frame(body)
