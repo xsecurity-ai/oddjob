@@ -1915,6 +1915,13 @@ class ProjectCreateFull(ProjectCreate):
                     "AND the override. Needs a token for anything but 'site'.")
     slack_private: bool | None = Field(
         default=None, description="None inherits the site default")
+    #: Seed this engagement from a saved template: its id or slug.
+    #: Applied as DEFAULTS that the explicit fields above override, so a
+    #: create with no template is byte-for-byte what it was. See
+    #: models.ProjectTemplate and routers/projects.create_project.
+    template: str | None = Field(
+        default=None,
+        description="A ProjectTemplate id or slug to seed defaults from.")
 
     @field_validator("slack_delivery")
     @classmethod
@@ -1925,6 +1932,34 @@ class ProjectCreateFull(ProjectCreate):
         return v
 
 
+class CategoryIn(BaseModel):
+    """A new engagement category. The slug is derived from the name."""
+    name: str = Field(min_length=1, max_length=80)
+    #: A palette key or #hex for the UI chip. Stored as given.
+    color: str | None = Field(default=None, max_length=16)
+    description: str | None = None
+
+
+class CategoryUpdate(BaseModel):
+    #: Renaming re-derives the slug. None leaves a field alone; "" on
+    #: color/description clears it.
+    name: str | None = Field(default=None, max_length=80)
+    color: str | None = Field(default=None, max_length=16)
+    description: str | None = None
+
+
+class CategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    slug: str
+    color: str | None = None
+    description: str | None = None
+    #: How many VISIBLE projects are in this category. The rollup the
+    #: listing exists for; 0 on a plain read that does not count.
+    project_count: int = 0
+
+
 class ProjectCreated(BaseModel):
     project: ProjectOut
     scope: list[ScopeEntryOut]
@@ -1933,3 +1968,33 @@ class ProjectCreated(BaseModel):
     # Scope lines that could not be classified, named individually.
     scope_errors: list[str]
     member_errors: list[str]
+    #: Categories the project ended up in. Empty unless a template
+    #: seeded some, or the create named them -- additive, so existing
+    #: callers that ignore the field see no change.
+    categories: list[CategoryOut] = []
+
+
+class TemplateIn(BaseModel):
+    """A new engagement template. `body` is validated server-side; see
+    app/engagementtemplates.validate_body for its shape."""
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = None
+    body: dict = Field(default_factory=dict)
+
+
+class TemplateUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    description: str | None = None
+    #: The whole preset, replaced. None leaves it alone.
+    body: dict | None = None
+
+
+class TemplateOut(BaseModel):
+    """A template as the API returns it. `body` is the decoded preset,
+    built by the router rather than read off the model (which stores it
+    as JSON text)."""
+    id: int
+    name: str
+    slug: str
+    description: str | None = None
+    body: dict = {}

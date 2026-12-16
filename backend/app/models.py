@@ -3833,6 +3833,70 @@ class ProjectContact(Base, TimestampMixin):
     project: Mapped[Project] = relationship(back_populates="contacts")
 
 
+class Category(Base, TimestampMixin):
+    """A way to group engagements for filtering and rollups.
+
+    Site-level vocabulary: a category is shared across the whole
+    instance and a project may be in several. Additive -- a project in
+    no category is the default, and the only state every existing
+    project has. See `routers/categories.py`.
+    """
+    __tablename__ = "categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: As typed (trimmed), e.g. "Red Team", "PCI". The display name,
+    #: unique so two categories cannot read as the same thing.
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    #: A URL- and filter-safe form of the name, unique: how the API
+    #: addresses a category alongside its numeric id, and what a
+    #: template stores so it survives a category being renamed.
+    slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    #: Optional palette key or #hex for the UI chip. NULL is no color.
+    color: Mapped[str | None] = mapped_column(String(16))
+    description: Mapped[str | None] = mapped_column(Text)
+
+
+#: Which engagements are in which category. Many-to-many; each foreign
+#: key indexed and cascade-deleted, so removing a project or a category
+#: drops its links rather than leaving a row pointing at nothing.
+project_category_links = Table(
+    "project_category_links", Base.metadata,
+    Column("id", Integer, primary_key=True),
+    Column("project_id", ForeignKey("projects.id", ondelete="CASCADE"),
+           nullable=False, index=True),
+    Column("category_id", ForeignKey("categories.id", ondelete="CASCADE"),
+           nullable=False, index=True),
+    UniqueConstraint("project_id", "category_id", name="uq_project_category"),
+)
+
+
+class ProjectTemplate(Base, TimestampMixin):
+    """A named, reusable preset that seeds a new engagement.
+
+    The thing repeatable engagements rebuild by hand every time: a
+    scope shape, the standing-order and noise defaults, the categories
+    the work belongs in, a starting description. Applied once, at
+    create time -- a project created WITHOUT a template behaves exactly
+    as it did before this existed. See `app/engagementtemplates.py` for
+    the preset's shape and `routers/templates.py` for the API.
+    """
+    __tablename__ = "project_templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    #: URL-safe, unique: how the API and a create-from-template request
+    #: address the template alongside its numeric id.
+    slug: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    #: The preset, as a JSON object validated on write (so a bad preset
+    #: cannot be stored and then fail a create that applies it). Text
+    #: rather than a column per field, so widening the preset later is a
+    #: code change rather than a migration. NOT NULL with a server
+    #: default of `{}`, an empty preset that seeds nothing.
+    body: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}")
+
+
 class ImportJob(Base, TimestampMixin):
     """A background import, and the record of running it.
 

@@ -90,6 +90,17 @@ WAIVED = {
     ("cloud.py", "agents"): "the site AWS account (set/delete) belongs to no "
                             "project and is edited by site admins only; the "
                             "project routes in cloud.py all pass project=",
+    ("categories.py", "categories"): "categories are installation-wide "
+                                     "vocabulary that belong to no single "
+                                     "project, so there is no engagement to "
+                                     "name; the live event is a refresh hint "
+                                     "for the admin category screen and the "
+                                     "per-project membership lives on the "
+                                     "project, which does publish project=",
+    ("templates.py", "templates"): "engagement templates are an "
+                                   "installation-wide library that belongs to "
+                                   "no project; the event is a refresh hint "
+                                   "for the template screen",
 }
 
 CALL = re.compile(r"broker\.publish\(\s*(?P<kind>[\"'][a-z_]+[\"']|[A-Za-z_][\w.]*)"
