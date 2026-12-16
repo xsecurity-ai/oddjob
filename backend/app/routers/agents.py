@@ -7162,18 +7162,28 @@ async def submit_result(task_id: int, body: ResultIn,
 
     if (t.status == "done" and t.kind == "poc"
             and (t.output or "").strip()):
-        from ..pocwork import apply_result as apply_poc
         try:
             args = json.loads(t.args or "{}")
             if pid := args.get("poc_id"):
-                poc = await apply_poc(session, int(pid), t.output,
-                                      task_id=t.id, project_id=t.project_id,
-                                      actor=f"ghost:{a.name}")
+                # A retest task carries `retest: True` and goes through
+                # the retest handler, which preserves the original and
+                # creates a new row. An ordinary PoC run updates the
+                # original in place.
+                if args.get("retest"):
+                    from ..retestwork import apply_result as apply_retest
+                    poc = await apply_retest(session, int(pid), t.output,
+                                            task_id=t.id, project_id=t.project_id,
+                                            actor=f"ghost:{a.name}")
+                else:
+                    from ..pocwork import apply_result as apply_poc
+                    poc = await apply_poc(session, int(pid), t.output,
+                                          task_id=t.id, project_id=t.project_id,
+                                          actor=f"ghost:{a.name}")
                 if poc is not None:
                     await session.commit()
                     code = await _project_code(session, t.project_id)
                     await broker.publish("pocs", action="result", project=code)
-                    # The run also wrote a log book entry (pocwork).
+                    # The run also wrote a log book entry (pocwork/retestwork).
                     await broker.publish("logbook", action="create", project=code)
         except Exception as e:                   # noqa: BLE001
             # Never fatal to the result import. The task ran, the
