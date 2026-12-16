@@ -94,6 +94,9 @@ SUITES = [
     # No server and no network: the Anthropic agent loop's request shape
     # (prompt caching of the tools+system prefix), against a MockTransport.
     "tests/providertest.py",
+    # No server and no database: the skill loader/validator and the shipped
+    # skill tree (usage guides + technique skills), a pure parser over text.
+    "tests/skillstest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
