@@ -966,6 +966,74 @@ check("...offering one view, because a page has no minified sibling "
 check("...named as a page rather than borrowing an asset's vocabulary",
       pg.get("origin") == "page" and pg.get("recorded_origin") == "page", pg)
 
+
+# The url recorded on a finding is not always the url the page was
+# captured under. A page behind a Cloudflare challenge carries a
+# volatile token in its query that the next capture does not repeat,
+# and the recorded scheme/host case can differ from the capture's. The
+# page is present; the match has to see past the query and the case
+# without folding the path, which IS case-sensitive. On the live estate
+# this was 53 of 76 stored credentials, every one blamed on a deletion.
+async def _plant_page_variant(tag, cred_url, page_url):
+    from urllib.parse import urlsplit
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "ASSET"))).scalar_one()
+        t = (await s.execute(select(Target).where(
+            Target.project_id == pr.id))).scalars().first()
+        v = Vuln(target_id=t.id, title=f"credential in a page ({tag})",
+                 severity="high", status="open",
+                 external_id=f"detect-secrets:page-variant-{tag}")
+        s.add(v)
+        await s.flush()
+        s.add(_FS(vuln_id=v.id, secret=PLANTED, detector="AWS Access Key",
+                  asset_url=cred_url, path=cred_url, line=3))
+        s.add(WebAddress(
+            target_id=t.id, url=page_url,
+            url_hash=hashlib.sha256(page_url.encode()).hexdigest(),
+            exchange_hash=hashlib.sha256(
+                f"page-variant-{tag}".encode()).hexdigest(),
+            scheme="https", path=urlsplit(page_url).path, status_code=200,
+            content_type="text/html",
+            response="HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                     + PAGE_BODY,
+            sources="pagescan"))
+        await s.commit()
+        return v.id
+
+
+# A volatile query token on the recorded url, gone from the capture.
+_vq_id = asyncio.run(_plant_page_variant(
+    "cfquery",
+    "https://app.acme.example/dash?__cf_chl_rt_tk=Zx9-TOKEN-aB",
+    "https://app.acme.example/dash"))
+st, _vq = call(f"/api/vulns/{_vq_id}/secret/source", token=admin)
+_vq = _vq or {}
+check("a page credential resolves when the recorded url carries a "
+      "volatile query token the capture does not",
+      st == 200 and _vq.get("body", "").startswith("<html>"),
+      f"{st} {str(_vq)[:120]}")
+
+# Scheme/host case differing between the finding and the capture.
+_vc_id = asyncio.run(_plant_page_variant(
+    "hostcase",
+    "https://APP.Acme.Example/dash2",
+    "https://app.acme.example/dash2"))
+st, _vc = call(f"/api/vulns/{_vc_id}/secret/source", token=admin)
+check("...and when only the scheme/host case differs (both are "
+      "case-insensitive per RFC 3986)",
+      st == 200, f"{st} {str(_vc or {})[:120]}")
+
+# But the path IS case-sensitive: a path differing only in case is a
+# different page and must NOT be matched.
+_vp_id = asyncio.run(_plant_page_variant(
+    "pathcase",
+    "https://app.acme.example/Dash3",
+    "https://app.acme.example/dash3"))
+st, _vp = call(f"/api/vulns/{_vp_id}/secret/source", token=admin)
+check("...but a path differing in case is a different page, left a 404",
+      st == 404, st)
+
 # Nothing to show, which is not the same as an error in the page.
 _noasset_id = asyncio.run(_plant_source(
     "never-fetched", SRC_LINE, with_asset=False))

@@ -9,6 +9,7 @@ import contextlib
 import json
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -1447,6 +1448,21 @@ async def _page_source(session, user, vuln_id: int, target, sec,
         match_start=start, match_end=end_, located=located)
 
 
+def _origin_url_key(u: str) -> tuple[str, str, str]:
+    """A URL reduced to what identifies the captured page behind a
+    finding: scheme and authority case-folded (both are case-insensitive
+    per RFC 3986), the path kept exactly (it is not), and query and
+    fragment dropped.
+
+    The query is dropped because the url recorded on a finding can carry
+    a volatile token -- a Cloudflare challenge parameter, say -- that no
+    stored capture of the same page repeats. Matching on the whole url
+    then misses a page that is captured and present, and the endpoint
+    blamed a deletion for it."""
+    s = urlsplit(u)
+    return (s.scheme.lower(), s.netloc.lower(), s.path)
+
+
 @router.get("/vulns/{vuln_id}/secret/source", response_model=SecretSourceOut)
 async def secret_source(vuln_id: int,
                         view: str | None = Query(
@@ -1514,30 +1530,79 @@ async def secret_source(vuln_id: int,
     # captured 2xx exchange and files what they find through the same
     # `_file_vuln`, which stores the PAGE's url in `asset_url`. That
     # url is a `web_addresses` row and will never be in `web_assets`,
-    # so this lookup could not possibly succeed for one of them --
-    # and the 404 below told the operator the asset "was removed, or
-    # the project was re-imported", which is a confident explanation
-    # of something that never happened.
+    # so the asset lookup above could not possibly succeed for one of
+    # them -- and the 404 below told the operator the asset "was
+    # removed, or the project was re-imported", which is a confident
+    # explanation of something that never happened.
     #
     # On the live estate that was 87 of 1,588 stored credentials:
     # every one of them findable, none of them viewable, and all of
     # them blamed on a deletion. The evidence was in the captured
     # response the whole time.
     if asset is None:
-        page = (await session.execute(select(WebAddress).where(
-            WebAddress.target_id == row.target_id,
-            WebAddress.url == sec.asset_url,
-            WebAddress.response.is_not(None))
-            # The scanner read `assetwork.response_body` of whichever
-            # capture it was handed; newest wins here because that is
-            # the one a re-scan would read now.
+        # Captured pages are scoped to a target, but a finding can be
+        # filed under a different target row than the page was captured
+        # on (a re-import makes fresh targets), so scope by PROJECT, as
+        # the asset lookup above does, not by this finding's target.
+        in_project = (select(WebAddress)
+                      .join(Target, Target.id == WebAddress.target_id)
+                      .where(Target.project_id == target.project_id,
+                             WebAddress.response.is_not(None)))
+        # The scanner read `assetwork.response_body` of whichever capture
+        # it was handed; newest wins here and below because that is the
+        # one a re-scan would read now. Exact url first.
+        page = (await session.execute(
+            in_project.where(WebAddress.url == sec.asset_url)
             .order_by(WebAddress.id.desc()).limit(1))).scalar_one_or_none()
+        # Then the same PAGE under a different url string. The recorded
+        # asset_url can carry a volatile query token and its scheme/host
+        # case can differ from the capture's, so match on `_origin_url_key`
+        # -- scheme+host folded, path exact, query and fragment dropped.
+        # Narrow to the host in SQL so this never loads more than one
+        # host's captures, pull id+url only (never the response bodies),
+        # and take the newest row whose key matches.
+        want = _origin_url_key(sec.asset_url)
+        if page is None and want[1]:
+            prefix = f"{want[0]}://{want[1]}"
+            rows = (await session.execute(
+                select(WebAddress.id, WebAddress.url)
+                .join(Target, Target.id == WebAddress.target_id)
+                .where(Target.project_id == target.project_id,
+                       WebAddress.response.is_not(None),
+                       func.lower(WebAddress.url).like(prefix + "%"))
+                .order_by(WebAddress.id.desc()))).all()
+            hit = next((wid for wid, wurl in rows
+                        if _origin_url_key(wurl) == want), None)
+            if hit is not None:
+                page = await session.get(WebAddress, hit)
         if page is None:
+            # Say only what is known. A capture of this page may be
+            # present but hold no response body (filed by reference, or
+            # the fetch failed), which is not the same as the page being
+            # gone -- and the old wording blamed a deletion for both.
+            captured = False
+            if want[1]:
+                prefix = f"{want[0]}://{want[1]}"
+                for wurl in (await session.execute(
+                        select(WebAddress.url)
+                        .join(Target, Target.id == WebAddress.target_id)
+                        .where(Target.project_id == target.project_id,
+                               func.lower(WebAddress.url).like(
+                                   prefix + "%")))).scalars():
+                    if _origin_url_key(wurl) == want:
+                        captured = True
+                        break
+            if captured:
+                raise HTTPException(
+                    404, "a capture of the page this credential came from is "
+                         "in the project, but it holds no stored response body "
+                         "(the page was known by reference, or the fetch "
+                         "failed), so there is no source to show")
             raise HTTPException(
-                404, "this credential's origin is not recorded any more: "
-                     "neither an asset nor a captured page at that URL is "
-                     "in the project now. It was removed, or the project "
-                     "was re-imported since the scan")
+                404, "this credential's origin could not be matched to an "
+                     "asset or a captured page in the project: the capture it "
+                     "was found in may have been superseded or removed, or the "
+                     "project re-imported since the scan")
         return await _page_source(
             session, user, vuln_id, target, sec,
             assetwork.response_body(page.response or ""))
