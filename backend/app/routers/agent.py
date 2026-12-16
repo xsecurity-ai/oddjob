@@ -46,7 +46,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import logbook
-from ..agent import AgentError, Focus, build, run, token_kind
+from ..agent import AgentError, Focus, build, gate, run, token_kind
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.providers import anthropic_chat, openai_chat
@@ -530,6 +530,9 @@ class SessionBrief(BaseModel):
     #: conversations. Derived from the id order, which never moves.
     ordinal: int = 0
     target_id: int | None = None
+    #: The per-thread approval auto-approve switch (feat-03). Shown in the
+    #: approvals panel so the toggle reflects the thread's real state.
+    turbo: bool = False
 
 
 def _redact_steps(steps) -> list[dict]:
@@ -677,7 +680,7 @@ async def list_sessions(project: str = Query(...),
         at=(s.last_at or s.created_at).isoformat()
         if (s.last_at or s.created_at) else None,
         turn_count=n, ordinal=nth.get(s.id, 0),
-        target_id=s.target_id) for s, n in rows]
+        target_id=s.target_id, turbo=bool(s.turbo)) for s, n in rows]
 
 
 @router.get("/session", response_model=SessionOut | None)
@@ -1069,14 +1072,24 @@ async def chat(body: ChatRequest, project: str = Query(...),
                  shed, budget)
 
     started = datetime.now(UTC)
+    # The approval gate rides a contextvar read at the tool chokepoint
+    # (app/agent/gate.py). Scoped to this one call, carrying the thread
+    # (the unit turbo applies to) and its turbo switch. Absent for the
+    # all-engagements mode, which has no thread and cannot write anyway.
+    gate_ctx = gate.GateContext(
+        project_id=(pr.id if pr else None),
+        session_id=(sess.id if sess else None),
+        turbo=bool(sess is not None and getattr(sess, "turbo", False)))
     try:
-        if provider == "anthropic":
-            reply = await anthropic_chat(token, model, system, messages,
-                                         tools, run, max_steps)
-        else:
-            # openai and local share the API; only the base URL differs.
-            reply = await openai_chat(token, model, system, messages, tools,
-                                      run, max_steps, base_url=base_url)
+        with gate.active(gate_ctx):
+            if provider == "anthropic":
+                reply = await anthropic_chat(token, model, system, messages,
+                                             tools, run, max_steps)
+            else:
+                # openai and local share the API; only the base URL differs.
+                reply = await openai_chat(token, model, system, messages,
+                                          tools, run, max_steps,
+                                          base_url=base_url)
     except AgentError as e:
         raise HTTPException(502, str(e)) from e
     except Exception as e:

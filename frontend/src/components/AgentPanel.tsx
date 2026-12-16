@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type AgentSessionBrief, type AgentStatus,
          type AgentStep } from '../lib/api'
 import { SlackHandlePrompt } from './SlackHandlePrompt'
+import { ApprovalsPanel } from './ApprovalsPanel'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { neon, glow, TAB_SX } from '../theme'
 
@@ -477,6 +478,14 @@ function AgentConversations({ project, s, full, enabled }: {
               </Tooltip>
             } />
         </Tabs>
+      )}
+
+      {/* The approval gate: a thread's held actions and its turbo
+          switch, above the chat that triggered them (feat-03). */}
+      {project && (
+        <ApprovalsPanel project={project}
+          thread={list.find((t) => t.id === active)?.id ?? null}
+          turbo={!!list.find((t) => t.id === active)?.turbo} />
       )}
 
       {/* body — one per open thread, only one of them visible */}

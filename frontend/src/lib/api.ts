@@ -1093,6 +1093,25 @@ export interface AgentSessionBrief {
    *  moment its holder closes. */
   ordinal: number
   target_id?: number | null
+  /** The per-thread approval auto-approve switch (feat-03). */
+  turbo?: boolean
+}
+
+/** A pending or settled decision the interception/approval gate made. */
+export interface ApprovalRow {
+  id: number
+  session_id: number | null
+  tool_name: string
+  subject: string
+  command: string | null
+  rule_id: number | null
+  rule_name: string | null
+  status: 'pending' | 'approved' | 'denied'
+  decided_by: string | null
+  decided_by_user: string | null
+  decided_at: string | null
+  note: string | null
+  requested_at: string | null
 }
 
 /** One LLM call the in-product agent made, with what it cost.
@@ -3003,6 +3022,22 @@ export const api = {
    *  on the project sees the same list. */
   agentSessions: (project: string) =>
     req<AgentSessionBrief[]>('/api/agent/sessions' + qs({ project })),
+  /** What the interception/approval gate is holding (or has settled) on
+   *  this engagement. Pending by default -- the queue a human works. */
+  approvals: (project: string, status: 'pending' | 'approved' | 'denied'
+              | 'all' = 'pending') =>
+    req<ApprovalRow[]>('/api/approvals' + qs({ project, status })),
+  /** Approve or deny a held action. Stamps it decided_by=human. */
+  decideApproval: (project: string, id: number,
+                   decision: 'approve' | 'deny', note?: string) =>
+    req<ApprovalRow>(`/api/approvals/${id}/decide` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ decision, note }) }),
+  /** Turn a thread's auto-approve switch on or off. Per thread, and it
+   *  never overrides a deny rule. */
+  setTurbo: (project: string, thread: number, turbo: boolean) =>
+    req<{ ok: boolean; thread: number; turbo: boolean }>(
+      '/api/approvals/turbo' + qs({ project, thread }),
+      { method: 'POST', body: JSON.stringify({ turbo }) }),
   /** Every LLM call this engagement made, newest first. `thread` limits
    *  it to one conversation, `kind` to one task kind. The call-log
    *  feat-08 exposes -- what each model call cost, on what model, when. */

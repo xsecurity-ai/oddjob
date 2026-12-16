@@ -2087,6 +2087,17 @@ class AgentSession(Base, TimestampMixin):
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="CASCADE"), index=True)
 
+    #: "Turbo" auto-approves this thread's gated actions (feat-03). It is
+    #: a convenience for a trusted operator working fast, and it is
+    #: deliberately scoped to ONE thread -- it is not a site switch and
+    #: it does not touch another conversation. It auto-approves what a
+    #: rule marked `require`, recording the decision as `decided_by=turbo`
+    #: so the audit trail still says a human turned the key; it does NOT
+    #: override a `deny` rule, which is the whole point of having two
+    #: effects. Off by everywhere until someone sets it per thread.
+    turbo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
+
     turns: Mapped[list[AgentTurn]] = relationship(
         back_populates="session", cascade="all, delete-orphan",
         order_by="AgentTurn.seq")
@@ -5217,3 +5228,154 @@ class ExplorationAnchor(Base, TimestampMixin):
     endpoint: Mapped[str | None] = mapped_column(Text)
     #: sha256(endpoint), carries uniqueness and the index.
     endpoint_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+
+
+# ====================================================================
+# Interception / approval gate (feat-03)
+# ====================================================================
+#
+# An action the agent is about to take can be held for a human to
+# approve, or refused outright, by a rule the operator wrote. The two
+# tables below are the rules and the decisions they produced; the
+# matcher and the enforcement hook live in app/agent/gate.py, which is
+# consulted at the single agent-action chokepoint (app/agent/tools.py's
+# `run`). See that module for why framing and gating share that one door.
+#
+# The decider is recorded on every decision, because "who let this run"
+# is the question the gate exists to answer. A `turbo` auto-approval is
+# still a decision with a decider (turbo), not an absence of one -- an
+# action that ran because nobody was watching is exactly what this must
+# not look like.
+
+#: The provenance values a decision can carry. `rule` is an automatic
+#: deny by a matched rule; `turbo` is a per-thread auto-approve; `human`
+#: is an operator in the panel. `model` and `system` are reserved for
+#: later deciders (a model self-approval, a system policy) and are not
+#: produced by this first slice -- kept in the set so the column's domain
+#: is the whole vocabulary from the start rather than widened later.
+DECIDERS = ("human", "rule", "model", "system", "turbo")
+
+#: What a rule does when it matches. `require` holds the action for a
+#: human (or turbo) to approve; `deny` refuses it, and NOTHING overrides
+#: a deny -- not turbo, not a later approval. Two effects, because
+#: "auto-approve everything except the things that are never allowed" is
+#: the shape an operator actually wants.
+RULE_EFFECTS = ("require", "deny")
+
+#: How a rule says what it matches. See app/agent/gate.py for the exact
+#: semantics of each, including why an argv-prefix never matches a
+#: compound command.
+RULE_PATTERN_TYPES = ("string", "regex", "argv_prefix")
+
+
+class ApprovalRule(Base, TimestampMixin):
+    """One rule that gates an agent action.
+
+    A rule matches a tool/action call by one of three means: a literal
+    `string` (substring of the rendered call), a `regex`, or an
+    `argv_prefix` -- a JSON array of 1-8 tokens that must equal the
+    parsed prefix of a single simple command assembled from the call's
+    arguments, flags ignored, compound commands never matching. The
+    matcher is in app/agent/gate.py and is deliberately a pure function
+    so it can be tested without a database.
+
+    `project_id` null means the rule applies to EVERY engagement -- a
+    site-wide guardrail ("never let the agent run `rm`"). A project id
+    scopes it to one engagement. Both are read at decision time; a
+    project's own rules and the site-wide ones are evaluated together.
+    """
+    __tablename__ = "approval_rules"
+    __table_args__ = (
+        # The decision-time read: enabled rules for a project plus the
+        # site-wide ones. project_id is nullable, so this index carries
+        # the NULLs too (btree does), which is the site-wide slice.
+        Index("ix_approval_rules_scope", "project_id", "enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Null = site-wide. CASCADE so deleting an engagement takes its own
+    #: rules with it; a site-wide rule has no project to cascade from.
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: A human label, shown in the panel and named in the decision's
+    #: provenance ("denied by rule: no outbound curl").
+    name: Mapped[str] = mapped_column(String(200))
+    #: One of RULE_PATTERN_TYPES.
+    pattern_type: Mapped[str] = mapped_column(String(16))
+    #: The pattern itself. For argv_prefix this is a JSON array string
+    #: (e.g. '["nmap"]'); for string/regex it is the literal/expression.
+    #: Text, never indexed: a regex or a long literal would blow the
+    #: btree key cap, and nothing looks a rule up by its pattern.
+    pattern: Mapped[str] = mapped_column(Text)
+    #: One of RULE_EFFECTS.
+    effect: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="require", default="require")
+    #: A disabled rule is kept but ignored -- turning a guardrail off for
+    #: an afternoon should not mean losing how it was written.
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="1", default=True)
+    #: Who wrote it. SET NULL: the rule outlives the account. Indexed
+    #: like every FK here.
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class Approval(Base, TimestampMixin):
+    """One decision the gate made (or is waiting to make) about one call.
+
+    A `pending` row is an action the agent tried to take that a `require`
+    rule held: it did not run, and it waits for a human in the panel or
+    for the thread's turbo switch. `approved`/`denied` is the settled
+    decision, stamped with its `decided_by` provenance.
+
+    `subject_key` is a hash of (session, tool, rendered call) so a second
+    attempt at the same call in the same thread finds the first decision
+    rather than stacking another pending row -- and so an approval granted
+    in the panel lets the next identical attempt through. It is the one
+    column looked up at decision time, so it carries the index.
+    """
+    __tablename__ = "approvals"
+    __table_args__ = (
+        # The panel read ("pending on this project") and the gate's own
+        # "has this exact call already been decided in this thread" read.
+        Index("ix_approvals_project_status", "project_id", "status"),
+        Index("ix_approvals_key_status", "subject_key", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The thread the call was made in -- the "task" turbo is scoped to.
+    #: Null for a surface with no thread (the Slack path has no session).
+    #: CASCADE with the thread; the decision has no meaning without it.
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_sessions.id", ondelete="CASCADE"), index=True)
+    #: The tool/action that was called.
+    tool_name: Mapped[str] = mapped_column(String(128))
+    #: The rendered call -- tool name plus its arguments as JSON -- which
+    #: is what string/regex rules matched and what the panel shows so a
+    #: human can see what they are approving. NUL-free by construction
+    #: (JSON), never indexed (it is unbounded).
+    subject: Mapped[str] = mapped_column(Text)
+    #: The simple command assembled from the call's string arguments, if
+    #: one could be built -- what an argv_prefix rule matched. Kept for
+    #: the audit trail; null when the call carried no command-shaped args.
+    command: Mapped[str | None] = mapped_column(Text)
+    #: sha256(session_id | tool_name | subject). The dedupe/lookup key.
+    subject_key: Mapped[str] = mapped_column(String(64), index=True)
+    #: The rule that fired, if one did. SET NULL: a deleted rule must not
+    #: erase the record of the decision it caused.
+    rule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("approval_rules.id", ondelete="SET NULL"), index=True)
+    #: pending | approved | denied.
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="pending", default="pending")
+    #: One of DECIDERS, or null while still pending.
+    decided_by: Mapped[str | None] = mapped_column(String(16))
+    #: The operator who decided, for a human decision. SET NULL.
+    decided_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: An optional note left with a human decision.
+    note: Mapped[str | None] = mapped_column(Text)
