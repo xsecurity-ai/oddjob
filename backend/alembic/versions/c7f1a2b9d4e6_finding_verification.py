@@ -15,12 +15,12 @@ Guarded per column and per index, like `33f35dedd1a8`: the live database
 has had columns added by hand, and an unguarded `add_column` over one
 already present fails the migration and stops the app from starting.
 
-Chained off the current single head `45621108b157` (exploration graph).
-Siblings may land first -- re-point `down_revision` at the head shown by
-`alembic heads` before merge to keep `heads == 1`.
+Chained off `d9f2a7c04b16` (approval gate), the single head after the
+feat-05/feat-06 siblings landed on main -- re-pointed from the original
+`45621108b157` on rebase to keep `heads == 1`.
 
 Revision ID: c7f1a2b9d4e6
-Revises: 45621108b157
+Revises: d9f2a7c04b16
 """
 from collections.abc import Sequence
 
@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c7f1a2b9d4e6"
-down_revision: str | Sequence[str] | None = "45621108b157"
+down_revision: str | Sequence[str] | None = "d9f2a7c04b16"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
