@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import {
   Alert, Autocomplete, Box, Button, Checkbox, Chip, Collapse, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem,
-  Stack, TextField, Tooltip, Typography, alpha,
+  Select, Stack, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
@@ -96,6 +96,21 @@ export function NewProjectDialog({ onClose, onCreated }: {
   // referentially stable or the memo it feeds rebuilds on every
   // keystroke, which is the whole performance argument gone.
   const scopeAnalyse = useMemo(() => makeScopePills(scopeSubs), [scopeSubs])
+  // Cloud providers whose domains go on the IN-SCOPE list — "we are
+  // allowed to work in this cloud". The same control the config screen
+  // has, surfaced here so it is set at create time rather than found
+  // missing on the first scan.
+  const [inClouds, setInClouds] = useState<string[]>([])
+  // The out-of-scope box. A separate list rather than `!`-prefixed lines
+  // buried in the scope paste: a barred host is a deliberate statement and
+  // reads as one on its own. Its pills are forced to the exclusion form so
+  // the operator sees "· out" without typing a marker; on submit each line
+  // is sent `!`-prefixed, which is exactly how the scope box's `!foo` is.
+  const [outScope, setOutScope] = useState('')
+  const outAnalyse = useMemo(() => makeScopePills(scopeSubs, true), [scopeSubs])
+  const cloudsQ = useQuery({
+    queryKey: ['cloud-providers'], queryFn: () => api.cloudProviders(),
+  })
   const [slackToken, setSlackToken] = useState('')
   const [slackChannel, setSlackChannel] = useState('')
   const [delivery, setDelivery] = useState<Delivery>('site')
@@ -146,6 +161,17 @@ export function NewProjectDialog({ onClose, onCreated }: {
   const effectiveDelivery: Delivery = hasToken ? delivery : 'site'
 
   const scopeLines = scope.split('\n').map((l) => l.trim()).filter(Boolean)
+  // Approved cloud providers contribute their domains to the in-scope
+  // list, the same as ticking them on the config screen.
+  const cloudLines = (cloudsQ.data ?? [])
+    .filter((c) => inClouds.includes(c.key))
+    .flatMap((c) => c.domains)
+  // Out-of-scope lines go in the one scope array the server classifies,
+  // marked `!` so they land on the exclusion list — but never double-marked
+  // if the operator typed their own `!`/`-`.
+  const outLines = outScope.split('\n').map((l) => l.trim()).filter(Boolean)
+    .map((l) => (l.startsWith('!') || l.startsWith('-') ? l : `!${l}`))
+  const allScope = [...scopeLines, ...cloudLines, ...outLines]
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -157,7 +183,7 @@ export function NewProjectDialog({ onClose, onCreated }: {
         codename: opname.trim(),
         name: opname.trim() || customer.trim(),
         client: customer.trim() || null,
-        scope: scopeLines,
+        scope: allScope,
         scope_include_subdomains: scopeSubs,
         contacts: contacts.filter((c) => c.name.trim()),
         members: members.filter((m) => m.username.trim()),
@@ -289,6 +315,52 @@ export function NewProjectDialog({ onClose, onCreated }: {
                 : 'Each name covers itself only.'}
             </Typography>
           </Stack>
+
+          {/* Cloud selection (in scope). Approving a provider puts its
+              domains on the in-scope list — it says "we may work in this
+              cloud". It does NOT put other tenants of that cloud in scope,
+              and no provider zone is ever enumerated for more. The same
+              control the config screen has, set here at create time. */}
+          <Stack spacing={0.8} sx={{ mt: -0.5 }}>
+            <Select size="small" multiple displayEmpty
+              value={inClouds}
+              onChange={(e) => setInClouds(
+                typeof e.target.value === 'string'
+                  ? e.target.value.split(',')
+                  : (e.target.value as string[]))}
+              renderValue={(v) => (v as string[]).length
+                ? `${(v as string[]).length} cloud(s) in scope`
+                : 'Cloud providers in scope…'}
+              sx={{ fontSize: 12.5 }}>
+              {(cloudsQ.data ?? []).map((c) => (
+                <MenuItem key={c.key} value={c.key} sx={{ fontSize: 12.5 }}>
+                  <Checkbox size="small" checked={inClouds.includes(c.key)} />
+                  <Box>
+                    <Box sx={{ fontSize: 12.5 }}>{c.name}</Box>
+                    <Box sx={{ fontSize: 10.5, color: neon.muted }}>
+                      {c.domains.slice(0, 3).join(', ')}
+                      {c.domains.length > 3 ? ` +${c.domains.length - 3}` : ''}
+                    </Box>
+                  </Box>
+                </MenuItem>
+              ))}
+            </Select>
+            <Typography sx={{ fontSize: 11, color: neon.muted }}>
+              Adds each provider's domains to the in-scope list. It does not
+              put other tenants of that cloud in scope.
+            </Typography>
+          </Stack>
+
+          {/* Out of scope. Barred outright and always wins over the
+              in-scope list; sent `!`-prefixed, exactly like typing `!host`
+              in the scope box above, but kept its own field because a
+              barred host is a deliberate statement. */}
+          <PillInput
+            label="Out of scope" value={outScope} onChange={setOutScope}
+            analyse={outAnalyse} accent={neon.red} minRows={3}
+            placeholder="admin.acme.example, 10.0.0.0/8, 203.0.113.5"
+            helperText={'Barred outright — always wins over in-scope. One per '
+              + 'line; no need to prefix, everything here is an exclusion.'} />
 
           <Divider sx={{ borderColor: alpha(neon.purple, 0.2) }} />
           {section('Slack', 'The channel this engagement posts to. Supply a bot token to '

@@ -38,11 +38,19 @@ import type { Analyse, Pill } from './PillInput'
  * Worth flagging to the operator precisely BECAUSE it is surprising — a
  * line they wrote to exclude something silently does nothing.
  */
-export function makeScopePills(includeSubdomains: boolean): Analyse {
+export function makeScopePills(
+  includeSubdomains: boolean, forceExcluded = false,
+): Analyse {
   return (lines) => {
     const seen = new Set<string>()
     return lines.map((raw): Pill => {
-      const r = classifyScopeEntry(raw, includeSubdomains)
+      // The out-of-scope box has no `!` to type: every line it holds is an
+      // exclusion, so classify it as one even without the marker — but
+      // keep the pill's `raw` as what the operator actually wrote, so the
+      // text view and search still match line for line.
+      const marked = forceExcluded && !/^\s*[!-]/.test(raw)
+        ? `!${raw.trim()}` : raw
+      const r = classifyScopeEntry(marked, includeSubdomains)
       if (!r.ok) return { raw, problem: r.reason }
 
       // `entry_label` is the one place that decides how an entry reads
