@@ -5,6 +5,7 @@ import {
 } from '@mui/material'
 import LaunchIcon from '@mui/icons-material/Launch'
 import { WebAssetsPanel } from '../components/WebAssetsPanel'
+import { IdentityDiffPanel } from '../components/IdentityDiffPanel'
 import ArticleIcon from '@mui/icons-material/ArticleOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import ReplayIcon from '@mui/icons-material/Replay'
@@ -100,8 +101,9 @@ export function WebView({ project }: { project: string | null }) {
   // with 200/401/403/500, and folding them into one control would
   // make that combination unaskable.
   const [foundBy, setFoundBy] = useState<'any' | 'crawl' | 'discovery'>('any')
-  const [tab, setTab] = useTab(['urls', 'assets', 'takeovers', 'logins'], 'urls',
-                                useRouteParam('tab'))
+  const [tab, setTab] = useTab(
+    ['urls', 'assets', 'takeovers', 'logins', 'identitydiff'], 'urls',
+    useRouteParam('tab'))
   // Which URLs are open, and what their exchanges are once fetched.
   // The open groups ride in `?expand=` comma-joined: a pasted link
   // lands with the same groups open it left behind.
@@ -484,7 +486,7 @@ export function WebView({ project }: { project: string | null }) {
   // Tabs block. Everything above this line is a hook or a plain
   // value; the early return stays below all of them, which is the
   // rule test/hooks.check.mjs exists to enforce.
-  if (tab === 'assets' || tab === 'takeovers') {
+  if (tab === 'assets' || tab === 'takeovers' || tab === 'identitydiff') {
     return (
       <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <Tabs value={tab} onChange={(_, v) => setTab(v)}
@@ -493,12 +495,15 @@ export function WebView({ project }: { project: string | null }) {
           <Tab value="urls" label="URLs" sx={TAB_SX} />
           <Tab value="assets" label="Assets" sx={TAB_SX} />
           <Tab value="takeovers" label="Subdomain Takeovers" sx={TAB_SX} />
+          <Tab value="identitydiff" label="Identity Diff" sx={TAB_SX} />
           <Tab value="logins" label="Login Forms" sx={TAB_SX} />
         </Tabs>
         <Box sx={{ flex: 1, minHeight: 0 }}>
           {tab === 'assets'
             ? <WebAssetsPanel project={project} />
-            : <TakeoversPanel project={project} />}
+            : tab === 'identitydiff'
+              ? <IdentityDiffPanel project={project} />
+              : <TakeoversPanel project={project} />}
         </Box>
       </Box>
     )
@@ -516,6 +521,7 @@ export function WebView({ project }: { project: string | null }) {
         <Tab value="urls" label="URLs" sx={TAB_SX} />
         <Tab value="assets" label="Assets" sx={TAB_SX} />
         <Tab value="takeovers" label="Subdomain Takeovers" sx={TAB_SX} />
+        <Tab value="identitydiff" label="Identity Diff" sx={TAB_SX} />
       </Tabs>
       {/* The packet view hands straight to the editor. It closes as the
           editor opens, so the two are never stacked: they show the same

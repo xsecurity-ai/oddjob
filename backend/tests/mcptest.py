@@ -1527,6 +1527,11 @@ NEVER_EXPOSED = {
            "two read routes would be safe on their own, but the transcript "
            "is where an operator's typed credentials end up, and splitting "
            "the prefix to expose them is not worth doing by halves",
+    "/identity-diff": "the authenticated-capture authz analyzer (feat-05) is "
+                      "an operator-driven read over stored exchanges; the "
+                      "first slice ships the endpoint and UI only, with no "
+                      "MCP tool (an agent-facing `identity_diff` is a "
+                      "follow-up), so there is nothing to reach yet",
     "/exploration": "the coverage ledger is a computed read model for the "
                     "UI and the feat-06 planner, filled from the lineage "
                     "write-back seams; the first slice ships no MCP tool for "
