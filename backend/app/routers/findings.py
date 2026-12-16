@@ -1544,15 +1544,19 @@ async def secret_source(vuln_id: int,
         # filed under a different target row than the page was captured
         # on (a re-import makes fresh targets), so scope by PROJECT, as
         # the asset lookup above does, not by this finding's target.
-        in_project = (select(WebAddress)
-                      .join(Target, Target.id == WebAddress.target_id)
-                      .where(Target.project_id == target.project_id,
-                             WebAddress.response.is_not(None)))
+        # `targetshare.in_project` is that project scope done right: a
+        # host HELD by the project or SHARED into it, never a bare
+        # per-project equality, which misses every shared host (and
+        # which sharetest.py rejects for exactly that reason).
+        base_q = (select(WebAddress)
+                  .join(Target, Target.id == WebAddress.target_id)
+                  .where(in_project(target.project_id),
+                         WebAddress.response.is_not(None)))
         # The scanner read `assetwork.response_body` of whichever capture
         # it was handed; newest wins here and below because that is the
         # one a re-scan would read now. Exact url first.
         page = (await session.execute(
-            in_project.where(WebAddress.url == sec.asset_url)
+            base_q.where(WebAddress.url == sec.asset_url)
             .order_by(WebAddress.id.desc()).limit(1))).scalar_one_or_none()
         # Then the same PAGE under a different url string. The recorded
         # asset_url can carry a volatile query token and its scheme/host
@@ -1567,7 +1571,7 @@ async def secret_source(vuln_id: int,
             rows = (await session.execute(
                 select(WebAddress.id, WebAddress.url)
                 .join(Target, Target.id == WebAddress.target_id)
-                .where(Target.project_id == target.project_id,
+                .where(in_project(target.project_id),
                        WebAddress.response.is_not(None),
                        func.lower(WebAddress.url).like(prefix + "%"))
                 .order_by(WebAddress.id.desc()))).all()
@@ -1586,7 +1590,7 @@ async def secret_source(vuln_id: int,
                 for wurl in (await session.execute(
                         select(WebAddress.url)
                         .join(Target, Target.id == WebAddress.target_id)
-                        .where(Target.project_id == target.project_id,
+                        .where(in_project(target.project_id),
                                func.lower(WebAddress.url).like(
                                    prefix + "%")))).scalars():
                     if _origin_url_key(wurl) == want:
