@@ -39,7 +39,6 @@ from ..schemas import (
     CategoryOut,
     ContactIn,
     ContactOut,
-    LlmProfileIn,
     LlmProfilesSet,
     Page,
     ProjectCreated,
