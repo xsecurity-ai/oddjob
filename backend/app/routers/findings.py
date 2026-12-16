@@ -26,17 +26,21 @@ from .. import (
     pocwork,
     slack,
     timeline,
+    verification,
 )
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
 from ..hosts import normalise_host
 from ..models import (
+    POE_LEVELS,
     ROLE_ORDER,
     SEVERITIES,
     TRIAGE_STATES,
+    VERIFICATION_STATES,
     Agent,
     AgentTask,
+    FindingEvidenceQuote,
     FindingSecret,
     FindingSweep,
     Poc,
@@ -183,6 +187,9 @@ SORTABLE = {
     "created_at": Vuln.created_at, "triage": Vuln.triage,
     "external_id": Vuln.external_id, "poc_state": _POC_RANK,
     "lifecycle": _LIFECYCLE_RANK,
+    # A short enum column, so a plain ORDER BY on the string is what the
+    # operator means by "sort by verification".
+    "verification_status": Vuln.verification_status,
 }
 
 #: What a chained column filter may reference. Deliberately a list and
@@ -256,7 +263,10 @@ def _vuln_out(row, sweeps: dict | None = None,
         last_looked_at=vd.last_looked,
         poc_state=pocwork.availability(poc),
         poc_detail=pocwork.why_unconfirmed(poc),
-        poc_id=poc.id if poc is not None else None)
+        poc_id=poc.id if poc is not None else None,
+        poe_level=v.poe_level,
+        verification_status=v.verification_status,
+        proof_strength=verification.strength_label(v.poe_level))
 
 
 async def _pocs_for(session, vuln_ids: list[int]) -> dict[int, Poc]:
@@ -830,6 +840,41 @@ class VulnOccurrence(BaseModel):
     severity: str = "info"
 
 
+class EvidenceQuoteOut(BaseModel):
+    """One evidence quote and whether it was found verbatim."""
+    id: int
+    quote: str
+    #: True found, False absent, None never checked. Three answers,
+    #: because "nobody has looked" is not "looked and it is gone".
+    present: bool | None = None
+    checked_at: datetime | None = None
+
+
+class VerificationOut(BaseModel):
+    """What a verification of a finding found, computed now."""
+    status: str
+    poe_level: str
+    #: The POE level as its titled label -- the proof strength.
+    strength: str
+    #: Whether the evidence actually supports `verified`, independent
+    #: of the stored status. The two disagreeing is the stale case.
+    supported: bool
+    #: Whether any bound proof or captured response exists at all.
+    has_binding: bool
+    #: Which kinds of bound evidence contributed: "proof", "response".
+    sources: list[str] = []
+    #: The sentence behind `supported`.
+    why: str = ""
+
+
+def _verification_out(report) -> VerificationOut:
+    return VerificationOut(
+        status=report.status, poe_level=report.poe_level,
+        strength=report.strength, supported=report.supported,
+        has_binding=report.has_binding, sources=report.sources,
+        why=report.why)
+
+
 class VulnDetail(VulnOut):
     """One finding, with every host carrying the same issue.
 
@@ -865,6 +910,14 @@ class VulnDetail(VulnOut):
     #: appeared, was pressed, and returned an error. A control that
     #: cannot do the thing it offers is worse than no control.
     has_secret: bool = False
+
+    #: The evidence quotes and whether each is present verbatim in the
+    #: bound proof/response, freshly recomputed for this view.
+    evidence_quotes: list[EvidenceQuoteOut] = []
+    #: What a verification of this finding found NOW -- whether the
+    #: evidence supports `verified`, and the sentence behind it. Lets
+    #: the UI flag a `verified` that its own proof no longer supports.
+    verification: VerificationOut | None = None
 
 
 @router.get("/vulns/{vuln_id}", response_model=VulnDetail)
@@ -912,11 +965,21 @@ async def get_vuln(vuln_id: int,
                 changed = manifest.differences(json.loads(a.detail),
                                                json.loads(b.detail))
 
+    # Recompute the verification against what the finding binds to now,
+    # without persisting: opening a finding is a read, and writing
+    # `verified_at` on every view would make the column move for a reason
+    # that has nothing to do with a verification being run.
+    report = await verification.evaluate(session, vuln)
+    quotes = [EvidenceQuoteOut(id=c.id, quote=c.quote, present=c.present)
+              for c in report.quotes]
+
     return VulnDetail(
         **out.model_dump(),
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
+        evidence_quotes=quotes,
+        verification=_verification_out(report),
         # `_base` selects (Vuln, Target.host, Project.code) — the second
         # and third are strings, not ORM objects.
         occurrences=[
@@ -1089,6 +1152,234 @@ async def set_severity(vuln_id: int, body: SeverityIn,
         await _record_judgement(session, user, "vuln.severity",
                                 f"severity set to {sev}", {code: [v.id]}, reason)
     return TriageOut(changed=changed, refused=[])
+
+
+# ===================================================== formal verification
+#
+# Three endpoints and two helpers. The whole point is the rule in
+# `app/verification.evaluate`: `verified` is not a free-text status a
+# caller may assert, it is a claim the server CHECKS against a bound
+# proof/response and the verbatim evidence quotes. The other two states,
+# and the POE level, are judgements and set freely.
+async def _vuln_for_write(session: AsyncSession, user: User,
+                          vuln_id: int) -> tuple[Vuln, Target, str]:
+    """A finding the caller may write to, or the right refusal.
+
+    The same four-step guard every write route here uses: load the
+    finding, load its target, check project visibility, then require the
+    `user` role on that target. Scoped through `visible_to` and
+    `assert_role_for_target`, never a bare per-project equality (which
+    `sharetest.py` rejects for missing every shared host).
+    """
+    v = (await session.execute(
+        select(Vuln).where(Vuln.id == vuln_id))).scalar_one_or_none()
+    if v is None:
+        raise HTTPException(404, "finding not found")
+    t = await session.get(Target, v.target_id)
+    if t is None:
+        raise HTTPException(404, "target not found")
+    vis = await visible_project_ids(session, user)
+    if vis is not None and not await visible_to(session, t, vis):
+        raise HTTPException(403, "no access to this project")
+    try:
+        code = await assert_role_for_target(session, user, t.id, "user")
+    except HTTPException:
+        raise HTTPException(403, "no write access to this finding") from None
+    return v, t, code
+
+
+class EvidenceIn(BaseModel):
+    """One evidence quote to require on a finding.
+
+    `quote` is the EXACT string that must appear in the finding's bound
+    proof/response for it to count. Generous length: a quote can be a
+    whole response line or a JSON fragment.
+    """
+    quote: str = Field(min_length=1, max_length=20000)
+
+
+@router.post("/vulns/{vuln_id}/evidence", response_model=VulnDetail,
+             status_code=201)
+async def add_evidence(vuln_id: int, body: EvidenceIn,
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Add a verbatim evidence quote to a finding.
+
+    The quote is checked against the bound proof/response the next time
+    the finding is verified (and recomputed on every view), so adding
+    one does not itself change the verification status -- it changes
+    what `verified` would require.
+    """
+    v, t, code = await _vuln_for_write(session, user, vuln_id)
+    session.add(FindingEvidenceQuote(vuln_id=v.id, quote=body.quote))
+    await session.commit()
+    await audit.record(session, "ui", "vuln.evidence.add", user=user,
+                       commit=True, project_code=code,
+                       detail=f"added an evidence quote to finding {vuln_id} "
+                              f"({t.host})")
+    await broker.publish("vulns", action="update", project=code, host=t.host)
+    return await get_vuln(vuln_id, user=user, session=session)
+
+
+@router.delete("/vulns/{vuln_id}/evidence/{quote_id}", status_code=204)
+async def delete_evidence(vuln_id: int, quote_id: int,
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    """Remove an evidence quote from a finding."""
+    _, t, code = await _vuln_for_write(session, user, vuln_id)
+    q = (await session.execute(
+        select(FindingEvidenceQuote).where(
+            FindingEvidenceQuote.id == quote_id,
+            FindingEvidenceQuote.vuln_id == vuln_id))).scalar_one_or_none()
+    if q is None:
+        raise HTTPException(404, f"no evidence quote {quote_id} on this finding")
+    await session.delete(q)
+    await session.commit()
+    await broker.publish("vulns", action="update", project=code, host=t.host)
+
+
+class VerificationIn(BaseModel):
+    """Set a finding's verification status and/or its POE level.
+
+    `status`, `poe_level`, or both. Setting `status` to `verified` is
+    the one the server does not take on the caller's word: it recomputes
+    the evidence and refuses if a bound proof/response and every verbatim
+    quote do not support it.
+    """
+    status: str | None = Field(default=None)
+    poe_level: str | None = Field(default=None)
+    #: Bulk form. Empty means "just the one in the path".
+    ids: list[int] = []
+    note: str | None = Field(default=None, max_length=4000)
+
+
+class VerifyOut(BaseModel):
+    changed: int
+    #: Could not be written: not found, or no access.
+    refused: list[int] = []
+    #: `verified` was asked for but the evidence does not support it --
+    #: distinct from `refused`, which is about permission. The reason is
+    #: in `note` for the single case; for a bulk one these are the ids
+    #: whose evidence came up short.
+    unsupported: list[int] = []
+    note: str = ""
+
+
+async def _set_verification(
+        session: AsyncSession, user: User, ids: list[int],
+        status: str | None, poe_level: str | None, note: str | None
+) -> tuple[int, list[int], list[int], dict[int, str]]:
+    """Apply a verification status and/or POE level to many findings.
+
+    Permission is checked PER FINDING, like triage: a UI selection can
+    span projects. `verified` is enforced per finding -- the evidence is
+    recomputed and the status set only when it supports the claim.
+    """
+    if status is not None and status not in VERIFICATION_STATES:
+        raise HTTPException(
+            422, f"status is one of {', '.join(VERIFICATION_STATES)}")
+    if poe_level is not None and poe_level not in POE_LEVELS:
+        raise HTTPException(
+            422, f"poe_level is one of {', '.join(POE_LEVELS)}")
+    if status is None and poe_level is None:
+        raise HTTPException(422, "nothing to set: give status, poe_level, or both")
+    note = (note or "").strip() or None
+    vis = await visible_project_ids(session, user)
+    changed, refused, unsupported = 0, [], []
+    reasons: dict[int, str] = {}
+    per_project: dict[str, list[int]] = {}
+    for vid in ids[:2000]:
+        v = (await session.execute(
+            select(Vuln).where(Vuln.id == vid))).scalar_one_or_none()
+        if v is None:
+            refused.append(vid)
+            continue
+        t = await session.get(Target, v.target_id)
+        if t is None or (vis is not None and not await visible_to(session, t, vis)):
+            refused.append(vid)
+            continue
+        try:
+            code = await assert_role_for_target(session, user, t.id, "user")
+        except HTTPException:
+            refused.append(vid)
+            continue
+        did = False
+        if poe_level is not None and v.poe_level != poe_level:
+            v.poe_level = poe_level
+            did = True
+        if status == "verified":
+            # The claim the server checks rather than takes. persist=True
+            # writes which quotes landed and when, so a refusal is itself
+            # recorded evidence of what was missing.
+            report = await verification.evaluate(session, v, persist=True)
+            if report.supported:
+                if v.verification_status != "verified":
+                    v.verification_status = "verified"
+                    did = True
+            else:
+                unsupported.append(vid)
+                reasons[vid] = report.why
+        elif status is not None and v.verification_status != status:
+            v.verification_status = status
+            did = True
+        if did:
+            await timeline.record(
+                session, t.id, "vuln",
+                f"{v.title}: verification "
+                f"{status or v.verification_status}"[:400],
+                detail=note, actor=user, source=f"vuln:{v.id}")
+            changed += 1
+            per_project.setdefault(code, []).append(v.id)
+    await session.commit()
+    await _record_judgement(
+        session, user, "vuln.verification",
+        f"verification {status or ''} {poe_level or ''}".strip(),
+        per_project, note)
+    return changed, refused, unsupported, reasons
+
+
+@router.patch("/vulns/{vuln_id}/verification", response_model=VulnDetail)
+async def set_one_verification(vuln_id: int, body: VerificationIn,
+                               user: User = Depends(get_current_user),
+                               session: AsyncSession = Depends(get_session)):
+    """Set one finding's verification status and/or POE level.
+
+    `verified` is refused with a 422 naming what is missing when the
+    bound proof/response and the verbatim quotes do not support it --
+    which is the whole point of the status, so saying why is better than
+    silently not changing it.
+    """
+    changed, refused, unsupported, reasons = await _set_verification(
+        session, user, [vuln_id], body.status, body.poe_level, body.note)
+    if vuln_id in unsupported:
+        raise HTTPException(
+            422, f"this finding cannot be verified: {reasons[vuln_id]}")
+    await broker.publish("vulns", action="update", project=None)
+    return await get_vuln(vuln_id, user=user, session=session)
+
+
+@router.post("/vulns/verification", response_model=VerifyOut)
+async def set_bulk_verification(body: VerificationIn,
+                                user: User = Depends(get_current_user),
+                                session: AsyncSession = Depends(get_session)):
+    """The same verification across a selection.
+
+    Cheap because it is the same per-finding write triage already does,
+    with the `verified` enforcement run per finding: a selection marked
+    `verified` sets the ones whose evidence supports it and reports the
+    rest in `unsupported` rather than refusing the whole batch.
+    """
+    if not body.ids:
+        raise HTTPException(422, "no findings given")
+    changed, refused, unsupported, reasons = await _set_verification(
+        session, user, body.ids, body.status, body.poe_level, body.note)
+    await broker.publish("vulns", action="update", project=None)
+    note = (f"{changed} updated"
+            + (f", {len(unsupported)} not verified (evidence did not support "
+               f"it)" if unsupported else "")
+            + (f", {len(refused)} refused (no access)" if refused else ""))
+    return VerifyOut(changed=changed, refused=refused,
+                     unsupported=unsupported, note=note)
 
 
 class VulnEdit(BaseModel):

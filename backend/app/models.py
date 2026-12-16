@@ -78,6 +78,34 @@ SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: can produce; the other two are somebody's judgement.
 TRIAGE_STATES = ("needs_investigating", "true_positive", "false_positive",
                  "verified_benign")
+
+#: How far the exploit was actually taken, worst-proof last. A
+#: proof-of-exploitation LEVEL is a different axis from `triage` (what
+#: a person concluded) and from `poc_state` (whether a runnable proof
+#: exists): it records what was DEMONSTRATED, not what was decided or
+#: whether a script is on file.
+#:
+#:   none         nothing beyond the detector's word
+#:   theoretical  reasoned but not exercised against the target
+#:   observed     the response shows the condition (e.g. the quote is
+#:                there in the bound response), but it was not driven
+#:   reproduced   the exploit was run and its effect reproduced
+#:
+#: Ordered, so "at least observed" is a comparison and a report can
+#: rank by strength. A tuple in Python, like SEVERITIES -- no DB enum,
+#: so adding a level later is one line here and a widened CHECK, not a
+#: migration that rewrites every row.
+POE_LEVELS = ("none", "theoretical", "observed", "reproduced")
+
+#: Whether the finding has been VERIFIED, as distinct from triaged.
+#: `unverified` is the default -- a scanner has verified nothing -- and
+#: `verified` is reserved for a finding that a bound proof/response and
+#: its verbatim evidence quotes actually support (see app/verification.py).
+#: `cannot_confirm` is the honest third answer: somebody looked and the
+#: evidence does not settle it, which is not the same as not having
+#: looked.
+VERIFICATION_STATES = ("unverified", "verified", "cannot_confirm")
+
 PROJECT_STATUSES = ("active", "paused", "complete", "archived")
 
 #: What `Project.auto_web` may be.
@@ -1013,6 +1041,31 @@ class Vuln(Base, TimestampMixin):
     #: become the one that authenticates.
     poc_request_mode: Mapped[str | None] = mapped_column(String(16))
 
+    # ---- formal verification: proof strength and status ------------
+    #
+    # See `app/verification.py`. These say what was DEMONSTRATED about a
+    # finding, which neither `triage` (what a person concluded) nor
+    # `poc_state` (whether a runnable script exists) answers.
+    #
+    #: One of `POE_LEVELS`. server_default, not a Python default: a
+    #: plain `default=` produces `ADD COLUMN ... NOT NULL` with no DDL
+    #: default, which Postgres refuses against a table that already has
+    #: rows -- the same reason `remediation_attempts` carries one.
+    poe_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="none", default="none")
+    #: One of `VERIFICATION_STATES`. Indexed because a report filters on
+    #: it ("show me what is verified") and the findings grid sorts by it.
+    verification_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="unverified",
+        default="unverified", index=True)
+    #: When the verification was last COMPUTED -- not when the row was
+    #: written. A finding marked `verified` and then edited so its
+    #: bound proof no longer carries the quote is a stale `verified`,
+    #: and this is what a re-check compares against. NULL means never
+    #: computed.
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
     # ---- lifecycle: what happened to this between scans -------------
     #
     # See `app/lifecycle.py`. These three answer "is it still there",
@@ -1059,6 +1112,47 @@ class Vuln(Base, TimestampMixin):
     line_number: Mapped[int | None] = mapped_column(Integer)
 
     target: Mapped[Target] = relationship(back_populates="vulns")
+    evidence_quotes: Mapped[list[FindingEvidenceQuote]] = relationship(
+        back_populates="vuln", cascade="all, delete-orphan",
+        passive_deletes=True)
+
+
+class FindingEvidenceQuote(Base, TimestampMixin):
+    """A string that must appear VERBATIM in a finding's bound evidence.
+
+    The rigour the verification model is built on: a finding is only
+    `verified` when a bound proof or captured response actually
+    contains the quotes an operator says prove it. The quote is kept
+    here, as text, and checked against the decoded bound evidence --
+    `app/verification.py` does the gzip/deflate decode and the
+    substring check, and writes `present` back so the UI can show which
+    quotes landed and which did not.
+
+    Its own table, one-to-many, rather than a JSON column on the
+    finding: a quote has state of its own (`present`, `checked_at`),
+    the set is edited one at a time, and a report lists them -- all of
+    which a packed JSON blob makes awkward and none of which it makes
+    cheaper.
+    """
+    __tablename__ = "finding_evidence_quotes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vuln_id: Mapped[int] = mapped_column(
+        ForeignKey("vulns.id", ondelete="CASCADE"), index=True)
+    #: The exact string that must be present. Text, not String: a quote
+    #: can be a whole response line or a JSON fragment, and truncating
+    #: it would change what "verbatim" means.
+    quote: Mapped[str] = mapped_column(Text)
+    #: Whether it was found verbatim in the bound evidence at the last
+    #: check. NULL means never checked -- distinct from False (checked,
+    #: and absent), because "nobody has looked" and "looked and it is
+    #: gone" are different answers a reader must be able to tell apart.
+    present: Mapped[bool | None] = mapped_column(Boolean)
+    #: When that check ran. NULL alongside a NULL `present`.
+    checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+    vuln: Mapped[Vuln] = relationship(back_populates="evidence_quotes")
 
 
 class RunManifest(Base):

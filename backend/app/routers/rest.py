@@ -33,6 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import verification
 from ..db import get_session
 from ..models import Event, Implant, Poc, Project, Service, Target, Vuln, WebAddress
 from ..security import require_project
@@ -253,6 +254,11 @@ async def target_vulns(project: str, target: str, request: Request,
             "external_id": v.external_id, "description": v.description,
             "remediation": v.remediation,
             "remediation_source": v.remediation_source,
+            # The verification model, so an export carries proof strength
+            # beside status rather than leaving a reader to open each one.
+            "poe_level": v.poe_level,
+            "verification_status": v.verification_status,
+            "proof_strength": verification.strength_label(v.poe_level),
         } for v in rows],
         "_links": _links(request, self=f"{base}/vulns", target=base),
     }

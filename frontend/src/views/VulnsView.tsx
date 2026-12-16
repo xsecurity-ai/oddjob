@@ -12,6 +12,9 @@ import { VulnModal } from '../components/VulnModal'
 import { PocModal } from '../components/PocModal'
 import { SEVERITY_COLOR as SEV_COLOR } from '../lib/severity'
 import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
+import {
+  VERIFICATION, VERIFICATION_COLOR, VERIFICATION_LABEL,
+} from '../lib/verification'
 import { parse, push, useExpand, useRouteFinding, useRouteParam,
          useTab } from '../lib/route'
 import { useServerTable } from '../lib/useServerTable'
@@ -84,7 +87,7 @@ export function VulnsView({ project }: { project: string | null }) {
     filterable: ['host', 'project_code', 'title', 'severity', 'status',
                  'port', 'updated_at', 'created_at', 'triage',
                  'external_id', 'poc_state', 'description',
-                 'severity_name'],
+                 'severity_name', 'verification_status'],
   })
 
   const { data, isLoading, error } = useQuery({
@@ -129,6 +132,22 @@ export function VulnsView({ project }: { project: string | null }) {
         : api.setTriageBulk(ids, triage),
     onSuccess: (r) => {
       setRefused(r.refused?.length ?? 0)
+      void qc.invalidateQueries({ queryKey: ['vulns'] })
+    },
+  })
+
+  // Bulk verification. The same per-finding permission model as triage,
+  // with `verified` enforced server-side -- the supported findings land
+  // and the rest come back in `unsupported` rather than refusing the
+  // batch. A note is shown because "marked 2 of 5 verified" is the whole
+  // point and a silent partial would read as broken.
+  const [verifyNote, setVerifyNote] = useState<string | null>(null)
+  const verifyBulk = useMutation({
+    mutationFn: ({ ids, status }: { ids: number[]; status: string }) =>
+      api.setVerificationBulk(ids, { status }),
+    onSuccess: (r) => {
+      setRefused(r.refused?.length ?? 0)
+      setVerifyNote(r.note || null)
       void qc.invalidateQueries({ queryKey: ['vulns'] })
     },
   })
@@ -362,6 +381,36 @@ export function VulnsView({ project }: { project: string | null }) {
         </Select>
       ),
     },
+    {
+      // The formal verification: whether a bound proof/response and the
+      // verbatim evidence quotes actually support this finding, with the
+      // proof STRENGTH (the POE level) shown beside the word. A
+      // different axis from Triage (what a person concluded) and PoC
+      // (is there a runnable script). The value itself is set from the
+      // finding modal, where the evidence quotes live -- a cell cannot
+      // carry the enforcement, so this is a read-only chip here.
+      field: 'verification_status', headerName: 'Verification', width: 168,
+      type: 'singleSelect',
+      valueOptions: VERIFICATION.map((v) => v.value),
+      renderCell: (p) => {
+        const c = VERIFICATION_COLOR[p.value] ?? neon.muted
+        const strength = (p.row as Vuln).proof_strength
+        return (
+          <Tooltip title={`Proof strength: ${strength}`}>
+            <Chip size="small"
+              label={`${VERIFICATION_LABEL[p.value] ?? p.value}`
+                + (strength && strength !== 'None' ? ` · ${strength}` : '')}
+              onClick={(e) => { e.stopPropagation(); setDetail(p.row.id) }}
+              sx={{
+                height: 20, fontSize: 10, letterSpacing: '0.04em',
+                bgcolor: alpha(c, 0.14), color: c,
+                border: `1px solid ${alpha(c, 0.55)}`, cursor: 'pointer',
+                '&:hover': { bgcolor: alpha(c, 0.26) },
+              }} />
+          </Tooltip>
+        )
+      },
+    },
     { field: 'port', headerName: 'Port', width: 82, type: 'number',
       valueGetter: (v) => v ?? null,
       renderCell: (p) => p.value == null
@@ -485,6 +534,29 @@ export function VulnsView({ project }: { project: string | null }) {
                     sx={{ fontSize: 12.5, color: t.color }}>{t.label}</MenuItem>
                 ))}
               </TextField>
+            )}
+            {selected.length > 0 && (
+              // Bulk verification. `verified` is enforced per finding by
+              // the server -- a selection marked verified lands the ones
+              // whose evidence supports it and reports the rest, so this
+              // is safe to offer in bulk the way triage is.
+              <TextField select size="small" value=""
+                disabled={verifyBulk.isPending}
+                onChange={(e) => {
+                  setVerifyNote(null)
+                  verifyBulk.mutate({ ids: selected, status: e.target.value })
+                }}
+                sx={{ minWidth: 200 }}
+                slotProps={{ inputLabel: { shrink: true } }}
+                label={`Verify ${selected.length} selected`}>
+                {VERIFICATION.map((v) => (
+                  <MenuItem key={v.value} value={v.value}
+                    sx={{ fontSize: 12.5, color: v.color }}>{v.label}</MenuItem>
+                ))}
+              </TextField>
+            )}
+            {verifyNote && (
+              <Box sx={{ fontSize: 11.5, color: neon.muted }}>{verifyNote}</Box>
             )}
             {refused > 0 && (
               <Box sx={{ fontSize: 11.5, color: neon.red }}>
