@@ -53,6 +53,7 @@ from . import (
     lifecycle,
     lockfiles,
     manifest,
+    noise,
 )
 from .hosts import InvalidHost, normalise_host
 from .models import (
@@ -82,14 +83,13 @@ FETCH_BATCH = 50
 #: so doing one at a time wasted the entire budget on latency.
 FETCH_CONCURRENCY = 8
 
-#: And at most one at a time PER HOST, which is the part that
-#: matters. The backlog is not spread evenly: on this estate 1,896
-#: of 7,800 queued assets are on a single host, so plain global
-#: concurrency would point all eight slots at one server. Every
-#: host sees the same one-request-at-a-time it saw before; what
-#: changes is that we now wait on several hosts at once instead of
-#: on one.
-_HOST_LOCKS: dict[str, asyncio.Lock] = {}
+#: And the per-host pace -- how many at a time at ONE server, how
+#: fast, how jittered, and what a 429 costs -- is the engagement's
+#: noise profile now, not a constant here. The backlog is not spread
+#: evenly (on one estate 1,896 of 7,800 queued assets were a single
+#: host), so pacing per host is what keeps the global `sem` above from
+#: pointing all eight slots at one server. See `app/noise.py` and
+#: `fetch_project`, which builds a `NoiseGovernor` per sweep.
 
 
 def _url_host(url: str) -> str:
@@ -100,11 +100,6 @@ def _url_host(url: str) -> str:
         return ""
 
 
-def _host_lock(host: str) -> asyncio.Lock:
-    lk = _HOST_LOCKS.get(host)
-    if lk is None:
-        lk = _HOST_LOCKS[host] = asyncio.Lock()
-    return lk
 SCAN_BATCH = 200          # one invocation covers all of them
 
 #: Bytes of file body one sweep may hold, beside the count above.
@@ -239,8 +234,16 @@ def spread_by_host(pool: list, limit: int) -> list:
 
 
 async def fetch_project(session: AsyncSession, project_id: int, *,
-                        user_agent: str, limit: int = FETCH_BATCH) -> Swept:
-    """Retrieve assets this project knows of but has never read."""
+                        user_agent: str, limit: int = FETCH_BATCH,
+                        noise_profile: str | None = None) -> Swept:
+    """Retrieve assets this project knows of but has never read.
+
+    `noise_profile` (`Project.noise_profile`) sets the pace: the noise
+    governor turns it into a per-host rate, burst, in-flight cap, jitter
+    and 429/503 back-off that every fetch below goes through. None
+    defaults to `balanced`, which is close to the fixed pace this used
+    before the governor -- one request at a time per host, several hosts
+    at once -- so an unset profile changes nothing. See app/noise.py."""
     out = Swept()
     # Spread across hosts, not `ORDER BY id`.
     #
@@ -290,17 +293,32 @@ async def fetch_project(session: AsyncSession, project_id: int, *,
             todo.append(a)
 
         sem = asyncio.Semaphore(FETCH_CONCURRENCY)
+        # The engagement's noise profile paces every host below. The
+        # governor keeps the per-host state -- bucket, in-flight slot,
+        # 429/503 cooldown -- that used to be a bare per-host lock, so
+        # `quiet` really is slower at one server and `aggressive` really
+        # does run several there, without `assetwork` knowing the
+        # numbers. The global `sem` still caps total fetches in flight
+        # across all hosts, which is a resource limit on THIS process
+        # and a different concern from how hard one host is leaned on.
+        gov = noise.NoiseGovernor(noise.pacing_for(noise_profile))
 
         async def _grab(asset):
             # Keyed on the URL's hostname, NOT `asset.host`. That
             # column is recorded at crawl time and can disagree with
             # the URL -- and it is the URL that receives the
-            # request, so locking on the column protects the wrong
+            # request, so pacing on the column protects the wrong
             # server. Caught by the probe measuring two requests in
             # flight at one host while the lock reported none.
-            async with sem, _host_lock(_url_host(asset.url)):
-                return asset, await assetfetch.fetch(
+            host = _url_host(asset.url)
+            async with sem, gov.slot(host):
+                res = await assetfetch.fetch(
                     client, asset.url, user_agent=user_agent)
+            # Fed back outside the slot: a 429 or 503 arms the host's
+            # cooldown so the NEXT fetch to it waits, rather than this
+            # one holding its slot through the back-off.
+            gov.note_status(host, res.status)
+            return asset, res
 
         results = await asyncio.gather(*(_grab(a) for a in todo),
                                        return_exceptions=True)
@@ -1370,7 +1388,8 @@ class AssetWorker:
                     sw = await fetch_project(
                         session, pr.id,
                         user_agent=(pr.user_agent or DEFAULT_UA),
-                        limit=WORKER_FETCH)
+                        limit=WORKER_FETCH,
+                        noise_profile=pr.noise_profile)
                     if sw.fetched or sw.failed or sw.unauthorised:
                         did.append(f"{pr.code}: fetched {sw.fetched}, "
                                    f"failed {sw.failed}, "
