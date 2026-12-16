@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetscan, assetsearch, assetwork, roe, takeover
+from .. import assetscan, assetsearch, assetwork, roe, takeover, trafficcrypto
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -1261,7 +1261,6 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
         url=url, url_hash=url_key(url), exchange_hash=xk,
         scheme=scheme, port=store_port, path=path.split("?")[0][:1024],
         method=method[:12], status_code=status,
-        request=sent, response=resp_text or None,
         has_login=looks_like_login(resp_text or None),
         crawled=status is not None,
         sources=f"replay:{who}",
@@ -1271,6 +1270,9 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
         notes=(f"{err} (replayed by {who} via {actor})" if err
                else f"replayed by {who} via {actor}"),
     )
+    # Seal the bodies when a key is set (`app/trafficcrypto.py`), else plain.
+    trafficcrypto.apply(new, "request", sent)
+    trafficcrypto.apply(new, "response", resp_text or None)
     session.add(new)
     await session.flush()
     pr = await session.get(Project, task.project_id)
@@ -1916,9 +1918,17 @@ async def packet(wid: int, user: User = Depends(get_current_user),
     t = await session.get(Target, row.target_id)
     if t is None or await best_role(session, user, t) is None:
         raise HTTPException(404, "not found")
+    # Prefer the sealed body and decrypt, else fall back to the plaintext
+    # column (`app/trafficcrypto.py`). A body sealed under a key this instance
+    # no longer holds is a clear 422, never a crash or a wrong value.
+    try:
+        req = trafficcrypto.reveal(row, "request")
+        resp = trafficcrypto.reveal(row, "response")
+    except trafficcrypto.WebBodyDecryptError as exc:
+        raise HTTPException(422, str(exc)) from exc
     return WebPacket(
         id=row.id, url=row.url, method=row.method, status_code=row.status_code,
-        host=t.host, request=row.request, response=row.response,
+        host=t.host, request=req, response=resp,
         truncated=bool(row.truncated), sources=row.sources, notes=row.notes,
         extra=row.extra, screenshot=await _shot_for(session, row))
 

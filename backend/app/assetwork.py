@@ -41,7 +41,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import (
@@ -55,6 +55,7 @@ from . import (
     manifest,
     noise,
     secretcrypto,
+    trafficcrypto,
 )
 from .hosts import InvalidHost, normalise_host
 from .models import (
@@ -1218,6 +1219,24 @@ def response_body(raw: str) -> str:
     return ""
 
 
+def _decode_responses(rows) -> dict[int, str | None]:
+    """Decrypt each row's response body; None where it cannot be opened.
+
+    Pure and CPU-bound -- run under ``asyncio.to_thread``, never on the event
+    loop. Prefers the sealed column and falls back to plaintext
+    (`app/trafficcrypto.py`); an unopenable sealed body maps to None so the
+    caller can skip it rather than crash the sweep.
+    """
+    out: dict[int, str | None] = {}
+    for w in rows:
+        try:
+            out[w.id] = trafficcrypto.reveal_columns(
+                w.response, w.response_enc, w.enc_alg, w.enc_key_id)
+        except trafficcrypto.WebBodyDecryptError:
+            out[w.id] = None
+    return out
+
+
 async def scan_pages(session: AsyncSession, project_id: int, *,
                      limit: int = SCAN_BATCH) -> Swept:
     """Run the scanners over 2xx response bodies nothing has read."""
@@ -1240,15 +1259,34 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
                WebAddress.scanned_at.is_(None),
                WebAddress.status_code >= 200,
                WebAddress.status_code < 300,
-               WebAddress.response.is_not(None))
+               # A response body in EITHER form: plaintext, or sealed in
+               # `response_enc` (`app/trafficcrypto.py`). When no key is set
+               # every `*_enc` is NULL and this is the same set as before.
+               or_(WebAddress.response.is_not(None),
+                   WebAddress.response_enc.is_not(None)))
         .order_by(WebAddress.id).limit(limit))).scalars().all()
     if not rows:
         return out
 
+    # Decrypt sealed bodies OFF the event loop before the per-row work: a
+    # batch can carry thousands and the AEAD is CPU-bound, the exact shape
+    # that has frozen this single-worker loop. A body sealed under a key this
+    # instance no longer holds decodes to None -- skipped, never a crash.
+    bodies = {w.id: w.response for w in rows}
+    if trafficcrypto.enabled() and any(w.response_enc for w in rows):
+        bodies = await asyncio.to_thread(_decode_responses, rows)
+
     items: list[tuple[int, str, str]] = []
     skipped: set[int] = set()
+    unreadable: set[int] = set()
     for w in rows:
-        body = response_body(w.response or "")[:PAGE_BODY_CAP]
+        plain = bodies.get(w.id)
+        if w.response_enc and plain is None:
+            # Sealed but unreadable under the current key: leave it queued
+            # (do NOT mark scanned) so it is examined once the key returns.
+            unreadable.add(w.id)
+            continue
+        body = response_body(plain or "")[:PAGE_BODY_CAP]
         ext = page_ext(w.url or "", w.content_type, body)
         if ext is None or not body.strip():
             # Nothing a scanner can read. Marked scanned so it does
@@ -1272,8 +1310,14 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
             "a scanner did not complete, so this batch of pages is NOT "
             "marked scanned and will be retried. Nothing here is a "
             "clean result.")
+    if unreadable:
+        out.notes.append(
+            f"{len(unreadable)} captured response(s) are encrypted at rest "
+            "and could not be decrypted with the configured key, so they were "
+            "NOT examined and stay queued. Restore the key they were sealed "
+            "under. This is not a clean result for those pages.")
     for w in rows:
-        if w.id in skipped:
+        if w.id in skipped or w.id in unreadable:
             continue
         out.scanned += 1
         if ok:
