@@ -92,6 +92,13 @@ def _rows(items: list[dict], limit: int, total: int) -> dict:
 
 MAX_ROWS = 200
 
+#: How a caller says "unset this" to a tool whose numeric/boolean
+#: arguments already use None for "not given". `""` is the spelling on
+#: the write tools (`observed_waf=""`, `reachability=""`); `clear=` takes
+#: a list of field names for the same job on `edit_waf_observation`,
+#: which has too many optional fields for a sentinel to disambiguate.
+CLEAR = ""
+
 #: Appended to every tool that acts on a host. The log book only earns
 #: its keep if the thing launching attacks reads it first and writes to
 #: it after, and a model reads tool descriptions more reliably than it
@@ -129,10 +136,30 @@ async def _via(fn, **kw):
     `HTTPException` becomes an error dict rather than propagating. A
     model that asked for a host that does not exist should be told
     that in a sentence it can act on, not have the turn fail.
+
+    The call runs under `audit.acting_as_agent()`, which sets a
+    contextvar that `audit.record` does NOT read globally -- the audit
+    source is a caller argument there, as it always was. What reads it
+    is `audit.current_actor()`, and only the routes that opt in call
+    that: today that is the WAF write routes, so their audit rows name
+    the assistant (`agent`) rather than a person (`ui`) when written
+    through here. Every other route's audit row is unchanged. Set here,
+    once, rather than by each caller passing a `source`, because a value
+    the caller could send is what an audit trail must not trust, and
+    because this wrapper is the assistant's single door onto a route.
+    A browser request never goes through here, so it stays `ui`.
+
+    This says nothing about whether a caller is a human: the external
+    MCP/API surface reaches these routes over HTTP as an authenticated
+    bearer-key client, and is audited as any HTTP request is -- not
+    relabelled here.
     """
     from fastapi import HTTPException
+
+    from .. import audit
     try:
-        return _as_dict(await fn(**kw))
+        with audit.acting_as_agent():
+            return _as_dict(await fn(**kw))
     except HTTPException as e:
         return {"error": str(e.detail), "status": e.status_code}
 
@@ -325,6 +352,136 @@ def build(session: AsyncSession, project: Project | None, user: User,
                       "alive": t.alive, "color": t.color,
                        "compromised": t.hacked, "os": t.os} for t in rows], MAX_ROWS, total)
 
+    # ------------------------------------------------------- WAF evidence
+    #: The default and ceiling for one WAF evidence listing. A host can
+    #: collect a record per endpoint per day, so an unpaged "all of it"
+    #: would be a table dump in a model's context; the listing says what
+    #: it left out (see `_rows`).
+    WAF_PAGE = 100
+
+    async def _waf_rows(target: Target, *, limit: int = 50, offset: int = 0,
+                        endpoint: str = "", product: str = "",
+                        observed_result: str = "") -> tuple[list[dict], int]:
+        """This engagement's WAF evidence for one target, as a page.
+
+        -> (summaries, total-before-paging).
+
+        **Scoped twice, and both are needed.** `waf_observations` is
+        read through the SAME function the API route calls
+        (`routers.targets.waf_observations`), so visibility is decided
+        once: a record is visible only in the project that observed it,
+        even on a shared target. When the session is in one engagement
+        that project is the session's; across several, a record is shown
+        only if its project is one of the caller's. Without the second
+        the agent would read every engagement's notes from a
+        cross-project session.
+
+        Each summary goes through `wafobs.present`, the route's own
+        presenter, so a cited capture is withheld exactly where the API
+        withholds it and the tentative product suggestion is derived the
+        same way. Nothing here copies a response, a header or a body.
+        """
+        from ..routers.targets import waf_observations as _route
+        if project is not None:
+            caller, codes = project, None
+        elif scope_ids is None:
+            # A site admin with no engagement in view: every record the
+            # route returns is theirs to read.
+            caller, codes = (await session.get(Project, target.project_id)), None
+        elif not scope_ids:
+            return [], 0
+        else:
+            caller = await session.get(Project, target.project_id)
+            codes = {c for (c,) in (await session.execute(
+                select(Project.code).where(Project.id.in_(scope_ids)))).all()}
+        # One query over the whole set so the filters below see every
+        # record, not only a page of it; the page is taken afterwards.
+        page = await _route(project=caller.code, host=target.host,
+                            limit=WAF_PAGE, offset=0, pr=caller,
+                            session=session)
+        items = [r for r in page.items
+                 if codes is None or r.project_code in codes]
+        if (endpoint or "").strip():
+            needle = endpoint.strip().lower()
+            items = [r for r in items if needle in r.endpoint.lower()]
+        if (product or "").strip():
+            needle = product.strip().lower()
+            items = [r for r in items if needle in (r.product or "").lower()]
+        if (observed_result or "").strip():
+            want = observed_result.strip().lower()
+            items = [r for r in items
+                     if (r.observed_result or "unknown") == want]
+        out = [{
+            "id": r.id, "endpoint": r.endpoint, "product": r.product,
+            "observed_result": r.observed_result, "source": r.source,
+            "observed_at": r.observed_at.isoformat() if r.observed_at else None,
+            "recorded_at": r.recorded_at.isoformat() if r.recorded_at else None,
+            "recorded_by": r.recorded_by, "note": r.note,
+            "provenance": r.provenance,
+            "capture_id": r.capture.id if r.capture else None,
+            "capture_provenance": r.capture_provenance,
+            "capture_withheld": r.capture_withheld,
+            "suggested_product": r.suggested_product,
+        } for r in items[max(0, int(offset)):max(0, int(offset)) + max(1, int(limit))]]
+        return out, len(items)
+
+    async def _waf_headline_and_evidence(target_id: int) -> dict:
+        """What get_host carries: the conclusion, and a short evidence page."""
+        t = await session.get(Target, target_id)
+        if t is None:
+            return {"headline": None, "evidence": None}
+        headline = {"observed_waf": t.observed_waf,
+                    "reachability": t.reachability, "waf_notes": t.waf_notes}
+        try:
+            rows, total = await _waf_rows(t, limit=20)
+        except Exception as e:                      # noqa: BLE001
+            # A WAF summary is a part of get_host, not the whole answer:
+            # a failure here must not take the host's services and
+            # findings down with it. Said out loud, never as "none".
+            return {"headline": headline,
+                    "evidence": {"error": f"WAF evidence could not be read: "
+                                          f"{type(e).__name__}"}}
+        return {"headline": headline,
+                "evidence": {**(_rows(rows, 20, total)),
+                             "note": ("This engagement's dated records only; "
+                                      "an observation never rolls up into "
+                                      "`waf`. Read one in full with "
+                                      "get_waf_observations.")}}
+
+    async def list_waf_observations(host: str, endpoint: str = "",
+                                    product: str = "",
+                                    observed_result: str = "",
+                                    limit: int = 50, offset: int = 0) -> dict:
+        """Dated, endpoint-scoped WAF evidence recorded against one host.
+
+        What the target's own `waf` fields are the CONCLUSION of. Read it
+        before saying a host is or is not behind a filter: the conclusion
+        is one person's summary, the records are what was seen, when and
+        by whom, and two records that disagree are both kept.
+
+        Filters: `endpoint` and `product` are case-insensitive substrings,
+        `observed_result` is exactly one of reachable|partial|blocked|
+        unknown (unknown also matches a record that says nothing).
+
+        `suggested_product` is tentative, derived from a cited capture,
+        and never saved -- the operator's `product` is the answer. A
+        capture this engagement may not read comes back as
+        `capture_provenance` plus `capture_withheld` and nothing derived
+        from it. No response body or header is ever returned here;
+        `capture_id` is what `get_web_packet` takes.
+        """
+        t = await _target(host)
+        if t is None:
+            where = project.code if project else "any project you can read"
+            return {"error": f"no target {host!r} in {where}"}
+        rows, total = await _waf_rows(t,
+                                      limit=min(max(1, int(limit)), WAF_PAGE),
+                                      offset=max(0, int(offset)),
+                                      endpoint=endpoint, product=product,
+                                      observed_result=observed_result)
+        return {"host": t.host, **_rows(rows, min(max(1, int(limit)), WAF_PAGE),
+                                        total)}
+
     async def get_host(host: str) -> dict:
         t = await _target(host)
         if t is None:
@@ -340,6 +497,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         urls = (await session.execute(
             select(WebAddress.url, WebAddress.status_code, WebAddress.title)
             .where(WebAddress.target_id == t.id).limit(100))).all()
+        waf = await _waf_headline_and_evidence(t.id)
         # What has already been done to it, which is the half of the
         # context that stops the same scan being queued twice.
         events = (await session.execute(
@@ -400,6 +558,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "web_addresses": [{"url": u, "status": sc, "title": ti}
                               for u, sc, ti in urls],
             "credentials_held": creds,
+            # WAF: the target's own conclusion (the three fields
+            # set_target_flags edits) and, beside it, this engagement's
+            # dated per-endpoint evidence. Distinct keys on purpose --
+            # an observation never rolls up into the conclusion, and
+            # presenting them as one thing would invite that reading.
+            # `waf_observations` is a SUMMARY: endpoint, product, what
+            # was seen and when -- never a captured body. Pointers for a
+            # capture, or the whole list, come from get_waf_observations.
+            "waf": waf["headline"],
+            "waf_observations": waf["evidence"],
             # Every record type at the name (A..URI, SOA, CAA, HTTPS,
             # DNSSEC, _dmarc TXT), from nslookup results. Capped: a
             # name with hundreds of TXT entries is not the point.
@@ -1398,6 +1566,27 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "Read `logbook` before proposing an attack so you do not repeat "
              "one that already failed.",
              _obj({"host": {"type": "string"}}, ["host"]), get_host),
+        Tool("get_waf_observations",
+             "A host's recorded WAF evidence: one row per endpoint per act "
+             "of looking, with the product, what happened (reachable|partial"
+             "|blocked), the source, when it was observed and who recorded "
+             "it. This is the evidence a host's `waf` conclusion rests on; "
+             "they are separate, and an observation never rolls up into "
+             "it. Filter by `endpoint` / `product` (substring) and "
+             "`observed_result`. A row citing a saved exchange carries "
+             "`capture_id` (read the bytes with get_web_packet) or "
+             "`capture_withheld` when this engagement may not read it; "
+             "`suggested_product` is tentative and never saved. Use the "
+             "`id` with edit_waf_observation and delete_waf_observation.",
+             _obj({"host": {"type": "string"},
+                   "endpoint": {"type": "string"},
+                   "product": {"type": "string"},
+                   "observed_result": {"type": "string",
+                                       "enum": ["reachable", "partial",
+                                                "blocked", "unknown"]},
+                   "limit": {"type": "integer"},
+                   "offset": {"type": "integer"}}, ["host"]),
+             list_waf_observations),
         Tool("get_finding_secret",
              "The actual credential value behind a secret finding, by "
              "finding id. The values ARE stored -- `list_findings` and "
@@ -2304,7 +2493,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def set_target_flags(host: str, hacked: bool | None = None,
                                notes: str = "", kind: str = "",
-                               color: str = "") -> dict:
+                               color: str = "",
+                               observed_waf: str | None = None,
+                               reachability: str | None = None,
+                               waf_notes: str | None = None) -> dict:
+        from pydantic import ValidationError
+
         from ..routers.targets import update_target
         from ..schemas import TargetUpdate
         if (bad := _needs("user")):
@@ -2325,11 +2519,212 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 patch["color"] = clean(color)
             except ValueError as e:
                 return {"error": str(e)}
+        # The WAF three. `None` means "leave it" and `""` means CLEAR, so
+        # "mark the host compromised" does not quietly reset a conclusion
+        # somebody recorded. The schema trims and NUL-strips;
+        # `reachability` is validated by its own enum rather than here, so
+        # an unknown word is the same 422 the UI gets and not a second
+        # list to keep in step.
+        for key, value in (("observed_waf", observed_waf),
+                           ("waf_notes", waf_notes)):
+            # `""` is a CLEAR and is SENT; None is "leave it" and is
+            # not. Passing an empty string through the schema is what
+            # turns the column back to NULL, so dropping it here would
+            # make "clear this" indistinguishable from "say nothing".
+            if value is not None:
+                patch[key] = value
+        if reachability is not None:
+            # "" resets to `unknown` -- the schema's default -- and
+            # `None` means "leave it", the same split the other two make.
+            patch["reachability"] = reachability or "unknown"
         if not patch:
             return {"error": "nothing to change"}
-        return await _via(update_target, project=project.code, host=host,
-                          body=TargetUpdate(**patch), _=project, user=user,
+        try:
+            # Validated HERE so a refused value comes back as a sentence
+            # naming the field. Letting `TargetUpdate` raise inside the
+            # call would reach the model as a bare ValidationError, and a
+            # model that cannot see which argument was wrong retries the
+            # same call.
+            body = TargetUpdate(**patch)
+        except ValidationError as e:
+            return {"error": "; ".join(
+                f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}"
+                for err in e.errors())}
+        out = await _via(update_target, project=project.code, host=host,
+                          body=body, _=project, user=user,
                           session=session)
+        if (isinstance(out, dict) and "error" not in out
+                and patch.get("observed_waf") is not None
+                and out.get("observed_waf") is None):
+            # `TargetUpdate` trims, so a whitespace-only string is a CLEAR
+            # rather than a validation error. Said out loud: the caller
+            # asked to record a product and what it got was its absence.
+            out["note"] = ("observed_waf was empty once trimmed, so the "
+                           "product was cleared rather than set.")
+        return out
+
+    # ------------------------------------------- WAF evidence (writes)
+    async def add_waf_observation(host: str, endpoint: str,
+                                  product: str = "", observed_result: str = "",
+                                  source: str = "observation",
+                                  observed_at: str = "",
+                                  note: str = "",
+                                  web_address_id: int | None = None) -> dict:
+        """Record that one endpoint was filtered, what happened, and when.
+
+        Calls the route the UI posts to, so the citation check, the
+        reachability vocabulary and the audit trail are the same ones --
+        `_via` runs the call under `audit.acting_as_agent()`, so the audit
+        row says the assistant acted, not that a person typed it. A value
+        the caller could send would be a claim about itself, which is why
+        this is a contextvar and not a parameter. `recorded_by` is the
+        person it acted for and cannot be set.
+
+        This does NOT move the target's `observed_waf` / `reachability`:
+        an observation is evidence, and an inference that overwrote a
+        conclusion would be indistinguishable from somebody typing it.
+        Use set_target_flags for the conclusion.
+
+        `source` is saved_capture (needs `web_address_id`, a `web_id`
+        from list_web_addresses on THIS host that this engagement is
+        recorded as having captured), configuration, or observation.
+        `observed_at` is ISO-8601 and omitted when unknown -- never
+        defaulted to now. Pass the returned `id` to
+        edit_waf_observation / delete_waf_observation.
+        """
+        from ..routers.targets import WafObservationIn
+        from ..routers.targets import add_waf_observation as _add
+        if (bad := _needs("user")):
+            return bad
+        # `""` is "not given" for every optional field here, so a
+        # caller that fills a template in with empty strings cannot
+        # record `source=""` and get a validation error about a field it
+        # meant to leave alone.
+        body: dict[str, Any] = {"endpoint": endpoint,
+                                "source": (source or "").strip() or "observation"}
+        for key, value in (("product", product), ("observed_result",
+                                                  observed_result),
+                           ("note", note), ("web_address_id", web_address_id)):
+            if value not in (None, ""):
+                body[key] = value
+        if observed_at.strip():
+            try:
+                body["observed_at"] = datetime.fromisoformat(
+                    observed_at.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return {"error": "observed_at must be ISO-8601, e.g. "
+                                 "2026-03-02T09:15:00Z; omit it if unknown"}
+        try:
+            # Through the route's own schema FIRST: it is what refuses an
+            # empty locator, an unknown source and a citation-less
+            # saved_capture, and doing it here gives the model a sentence
+            # rather than a 422 envelope.
+            parsed = WafObservationIn(**body)
+        except ValueError as e:
+            return {"error": str(e)}
+        out = await _via(_add, project=project.code, host=host, body=parsed,
+                         pr=project, user=user,
+                         session=session)
+        if isinstance(out, dict) and "error" not in out:
+            out["note"] = ("Evidence recorded. The target's own conclusion "
+                           "(`waf`) is unchanged; set it with "
+                           "set_target_flags if this settles it.")
+        return out
+
+    async def edit_waf_observation(host: str, observation_id: int, *,
+                                   endpoint: str | None = None,
+                                   product: str | None = None,
+                                   observed_result: str | None = None,
+                                   source: str | None = None,
+                                   observed_at: str | None = None,
+                                   note: str | None = None,
+                                   web_address_id: int | None = None,
+                                   clear: str = "") -> dict:
+        """Correct one recorded observation; only the named fields move.
+
+        `clear` takes a comma-separated list of fields to EMPTY --
+        product, note, observed_result, observed_at, web_address_id --
+        which is how a value is removed, since an absent argument means
+        "leave it". An edit may not leave `source="saved_capture"` with
+        nothing cited (a 422 from the route).
+
+        The author and the owning engagement do not change, and
+        `suggested_product` / `suggestion` cannot be set: they are the
+        installation's tentative reading of a capture, derived on every
+        read, and the operator's `product` is the record.
+        """
+        from ..routers.targets import WafObservationEdit
+        from ..routers.targets import edit_waf_observation as _edit
+        if (bad := _needs("user")):
+            return bad
+        patch: dict[str, Any] = {}
+        for key, value in (("endpoint", endpoint), ("product", product),
+                           ("observed_result", observed_result),
+                           ("source", source), ("note", note),
+                           ("web_address_id", web_address_id)):
+            # `""` means "leave it", not "set it to empty": emptying a
+            # field is `clear=`, said once, rather than inferred from a
+            # blank that a template also produces.
+            if value is not None and value != "":
+                patch[key] = value
+        if observed_at is not None:
+            try:
+                patch["observed_at"] = datetime.fromisoformat(
+                    observed_at.replace("Z", "+00:00"))
+            except ValueError:
+                return {"error": "observed_at must be ISO-8601"}
+        wanted = {k.strip() for k in (clear or "").split(",") if k.strip()}
+        unknown = sorted(wanted - set(WafObservationEdit.model_fields))
+        if unknown:
+            return {"error": f"clear names no such field: {', '.join(unknown)}"}
+        conflict = sorted(wanted & set(patch))
+        if conflict:
+            return {"error": f"{', '.join(conflict)} is both set and cleared"}
+        for key in wanted:
+            patch[key] = None
+        if not patch:
+            return {"error": "nothing to change"}
+        try:
+            parsed = WafObservationEdit(**patch)
+        except ValueError as e:
+            return {"error": str(e)}
+        return await _via(_edit, project=project.code, host=host,
+                          obs_id=int(observation_id), body=parsed,
+                          pr=project, user=user,
+                          session=session)
+
+    async def delete_waf_observation(host: str, observation_id: int) -> dict:
+        """Withdraw one recorded observation the engagement wrote.
+
+        For a mistake -- wrong endpoint, a record of somebody else's
+        finding. The withdrawal stays in the project's audit trail, which
+        is where the record of it lives; the shared target timeline gets
+        nothing, deliberately (see the router). The confirmation repeats
+        the endpoint so a model that deleted the wrong row is told.
+        """
+        from ..routers.targets import delete_waf_observation as _delete
+        if (bad := _needs("user")):
+            return bad
+        t = await _target(host)
+        if t is None:
+            return {"error": f"no target {host!r} in {project.code}"}
+        rows, _total = await _waf_rows(t, limit=WAF_PAGE)
+        found = [r for r in rows if r["id"] == int(observation_id)]
+        if not found:
+            # Only this engagement's records are visible, so another
+            # engagement's id and a non-existent id answer the same way --
+            # which is the point: a lookup cannot be used to probe for
+            # records on a shared host.
+            return {"error": f"no WAF observation {observation_id} on "
+                             f"{t.host} in {project.code}"}
+        await _via(_delete, project=project.code, host=host,
+                   obs_id=int(observation_id), pr=project,
+                   user=user, session=session)
+        return {"ok": True, "deleted": int(observation_id),
+                "host": t.host,
+                "endpoint": found[0]["endpoint"],
+                "note": "withdrawn; the withdrawal is in the project's "
+                        "audit trail"}
 
     async def edit_finding(finding_id: int, title: str = "", description: str = "",
                            remediation: str = "", severity: str = "",
@@ -2748,14 +3143,33 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _tag_schema, untag_items, writes=True),
         Tool("set_target_flags",
              "Change a host's own fields: mark it compromised, set its "
-             "notes, correct its kind, or set its workflow color.",
+             "notes, correct its kind, or set its workflow color. Also the "
+             "host's WAF conclusion, which is what the WAF view filters on: "
+             "`observed_waf` (the product or signature, e.g. 'Example "
+             "Edge'; '' clears), `reachability` (unknown|reachable|partial"
+             "|blocked -- whether requests reached the application; '' "
+             "resets to unknown) and `waf_notes` (the evidence reasoning; "
+             "'' clears). Only the arguments given change, so a flag edit "
+             "never resets a conclusion. 'unknown' is NOT 'no WAF': it "
+             "means insufficient evidence. Recording WHAT was seen, per "
+             "endpoint and per date, is add_waf_observation.",
              _obj({"host": {"type": "string"},
                    "hacked": {"type": "boolean"},
                    "notes": {"type": "string"},
                    "kind": {"type": "string"},
                    "color": {"type": "string", "description": "workflow color, "
                              "a palette key (red, green, blue, ...); the "
-                             "green/red/blue the Targets page shows"}}, ["host"]),
+                             "green/red/blue the Targets page shows"},
+                   "observed_waf": {"type": "string",
+                                    "description": "WAF product or signature; "
+                                                   "'' clears"},
+                   "reachability": {"type": "string",
+                                    "enum": ["unknown", "reachable", "partial",
+                                             "blocked", ""],
+                                    "description": "'' resets to unknown"},
+                   "waf_notes": {"type": "string",
+                                 "description": "evidence notes; '' clears"}},
+                  ["host"]),
              set_target_flags, writes=True),
         Tool("mark_login_page",
              "Flag a URL as a login page so it shows in the Login Forms "
@@ -2772,6 +3186,67 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                 "description": "default true; false clears "
                                                "the flag"}},
                   ["url"]), mark_login_page, writes=True),
+        Tool("add_waf_observation",
+             "Record that one endpoint was filtered and what happened there "
+             "(reachable, partial or blocked), with the product if known. "
+             "The evidence behind a host's WAF conclusion: several per host "
+             "is normal, and two that disagree are both kept, not merged. "
+             "`source` is saved_capture (with `web_address_id` -- a web_id "
+             "from list_web_addresses on this host that this engagement "
+             "captured), configuration, or observation (anything else). "
+             "`observed_at` is ISO-8601 and omitted if unknown. Does not "
+             "change the host's own `waf` fields: use set_target_flags for "
+             "the conclusion.",
+             _obj({"host": {"type": "string"},
+                   "endpoint": {"type": "string",
+                                "description": "a path, or `METHOD /path`"},
+                   "product": {"type": "string"},
+                   "observed_result": {"type": "string",
+                                       "enum": ["reachable", "partial",
+                                                "blocked"]},
+                   "source": {"type": "string",
+                              "enum": ["observation", "configuration",
+                                       "saved_capture"]},
+                   "observed_at": {"type": "string",
+                                   "description": "ISO-8601; omit if unknown"},
+                   "note": {"type": "string"},
+                   "web_address_id": {"type": "integer"}},
+                  ["host", "endpoint"]), add_waf_observation, writes=True),
+        Tool("edit_waf_observation",
+             "Correct one recorded WAF observation by its `id` from "
+             "get_waf_observations or add_waf_observation. Only the named "
+             "fields change; to empty a field (product, note, "
+             "observed_result, observed_at, web_address_id) name it in "
+             "`clear`. The author and the engagement it belongs to do not "
+             "change, and the tentative `suggested_product` cannot be set "
+             "-- it is derived from the capture, never recorded.",
+             _obj({"host": {"type": "string"},
+                   "observation_id": {"type": "integer"},
+                   "endpoint": {"type": "string"},
+                   "product": {"type": "string"},
+                   "observed_result": {"type": "string",
+                                       "enum": ["reachable", "partial",
+                                                "blocked"]},
+                   "source": {"type": "string",
+                              "enum": ["observation", "configuration",
+                                       "saved_capture"]},
+                   "observed_at": {"type": "string"},
+                   "note": {"type": "string"},
+                   "web_address_id": {"type": "integer"},
+                   "clear": {"type": "string",
+                             "description": "comma-separated fields to empty"}},
+                  ["host", "observation_id"]),
+             edit_waf_observation, writes=True),
+        Tool("delete_waf_observation",
+             "Withdraw one WAF observation recorded by mistake, by its `id`. "
+             "The withdrawal stays in the project's audit trail and writes "
+             "nothing to the shared target timeline. Only this engagement's "
+             "records can be deleted: another engagement's id answers "
+             "'no such observation'.",
+             _obj({"host": {"type": "string"},
+                   "observation_id": {"type": "integer"}},
+                  ["host", "observation_id"]),
+             delete_waf_observation, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
              "status or external_id. `finding_id` is the `id` from "

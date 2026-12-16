@@ -1,8 +1,8 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent,
-  DialogTitle, Divider, IconButton, List, ListItemButton, ListItemText,
-  Stack, Table, TableBody, TableCell, TableHead, TableRow, Tooltip,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent,
+  DialogTitle, Divider, IconButton, List, ListItemButton, ListItemText, MenuItem,
+  Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip,
   Typography, alpha,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
@@ -12,7 +12,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import KeyIcon from '@mui/icons-material/Key'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, SEVERITY_RANK, type HttpxFingerprint, type TlsInfo } from '../lib/api'
+import { api, SEVERITY_RANK, type HttpxFingerprint, type Target, type TargetReachability, type TlsInfo } from '../lib/api'
 import { altHostnames, asnLabel, expiryNote, listText, resolvedAddresses } from '../lib/evidence'
 import { Timeline } from './Timeline'
 import { LogBook } from './LogBook'
@@ -20,9 +20,11 @@ import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
 import { TargetAgentPane } from './TargetAgentPane'
 import { ShareTargetDialog } from './ShareTargetDialog'
+import { WafEvidence } from './WafEvidence'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { useAuth } from '../lib/auth'
 import { parse, push } from '../lib/route'
+import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
 
 /* --------------------------------------------------------------------------
@@ -36,7 +38,7 @@ type Ctx = {
   /** Open it. NAVIGATES -- the URL is what actually opens the window,
    *  so a host clicked in a grid and a host in a pasted link take the
    *  same path and the address bar is never behind. */
-  open: (project: string, host: string, opts?: { agent?: boolean }) => void
+  open: (project: string, host: string, opts?: { agent?: boolean; waf?: boolean }) => void
   /** Render it. Called by App when the route says so, and by nothing
    *  else: if this set state directly from a click there would be two
    *  ways in and the bar would be one of them only sometimes. */
@@ -214,7 +216,7 @@ function DnsSection({ project, host }: { project: string; host: string }) {
   )
 }
 
-function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+function Section({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
   return (
     <Box sx={{ mt: 3 }}>
       <Stack
@@ -228,7 +230,7 @@ function Section({ title, count, children }: { title: string; count: number; chi
           fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.16em',
           textTransform: 'uppercase', color: neon.pink, textShadow: glow(neon.pink, 0.5),
         }}>{title}</Typography>
-        <Typography sx={{ color: neon.muted, fontSize: 11 }}>{count}</Typography>
+        {count !== undefined && <Typography sx={{ color: neon.muted, fontSize: 11 }}>{count}</Typography>}
       </Stack>
       {count === 0
         ? <Typography sx={{ color: alpha(neon.muted, 0.6), fontSize: 12.5 }}>None recorded.</Typography>
@@ -479,8 +481,109 @@ function CredentialsSection({ project, host, creds }: {
   )
 }
 
-function Body({ project, host, onVuln }: {
-  project: string; host: string
+type WafObservation = Pick<Target, 'observed_waf' | 'reachability' | 'waf_notes'>
+
+function WafObservationSection({ project, target, canWrite }: {
+  project: string; target: Target; canWrite: boolean
+}) {
+  const qc = useQueryClient()
+  const [edit, setEdit] = useState<{ original: WafObservation; draft: WafObservation } | null>(null)
+  const save = useMutation({
+    mutationFn: (patch: Partial<WafObservation>) => api.patchTarget(project, target.host, patch),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['target-detail'] }),
+        qc.invalidateQueries({ queryKey: ['targets'] }),
+        qc.invalidateQueries({ queryKey: ['target-waf-summary'] }),
+      ])
+      setEdit(null)
+    },
+  })
+  const draft = edit?.draft
+  const status = REACHABILITY[target.reachability]
+  const patch: Partial<WafObservation> = {}
+  if (edit) {
+    const { original, draft } = edit
+    const product = draft.observed_waf?.trim() || null
+    const notes = draft.waf_notes?.trim() || null
+    if (product !== original.observed_waf) patch.observed_waf = product
+    if (draft.reachability !== original.reachability) patch.reachability = draft.reachability
+    if (notes !== original.waf_notes) patch.waf_notes = notes
+  }
+
+  return (
+    <Section title="WAF observation">
+      <Stack spacing={1.5}>
+        <Typography variant="body2" color="text.secondary">
+          Operator-entered evidence about requests reaching the web application. A host can be Up while the application is Blocked.
+        </Typography>
+        {draft && canWrite ? (
+          <Box component="form" onSubmit={(e) => {
+            e.preventDefault()
+            if (!save.isPending && Object.keys(patch).length) save.mutate(patch)
+          }}>
+            <Stack spacing={1.5}>
+              <TextField size="small" label="Observed WAF product or signature"
+                value={draft.observed_waf ?? ''} slotProps={{ htmlInput: { maxLength: 255 } }}
+                helperText="Leave blank if no product or signature was identified."
+                disabled={save.isPending}
+                onChange={(e) => setEdit({ ...edit, draft: { ...draft, observed_waf: e.target.value } })} />
+              <TextField select size="small" label="Application reachability"
+                value={draft.reachability} helperText={REACHABILITY[draft.reachability].meaning}
+                disabled={save.isPending}
+                onChange={(e) => setEdit({ ...edit, draft: {
+                  ...draft, reachability: e.target.value as TargetReachability,
+                } })}>
+                {REACHABILITY_OPTIONS.map(({ value, label }) => (
+                  <MenuItem key={value} value={value}>{label}</MenuItem>
+                ))}
+              </TextField>
+              <TextField size="small" label="WAF evidence notes" multiline minRows={2}
+                helperText="Record the source, date, and what the evidence showed."
+                value={draft.waf_notes ?? ''} disabled={save.isPending}
+                onChange={(e) => setEdit({ ...edit, draft: { ...draft, waf_notes: e.target.value } })} />
+              {save.isError && <Alert severity="error">{save.error.message}</Alert>}
+              <Stack direction="row" spacing={1}>
+                <Button type="submit" size="small" variant="contained"
+                  disabled={save.isPending || !Object.keys(patch).length}>Save WAF observation</Button>
+                <Button size="small" disabled={save.isPending} onClick={() => {
+                  save.reset()
+                  setEdit(null)
+                }}>Cancel</Button>
+              </Stack>
+            </Stack>
+          </Box>
+        ) : (
+          <>
+            <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'baseline' }}>
+              <Field label="Observed WAF product or signature">{target.observed_waf ?? 'Not recorded'}</Field>
+              <Field label="Application reachability">{status.label} — {status.meaning}</Field>
+            </Stack>
+            <Field label="WAF evidence notes">
+              <Box sx={{ whiteSpace: 'pre-wrap' }}>{target.waf_notes ?? 'None recorded.'}</Box>
+            </Field>
+            {canWrite && <Button size="small" variant="outlined" sx={{ alignSelf: 'start' }}
+              onClick={() => {
+                const { observed_waf, reachability, waf_notes } = target
+                const original = { observed_waf, reachability, waf_notes }
+                setEdit({ original, draft: original })
+              }}>Edit WAF observation</Button>}
+          </>
+        )}
+        {/* The evidence behind that summary, endpoint by endpoint. Its own
+            records, never rolled up into the fields above and never
+            editing them: the summary is what an operator concluded, and
+            this is what was seen. Each record states its own capture and
+            who wrote it. */}
+        <WafEvidence project={project} host={target.host} target={target}
+          canWrite={canWrite} />
+      </Stack>
+    </Section>
+  )
+}
+
+function Body({ project, host, wafFirst, onVuln }: {
+  project: string; host: string; wafFirst?: boolean
   /** Open a finding's own window. The row shows a severity
    *  and a title; everything an operator then wants --
    *  description, remediation, triage, the other hosts it is
@@ -508,9 +611,19 @@ function Body({ project, host, onVuln }: {
   const other = data.services.filter((s) => s.state !== 'open')
   const vulns = [...data.vulns].sort(
     (a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9))
+  const waf = <WafObservationSection key={`${project}/${t.id}`} project={project}
+    target={t} canWrite={canWrite(project)} />
 
   return (
-    <>
+    // Everything the host window has to say, in one column. Wrapping it
+    // is not cosmetic: the WAF summary and the per-endpoint evidence
+    // have an ORDER that depends on `wafFirst`, and a fragment cannot be
+    // reordered without a box to hold the two places it can sit in.
+    // `display: contents` was the first attempt and gave the children no
+    // block box of their own -- the evidence section then measured zero
+    // and the pane stopped scrolling. It is a plain column here.
+    <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+      {wafFirst && waf}
       {/* ---- overview ---- */}
       <Box sx={{
         display: 'grid', gap: 2.5, p: 2, borderRadius: 1,
@@ -637,6 +750,8 @@ function Body({ project, host, onVuln }: {
 
       {t.extra?.tls && <TlsSection tls={t.extra.tls} />}
       {t.extra?.httpx && <FingerprintSection h={t.extra.httpx} />}
+
+      {!wafFirst && waf}
 
       {/* ---- notes ---- */}
       <Section title="Notes" count={t.notes ? 1 : 0}>
@@ -860,12 +975,13 @@ function Body({ project, host, onVuln }: {
 
       {/* ---- timeline ---- */}
       <Timeline project={project} host={host} canWrite={canWrite(project)} />
-    </>
+    </Box>
   );
 }
 
 export function HostModalProvider({ children }: { children: ReactNode }) {
-  const [at, setAt] = useState<{ project: string; host: string } | null>(null)
+  const [at, setAt] = useState<{ project: string; host: string; wafFirst?: boolean } | null>(null)
+  const wafOpening = useRef<{ project: string; host: string } | null>(null)
   // The finding being read, on top of the host. Held here rather
   // than in `Body` so it survives the host dialog scrolling and so
   // closing it returns to the host rather than to the page.
@@ -882,10 +998,18 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
     open: (project, host, opts) => {
       // The row's agent icon: open the host WITH its session showing.
       if (opts?.agent) setAgentOn(true)
+      wafOpening.current = opts?.waf ? { project, host } : null
       push({ ...parse(window.location.pathname, window.location.search), project, host })
     },
-    show: (project, host) => setAt({ project, host }),
-    hide: () => setAt(null),
+    show: (project, host) => {
+      const requested = wafOpening.current
+      wafOpening.current = null
+      setAt({ project, host, wafFirst: requested?.project === project && requested.host === host })
+    },
+    hide: () => {
+      wafOpening.current = null
+      setAt(null)
+    },
     close: () => {
       const r = parse(window.location.pathname, window.location.search)
       // The host AND anything that was open on top of it. Closing the
@@ -962,21 +1086,50 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
             scrolls on its own, so a long transcript does not push the
             services table out of view or the other way round. */}
         <DialogContent sx={agentOn
-          ? { display: 'flex', p: 0, overflow: 'hidden' } : undefined}>
+          ? {
+            display: 'flex', p: 0, overflow: 'hidden',
+            // ROW at md and up, COLUMN below it. Every child used to be
+            // `flex: 1` while this content is `display: flex`, and its
+            // default direction is row -- so below `md`, where the agent
+            // pane becomes `width: 100%`, the two sat side by side in a
+            // narrow dialog and the 520px pane squeezed the host's data
+            // to 48px. That is the reported bug: at 420px wide the
+            // Evidence section was a one-character column and the WAF
+            // status and tests were out of reach, with the content
+            // `overflow: hidden` there was nothing to scroll.
+            flexDirection: { xs: 'column', md: 'row' },
+          } : undefined}>
           {at && (agentOn ? (
             <>
-              <Box sx={{ flex: 1, minWidth: 0, overflow: 'auto', px: 3, py: 2 }}>
-                <Body project={at.project} host={at.host} onVuln={setVuln} />
+              <Box sx={{
+                flex: 1, minWidth: 0, overflow: 'auto', px: 3, py: 2,
+                // Stacked: the data takes what is left ABOVE the agent
+                // rather than its own intrinsic height, so the transcript
+                // below it keeps its place and BOTH scroll.
+                minHeight: 0,
+              }}>
+                 <Body project={at.project} host={at.host} wafFirst={at.wafFirst} onVuln={setVuln} />
               </Box>
-              <Box sx={{ width: { xs: '100%', md: 520 }, flexShrink: 0,
-                         minHeight: 0, display: 'flex', flexDirection: 'column',
-                         borderLeft: `1px solid ${alpha(neon.cyan, 0.3)}`,
-                         backgroundColor: alpha(neon.bgDeep, 0.6) }}>
+              <Box sx={{
+                width: { xs: '100%', md: 520 }, flexShrink: 0,
+                // Stacked below `md`, the agent gets the SMALLER share:
+                // 40%, with the host's data taking the rest above it.
+                // Half and half was tried first and it left the evidence
+                // list ending at "Saved exchange" on a 750px screen --
+                // the data is the thing being read, and a transcript is
+                // only useful once you have started one. Both panes
+                // scroll; this only decides how much each shows before it
+                // has to.
+                height: { xs: '40%', md: 'auto' },
+                borderLeft: { xs: 'none', md: `1px solid ${alpha(neon.cyan, 0.3)}` },
+                borderTop: { xs: `1px solid ${alpha(neon.cyan, 0.3)}`, md: 'none' },
+                minHeight: 0, display: 'flex', flexDirection: 'column',
+                backgroundColor: alpha(neon.bgDeep, 0.6) }}>
                 <TargetAgentPane project={at.project} host={at.host} />
               </Box>
             </>
           ) : (
-            <Body project={at.project} host={at.host} onVuln={setVuln} />
+            <Body project={at.project} host={at.host} wafFirst={at.wafFirst} onVuln={setVuln} />
           ))}
         </DialogContent>
       </Dialog>

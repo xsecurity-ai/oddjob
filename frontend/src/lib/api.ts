@@ -192,6 +192,77 @@ export interface HttpxFingerprint {
   a?: string[]; aaaa?: string[]
 }
 
+export type TargetReachability = 'unknown' | 'reachable' | 'partial' | 'blocked'
+
+/** Where one WAF evidence record came from. `configuration` was read off
+ *  the product's own configuration; `observation` is anything else
+ *  somebody saw; `saved_capture` cites an exchange in this installation. */
+export type WafSource = 'saved_capture' | 'configuration' | 'observation'
+
+/** The cited exchange, as far as THIS project may see it: a summary and
+ *  never a body, headers or cookies.
+ *
+ *  Present only when the capture is attributed to the reading project —
+ *  `capture_provenance` `own` or `shared`. An exchange captured by
+ *  another engagement, by a tool on a target shared with one, or with no
+ *  recorded origin at all is withheld WHOLE: `capture` is null and
+ *  `capture_withheld` says why. So there is no `in_project` flag to
+ *  misread here — a capture that would have set it false never arrives. */
+export interface WafCapture {
+  id: number; url: string; method: string | null; status_code: number | null
+}
+
+/** Who captured the cited exchange, from its own recorded sources rather
+ *  than from the target it hangs off — a shared target shares the target,
+ *  not the fact that this engagement fetched something. */
+export type WafCaptureProvenance =
+  | 'own' | 'shared' | 'other' | 'ambiguous' | 'unattributed'
+
+/** One dated, endpoint-scoped WAF evidence record — the evidence BEHIND a
+ *  target's `observed_waf` / `reachability` / `waf_notes`, never a roll-up
+ *  into them. `null` on `product` or `observed_result` means "not stated",
+ *  which is not the same as "unknown" and not the same as "none". */
+export interface WafObservation {
+  id: number; target_id: number; project_code: string
+  endpoint: string
+  product: string | null
+  observed_result: TargetReachability | null
+  source: WafSource
+  /** When it was observed, if anybody said. Never defaulted to the time
+   *  of writing. */
+  observed_at: string | null
+  recorded_at: string
+  recorded_by: string | null
+  note: string | null
+  web_address_id: number | null
+  capture: WafCapture | null
+  /** Derived per read: `capture_deleted` means the record cited an
+   *  exchange that is gone, so what is left is somebody's account of it. */
+  provenance: 'capture' | 'capture_deleted' | 'recorded'
+  /** Null when nothing is cited. */
+  capture_provenance: WafCaptureProvenance | null
+  /** Why `capture` is null although an exchange IS cited, or null. Never
+   *  names another engagement, and never claims the capture does not
+   *  exist — it means this record's evidence could not be checked here. */
+  capture_withheld: string | null
+  /** Read-only and TENTATIVE: the installation's second opinion, offered
+   *  and never adopted into `product`. Withheld with the capture, because
+   *  it is derived from that capture's response. */
+  suggested_product: string | null
+  suggestion: string | null
+}
+
+/** What a person may write. Who and when it was written is the server's. */
+export interface WafObservationWrite {
+  endpoint: string
+  web_address_id?: number | null
+  product?: string | null
+  observed_result?: TargetReachability | null
+  source?: WafSource
+  observed_at?: string | null
+  note?: string | null
+}
+
 export interface Target {
   id: number; host: string; project_id: number; project_code: string
   /** The operator's color tag: a palette key ("red", "green", …) or
@@ -217,6 +288,9 @@ export interface Target {
   ip_addresses: string[]
   /** Tri-state: true responding, false probed-no-response, null not probed. */
   alive: boolean | null
+  observed_waf: string | null
+  reachability: TargetReachability
+  waf_notes: string | null
   hacked: boolean
   os: string | null; notes: string | null; tags: string | null
   /** Populated by a scan import; a hand-made target has none of these. */
@@ -2180,6 +2254,44 @@ export const api = {
   targetValues: (project: string, field: 'geo_country' | 'kind' | 'color' | 'os') =>
     req<{ field: string; values: { value: string; count: number }[] }>(
       '/api/targets/values' + qs({ project, field })),
+  targetWafSummary: (project: string) => req<{
+    reachability: Record<TargetReachability, number>
+    products: { product: string; count: number }[]
+    no_product: number
+  }>('/api/targets/waf-summary' + qs({ project })),
+
+  /** This target's WAF evidence records, newest observation first.
+   *
+   *  Only the ones THIS engagement observed: a shared target shows each
+   *  project its own, because who said a host is behind a filter and how
+   *  they confirmed it is that engagement's work product. `total` is the
+   *  count before the page, so a short page is never mistaken for the
+   *  whole set. */
+  wafObservations: (project: string, host: string,
+                    p: { limit?: number; offset?: number } = {}) =>
+    req<Page<WafObservation>>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`
+      + '/waf-observations' + qs({ limit: 100, offset: 0, ...p })),
+  /** Record what one endpoint did. Writing needs `user` on the project;
+   *  the author and the time of writing are the server's. Nothing is
+   *  probed — this is somebody's report. */
+  addWafObservation: (project: string, host: string, body: WafObservationWrite) =>
+    req<WafObservation>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`
+      + '/waf-observations', { method: 'POST', body: JSON.stringify(body) }),
+  /** Correct one record THIS project wrote. Only the fields sent are
+   *  changed. */
+  editWafObservation: (project: string, host: string, id: number,
+                       body: Partial<WafObservationWrite>) =>
+    req<WafObservation>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`
+      + `/waf-observations/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Withdraw one record. It stays in the timeline as a withdrawal. */
+  deleteWafObservation: (project: string, host: string, id: number) =>
+    req<void>(
+      `/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`
+      + `/waf-observations/${id}`, { method: 'DELETE' }),
+
   /** Everything that happened on the engagement, newest first, in UTC.
    *  Each row's `ref` is what a click opens: a task, vuln or PoC id, a
    *  host name, a shell session or report id, by `kind`. */
@@ -3016,7 +3128,8 @@ export const api = {
     req<{ id: number; key: string; prefix: string }>('/api/auth/keys' + qs({ name }), { method: 'POST' }),
   revokeApiKey: (id: number) => req<void>(`/api/auth/keys/${id}`, { method: 'DELETE' }),
 
-  patchTarget: (project: string, host: string, body: Partial<Pick<Target, 'hacked' | 'alive' | 'notes'>>) =>
+  patchTarget: (project: string, host: string, body: Partial<Pick<Target,
+    'hacked' | 'alive' | 'notes' | 'observed_waf' | 'reachability' | 'waf_notes'>>) =>
     req<Target>(`/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`,
       { method: 'PATCH', body: JSON.stringify(body) }),
 

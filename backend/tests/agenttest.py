@@ -6078,6 +6078,242 @@ check("register tells the Ghost its decoy config",
       and (_rr or {}).get("welcome_enabled") is True,
       f"welcome_port={(_rr or {}).get('welcome_port')}")
 
+# =====================================================================
+# WAF evidence, through the IN-PROCESS tools
+# =====================================================================
+# The ticket: "can all the WAF information be updated by an agent". The
+# direct REST routes existed; neither tool surface could reach them, so
+# the answer was no. This drives the whole cycle through the agent's own
+# tools -- create, read, edit, withdraw, and the host conclusion beside
+# them -- against a live server, because `_via` calls the router
+# functions in process and anything else would be a second
+# implementation agreeing with itself.
+print("\n== WAF evidence through the agent's tools ==")
+for _code, _name in (("WAFT", "WAF tools"), ("WAFO", "WAF other")):
+    _st, _pr = call("/api/projects", "POST",
+                    {"code": _code, "name": _name, "client": "ACME",
+                     "scope": ["acme.example"],
+                     "scope_include_subdomains": True}, token=admin)
+    check(f"an engagement {_code} with a scope list exists",
+          _st == 201 and not (_pr or {}).get("scope_errors"),
+          f"status={_st} {str(_pr)[:160]}")
+for _p in ("WAFT", "WAFO"):
+    _st, _made = call(f"/api/targets?project={_p}", "POST",
+                      {"host": "edge.acme.example"}, token=admin)
+    check(f"a target exists in {_p} to record WAF evidence against",
+          _st == 201, f"status={_st} {str(_made)[:160]}")
+
+
+async def _waftool(code, role, tool_name, allow_writes=True, **kw):
+    async with _SL() as s:
+        pr = (await s.execute(_sel(_P).where(_P.code == code))).scalars().first()
+        u = (await s.execute(_sel(_U).limit(1))).scalars().first()
+        tools = {t.name: t for t in _build(s, pr, u, allow_writes, role=role)}
+        if tool_name not in tools:
+            return {"error": f"{tool_name} is not offered"}
+        return await tools[tool_name].fn(**kw)
+
+
+def _waf(code, role, tool_name, **kw):
+    return _aio.run(_waftool(code, role, tool_name, **kw))
+
+
+# ---- the shape of the surface, before anything is written
+check("get_waf_observations is a READ, offered with writes off",
+      "get_waf_observations" in _ro
+      and getattr(_rw.get("get_waf_observations"), "writes", True) is False)
+for _n in ("add_waf_observation", "edit_waf_observation",
+           "delete_waf_observation"):
+    check(f"{_n} is a write, not offered read-only",
+          _n not in _ro and getattr(_rw.get(_n), "writes", False) is True, _n)
+check("set_target_flags carries the three WAF fields",
+      {"observed_waf", "reachability", "waf_notes"}
+      <= set(_rw["set_target_flags"].schema["properties"]),
+      sorted(_rw["set_target_flags"].schema["properties"]))
+
+# ---- the conclusion
+_c = _waf("WAFT", "user", "set_target_flags", host="edge.acme.example",
+          observed_waf="Example Edge", reachability="blocked",
+          waf_notes="All probes refused at the edge.")
+check("set_target_flags records the host's WAF conclusion",
+      (_c or {}).get("observed_waf") == "Example Edge"
+      and (_c or {}).get("reachability") == "blocked"
+      and (_c or {}).get("waf_notes") == "All probes refused at the edge.",
+      str(_c)[:200])
+_bad = _waf("WAFT", "user", "set_target_flags", host="edge.acme.example",
+            reachability="up")
+check("...and an unknown reachability is refused",
+      "error" in (_bad or {}), str(_bad)[:160])
+_flag = _waf("WAFT", "user", "set_target_flags", host="edge.acme.example",
+             hacked=True)
+check("...a flag-only edit leaves the conclusion alone",
+      (_flag or {}).get("hacked") is True
+      and (_flag or {}).get("observed_waf") == "Example Edge"
+      and (_flag or {}).get("reachability") == "blocked", str(_flag)[:200])
+
+# ---- create
+_row = _waf("WAFT", "user", "add_waf_observation", host="edge.acme.example",
+            endpoint="/api/login", product="Example Edge",
+            observed_result="blocked", source="configuration",
+            observed_at="2026-03-02T09:15:00+00:00",
+            note="Asked the client; the edge is theirs.")
+check("add_waf_observation records an endpoint observation",
+      (_row or {}).get("endpoint") == "/api/login"
+      and (_row or {}).get("product") == "Example Edge"
+      and (_row or {}).get("observed_result") == "blocked", str(_row)[:200])
+check("...the author is the signed-in person, server-generated",
+      (_row or {}).get("recorded_by") == "root"
+      and (_row or {}).get("recorded_at"), str(_row)[:200])
+check("...and it names the engagement that observed it",
+      (_row or {}).get("project_code") == "WAFT",
+      (_row or {}).get("project_code"))
+_host = _waf("WAFT", "user", "get_host", host="edge.acme.example")
+check("get_host carries the conclusion under `waf`",
+      (_host or {}).get("waf", {}).get("observed_waf") == "Example Edge",
+      str((_host or {}).get("waf"))[:160])
+check("...and evidence under a separate key, so neither reads as the other",
+      any(i["id"] == (_row or {}).get("id")
+          for i in (_host or {}).get("waf_observations", {}).get("items", [])),
+      str((_host or {}).get("waf_observations"))[:200])
+check("...and recording evidence left the conclusion where it was",
+      (_host or {}).get("waf", {}).get("reachability") == "blocked",
+      str((_host or {}).get("waf"))[:160])
+
+for _bad, _why in (
+    ({"endpoint": "  "}, "an empty locator"),
+    ({"endpoint": "/a", "source": "saved_capture"}, "a citation-less capture"),
+    ({"endpoint": "/a", "source": "vibes"}, "an unknown source"),
+    ({"endpoint": "/a", "observed_at": "last tuesday"}, "a date that is not"),
+):
+    _r = _waf("WAFT", "user", "add_waf_observation", host="edge.acme.example",
+              **_bad)
+    check(f"add_waf_observation refuses {_why}", "error" in (_r or {}),
+          str(_r)[:160])
+
+# ---- read and filter
+_l = _waf("WAFT", "user", "get_waf_observations", host="edge.acme.example")
+check("get_waf_observations reads it back",
+      (_l or {}).get("total") == 1
+      and (_l or {}).get("items", [{}])[0].get("note")
+      == "Asked the client; the edge is theirs.", str(_l)[:200])
+_second = _waf("WAFT", "user", "add_waf_observation",
+               host="edge.acme.example", endpoint="/api/status",
+               observed_result="reachable")
+_l = _waf("WAFT", "user", "get_waf_observations", host="edge.acme.example",
+          endpoint="/login")
+check("...and filters by endpoint, counting what matched",
+      (_l or {}).get("total") == 1
+      and (_l or {}).get("items", [{}])[0].get("endpoint") == "/api/login",
+      str(_l)[:200])
+_third = _waf("WAFT", "user", "add_waf_observation",
+              host="edge.acme.example", endpoint="/api/search",
+              note="nothing recorded about the outcome")
+_l = _waf("WAFT", "user", "get_waf_observations", host="edge.acme.example",
+          observed_result="unknown")
+check("...`unknown` matches a record that says nothing",
+      (_l or {}).get("total") == 1
+      and (_l or {}).get("items", [{}])[0].get("observed_result") is None,
+      str(_l)[:200])
+_waf("WAFT", "user", "delete_waf_observation", host="edge.acme.example",
+     observation_id=_third["id"])
+check("...and no response, header or body travels with a row",
+      not any(k in json.dumps(_l)
+              for k in ('"response"', '"request"', '"headers"', '"body"',
+                        '"request_headers"', '"response_body"')),
+      json.dumps(_l)[:120])
+
+# ---- edit
+_ed = _waf("WAFT", "user", "edit_waf_observation", host="edge.acme.example",
+           observation_id=_row["id"], product="Example Edge (confirmed)",
+           observed_result="partial")
+check("edit_waf_observation corrects a record",
+      (_ed or {}).get("product") == "Example Edge (confirmed)"
+      and (_ed or {}).get("observed_result") == "partial", str(_ed)[:200])
+check("...keeping its author, its id and its engagement",
+      (_ed or {}).get("id") == _row["id"]
+      and (_ed or {}).get("recorded_by") == "root"
+      and (_ed or {}).get("project_code") == "WAFT", str(_ed)[:200])
+_ed = _waf("WAFT", "user", "edit_waf_observation", host="edge.acme.example",
+           observation_id=_row["id"], clear="note")
+check("...`clear` empties a field an omitted argument would leave",
+      (_ed or {}).get("note") is None
+      and (_ed or {}).get("product") == "Example Edge (confirmed)",
+      str(_ed)[:200])
+_cn = _waf("WAFT", "user", "edit_waf_observation", host="edge.acme.example",
+           observation_id=_row["id"], product="x", clear="product")
+check("...a field both set and cleared is refused, not guessed",
+      "error" in (_cn or {}), str(_cn)[:160])
+_sg = [x for x in _rw if x in ("edit_waf_observation", "add_waf_observation")]
+check("the derived suggestion cannot be set through the tool",
+      all("suggested_product" not in
+          (_rw[n].schema.get("properties") or {}) for n in _sg)
+      and all("suggestion" not in (_rw[n].schema.get("properties") or {})
+              for n in _sg), _sg)
+_ed = _waf("WAFT", "user", "edit_waf_observation", host="edge.acme.example",
+           observation_id=_row["id"], clear="product")
+check("...and a record can be taken back to 'no product recorded'",
+      (_ed or {}).get("product") is None, str(_ed)[:160])
+
+# ---- gates: role, and a target in another engagement
+_ro_write = _waf("WAFT", "readonly", "add_waf_observation",
+                 host="edge.acme.example", endpoint="/nope")
+check("a readonly role cannot record evidence", "error" in (_ro_write or {}),
+      str(_ro_write)[:160])
+_ro_edit = _waf("WAFT", "readonly", "edit_waf_observation",
+                host="edge.acme.example", observation_id=_row["id"], note="x")
+check("...nor edit one", "error" in (_ro_edit or {}), str(_ro_edit)[:160])
+_ro_del = _waf("WAFT", "readonly", "delete_waf_observation",
+               host="edge.acme.example", observation_id=_row["id"])
+check("...nor withdraw one", "error" in (_ro_del or {}), str(_ro_del)[:160])
+_x = _waf("WAFO", "user", "get_waf_observations", host="edge.acme.example")
+check("another engagement's records are not readable through the tool",
+      (_x or {}).get("total") == 0, str(_x)[:200])
+_x = _waf("WAFO", "user", "edit_waf_observation", host="edge.acme.example",
+          observation_id=_row["id"], note="not yours")
+check("...nor editable by id", "error" in (_x or {}), str(_x)[:160])
+_x = _waf("WAFO", "user", "delete_waf_observation", host="edge.acme.example",
+          observation_id=_row["id"])
+check("...nor withdrawable", "error" in (_x or {}), str(_x)[:160])
+_ghost = _waf("WAFT", "user", "delete_waf_observation",
+              host="edge.acme.example", observation_id=99999999)
+check("...and another's id answers exactly like one that never existed",
+      "error" in (_ghost or {})
+      and "no WAF observation" in (_ghost or {}).get("error", ""),
+      str(_ghost)[:160])
+
+# ---- withdraw, and what is left behind
+_del = _waf("WAFT", "user", "delete_waf_observation",
+            host="edge.acme.example", observation_id=_second["id"])
+check("delete_waf_observation withdraws one record",
+      (_del or {}).get("deleted") == _second["id"]
+      and (_del or {}).get("endpoint") == "/api/status", str(_del)[:200])
+_l = _waf("WAFT", "user", "get_waf_observations", host="edge.acme.example")
+check("...and only that one", (_l or {}).get("total") == 1, str(_l)[:160])
+
+_st, _obs = call("/api/targets/WAFT/edge.acme.example/waf-observations",
+                 token=admin)
+check("the UI route sees exactly what the tool wrote",
+      _st == 200 and [i["id"] for i in (_obs or {}).get("items", [])]
+      == [_row["id"]], str(_obs)[:200])
+_st, _aud = call("/audit/json?limit=500&action=target.waf", token=admin)
+_audit_rows = (_aud or {}).get("entries", []) if isinstance(_aud, dict) else []
+check("...and the audit row says the ASSISTANT wrote it, not a person",
+      any(r.get("action") == "target.waf.observe"
+          and r.get("source") == "agent" and r.get("username") == "root"
+          for r in _audit_rows),
+      f"HTTP {_st} " + str(_audit_rows[:2])[:200])
+check("withdrawing leaves the host's conclusion untouched",
+      (_waf("WAFT", "user", "get_host", host="edge.acme.example")
+       .get("waf") or {}).get("reachability") == "blocked")
+
+# ---- clearing the conclusion through the same tool
+_cl = _waf("WAFT", "user", "set_target_flags", host="edge.acme.example",
+           observed_waf="", reachability="", waf_notes="")
+check("set_target_flags clears the conclusion with empty strings",
+      (_cl or {}).get("observed_waf") is None
+      and (_cl or {}).get("reachability") == "unknown"
+      and (_cl or {}).get("waf_notes") is None, str(_cl)[:200])
+
 
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

@@ -392,6 +392,18 @@ async def store(project_id: int, ex: Exchange) -> bool:
             request=request, response=response,
             has_login=looks_like_login(response),
             truncated=(ex.req_truncated or ex.resp_truncated or body_dropped),
+            # WHO captured THIS exchange. A `WebAddress` has no owner:
+            # `sources='proxy'` is a word a crawler would also merge in,
+            # `Target.project_id` names the host rather than the capture,
+            # and the URL is shared by every exchange on it -- none of
+            # those can answer "is this capture this engagement's?", and
+            # guessing from them hands one project another's captured
+            # session on a shared target (see `app/wafattrib.py`). This
+            # is the ONE writer that knows, because the request came
+            # through this project's own Ghost, so it files the durable
+            # fact on the row it is creating. `wafobs` reads it back; no
+            # other writer sets it, and NULL means "source unknown".
+            captured_project_id=project_id,
             sources=SOURCE))
         await session.commit()
     # This writer publishes no change event (a page load is dozens of

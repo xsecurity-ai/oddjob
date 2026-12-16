@@ -86,6 +86,7 @@ SUITES = [
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
+    "tests/waftest.py",
     "tests/profiletest.py",
     "tests/dnstest.py",
     "tests/scantest.py",
