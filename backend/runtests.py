@@ -91,6 +91,9 @@ SUITES = [
     # No server and no network: the web-search provider against a
     # MockTransport, like cttest.
     "tests/websearchtest.py",
+    # No server and no network: the Anthropic agent loop's request shape
+    # (prompt caching of the tools+system prefix), against a MockTransport.
+    "tests/providertest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
