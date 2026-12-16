@@ -71,6 +71,7 @@ from ..security import (
 )
 from ..targetshare import best_role, in_project, in_projects, visible_to
 from ..timeline import record
+from ..version import VERSION
 from ..webtargets import source_clause, web_service_clause
 from ..weburl import (
     CONTROL_SQL,
@@ -1566,7 +1567,14 @@ MAX_BODY_VIEW = 2_000_000
 #: identity for Oddjob whether a request came from an agent or from
 #: the server. A project that sets its own `user_agent` overrides it,
 #: which is the engagement-attributable case.
-DEFAULT_UA = ("OddJob/1.0 (+https://oddjob.dev; "
+#:
+#: The version is the running build's (`app/version.py`), not a literal
+#: `1.0` -- a client's logs then say WHICH Oddjob reached them, and the
+#: number tracks the one source of truth (the `VERSION` file) rather
+#: than a second copy that goes stale on the first release nobody
+#: remembered to bump here too. The ghost stamps the identical number
+#: from the same file at build time.
+DEFAULT_UA = (f"OddJob/{VERSION} (+https://oddjob.dev; "
               "Security Research; Compatible with Chrome/155.0.0.0)")
 
 

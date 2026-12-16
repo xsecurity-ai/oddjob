@@ -136,6 +136,19 @@ from app.models import (  # noqa: E402
     WebAssetFile,
     WebAssetRef,
 )
+from app.routers.web import DEFAULT_UA  # noqa: E402
+from app.version import VERSION  # noqa: E402
+
+# The fallback User-Agent -- what an asset fetch sends when the project
+# set none -- names THIS build's version, not a frozen "1.0", so a
+# client's logs say which Oddjob reached them. The number is the one in
+# app/version.py, not a second literal that would drift; the ghost
+# stamps the identical one from the same VERSION file at build time.
+check("the default User-Agent leads with OddJob and this build's version",
+      DEFAULT_UA.startswith(f"OddJob/{VERSION} "), DEFAULT_UA)
+check("the default User-Agent is not the frozen 1.0",
+      VERSION.startswith("1.0") or not DEFAULT_UA.startswith("OddJob/1.0 "),
+      DEFAULT_UA)
 
 
 async def seed():

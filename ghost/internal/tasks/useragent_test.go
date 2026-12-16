@@ -3,7 +3,27 @@ package tasks
 import (
 	"strings"
 	"testing"
+
+	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
 )
+
+// The built-in default calls itself by THIS build's version, not a
+// frozen "1.0", so a client's logs say which Oddjob reached them. The
+// number comes from config.Version (stamped from the VERSION file), the
+// one place it is decided.
+func TestDefaultUserAgentCarriesTheBuildVersion(t *testing.T) {
+	if !strings.HasPrefix(defaultUserAgent, "OddJob/"+config.Version+" ") {
+		t.Errorf("default UA %q does not lead with OddJob/%s",
+			defaultUserAgent, config.Version)
+	}
+	// The old frozen literal must not come back: in any build whose
+	// version is not literally "1.0", seeing it would mean the version
+	// stopped being interpolated.
+	if config.Version != "1.0" &&
+		strings.HasPrefix(defaultUserAgent, "OddJob/1.0 ") {
+		t.Errorf("default UA reverted to the frozen 1.0: %q", defaultUserAgent)
+	}
+}
 
 // The engagement sets this so the client's own logs can answer who was
 // scanning them. The cases that matter are not the happy one.
