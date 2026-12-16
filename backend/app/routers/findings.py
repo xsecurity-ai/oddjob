@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
@@ -28,6 +28,7 @@ from .. import (
     secretcrypto,
     slack,
     timeline,
+    trafficcrypto,
     verification,
 )
 from ..db import get_session
@@ -1886,10 +1887,14 @@ async def secret_source(vuln_id: int,
         # host HELD by the project or SHARED into it, never a bare
         # per-project equality, which misses every shared host (and
         # which sharetest.py rejects for exactly that reason).
+        # A stored response body in EITHER form: plaintext in `response`, or
+        # sealed in `response_enc` (`app/trafficcrypto.py`). When no key is
+        # set every `*_enc` is NULL, so this is the same set of rows as before.
+        _has_response = or_(WebAddress.response.is_not(None),
+                            WebAddress.response_enc.is_not(None))
         base_q = (select(WebAddress)
                   .join(Target, Target.id == WebAddress.target_id)
-                  .where(in_project(target.project_id),
-                         WebAddress.response.is_not(None)))
+                  .where(in_project(target.project_id), _has_response))
         # The scanner read `assetwork.response_body` of whichever capture
         # it was handed; newest wins here and below because that is the
         # one a re-scan would read now. Exact url first.
@@ -1910,7 +1915,7 @@ async def secret_source(vuln_id: int,
                 select(WebAddress.id, WebAddress.url)
                 .join(Target, Target.id == WebAddress.target_id)
                 .where(in_project(target.project_id),
-                       WebAddress.response.is_not(None),
+                       _has_response,
                        func.lower(WebAddress.url).like(prefix + "%"))
                 .order_by(WebAddress.id.desc()))).all()
             hit = next((wid for wid, wurl in rows
@@ -1945,9 +1950,15 @@ async def secret_source(vuln_id: int,
                      "asset or a captured page in the project: the capture it "
                      "was found in may have been superseded or removed, or the "
                      "project re-imported since the scan")
+        # Prefer the sealed body and decrypt, else the plaintext column
+        # (`app/trafficcrypto.py`); an unopenable body is a clean 422.
+        try:
+            page_response = trafficcrypto.reveal(page, "response")
+        except trafficcrypto.WebBodyDecryptError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return await _page_source(
             session, user, vuln_id, target, sec,
-            assetwork.response_body(page.response or ""), value)
+            assetwork.response_body(page_response or ""), value)
 
     # Every stored file of this asset that has contents. Ordered so a
     # scanned row comes first, which is the one a line number came

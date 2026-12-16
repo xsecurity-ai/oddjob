@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import blocked
+from . import blocked, trafficcrypto
 from .models import Target, TargetShare, WebAddress
 from .schemas import WafCaptureOut, WafObservationOut
 from .wafattrib import CAPTURE_STATES, CITABLE, WITHHELD_TEXT, Facts, attribute
@@ -102,7 +102,11 @@ async def captures(session: AsyncSession, ids: set[int]) -> dict[int, Capture]:
     rows = (await session.execute(
         select(WebAddress.id, WebAddress.url, WebAddress.method,
                WebAddress.status_code, WebAddress.target_id,
-               WebAddress.response, WebAddress.captured_project_id)
+               WebAddress.response, WebAddress.captured_project_id,
+               # The sealed body and how, so a response encrypted at rest can
+               # be read for the WAF-product hint (`app/trafficcrypto.py`).
+               # All NULL with no key set -- same data as before.
+               WebAddress.response_enc, WebAddress.enc_alg, WebAddress.enc_key_id)
         .where(WebAddress.id.in_(ids)))).all()
     target_ids = {r.target_id for r in rows}
     holders, shared = await _facts(session, target_ids)
@@ -112,9 +116,16 @@ async def captures(session: AsyncSession, ids: set[int]) -> dict[int, Capture]:
         # any, captured this exchange. Never a URL, a name or membership.
         durable = (frozenset({r.captured_project_id})
                    if r.captured_project_id is not None else frozenset())
+        try:
+            body = trafficcrypto.reveal_columns(
+                r.response, r.response_enc, r.enc_alg, r.enc_key_id)
+        except trafficcrypto.WebBodyDecryptError:
+            # Sealed under a key this instance no longer holds: no body to
+            # suggest a product from, rather than failing the whole page.
+            body = None
         out[r.id] = Capture(
             id=r.id, url=r.url, method=r.method, status_code=r.status_code,
-            target_id=r.target_id, response=r.response,
+            target_id=r.target_id, response=body,
             facts=Facts(durable=durable,
                         shared=shared.get(r.target_id, False),
                         holder=holders.get(r.target_id, -1)))

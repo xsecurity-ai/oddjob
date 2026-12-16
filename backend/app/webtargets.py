@@ -522,6 +522,11 @@ async def crawl_seeds(session: AsyncSession, project_id: int,
                # ever, against the client.
                or_(WebAddress.status_code.in_(CRAWLABLE_STATUS),
                    and_(WebAddress.status_code.in_(PACKET_STATUS),
+                        # No response captured yet, in EITHER form: a sealed
+                        # row holds its body in `response_enc` and is NOT owed
+                        # a re-fetch (`app/trafficcrypto.py`). All `*_enc` are
+                        # NULL with no key set, so this is unchanged then.
+                        WebAddress.response_enc.is_(None),
                         or_(WebAddress.response.is_(None),
                             WebAddress.response == ""))),
                or_(WebAddress.content_type.is_(None),

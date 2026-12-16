@@ -11,6 +11,7 @@ Re-running a scan updates what is there; a wider scan next week adds to it.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -33,6 +34,7 @@ from .. import (
     nsefindings,
     secretcrypto,
     slack,
+    trafficcrypto,
 )
 from ..db import SessionLocal, get_session
 from ..events import broker
@@ -674,8 +676,38 @@ async def _implant(session: AsyncSession, target: Target, pi: ParsedImplant,
 
 
 # ------------------------------------------------------------ web addresses
+async def _preseal_web(web: list[ParsedWebAddress]) -> dict | None:
+    """Seal every captured body in `web` off the event loop, keyed by `id(pw)`.
+
+    None when the feature is off -- and then this is the ONLY work the whole
+    import does for encryption: one `trafficcrypto.enabled()` check, no derive,
+    no per-body cost, so a disabled instance imports at today's throughput.
+
+    When on, one import can carry thousands of bodies and the AEAD is
+    CPU-bound, exactly the shape that has frozen this single-worker event loop
+    before. So the whole batch is sealed in a worker thread via
+    ``asyncio.to_thread`` and the results handed to `_weburl`/`trafficcrypto.
+    apply`, which then only assigns columns -- no crypto on the loop thread.
+    """
+    if not web or not trafficcrypto.enabled():
+        return None
+    reqs = [pw.request for pw in web]
+    resps = [pw.response for pw in web]
+    req_sealed, resp_sealed = await asyncio.to_thread(
+        lambda: (trafficcrypto.seal_bodies(reqs), trafficcrypto.seal_bodies(resps)))
+    return {id(pw): (req_sealed[i], resp_sealed[i]) for i, pw in enumerate(web)}
+
+
 async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
-                  scan: ParsedScan, res: ImportResult) -> str | None:
+                  scan: ParsedScan, res: ImportResult,
+                  presealed: dict | None = None) -> str | None:
+    # The bodies for THIS parsed exchange, already sealed off the event loop
+    # when the feature is on (see `_preseal_web`). None throughout when the
+    # feature is off -- `trafficcrypto.apply` then seals nothing and stores
+    # plaintext exactly as before, which is the inert default.
+    ps = presealed.get(id(pw)) if presealed else None
+    req_sealed = ps[0] if ps else None
+    resp_sealed = ps[1] if ps else None
     try:
         u = parse_url(pw.url, base_host=pw.host or target.host,
                       base_scheme=pw.scheme, base_port=pw.port)
@@ -730,18 +762,22 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             select(WebAddress).where(
                 WebAddress.target_id == target.id,
                 WebAddress.url_hash == url_key(u.url),
+                # No body in EITHER form: a sealed row has request/response
+                # NULL but its ciphertext in `*_enc`, and is not metadata-only.
                 WebAddress.request.is_(None),
                 WebAddress.response.is_(None),
+                WebAddress.request_enc.is_(None),
+                WebAddress.response_enc.is_(None),
                 WebAddress.method.in_(("", method))))).scalars().first()
         if row is not None:
             row.method = method or row.method
-            row.request = pw.request
-            row.response = pw.response
+            trafficcrypto.apply(row, "request", pw.request, presealed=req_sealed)
+            trafficcrypto.apply(row, "response", pw.response, presealed=resp_sealed)
             row.exchange_hash = xk
             row.has_login = looks_like_login(pw.response)
 
     if row is None:
-        session.add(WebAddress(
+        new_row = WebAddress(
             target_id=target.id, service_id=svc.id if svc else None,
             url=u.url, url_hash=url_key(u.url), exchange_hash=xk,
             scheme=u.scheme, port=u.port, path=u.path,
@@ -749,27 +785,43 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
             content_type=pw.content_type, content_length=pw.content_length,
             webserver=pw.webserver, tech=_j(pw.tech),
             sources=scan.tool, crawled=pw.crawled, notes=pw.notes,
-            request=pw.request, response=pw.response,
             has_login=looks_like_login(pw.response),
-            truncated=bool(pw.truncated), extra=_j(pw.extra)))
+            truncated=bool(pw.truncated), extra=_j(pw.extra))
+        # Seal (when a key is set) or store plaintext (the inert default).
+        trafficcrypto.apply(new_row, "request", pw.request, presealed=req_sealed)
+        trafficcrypto.apply(new_row, "response", pw.response, presealed=resp_sealed)
+        session.add(new_row)
         res.urls_created += 1
         return u.url
     changed = False
     for key, new in (("status_code", pw.status_code), ("title", pw.title),
                      ("content_type", pw.content_type),
                      ("content_length", pw.content_length),
-                     ("webserver", pw.webserver),
-                     # A later import that carries the exchange fills in
-                     # what an earlier metadata-only one could not.
-                     ("request", pw.request), ("response", pw.response)):
+                     ("webserver", pw.webserver)):
         if new is not None and getattr(row, key) != new:
             setattr(row, key, new)
+            changed = True
+    # The bodies go through `trafficcrypto.apply` rather than a bare setattr:
+    # a later import that carries the exchange fills in what an earlier
+    # metadata-only one could not, and when a key is set that write must seal.
+    for field, new, sealed in (("request", pw.request, req_sealed),
+                               ("response", pw.response, resp_sealed)):
+        if new is None:
+            continue
+        try:
+            current = trafficcrypto.reveal(row, field)
+        except trafficcrypto.WebBodyDecryptError:
+            # An existing body sealed under a key this process can no longer
+            # open: the fresh import wins rather than failing the whole run.
+            current = None
+        if current != new:
+            trafficcrypto.apply(row, field, new, presealed=sealed)
             changed = True
             # A later import that fills in or replaces the body re-decides
             # whether this is a login page. (The fingerprint sweep also
             # re-derives it, so this is the immediate update, not the only
             # one.)
-            if key == "response":
+            if field == "response":
                 row.has_login = looks_like_login(new)
     if pw.tech:
         # A union, not first-wins. Several tools label the same URL, and
@@ -1118,11 +1170,12 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
             await _implant(session, t, pi, scan, res, source)
 
     web_by_host: dict[str, list[str]] = {}
+    presealed = await _preseal_web(scan.web)
     for pw in scan.web:
         t = await resolve(pw.host) if pw.host else None
         if t is None:
             continue
-        found = await _weburl(session, t, pw, scan, res)
+        found = await _weburl(session, t, pw, scan, res, presealed)
         if found:
             web_by_host.setdefault(t.host, []).append(found)
     for hostname, urls in web_by_host.items():

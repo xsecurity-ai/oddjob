@@ -1841,6 +1841,27 @@ class WebAddress(Base, TimestampMixin):
     # Credential) but this raises the stakes, and the packet view says so.
     request: Mapped[str | None] = mapped_column(Text)
     response: Mapped[str | None] = mapped_column(Text)
+    #: Envelope-encrypted request/response bodies, present only when a key
+    #: was configured at write time (`app/trafficcrypto.py`, which reuses
+    #: feat-13's `ODDJOB_SECRET_ENC_KEY` and `secretcrypto.enabled()` — one
+    #: key, one switch). When a body is sealed its ciphertext lives here and
+    #: the plaintext column alongside is NULL; reads prefer the `*_enc`
+    #: column and fall back to the plaintext one, so a row written before a
+    #: key existed — and whole instances that never set one — keep working.
+    #:
+    #: Nullable and never backfilled: existing rows need no migration, and a
+    #: merge with no key set leaves every one of these NULL and inert.
+    #: Deliberately NOT indexed: these are long bodies, Postgres btree
+    #: entries cap near 2.7 KB, and nothing looks a body up by its content.
+    request_enc: Mapped[str | None] = mapped_column(Text)
+    response_enc: Mapped[str | None] = mapped_column(Text)
+    #: Which construction sealed the bodies above, and a non-secret
+    #: fingerprint of the key that did -- so a read under a rotated key can
+    #: say so, and a re-seal can tell which rows are still on the old key.
+    #: Shared by both bodies of a row: they are always sealed together, under
+    #: the one key the process holds.
+    enc_alg: Mapped[str | None] = mapped_column(String(64))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
     #: Whether either side was cut short, so the viewer does not present a
     #: truncated body as the whole exchange.
     #:

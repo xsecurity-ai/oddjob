@@ -44,7 +44,7 @@ import time
 
 from sqlalchemy import bindparam, or_, select, update
 
-from . import fingerprints
+from . import fingerprints, trafficcrypto
 from .db import SessionLocal
 from .events import broker
 from .loginforms import looks_like_login
@@ -165,7 +165,12 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
 
     def rows_after(n: int):
         q = (select(WebAddress.id, WebAddress.url, WebAddress.title, WebAddress.response,
-                    WebAddress.tech, WebAddress.extra, WebAddress.updated_at)
+                    WebAddress.tech, WebAddress.extra, WebAddress.updated_at,
+                    # The sealed body and how, so a response encrypted at rest
+                    # is fingerprinted too (`app/trafficcrypto.py`). All NULL
+                    # with no key set -- same data, same work, as before.
+                    WebAddress.response_enc, WebAddress.enc_alg,
+                    WebAddress.enc_key_id)
              .join(Target, Target.id == WebAddress.target_id)
              .where(in_project(project_id), WebAddress.id > last_id)
              .order_by(WebAddress.id).limit(n))
@@ -176,9 +181,17 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         rows = (await session.execute(rows_after(size))).all()
         now = utcnow()
         writes = []
-        for wid, url, title, response, tech, extra, seen in rows:
+        for (wid, url, title, response, tech, extra, seen,
+             response_enc, enc_alg, enc_key_id) in rows:
             last_id = wid
             evaluated += 1
+            try:
+                response = trafficcrypto.reveal_columns(
+                    response, response_enc, enc_alg, enc_key_id)
+            except trafficcrypto.WebBodyDecryptError:
+                # Sealed under a key this instance no longer holds: fingerprint
+                # from metadata only, rather than failing the sweep.
+                response = None
             found = fingerprints.evaluate(fingerprints.exchange(url, title, response))
             if found:
                 matched += 1
