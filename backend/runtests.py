@@ -82,6 +82,10 @@ SUITES = [
     "tests/poctest.py",
     "tests/pocbuildtest.py",
     "tests/pocscripttest.py",
+    # No server: `retestwork` is a function over a Poc and a JSON
+    # payload -- which verdict survives which exit code, and that the
+    # original evidence is never overwritten.
+    "tests/retesttest.py",
     "tests/cttest.py",
     # No server and no network: the web-search provider against a
     # MockTransport, like cttest.

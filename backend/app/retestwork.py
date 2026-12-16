@@ -31,7 +31,6 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Poc, Vuln
-from .pocwork import VERDICTS
 
 #: What each exit code means in retest terms.
 RETEST_VERDICTS = {
