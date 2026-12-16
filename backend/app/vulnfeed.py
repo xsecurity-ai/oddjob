@@ -178,7 +178,13 @@ async def sync_exploitdb(session: AsyncSession) -> dict:
                                      follow_redirects=True) as c:
             r = await c.get(EXPLOITDB_CSV)
             r.raise_for_status()
-            rows = _parse_exploits(r.text)
+            # ~46,000 CSV rows, each with a regex scan for CVE ids: seconds
+            # of pure-Python CPU. Off the event loop, for the same reason
+            # `_decode` is in sync_epss -- on the loop it stalls every
+            # request on the single worker until the parse finishes.
+            # `_parse_exploits` touches no session, so the whole call is
+            # safe to hand to a thread.
+            rows = await asyncio.to_thread(_parse_exploits, r.text)
 
         if not rows:
             # An empty parse is a changed format, not an empty database.
@@ -430,16 +436,34 @@ async def sync_epss(session: AsyncSession) -> dict:
         # CVEs this mirror has never seen would be inventing records
         # with no summary, no CPE and nothing to match a service on.
         # Only scores that CHANGED are written (most do not, day to day).
-        cur = {c: (e, p) for c, e, p in (await session.execute(
-            select(CveRecord.id, CveRecord.epss, CveRecord.epss_percentile))).all()}
-        matched = [c for c in cur if c in scores]
+        #
+        # This diff is over the WHOLE CVE corpus -- hundreds of thousands
+        # of rows (427,306 EPSS scores against a comparable mirror) -- and
+        # every bit of it is pure-Python CPU: materialising the rows,
+        # building `cur`, filtering `matched`, and the `_differs` float
+        # comparison inside `touch`. Run on the event loop it was the
+        # ~12-minute stall that made the single worker unresponsive during
+        # a sync; off it, the GIL's time-slicing lets health checks and
+        # requests through. Same reason `_decode` above is threaded. The
+        # async fetch (session.execute) stays on the loop; the buffered
+        # Result and the in-memory `scores` dict are all that cross into
+        # the thread, which never touches the AsyncSession.
+        result = await session.execute(
+            select(CveRecord.id, CveRecord.epss, CveRecord.epss_percentile))
 
-        def _differs(old, new) -> bool:
-            return old is None or abs(float(old) - float(new)) > 1e-9
+        def _diff_scores(result, scores: dict) -> tuple[list, list]:
+            cur = {c: (e, p) for c, e, p in result.all()}
+            matched = [c for c in cur if c in scores]
 
-        touch = sorted(c for c in matched
-                       if _differs(cur[c][0], scores[c][0])
-                       or _differs(cur[c][1], scores[c][1]))
+            def _differs(old, new) -> bool:
+                return old is None or abs(float(old) - float(new)) > 1e-9
+
+            touch = sorted(c for c in matched
+                           if _differs(cur[c][0], scores[c][0])
+                           or _differs(cur[c][1], scores[c][1]))
+            return matched, touch
+
+        matched, touch = await asyncio.to_thread(_diff_scores, result, scores)
         # ONE statement per chunk, not one per CVE.
         #
         # This loop used to issue an UPDATE per row: 418,608 of them
@@ -731,7 +755,15 @@ async def sync_nvd(session: AsyncSession, api_key: str = "",
                             "it allows 5 requests per 30 seconds; set one in "
                             "Site Config to raise that to 50.")
                     r.raise_for_status()
-                    body = r.json()
+                    # A full 2,000-record page is several megabytes of
+                    # JSON; json.loads on the event loop blocks every
+                    # request for the length of the parse, once per page
+                    # across a ~290k-record backfill. Off the loop, like
+                    # the other whole-corpus decode steps. The per-record
+                    # parse_cve below is left on the loop deliberately: it
+                    # interleaves with `await session.get` per item, so it
+                    # already yields and never monopolises.
+                    body = await asyncio.to_thread(r.json)
                     items = body.get("vulnerabilities") or []
                     for it in items:
                         rec = parse_cve(it)
