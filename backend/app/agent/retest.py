@@ -31,9 +31,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import SessionLocal
@@ -126,6 +125,7 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             kind="poc", priority=PRIORITY, status="queued",
             args=json.dumps({"poc_id": poc.id, "url": poc.target_url,
                              "template": poc.template,
+                             "language": poc.language or "nuclei",
                              "needs_secret": poc.needs_secret,
                              "retest": True})))
         await session.commit()
@@ -172,7 +172,7 @@ class Worker:
         log.info("retest worker started")
         while True:
             try:
-                if not await _configured():
+                if not await self._configured():
                     self.last = "no agent is configured to retest findings"
                     await asyncio.sleep(IDLE_SLEEP)
                     continue
