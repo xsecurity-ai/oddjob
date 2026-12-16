@@ -22,6 +22,7 @@ import hashlib
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import (
@@ -128,3 +129,51 @@ async def emit(session: AsyncSession, project_id: int, *,
         log.warning("lineage node (%s) not written for project %s",
                     nt, project_id, exc_info=True)
         return None
+
+
+async def _fact_node_for_logbook(session: AsyncSession, project_id: int,
+                                 logbook_id: int) -> int | None:
+    """The id of the `fact` node that reflects a given logbook entry, if
+    one was emitted. Used to draw the fact -> finding edge."""
+    if not logbook_id:
+        return None
+    try:
+        return (await session.execute(
+            select(ExplorationNode.id).where(
+                ExplorationNode.project_id == project_id,
+                ExplorationNode.node_type == "fact",
+                ExplorationNode.logbook_id == logbook_id)
+            .limit(1))).scalar_one_or_none()
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
+async def emit_finding(session: AsyncSession, project_id: int, *,
+                       vuln_id: int, title: str, target_id: int,
+                       service_id: int | None = None, web_id: int | None = None,
+                       endpoint: str | None = None,
+                       source: str = "assistant", actor: str | None = None,
+                       session_id: int | None = None,
+                       from_logbook_id: int | None = None) -> ExplorationNode | None:
+    """Emit a `finding` node reflecting a Vuln, anchored to its host.
+
+    One choke point for the three places a finding is born by hand or by
+    the agent -- the `create_vuln`/`create_secret_finding` routes and the
+    assistant's `add_finding`. Importers leave findings unlinked (an
+    unlinked finding is honest, not wrong); only when the caller knows the
+    `from_logbook_id` that produced it is a `proves` edge drawn from the
+    fact node to the finding, so the lineage view can read
+    attempt -> result. Additive and best-effort, exactly like `emit`.
+    """
+    edges: list[tuple[int, str]] = []
+    src = await _fact_node_for_logbook(session, project_id, from_logbook_id) \
+        if from_logbook_id else None
+    if src is not None:
+        # fact PROVES finding: the attempt that produced this result.
+        edges.append((src, "proves"))
+    return await emit(
+        session, project_id, node_type="finding", title=title,
+        source=source, actor=actor, session_id=session_id, vuln_id=vuln_id,
+        anchors=[{"target_id": target_id, "service_id": service_id,
+                  "web_id": web_id, "endpoint": endpoint}],
+        edges=edges)

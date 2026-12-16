@@ -26,6 +26,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import TimelineIcon from '@mui/icons-material/Timeline'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
+import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
 import TerminalIcon from '@mui/icons-material/Terminal'
 import { useQuery } from '@tanstack/react-query'
 import { api } from './lib/api'
@@ -44,6 +45,7 @@ const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ de
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
+const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
 const ProfileView = lazy(() => import('./views/ProfileView').then((m) => ({ default: m.ProfileView })))
 const SiteConfigView = lazy(() => import('./views/SiteConfigView').then((m) => ({ default: m.SiteConfigView })))
@@ -334,6 +336,10 @@ export default function App() {
     // folded over the existing sweep tables. Below Vulns because it reads
     // the same testing effort from the other side: what is still dark.
     { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
+    // The graph behind the coverage summary: the goal -> intent -> fact ->
+    // finding steps and their typed links, per host. Beside Coverage, which
+    // is its roll-up.
+    { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // Its own entry, directly below Reports rather than nested inside
@@ -398,6 +404,7 @@ export default function App() {
     software: <SoftwareView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,
     coverage: <CoverageView project={scope} />,
+    lineage: <LineageView project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,

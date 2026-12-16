@@ -21,6 +21,7 @@ from .. import (
     assetwork,
     audit,
     lifecycle,
+    lineage,
     manifest,
     pocscript,
     pocwork,
@@ -2154,6 +2155,14 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id, **body.model_dump(exclude={"host"}))
     session.add(v)
+    await session.flush()
+    # The exploration graph: a hand-filed finding becomes a `finding` node
+    # anchored to its host, so coverage reads it as a finding and the
+    # lineage/frontier views can walk it. Additive and best-effort -- it
+    # rolls back only itself on conflict, never this write.
+    await lineage.emit_finding(session, pr.id, vuln_id=v.id, title=v.title,
+                               target_id=t.id, service_id=None,
+                               endpoint=None, source="manual")
     await session.commit()
     await broker.publish("vulns", action="create", host=t.host, project=project)
 
@@ -2267,6 +2276,12 @@ async def create_secret_finding(body: SecretFindingCreate,
     await session.flush()                    # the id, so the secret can name it
     sec.vuln_id = v.id
     session.add(sec)
+    await session.flush()                    # before the lineage savepoint,
+    # so a best-effort lineage rollback can never undo the credential.
+    # A credential finding is a finding too: give the exploration graph its
+    # `finding` node, anchored to the host, same as `create_vuln`.
+    await lineage.emit_finding(session, pr.id, vuln_id=v.id, title=v.title,
+                               target_id=t.id, source="manual")
     await audit.record(
         session, "api", "finding.secret.store", user=user,
         detail=(f"stored a credential on finding {v.id} "
