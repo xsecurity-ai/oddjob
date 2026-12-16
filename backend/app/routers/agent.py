@@ -359,6 +359,91 @@ async def _resolve(session: AsyncSession,
     return provider, token, model, source, base_url, cfg
 
 
+async def _resolve_with_failover(session: AsyncSession,
+                                  pr: Project | None) -> list[tuple[str, str, str, str, str | None, dict]]:
+    """-> list of (provider, token, model, source, base_url, cfg) tuples.
+
+    Returns the failover chain: the first tuple is the primary, the second
+    is the first fallback, and so on. The agent tries each in order until
+    one succeeds.
+
+    If the project has LLM profiles configured, they form the chain. If
+    not, the chain is just the single resolved configuration from _resolve.
+
+    A profile's token is NULL-inherits: if the profile's token column is
+    NULL, it inherits the project's default token for that provider. This
+    lets a project use different models on the same account without
+    duplicating the token.
+    """
+    # Get the default resolution (what _resolve would return).
+    default_provider, default_token, default_model, default_source, default_base_url, cfg = \
+        await _resolve(session, pr)
+
+    # If no project, there are no profiles -- just the default.
+    if not pr:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    # Load the project's profiles, ordered by priority.
+    from ..models import LlmProfile
+    result = await session.execute(
+        select(LlmProfile)
+        .where(LlmProfile.project_id == pr.id)
+        .order_by(LlmProfile.priority)
+    )
+    profiles = result.scalars().all()
+
+    # If no profiles, just the default.
+    if not profiles:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    # Build the failover chain from the profiles.
+    chain = []
+    for profile in profiles:
+        provider = profile.provider.lower()
+        if provider not in ("anthropic", "openai", "local"):
+            continue  # Skip invalid providers.
+
+        # Token: profile's token, or inherit the project's default for this provider.
+        if profile.token:
+            token = profile.token.strip()
+            source = "profile"
+        else:
+            # Inherit from the project's default token for this provider.
+            proj_token = {"anthropic": pr.agent_anthropic_token,
+                          "openai": pr.agent_openai_token,
+                          "local": pr.agent_local_token}[provider]
+            token = (proj_token or "").strip()
+            source = "project" if token else "site"
+            if not token:
+                # Fall back to site token.
+                site_token = str(cfg.get(f"agent.{provider}_token") or "")
+                token = site_token.strip()
+
+        # Model: profile's model, or the project's default for this provider.
+        model = profile.model.strip() or DEFAULT_MODEL[provider]
+
+        # Base URL: only for local providers.
+        base_url = None
+        if provider == "local":
+            if profile.base_url:
+                base_url = profile.base_url.strip() or None
+            elif pr.agent_local_base_url:
+                base_url = str(pr.agent_local_base_url).strip() or None
+            if not base_url:
+                base_url = str(cfg.get("agent.local_base_url") or "").strip() or None
+
+        chain.append((provider, token, model, source, base_url, cfg))
+
+    # If no valid profiles, fall back to the default.
+    if not chain:
+        return [(default_provider, default_token, default_model,
+                 default_source, default_base_url, cfg)]
+
+    return chain
+
+
 def thread_messages(raw: Iterable[str]) -> list[dict]:
     """A stored thread, back in the shape a provider accepts.
 
