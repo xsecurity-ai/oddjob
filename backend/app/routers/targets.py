@@ -24,7 +24,16 @@ from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, lifecycle, pocwork, ranking, wafobs, webtargets
+from .. import (
+    addresses,
+    audit,
+    lifecycle,
+    pocwork,
+    ranking,
+    verification,
+    wafobs,
+    webtargets,
+)
 from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
@@ -291,9 +300,13 @@ _SERVICE_KEYS = _keys(ServiceOut, "host", "project_code")
 # excluded here and filled in below. The PoC three were not, and that
 # was a 500 on every target detail: `_keys` doing exactly its job,
 # which is why the note above says it cuts both ways.
+# `proof_strength` joins the derived set: it is the POE level as a
+# label, not a column, so `getattr(vuln, "proof_strength")` would be the
+# same 500 the note above describes. `poe_level` and `verification_status`
+# ARE columns and stay.
 _VULN_KEYS = _keys(VulnOut, "host", "project_code",
                    "lifecycle", "lifecycle_why", "last_looked_at",
-                   "poc_state", "poc_detail", "poc_id")
+                   "poc_state", "poc_detail", "poc_id", "proof_strength")
 _POC_KEYS = _keys(PocOut, "host", "project_code")
 _IMPLANT_KEYS = _keys(ImplantOut, "host", "project_code")
 # `pages` and `pages_total` are read from `web_asset_refs` per request,
@@ -1230,7 +1243,8 @@ async def target_detail(project: str, host: str,
                        last_looked_at=vd.last_looked,
                        poc_state=pocwork.availability(poc),
                        poc_detail=pocwork.why_unconfirmed(poc),
-                       poc_id=poc.id if poc is not None else None)
+                       poc_id=poc.id if poc is not None else None,
+                       proof_strength=verification.strength_label(x.poe_level))
 
     # The credentials a task against this target will carry: assigned to
     # it by hand, or filed under one of its names. Same rule the queueing
