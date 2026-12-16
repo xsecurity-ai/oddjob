@@ -3648,14 +3648,25 @@ async def run(tool: Tool, args: dict) -> str:
     its place. With no gate context set (the default, and every test that
     calls `run` directly) `gate.decide` returns None and the call runs
     exactly as before, so gating is strictly opt-in.
+
+    The scope-aware egress guard (feat-10) rides the same door, right after
+    the gate: a call whose external destination is out of scope -- or cannot
+    be confirmed in scope -- never reaches `tool.fn`, and the model is handed
+    the guard's reason instead. It reuses the gate's context, so it too is
+    strictly opt-in and silent for every non-agent caller.
     """
-    from . import gate
+    from . import egress, gate
     decision = await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:
         return frame(json.dumps({"error": decision.reason,
                                  "approval_required": True,
                                  "decided_by": decision.decided_by,
                                  "approval_id": decision.approval_id}))
+    edecision = await egress.guard(tool.name, args or {})
+    if edecision is not None and not edecision.allow:
+        return frame(json.dumps({"error": edecision.reason,
+                                 "egress_blocked": True,
+                                 "destination": edecision.destination}))
     try:
         out = await tool.fn(**(args or {}))
     except TypeError as e:

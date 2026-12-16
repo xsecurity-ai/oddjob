@@ -447,6 +447,18 @@ SPEC = [
              "cannot create, edit or delete anything. Turn it on only when "
              "you want it filing findings and adding targets on your behalf."},
 
+    {"key": "agent.egress_enforce", "group": "Agent",
+     "label": "Scope on agent-directed external requests", "type": "select",
+     "options": ["enforce", "warn"], "default": "enforce",
+     "help": "When a tool the agent runs reaches an external destination -- a "
+             "URL to fetch, a host to dial -- its destination is checked "
+             "against this project's scope at the tool chokepoint. Enforce: an "
+             "out-of-scope destination, or one that cannot be confirmed in "
+             "scope, is refused and the request is not sent. Warn: the same "
+             "ruling is recorded in the audit log but the request proceeds -- "
+             "useful to see what would be stopped before switching enforce on. "
+             "Either way every decision is audited."},
+
     # --------------------------------------------------------------- slack
     {"key": "slack.enabled", "group": "Slack", "label": "Slack enabled",
      "type": "bool", "default": True,
