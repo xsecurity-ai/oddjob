@@ -1145,7 +1145,8 @@ async def update_project(project: str, body: ProjectUpdate,
     was = pr.status
     before = {k: getattr(pr, k, None)
               for k in ("max_impact", "engagement_starts_at",
-                        "engagement_ends_at", "validate_secrets")}
+                        "engagement_ends_at", "validate_secrets",
+                        "noise_profile")}
     # The Ghost post-install hook is root-level RCE on every instance this
     # project provisions. The whole route is already admin-only
     # (require_project("admin")), so a plain `user` cannot reach here at
@@ -1178,7 +1179,8 @@ async def update_project(project: str, body: ProjectUpdate,
     for field, label in (("max_impact", "technique ceiling"),
                          ("engagement_starts_at", "engagement start"),
                          ("engagement_ends_at", "engagement end"),
-                         ("validate_secrets", "secret validation")):
+                         ("validate_secrets", "secret validation"),
+                         ("noise_profile", "noise governor profile")):
         if field in data and data[field] is not None \
                 and data[field] != before.get(field):
             await audit.record(

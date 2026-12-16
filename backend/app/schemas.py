@@ -35,6 +35,7 @@ from .models import (
     SEVERITIES,
     WEB_CHOICES,
 )
+from .noise import NOISE_PROFILES
 
 
 class Page[T](BaseModel):
@@ -191,6 +192,25 @@ class ProjectUpdate(BaseModel):
     #: May a crawl send a secret it found to the secret's issuer to
     #: check it is live. See Project.validate_secrets and app/roe.py.
     validate_secrets: bool | None = None
+    #: How hard this engagement may lean on a target host:
+    #: quiet | balanced | aggressive. None leaves it alone. See
+    #: Project.noise_profile and app/noise.py.
+    noise_profile: str | None = None
+
+    @field_validator("noise_profile")
+    @classmethod
+    def _noise_profile(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = (v or "").strip().lower()
+        # Refused rather than coerced, the same way max_impact and
+        # auto_nmap are: a typo silently becoming the default is the
+        # failure where the operator believes they turned the noise
+        # down and did not.
+        if v not in NOISE_PROFILES:
+            raise ValueError(
+                f"noise_profile must be one of {', '.join(NOISE_PROFILES)}")
+        return v
 
     @field_validator("max_impact")
     @classmethod
@@ -362,6 +382,9 @@ class ProjectOut(ProjectBase):
     max_impact: str = "destructive"
     #: See Project.validate_secrets.
     validate_secrets: bool = True
+    #: quiet | balanced | aggressive. How hard this engagement's own
+    #: fetchers may lean on a target host. See Project.noise_profile.
+    noise_profile: str = "balanced"
     # The token itself is never returned — only whether an override exists.
     slack_token_set: bool = False
     # Whether a notification posted now would reach a channel: a token

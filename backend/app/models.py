@@ -383,6 +383,24 @@ class Project(Base, TimestampMixin):
     #: at by leaving a box blank.
     user_agent: Mapped[str | None] = mapped_column(String(200))
 
+    #: How hard this engagement may lean on a target host:
+    #: `quiet | balanced | aggressive`. The rules-of-engagement dial
+    #: for noise -- it sets the per-host rate, burst, in-flight cap,
+    #: jitter and 429/503 back-off that Oddjob's own fetchers use. See
+    #: `app/noise.py` for what each word resolves to, and
+    #: `noise.NOISE_PROFILES` for the vocabulary the schemas validate
+    #: against (kept there, like the other choice tuples, so validating
+    #: it does not drag a behaviour module into `schemas.py`).
+    #:
+    #: server_default, not just default=: a Python-side default emits
+    #: `ADD COLUMN ... NOT NULL` with no DDL default, which Postgres
+    #: refuses against a populated table. `balanced` is close to the
+    #: pace the fetchers used before this existed, so existing projects
+    #: are unchanged by getting it.
+    noise_profile: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="balanced",
+        default="balanced")
+
     # ---- the rest of the authorisation letter -----------------------
     #
     # The scope list has been enforced config since the beginning.
