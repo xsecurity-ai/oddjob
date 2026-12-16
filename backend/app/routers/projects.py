@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses, audit, categorize, clouds, scopeconflicts, slack
@@ -39,6 +39,8 @@ from ..schemas import (
     CategoryOut,
     ContactIn,
     ContactOut,
+    LlmProfileIn,
+    LlmProfilesSet,
     Page,
     ProjectCreated,
     ProjectCreateFull,
@@ -1666,6 +1668,71 @@ async def clear_agent_token(project: str, which: str,
         raise HTTPException(404, f"no agent token named {which!r}")
     setattr(pr, f"agent_{which}_token", None)
     await session.commit()
+
+
+# ----------------------------------------------------- LLM profiles
+@router.get("/{project}/agent/profiles")
+async def get_llm_profiles(project: str,
+                           pr: Project = Depends(require_project("admin")),
+                           session: AsyncSession = Depends(get_session)):
+    """The project's LLM failover chain, in priority order.
+
+    Tokens are never returned, only whether one is stored.
+    """
+    from ..models import LlmProfile
+    result = await session.execute(
+        select(LlmProfile)
+        .where(LlmProfile.project_id == pr.id)
+        .order_by(LlmProfile.priority)
+    )
+    profiles = result.scalars().all()
+    return [
+        {
+            "id": p.id,
+            "priority": p.priority,
+            "name": p.name,
+            "provider": p.provider,
+            "model": p.model,
+            "token_set": bool(p.token),
+            "base_url": p.base_url,
+        }
+        for p in profiles
+    ]
+
+
+@router.put("/{project}/agent/profiles")
+async def set_llm_profiles(project: str, body: LlmProfilesSet,
+                           pr: Project = Depends(require_project("admin")),
+                           session: AsyncSession = Depends(get_session)):
+    """Replace the project's entire failover chain.
+
+    The list is ordered: the first profile is priority 0, the second is
+    priority 1, and so on. An empty list clears all profiles, which means
+    the project falls back to the single resolved configuration from
+    _resolve.
+
+    Tokens are write-only: a profile with a NULL token inherits the
+    project's default token for that provider.
+    """
+    from ..models import LlmProfile
+    # Delete all existing profiles.
+    await session.execute(
+        delete(LlmProfile).where(LlmProfile.project_id == pr.id)
+    )
+    # Insert the new chain.
+    for i, profile_in in enumerate(body.profiles):
+        profile = LlmProfile(
+            project_id=pr.id,
+            priority=i,
+            name=profile_in.name,
+            provider=profile_in.provider,
+            model=profile_in.model,
+            token=profile_in.token,
+            base_url=profile_in.base_url,
+        )
+        session.add(profile)
+    await session.commit()
+    return await get_llm_profiles(project, pr, session)
 
 
 # ----------------------------------------------------- slack for a project

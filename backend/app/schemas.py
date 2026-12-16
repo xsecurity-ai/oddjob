@@ -1550,6 +1550,42 @@ class PromoteRequest(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=2000)
 
 
+# -------------------------------------------------------------- LLM profiles
+class LlmProfileIn(BaseModel):
+    """One LLM configuration in a project's failover chain."""
+    name: str = Field(min_length=1, max_length=128)
+    provider: str
+    model: str = Field(min_length=1, max_length=128)
+    #: NULL inherits the project's default token for this provider.
+    token: str | None = None
+    #: For provider='local': the server URL.
+    base_url: str | None = None
+
+    @field_validator("provider")
+    @classmethod
+    def _prov(cls, v):
+        if v not in ("anthropic", "openai", "local"):
+            raise ValueError("provider must be 'anthropic', 'openai' or 'local'")
+        return v
+
+
+class LlmProfileOut(BaseModel):
+    """One LLM profile, as returned by the API. Tokens are never returned."""
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    priority: int
+    name: str
+    provider: str
+    model: str
+    token_set: bool
+    base_url: str | None
+
+
+class LlmProfilesSet(BaseModel):
+    """Replace the project's entire failover chain."""
+    profiles: list[LlmProfileIn] = Field(min_length=0, max_length=10)
+
+
 # -------------------------------------------------------------- implants
 class ImplantOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
