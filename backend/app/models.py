@@ -2118,6 +2118,109 @@ class AgentTurn(Base, TimestampMixin):
     session: Mapped[AgentSession] = relationship(back_populates="turns")
 
 
+class LlmCall(Base, TimestampMixin):
+    """One model call the in-product agent made, and what it cost.
+
+    **One row per chat invocation, not per HTTP round-trip.** A single
+    question can send the model several times -- it answers, calls a
+    tool, is handed the result and answers again -- and `turns` counts
+    those round-trips. The token figures are the sum the provider
+    reported across all of them, because that sum is what the call
+    actually spent and what a budget has to be measured against.
+
+    **Both provider shapes are normalised here.** Anthropic reports
+    `input_tokens`/`output_tokens` with `cache_read_input_tokens` and
+    `cache_creation_input_tokens`; OpenAI reports
+    `prompt_tokens`/`completion_tokens`/`total_tokens`. The columns are
+    the common denominator so a reader -- or feat-02's budget -- never
+    has to know which provider answered. `cache_read`/`cache_write` are
+    zero where the provider does not report them, which is UNKNOWN
+    collapsed into "none", and is the one soft spot: a provider that
+    cached silently would read as if it had not.
+
+    **`project_id` is nullable on purpose.** The all-engagements chat
+    mode belongs to no single project, so a call made there has nothing
+    to charge; it is still recorded, with a null project, rather than
+    dropped. Every call that *is* a project's carries the id, which is
+    what a per-project budget sums over.
+
+    **`kind` names the task the call served** -- `chat` for the
+    interactive assistant, `remediation` and `poc` for the background
+    workers, `slack` for the Slack bot -- and `label` is its subject
+    (`vuln:123`), so the call-log groups by task without a join. Kept a
+    short bounded string, not indexed: it is read within a project's
+    already-narrowed set, never searched across the table.
+    """
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        # Budget reads and the call-log both want "this project's calls,
+        # newest first", and a per-project / per-window SUM rides the
+        # same index. project_id leads, so this also covers the delete
+        # through the project FK -- CLAUDE.md records a delete through an
+        # unindexed FK sequentially scanning the child table per row.
+        Index("ix_llm_calls_project_created", "project_id", "created_at"),
+        # The session FK is deleted through when a thread is removed, and
+        # the per-session call-log reads on it.
+        Index("ix_llm_calls_session", "session_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: The engagement this call belongs to, when it is one. Null for the
+    #: all-engagements chat, which has no single project to charge.
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: The chat thread it was part of, for an interactive call. Null for
+    #: the background workers and the Slack bot, which have no AgentSession.
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_sessions.id", ondelete="CASCADE"))
+    #: Who triggered it, when a person did. SET NULL, like everywhere
+    #: else: a deleted account must not drag the spend record out of the
+    #: table a budget reads.
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+
+    #: Which task the call served: chat | remediation | poc | slack.
+    kind: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="chat", default="chat")
+    #: The task's subject, for grouping -- e.g. `vuln:123`. Bounded, and
+    #: not indexed: read within a project's already-small set.
+    label: Mapped[str | None] = mapped_column(String(200))
+
+    provider: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="", default="")
+    model: Mapped[str] = mapped_column(
+        String(128), nullable=False, server_default="", default="")
+
+    #: Tokens the provider billed, normalised across providers. NOT NULL
+    #: with a server_default so the migration does not fail on a
+    #: populated table and a reader never has to coalesce a NULL to 0.
+    prompt_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    completion_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    #: The provider's own total where it reports one, otherwise the sum
+    #: of the parts. Stored rather than derived so a budget's SUM reads
+    #: one column.
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    #: Model round-trips in this call -- answer, tool, answer again.
+    turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+
+    #: Why the loop ended: end_turn | tool_use | stop | max_steps | error.
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+    #: Wall-clock milliseconds the whole call took.
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    #: When the request was sent. `created_at` is when the row landed,
+    #: which is a hair later; the pair reads as request-then-record.
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+
 class WebAsset(Base, TimestampMixin):
     """A script, stylesheet or font a page pulls in, and what it is.
 

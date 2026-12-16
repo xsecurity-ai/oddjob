@@ -1095,6 +1095,47 @@ export interface AgentSessionBrief {
   target_id?: number | null
 }
 
+/** One LLM call the in-product agent made, with what it cost.
+ *
+ *  One row per model call -- the chat assistant, the remediation and
+ *  PoC workers, the Slack bot -- not per HTTP round-trip: `turns`
+ *  counts the round-trips a single call made, and the token figures are
+ *  the sum across them, normalised across providers. This is the data
+ *  a budget (feat-02) enforces its caps against. */
+export interface LlmCall {
+  id: number
+  project_id: number | null
+  session_id: number | null
+  user_id: number | null
+  /** chat | remediation | poc | slack — which task the call served. */
+  kind: string
+  /** The task's subject, e.g. `vuln:123`. */
+  label: string | null
+  provider: string
+  model: string
+  prompt_tokens: number
+  completion_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  total_tokens: number
+  turns: number
+  stop_reason: string | null
+  duration_ms: number | null
+  started_at: string | null
+  created_at: string
+}
+
+/** A project's spend, totalled the way a budget reads it. */
+export interface LlmUsageSummary {
+  total: {
+    calls: number; turns: number
+    prompt_tokens: number; completion_tokens: number
+    cache_read_tokens: number; cache_write_tokens: number
+    total_tokens: number
+  }
+  by_kind: Array<{ kind: string; calls: number; total_tokens: number }>
+}
+
 export interface AgentReply {
   text: string; provider: string; model: string
   steps: AgentStep[]; stop_reason: string
@@ -2962,6 +3003,17 @@ export const api = {
    *  on the project sees the same list. */
   agentSessions: (project: string) =>
     req<AgentSessionBrief[]>('/api/agent/sessions' + qs({ project })),
+  /** Every LLM call this engagement made, newest first. `thread` limits
+   *  it to one conversation, `kind` to one task kind. The call-log
+   *  feat-08 exposes -- what each model call cost, on what model, when. */
+  agentUsage: (project: string, opts?: { thread?: number; kind?: string }) =>
+    req<LlmCall[]>('/api/agent/usage'
+                   + qs({ project, thread: opts?.thread, kind: opts?.kind })),
+  /** This engagement's spend, totalled -- the shape a budget reads.
+   *  `days` windows it the way a daily or monthly cap would. */
+  agentUsageSummary: (project: string, opts?: { thread?: number; days?: number }) =>
+    req<LlmUsageSummary>('/api/agent/usage/summary'
+                         + qs({ project, thread: opts?.thread, days: opts?.days })),
   /** One of this engagement's agent threads, as everyone on it sees
    *  it. Null when the project has not been asked anything yet —
    *  which is different from an empty thread somebody started. */

@@ -10,12 +10,20 @@ import AddIcon from '@mui/icons-material/Add'
 import OpenInFullIcon from '@mui/icons-material/OpenInFull'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import CloseFullscreenIcon from '@mui/icons-material/CloseFullscreen'
+import { lazy, Suspense } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type AgentSessionBrief, type AgentStatus,
          type AgentStep } from '../lib/api'
 import { SlackHandlePrompt } from './SlackHandlePrompt'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { neon, glow, TAB_SX } from '../theme'
+
+// Lazy: the usage table pulls in DataTable (and the table stack), and
+// this file is in the first-load bundle -- see test/bundle.check.mjs.
+// The call-log is opened far less often than the chat, so it stays its
+// own chunk, fetched only when the Usage tab is first chosen.
+const AgentUsagePanel = lazy(() =>
+  import('./AgentUsagePanel').then((m) => ({ default: m.AgentUsagePanel })))
 
 /**
  * A chat about the open engagement, docked to the right or filling the
@@ -188,6 +196,10 @@ export function AgentView({ project }: { project: string | null }) {
     queryFn: () => api.agentStatus(project!),
     enabled: !!project,
   })
+  // Chat and its spend, side by side: the Usage tab is the call-log of
+  // every model call this engagement's agent made. A tab, not a second
+  // window -- it reads the same project the chat does.
+  const [tab, setTab] = useState<'chat' | 'usage'>('chat')
   // `flex: 1`, not `height: 100%`. App renders a view as a child of a
   // column flex container that is itself sized by the window, so a
   // percentage height here resolves against an auto-height parent and
@@ -197,7 +209,24 @@ export function AgentView({ project }: { project: string | null }) {
   return (
     <Stack sx={{ flex: 1, minHeight: 0 }}>
       <ProviderLine s={status.data} />
-      <AgentConversations project={project} s={status.data} full enabled />
+      <Tabs value={tab} onChange={(_, v) => setTab(v as 'chat' | 'usage')}
+            sx={{ ...TAB_SX, minHeight: 36,
+                  borderBottom: `1px solid ${alpha(neon.purple, 0.18)}` }}>
+        <Tab value="chat" label="Chat" sx={{ minHeight: 36 }} />
+        <Tab value="usage" label="Usage" sx={{ minHeight: 36 }} />
+      </Tabs>
+      <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {tab === 'chat'
+          ? <AgentConversations project={project} s={status.data} full enabled />
+          : <Suspense fallback={
+              <Box sx={{ flex: 1, display: 'flex', alignItems: 'center',
+                         justifyContent: 'center', p: 4 }}>
+                <CircularProgress size={22} sx={{ color: neon.cyan }} />
+              </Box>
+            }>
+              <AgentUsagePanel project={project} />
+            </Suspense>}
+      </Box>
     </Stack>
   )
 }
