@@ -120,6 +120,9 @@ SUITES = [
     "tests/ipv6test.py",
     "tests/colortest.py",
     "tests/weborigintest.py",
+    # feat-05: the identity-diff authz analyzer — pure normalization and
+    # bucketing, then the endpoint over two replay-produced identities.
+    "tests/identitydifftest.py",
     "tests/logbooktest.py",
     "tests/explorationtest.py",
     "tests/tagtest.py",
