@@ -1,6 +1,7 @@
 """Projects. Every target belongs to exactly one."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import unicodedata
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, clouds, scopeconflicts, slack
+from .. import addresses, audit, categorize, clouds, scopeconflicts, slack
 from ..db import get_session
 from ..events import broker
 from ..models import (
@@ -35,6 +36,7 @@ from ..query import apply_search, apply_sort, paginate
 from ..schemas import (
     AclOut,
     AgentOverride,
+    CategoryOut,
     ContactIn,
     ContactOut,
     Page,
@@ -197,10 +199,37 @@ async def resolve_project(session: AsyncSession, ref: str) -> Project:
     return pr
 
 
+async def _load_template(session: AsyncSession, ref: str | None) -> dict:
+    """The validated preset for a create-from-template, or `{}`.
+
+    None/empty ref means no template, which is the ordinary create and
+    returns an empty preset that seeds nothing. A ref that names no
+    template is an error, not a silent plain create -- the operator
+    asked to seed from something specific. The stored body is validated
+    on write; it is validated again here so a hand-edited row cannot
+    reach the apply path malformed.
+    """
+    if not (ref or "").strip():
+        return {}
+    from ..engagementtemplates import validate_body
+    from .templates import resolve_template
+    t = await resolve_template(session, ref)
+    if t is None:
+        raise HTTPException(404, f"no template {ref!r}")
+    try:
+        return validate_body(json.loads(t.body or "{}"))
+    except ValueError:
+        # A corrupt stored preset seeds nothing rather than failing the
+        # create outright -- the project is still worth creating.
+        return {}
+
+
 @router.get("", response_model=Page[ProjectOut])
 async def list_projects(
     q: str | None = Query(None),
     status: str | None = Query(None),
+    category: str | None = Query(
+        None, description="only projects in this category (slug, name or id)"),
     sort: str | None = Query("code"),
     order: str = Query("asc", pattern="^(asc|desc)$"),
     limit: int = Query(1000, ge=0),
@@ -214,6 +243,13 @@ async def list_projects(
         stmt = stmt.where(Project.id.in_(vis))
     if status:
         stmt = stmt.where(Project.status == status.lower())
+    if category:
+        # An unknown category is an empty result, not an error: the
+        # filter is a selection, and a name nobody has used yet simply
+        # selects nothing.
+        cat = await categorize.resolve(session, category)
+        ids = await categorize.project_ids_in(session, cat.id) if cat else []
+        stmt = stmt.where(Project.id.in_(ids))
     stmt = apply_search(stmt, q, [Project.code, Project.name, Project.client,
                                   Project.description, Project.status])
     stmt = apply_sort(stmt, sort, order, {
@@ -274,7 +310,13 @@ async def create_project(body: ProjectCreateFull,
     Site admin is not required: starting a piece of work is not a privileged
     act, and funnelling every new engagement through one person is how people
     end up sharing a single account. Authority stays scoped — the creator is
-    admin of THIS project and nothing else."""
+    admin of THIS project and nothing else.
+
+    A `template` seeds defaults — scope conventions, standing-order and
+    noise settings, categories, a default description — that the explicit
+    fields in the body OVERRIDE. A create with no template is unchanged:
+    `preset` is empty and nothing below reads differently."""
+    preset = await _load_template(session, body.template)
     if body.code:
         dup = (await session.execute(
             select(Project).where(Project.code == body.code))).scalar_one_or_none()
@@ -295,9 +337,24 @@ async def create_project(body: ProjectCreateFull,
             422, f"slack_delivery={delivery!r} needs a slack_token; "
                  f"without one only 'site' is possible")
     base = body.model_dump(exclude={"code", "scope", "scope_include_subdomains",
-                                    "contacts", "members",
+                                    "contacts", "members", "template",
                                     "slack_token", "slack_channel",
                                     "slack_delivery", "slack_private"})
+    # Template defaults, applied UNDER the explicit body. The create form
+    # does not carry the standing-order / noise columns at all (they are
+    # PATCHed later), so a preset's `settings` seed the project's initial
+    # values without ever colliding with something the body set. The one
+    # field both can carry is `description`: the body wins, and the
+    # template fills it only when the body left it blank.
+    base.update(preset.get("settings", {}))
+    if not (base.get("description") or "").strip() and preset.get("description"):
+        base["description"] = preset["description"]
+    if preset.get("target_color_legend"):
+        from ..targetcolors import dump_legend
+        try:
+            base["target_color_legend"] = dump_legend(preset["target_color_legend"])
+        except ValueError:
+            pass            # a bad legend in a preset seeds no legend, never 500s
     # Named after the operation when there is one: the existing
     # channels are called after the codename, not the client code.
     channel = channel_for(body.codename or code,
@@ -357,6 +414,15 @@ async def create_project(body: ProjectCreateFull,
     # ---- scope: kinds are derived, bad lines are named not fatal -------
     entries, scope_errors = classify_many(body.scope,
                                           body.scope_include_subdomains)
+    if preset.get("scope"):
+        # Template scope conventions, seeded UNDER the body's own lines:
+        # a value given explicitly wins over the same value from the
+        # template (the table's unique (project_id, value) forbids two).
+        t_entries, t_errors = classify_many(
+            preset["scope"], preset.get("scope_include_subdomains", False))
+        have = {e.value for e in entries}
+        entries = entries + [e for e in t_entries if e.value not in have]
+        scope_errors += t_errors
     new_in_scope: list[tuple[str, str]] = []
     for e in entries:
         session.add(ProjectScope(project_id=pr.id, kind=e.kind,
@@ -394,6 +460,13 @@ async def create_project(body: ProjectCreateFull,
     # wildcards do not. Flushed first so the gate reads this scope.
     await session.flush()
     await _spawn_scope_targets(session, pr, user, new_in_scope)
+
+    # Categories the template puts this engagement in. get-or-create by
+    # name and link, in the same transaction as the project, so a
+    # rollback leaves no category pointing at an engagement that never
+    # committed. Empty without a template, so this is a no-op for the
+    # ordinary create.
+    await categorize.seed(session, pr.id, preset.get("categories", []))
 
     await audit.record(session, "ui", "project.create", user=user,
                        project_code=pr.code,
@@ -471,11 +544,13 @@ async def create_project(body: ProjectCreateFull,
         au = await session.get(User, a.user_id) if a.user_id else None
         acl_rows.append(AclOut(id=a.id, project_code=pr.code, role=a.role,
                                username=au.username if au else None, group=None))
+    cats = await categorize.categories_for(session, pr.id)
     return ProjectCreated(
         project=_out(row, cfg),
         scope=[ScopeEntryOut.model_validate(x) for x in scope_rows],
         contacts=[ContactOut.model_validate(x) for x in contact_rows],
-        members=acl_rows, scope_errors=scope_errors, member_errors=member_errors)
+        members=acl_rows, scope_errors=scope_errors, member_errors=member_errors,
+        categories=[CategoryOut.model_validate(c) for c in cats])
 
 
 # ------------------------------------------------------- scope & contacts
@@ -1365,6 +1440,47 @@ async def apply_target_color(body: TargetColorApplyIn,
         .execution_options(synchronize_session=False))
     await session.commit()
     return {"updated": int(res.rowcount or 0), "color": color}
+
+
+# ------------------------------------------------------- categories
+class ProjectCategoriesIn(BaseModel):
+    #: The categories this engagement should be in, each an existing
+    #: category's slug, name or id. The set REPLACES what was there.
+    #: Unknown refs are skipped rather than created -- making a category
+    #: is `POST /api/categories`, a deliberate act, not a side effect of
+    #: a typo here.
+    categories: list[str] = []
+
+
+@router.get("/{project}/categories", response_model=list[CategoryOut])
+async def list_project_categories(
+        project: str, pr: Project = Depends(require_project("readonly")),
+        session: AsyncSession = Depends(get_session)):
+    """The categories this engagement is in."""
+    cats = await categorize.categories_for(session, pr.id)
+    return [CategoryOut.model_validate(c) for c in cats]
+
+
+@router.put("/{project}/categories", response_model=list[CategoryOut])
+async def set_project_categories_route(
+        project: str, body: ProjectCategoriesIn,
+        pr: Project = Depends(require_project("user")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Replace which categories this engagement is in.
+
+    Anyone who can work the engagement may categorise it: it is an
+    organisational label, like a tag, not an authorisation. Categories
+    are matched to existing ones; a ref that names none is skipped.
+    """
+    cats = await categorize.set_categories(session, pr.id, body.categories)
+    out = [CategoryOut.model_validate(c) for c in cats]
+    await audit.record(session, "ui", "project.categories", user=user,
+                       project_code=pr.code,
+                       detail=", ".join(c.name for c in cats) or "(none)")
+    await session.commit()
+    await broker.publish("projects", action="update", project=pr.code)
+    return out
 
 
 @router.get("/{project}/deletion", response_model=dict)
