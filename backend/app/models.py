@@ -1261,7 +1261,22 @@ class FindingSecret(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True)
     vuln_id: Mapped[int] = mapped_column(
         ForeignKey("vulns.id", ondelete="CASCADE"), unique=True, index=True)
+    #: The credential in the clear. Still the only column when encryption at
+    #: rest is OFF (the default), and the fallback a read uses whenever the
+    #: row carries no ciphertext -- so rows written before a key existed, and
+    #: whole instances that never set one, keep working unchanged. When a row
+    #: IS sealed this holds the empty string (NOT NULL), never the value.
     secret: Mapped[str] = mapped_column(Text)
+    #: Envelope-encrypted value, present only when a key was configured at
+    #: write time (`app/secretcrypto.py`). NULL -> `secret` holds the value.
+    #: Nullable and never backfilled: existing rows need no migration, and a
+    #: merge with no key set leaves every one of these NULL and inert.
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    #: Which construction sealed `secret_enc`, and a non-secret fingerprint
+    #: of the key that did -- so a reveal under a rotated key can say so, and
+    #: a re-seal can tell which rows are still on the old key.
+    enc_alg: Mapped[str | None] = mapped_column(String(64))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
     detector: Mapped[str | None] = mapped_column(String(128))
     #: Where it was found. Also formatted into the finding's
     #: description for a human reading one finding; here as columns

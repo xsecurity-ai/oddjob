@@ -142,6 +142,11 @@ SUITES = [
     # No server: query-shape decisions, asserted directly.
     "tests/dbperftest.py",
     "tests/audittest.py",
+    # feat-13: encryption at rest for finding credentials -- the inert
+    # default (no key => unchanged), seal/reveal round-trip, read fallback,
+    # clean failure on an unopenable row, and the backfill script in dry run
+    # and apply against the suite's own database.
+    "tests/secretcryptotest.py",
     "tests/vulnfeedtest.py",
     "tests/nsetest.py",
     "tests/roetest.py",
