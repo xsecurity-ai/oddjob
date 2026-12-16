@@ -1906,6 +1906,36 @@ export interface WebGroup extends WebAddress {
   statuses: number[]
 }
 
+/** One endpoint, compared across two identities. `bucket` says which of
+ *  the three it fell into; `web_id_a` / `web_id_b` link to the evidence
+ *  exchange for each identity. */
+export interface IdentityDiffItem {
+  method: string
+  url: string
+  path: string
+  status_a: number | null
+  status_b: number | null
+  web_id_a: number
+  web_id_b: number
+  bucket: 'same' | 'different' | 'gated'
+  note: string
+}
+
+/** The result of an identity diff: three buckets plus the overlap the
+ *  comparison was drawn from. */
+export interface IdentityDiff {
+  project_code: string
+  host: string
+  identity_a: string
+  identity_b: string
+  same: IdentityDiffItem[]
+  different: IdentityDiffItem[]
+  gated: IdentityDiffItem[]
+  compared: number
+  only_a: number
+  only_b: number
+}
+
 /** Where a replayed request went, and — once the ghost reports — what
  *  came back.
  *
@@ -2247,6 +2277,28 @@ export const api = {
         // every bundle to the browser to filter a table would be
         // tens of megabytes to render a column of filenames.
         contains: contains?.trim() || undefined })),
+
+  /** Capture labels present on a target, for the identity-diff selectors.
+   *
+   *  An "identity" is a source label on the stored exchanges
+   *  (`replay:<who>`, `proxy`, a tool name, or the capture extension's
+   *  per-identity tag). Reads `sources` only — never a body. */
+  identityLabels: (project: string, host: string) =>
+    req<{ project_code: string; host: string
+          identities: Array<{ label: string; exchanges: number }> }>(
+      '/api/identity-diff/identities' + qs({ project, host })),
+
+  /** Diff a target's captures across two identities.
+   *
+   *  `same` is the bucket a tester reads first: the server returned the
+   *  same object to both identities regardless of who asked — the
+   *  signature of a broken object-level authorization. Each item links
+   *  to its evidence exchange on either side (`web_id_a` / `web_id_b`,
+   *  opened via the packet view). */
+  identityDiff: (project: string, host: string,
+                 identityA: string, identityB: string) =>
+    req<IdentityDiff>('/api/identity-diff'
+      + qs({ project, host, identity_a: identityA, identity_b: identityB })),
 
   /** One asset WITH the file itself.
    *
