@@ -3627,7 +3627,21 @@ async def run(tool: Tool, args: dict) -> str:
     so there is no shape of result that escapes it. The switch lives in
     `untrusted`. The UI transcript shows what the model actually received,
     markers and all, which is the honest thing to show.
+
+    It is also the one place the interception/approval gate (feat-03) is
+    consulted: a call a rule holds or denies never reaches `tool.fn`, and the
+    model is handed the gate's reason -- framed like any other result -- in
+    its place. With no gate context set (the default, and every test that
+    calls `run` directly) `gate.decide` returns None and the call runs
+    exactly as before, so gating is strictly opt-in.
     """
+    from . import gate
+    decision = await gate.decide(tool.name, args or {})
+    if decision is not None and not decision.allow:
+        return frame(json.dumps({"error": decision.reason,
+                                 "approval_required": True,
+                                 "decided_by": decision.decided_by,
+                                 "approval_id": decision.approval_id}))
     try:
         out = await tool.fn(**(args or {}))
     except TypeError as e:
