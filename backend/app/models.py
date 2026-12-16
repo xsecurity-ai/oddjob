@@ -411,6 +411,16 @@ class Project(Base, TimestampMixin):
     #: at by leaving a box blank.
     user_agent: Mapped[str | None] = mapped_column(String(200))
 
+    #: Rotate the User-Agent instead of sending the one above. When set,
+    #: each task that carries a User-Agent gets a different real browser
+    #: string from the vendored pool (app/useragents.py), and the static
+    #: `user_agent` is IGNORED -- the point is to not look like one fixed
+    #: client across a scan, which a single attribution string does not
+    #: achieve. Off by default: attribution is the normal expectation,
+    #: and blending in is the deliberate exception an operator opts into.
+    user_agent_random: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False)
+
     #: How hard this engagement may lean on a target host:
     #: `quiet | balanced | aggressive`. The rules-of-engagement dial
     #: for noise -- it sets the per-host rate, burst, in-flight cap,
