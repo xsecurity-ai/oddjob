@@ -12,8 +12,11 @@ httpx, katana(+openapi/secrets/validators), nuclei, ports, testssl, vhost, scree
 replay, pocscript). The whole thing is scope/RoE-gated (`scopegate.py`, `roe.py`,
 `gatekeeper.py`) and the assistant previews a plan and queues nothing until a human says go.
 
-That foundation is good. What's missing is everything above the single tool-call: the agent
-has no **skills** (procedural playbooks it loads on demand), no **planner** (it answers, it
+That foundation is good. What's missing is everything above the single tool-call. There are
+two **skills** today — `oddjob-reports` and `oddjob-software`, each a `SKILL.md` injected on
+demand as a tool result — but through a bespoke loader (`reports_skill.py`) and a bespoke
+tool per skill, with no registry, no triggers, no index, and no *technique* playbooks. Above
+that the agent has no **planner** (it answers, it
 does not run a campaign), no **structured working memory** (the chat thread is the only
 state, and `budget.py` trims it by dropping tool results), and the loop itself leaves cheap
 wins on the table (the 124-tool schema is resent uncached on every turn).
@@ -71,13 +74,17 @@ the single largest avoidable cost, and the reason `budget.py` has to exist.
 
 A **skill** is a procedural playbook — identify → exploit → verify → report — that the agent
 loads only when a target matches it, instead of carrying every technique in one system
-prompt. This mirrors the SKILL.md ecosystem (Claude-Red, yaklang/hack-skills) and fixes the
-158 KB `tools.py` monolith by moving *procedure* out of code.
+prompt. Oddjob already ships this `SKILL.md` shape (`oddjob-reports`, `oddjob-software`), but
+one-off: each has a bespoke loader and tool. This phase generalises it into a registry and
+adds *technique* skills, mirroring the SKILL.md ecosystem (Claude-Red, yaklang/hack-skills)
+and moving *procedure* out of the 158 KB `tools.py` monolith.
 
 ### 1.1 Skill format + loader
 
-- New `backend/skills/` tree: `skills/<slug>/SKILL.md` with YAML front-matter:
-  `name`, `description`, `triggers` (fingerprint/product globs), `roe_tier`
+- Extend the existing `backend/skills/` tree (loaded per-skill today by `reports_skill.py`)
+  with a general `app/skills.py` loader. `skills/<slug>/SKILL.md` with YAML front-matter:
+  `name`, `description` (both required — the existing usage guides keep loading), and the
+  OPTIONAL technique fields `triggers` (fingerprint/product globs), `roe_tier`
   (`recon | active | operator-go`), `ghost_tasks` (which task kinds it may queue),
   `version`. Body is the methodology in Markdown.
 - `backend/app/skills.py` — loader + validator (front-matter schema, unknown-key refusal),
