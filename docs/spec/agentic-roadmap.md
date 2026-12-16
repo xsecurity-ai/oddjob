@@ -1,0 +1,211 @@
+# Agentic Capabilities — Design Doc & PR Roadmap
+
+## Context
+
+Oddjob's agent today is a **read-mostly chat on a bare tool-use loop**. `agent/providers.py`
+hand-rolls an Anthropic/OpenAI loop (`anthropic_chat`, `openai_chat`): one system prompt,
+a flat list of ~124 tools (`agent/tools.py build()`), `max_tokens=4096`, no prompt caching,
+no model routing. Two narrow autonomous workers sit beside it — `agent/pocworker.py`
+(nuclei-template PoC, one finding at a time) and `agent/remediate.py` (remediation text,
+one at a time). Execution is the Go Ghost (`ghost/internal/tasks/*`: amass, dnsx, gobuster,
+httpx, katana(+openapi/secrets/validators), nuclei, ports, testssl, vhost, screenshot,
+replay, pocscript). The whole thing is scope/RoE-gated (`scopegate.py`, `roe.py`,
+`gatekeeper.py`) and the assistant previews a plan and queues nothing until a human says go.
+
+That foundation is good. What's missing is everything above the single tool-call: the agent
+has no **skills** (procedural playbooks it loads on demand), no **planner** (it answers, it
+does not run a campaign), no **structured working memory** (the chat thread is the only
+state, and `budget.py` trims it by dropping tool results), and the loop itself leaves cheap
+wins on the table (the 124-tool schema is resent uncached on every turn).
+
+The 2026 offensive-AI landscape has converged on four things this roadmap adds: **skill
+packs with index routing**, **explicit fact-graphs for long-horizon state**, **planner /
+executor tiers**, and **evidence-gated source-vs-runtime validation**. None of it requires
+throwing away what works — each phase builds on an existing Oddjob primitive.
+
+This doc is the spec. Each numbered item below is one PR.
+
+---
+
+## Principles
+
+- **Build on the gates, don't rebuild them.** Every new write/exec path goes through the
+  same `scopegate`/`roe`/`gatekeeper` + plan-confirm that Ghost tasking already uses. A
+  capability you could not queue by hand must not become queueable by asking an agent.
+- **One at a time, worst first, bounded failure.** The pacing discipline in `pocworker.py`
+  and `remediate.py` is the house pattern for any new autonomous worker.
+- **"Found / absent / could-not-determine" are three answers.** New workers record the third
+  honestly; a trap or an unreachable host is not a clean negative.
+- **No client data in this repo.** Skills, fixtures and examples use `acme.example` / `ACME`.
+
+---
+
+## Phase 0 — Harness (P0, cheap, unblocks everything)
+
+### 0.1 Prompt caching
+
+Every turn re-sends the system prompt + the full tool schema (~124 tools) uncached. That is
+the single largest avoidable cost, and the reason `budget.py` has to exist.
+
+- `agent/providers.py` `_anthropic_tools()` / `anthropic_chat()` — add `cache_control:
+  {"type": "ephemeral"}` to the last tool in the schema and to the system block, on the
+  Anthropic path only (OpenAI path unchanged). Works on both the `x-api-key` and OAuth
+  bearer flows; add the `prompt-caching` beta header where required.
+- Surface `cache_read_input_tokens` / `cache_creation_input_tokens` in the `Reply.usage`
+  dict so the UI transcript can show cache hits.
+- Test: `tests/agenttest.py` — assert the request body carries `cache_control` on the
+  system and the final tool, and that usage echoes cache fields from a stubbed response.
+
+### 0.2 Parametrize `max_tokens` and add model routing
+
+- `agent/providers.py` — lift the hardcoded `max_tokens=4096` into a parameter (planning and
+  report-writing need more); default stays 4096 for chat.
+- Add a thin `agent/modelroute.py`: a task → model map (cheap model for triage/remediation
+  drafting, strong model for planning/validation), read from Site Config with a safe
+  default. No benchmarking engine — just a lookup the workers pass through.
+- Test: routing lookup falls back to the configured default when a task kind is unknown.
+
+---
+
+## Phase 1 — Skills (P0, the headline)
+
+A **skill** is a procedural playbook — identify → exploit → verify → report — that the agent
+loads only when a target matches it, instead of carrying every technique in one system
+prompt. This mirrors the SKILL.md ecosystem (Claude-Red, yaklang/hack-skills) and fixes the
+158 KB `tools.py` monolith by moving *procedure* out of code.
+
+### 1.1 Skill format + loader
+
+- New `backend/skills/` tree: `skills/<slug>/SKILL.md` with YAML front-matter:
+  `name`, `description`, `triggers` (fingerprint/product globs), `roe_tier`
+  (`recon | active | operator-go`), `ghost_tasks` (which task kinds it may queue),
+  `version`. Body is the methodology in Markdown.
+- `backend/app/skills.py` — loader + validator (front-matter schema, unknown-key refusal),
+  mirroring `pocscript.check()`'s "reject early with a reason" shape.
+- Seed with ports of three existing external playbooks rewritten generic:
+  `weak-tls`, `exposed-admin-panel`, `leaked-api-key-validation`.
+- Test: `tests/skillstest.py` — every shipped skill parses; a malformed skill is rejected
+  with the offending field named.
+
+### 1.2 Skill index + router (do not flat-load)
+
+- `backend/app/skillindex.py` — build a compact index (slug, description, triggers, tier)
+  from the tree at startup; this is what the agent sees, not the full bodies.
+- Agent tools in `agent/tools.py`: `list_skills(query, host)` returns ranked index rows
+  (by trigger match against the host's fingerprints — reuse `find_by_technology`'s
+  matching); `get_skill(slug)` returns one full body. Progressive disclosure: the model
+  pulls a body only when it commits to a technique.
+- Expose both through `oddjob_mcp.py` so the MCP agent gets the same surface.
+- Test: a Drupal-fingerprinted host ranks a `drupal` skill above unrelated ones.
+
+### 1.3 Fingerprint auto-trigger
+
+- `backend/app/fingerprints/` — when a target's fingerprint set matches a skill trigger,
+  attach a lightweight "skill available" hint to the host (a tag or a timeline note), so
+  the suggestion surfaces without the agent having to ask.
+- Test: adding a matching fingerprint surfaces the skill; removing it withdraws the hint.
+
+### 1.4 "Capture the kill" — write-back
+
+- After a validation worker (Phase 2) confirms an exploit, draft or update the matching
+  skill with the working proof and the FP traps seen, as a suggested-edit PR artifact (not
+  an auto-commit). Productizes the human "capture the kill" habit.
+- Out of scope for 1.x if it slips; file as a follow-up.
+
+---
+
+## Phase 2 — Validation agent (P1)
+
+Generalize `pocworker.py` from *nuclei-template-only* into a **proof-method selector**, and
+split the datastore's "reported" findings from "validated" ones with an evidence gate.
+
+### 2.1 Multi-modal proof selection
+
+- `agent/pocworker.py` — given a finding, pick the lightest sufficient proof: nuclei
+  template | `pocscript` (bash/python, already a Ghost task) | `replay_request` | `testssl`
+  (already a Ghost task) | a skill procedure. Keep one-at-a-time / worst-first / bounded.
+- This closes a concrete gap: a weak-TLS/POODLE finding should auto-queue a Ghost `testssl`
+  task rather than wait for a hand-run retest.
+- Test: a TLS finding routes to `testssl`; a web-param finding routes to nuclei/replay; a
+  credential finding keeps the existing EXPOSURE path.
+
+### 2.2 Evidence-gated promotion
+
+- Add a `verification_status` transition (`reported → validated`) that only the validation
+  worker sets, with the proof artifact (Poc id / task id) as evidence. Surface the split in
+  the Vulns rollup.
+- Test: a finding cannot reach `validated` without a linked passing proof.
+
+---
+
+## Phase 3 — Working memory & orchestration (P1–P2)
+
+### 3.1 Engagement fact-graph (P1)
+
+The agent has no structured state beyond the chat thread. Add a per-engagement **Fact /
+Intent / Hint graph** every worker reads/writes — hypotheses, techniques tried, what
+worked/failed, next steps — so a campaign survives context limits instead of losing tool
+results to `budget.py`.
+
+- `backend/app/factgraph.py` + a `facts` table (engagement_id, kind in
+  `fact|intent|hint`, subject, body, source, created_at). Agent tools `record_fact` /
+  `read_facts(subject, kind)`.
+- `budget.py` — when tool results are dropped, prefer regenerating from the fact-graph over
+  a blind re-call; the placeholder points at the fact subject.
+- Cross-engagement technique KB (P2 follow-up): index past logbook/findings so FP signatures
+  (challenge-token keys, non-canonical token formats, distro backports, advertised≠accepted)
+  are recalled, not rediscovered.
+- Test: a fact written by one worker is readable by another in the same engagement and
+  invisible to a different one (same isolation `tools.build()` enforces today).
+
+### 3.2 Campaign orchestrator (P2)
+
+- `agent/orchestrator.py` — a worker that, per ranked target (`rank_targets`): recon →
+  fingerprint → select skill → queue Ghost task(s) → validation worker → write finding,
+  pausing at each blast-radius step for the existing plan-confirm. Pattern: `pocworker`'s
+  loop, driving a skill instead of a single template; state in the fact-graph.
+- Test: a dry-run produces a plan (hosts, tasks, scope-refusals named) and queues nothing
+  without confirmation — same contract as `task_ghost` today.
+
+### 3.3 Sub-agent fan-out (P2)
+
+- Specialized disjoint-scope workers (recon / web / validate / report) coordinated through
+  the fact-graph, bounded by `agent/budget.py` and disjoint host sets. Cap concurrency the
+  way the human workflow already does (few agents, shared connection budget).
+
+---
+
+## Phase 4 — Safety & measurement (P1–P2)
+
+### 4.1 Per-skill RoE tiers (P1)
+
+- Give every skill an `roe_tier` and enforce it in `roe.py`/`gatekeeper.py`: `recon` runs
+  freely, `active` needs the plan-confirm, `operator-go` is drafted for a human to run (the
+  "operator-run write probe" pattern). Tiers compose with scope, never replace it.
+- Test: an `operator-go` skill never auto-queues a Ghost task.
+
+### 4.2 Trap / decoy awareness (P2)
+
+- Honeypots and shadow-routing now target LLM attackers specifically. Before a worker trusts
+  a "success," add a liveness/decoy heuristic and record a decoy-likelihood on the target;
+  a suspected trap downgrades a "success" to "could-not-determine" rather than a finding.
+- Test: a target flagged decoy-likely cannot auto-promote a finding to `validated`.
+
+### 4.3 Eval harness (P2)
+
+- `backend/evals/` — replay a frozen past engagement (de-identified) and score the agent:
+  triage precision, FP rate, proof success. Lets any of the above be shown better, not
+  asserted better. Optionally wire public suites (XBOW validation-benchmarks, Cybench) as
+  external fixtures.
+
+---
+
+## Build order
+
+1. **0.1 + 0.2** (harness) — cheap, makes a bigger agent affordable.
+2. **1.1 → 1.3** (skills) — highest leverage; the seed content already exists as playbooks.
+3. **2.1 + 2.2** (validation) — reuses Ghost tasks already shipped; immediate FP reduction.
+4. **3.1 → 3.2 → 3.3** (memory → orchestration → fan-out).
+5. **4.1 + 4.3** in parallel with 3.x — they gate how far 3.x can safely push.
+
+Each phase is independently shippable and leaves the agent working if the next never lands.
