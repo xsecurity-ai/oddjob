@@ -1028,7 +1028,10 @@ async def chat(body: ChatRequest, project: str = Query(...),
     are governed separately by `agent.allow_writes`, and a reader asking
     questions about data they can already see adds no access.
     """
-    provider, token, model, source, base_url, cfg = await _resolve(session, pr)
+    # Resolve the failover chain. The first entry is the primary; the rest
+    # are fallbacks tried in order if the primary fails.
+    chain = await _resolve_with_failover(session, pr)
+    provider, token, model, source, base_url, cfg = chain[0]
     if provider == "local" and not base_url:
         raise HTTPException(
             422, "no local model server URL configured. Set it in "
@@ -1165,20 +1168,39 @@ async def chat(body: ChatRequest, project: str = Query(...),
         project_id=(pr.id if pr else None),
         session_id=(sess.id if sess else None),
         turbo=bool(sess is not None and getattr(sess, "turbo", False)))
-    try:
-        with gate.active(gate_ctx):
-            if provider == "anthropic":
-                reply = await anthropic_chat(token, model, system, messages,
-                                             tools, run, max_steps)
-            else:
-                # openai and local share the API; only the base URL differs.
-                reply = await openai_chat(token, model, system, messages,
-                                          tools, run, max_steps,
-                                          base_url=base_url)
-    except AgentError as e:
-        raise HTTPException(502, str(e)) from e
-    except Exception as e:
-        raise HTTPException(502, f"{type(e).__name__}: {e}") from e
+    # Try each profile in the failover chain until one succeeds.
+    reply = None
+    last_error = None
+    for prov, tok, mdl, src, burl, _cfg in chain:
+        try:
+            with gate.active(gate_ctx):
+                if prov == "anthropic":
+                    reply = await anthropic_chat(tok, mdl, system, messages,
+                                                 tools, run, max_steps)
+                else:
+                    # openai and local share the API; only the base URL differs.
+                    reply = await openai_chat(tok, mdl, system, messages,
+                                              tools, run, max_steps,
+                                              base_url=burl)
+            # Success: update the provider/model for the usage row and response.
+            provider, token, model = prov, tok, mdl
+            break
+        except AgentError as e:
+            last_error = e
+            log.warning("agent: %s failed, trying next profile: %s",
+                        f"{prov}/{mdl}", e)
+            continue
+        except Exception as e:
+            last_error = e
+            log.warning("agent: %s failed with %s, trying next profile",
+                        f"{prov}/{mdl}", type(e).__name__)
+            continue
+
+    if reply is None:
+        # All profiles failed.
+        if isinstance(last_error, AgentError):
+            raise HTTPException(502, str(last_error)) from last_error
+        raise HTTPException(502, f"{type(last_error).__name__}: {last_error}") from last_error
 
     steps_out = _redact_steps(reply.steps)
 
