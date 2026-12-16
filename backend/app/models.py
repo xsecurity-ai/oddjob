@@ -594,6 +594,11 @@ class Target(Base, TimestampMixin):
     notes: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[str | None] = mapped_column(Text)
 
+    # Operator observations about application traffic, independent of host liveness.
+    observed_waf: Mapped[str | None] = mapped_column(String(255))
+    reachability: Mapped[str] = mapped_column(String(16), server_default="unknown")
+    waf_notes: Mapped[str | None] = mapped_column(Text)
+
     #: Every address this target answers at, oldest observation first.
     #:
     #: `lazy="selectin"`, not the default. A Target is almost never
@@ -622,6 +627,12 @@ class Target(Base, TimestampMixin):
         back_populates="target", cascade="all, delete-orphan", passive_deletes=True,
     )
     web_addresses: Mapped[list[WebAddress]] = relationship(
+        back_populates="target", cascade="all, delete-orphan", passive_deletes=True,
+    )
+    #: Dated, endpoint-scoped WAF evidence. Never loaded with the target:
+    #: a host can accumulate a record per endpoint per day, and every read
+    #: that wants one goes through the list route, which pages.
+    waf_observations: Mapped[list[TargetWafObservation]] = relationship(
         back_populates="target", cascade="all, delete-orphan", passive_deletes=True,
     )
     services: Mapped[list[Service]] = relationship(
@@ -1721,7 +1732,169 @@ class WebAddress(Base, TimestampMixin):
     fingerprinted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
 
+    #: WHICH engagement's own tools captured THIS EXCHANGE, when a writer
+    #: that knows does. NULL means "no writer that records attribution
+    #: made this row", which is the honest state for every row created by
+    #: an importer, a crawler or a pre-attribution proxy -- and is NOT
+    #: "nobody captured it".
+    #:
+    #: This is the durable fact the WAF attribution rule (`app/wafattrib.py`)
+    #: reads. It is deliberately NOT on `target_origins`: that table is
+    #: target DISCOVERY ("the asset named this host"), read across every
+    #: project sharing the target by `/api/targets/origins` and the detail
+    #: view. Filing a capture there would publish one engagement's captured
+    #: URLs to the other and turn the origins panel into a capture list.
+    #: This column is per-exchange, not read by any origin/list route, and
+    #: surfaced only where `wafobs` decides the reader may see the capture.
+    #:
+    #: Only a real, authenticated, project-aware writer sets it (`app/
+    #: proxycapture.py`, which captured the exchange through that project's
+    #: own Ghost). It is never inferred from `sources`, a username, a URL or
+    #: target membership -- each of those can be right for the wrong project
+    #: (see `app/wafattrib.py`).
+    #:
+    #: `SET NULL`, not `CASCADE`: deleting the capturing project must not
+    #: delete evidence another engagement's shared target can still see. The
+    #: attribution becomes unknown and the rule fails closed on a shared
+    #: target, which is the truth. Indexed because it is a foreign key rows
+    #: are deleted through (an unindexed FK is a landmine; see `service_id`).
+    captured_project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL",
+                   name="fk_web_addresses_captured_project_id"),
+        index=True)
+
     target: Mapped[Target] = relationship(back_populates="web_addresses")
+
+
+#: What a `TargetWafObservation` is made of. Three sources, three
+#: different claims about how much of the record the reader can check:
+#:
+#:   saved_capture  an exchange already in `web_addresses`. The reader can
+#:                  open the capture and see the response for themselves.
+#:   configuration  the operator read the setting where it is configured
+#:                  and wrote it down. One person's word, checkable with
+#:                  them and not from this installation.
+#:   observation    anything else somebody saw: a proxy, a scope call, the
+#:                  client telling us. Least structured of the three.
+#:
+#: The distinction is not a workflow state and nothing ranks it. It is here
+#: so a row never reads as stronger evidence than it is -- a product name
+#: typed from memory and one read off a captured block page are the same
+#: `product` and a different fact.
+WAF_OBSERVATION_SOURCES = ("saved_capture", "configuration", "observation")
+
+
+class TargetWafObservation(Base, TimestampMixin):
+    """One dated, endpoint-scoped record that a target's traffic was
+    filtered, and what happened to it.
+
+    **Why this is not on `Target`.** `Target.observed_waf` and
+    `Target.reachability` are the operator's current conclusion and they
+    stay the only place a conclusion lives: the grid, the filters and the
+    summary read them, and nothing here writes them. But "the API is behind
+    Example Edge and the form POST is refused" is not one fact, it is two
+    endpoints answering differently on one day, and a single row on the
+    target can hold the first and lose the second. So the evidence is kept
+    per endpoint and per act of looking, the conclusion stays a conclusion,
+    and **nothing rolls up automatically** -- an observation does not move
+    the target's fields, because an inference that silently overwrote what
+    a person typed would be indistinguishable from the person typing it.
+
+    **Conflicts stay separate.** Two records for the same locator that
+    disagree -- one reachable, one blocked -- are two things somebody
+    observed, and merging them would pick a winner nobody chose. The list
+    orders them together so the disagreement is visible; that is the whole
+    treatment.
+
+    **Evidence may not be copied here.** No request, response or header
+    blob: a row names a `WebAddress` at most, and the reader opens it to
+    see what was captured. A copy would be a second place a client's
+    session cookie lives, and the one that is not scrubbed, capped or
+    rendered by the packet view.
+    """
+    __tablename__ = "target_waf_observations"
+    __table_args__ = (
+        # The list is always "this target's records, newest first". Ordered
+        # on the observation date rather than on when it was written,
+        # `id` last so rows sharing a date (or all NULL) still come back
+        # in one stable order.
+        Index("ix_waf_obs_target_observed", "target_id", "observed_at", "id"),
+        # `project_id` is indexed by its own `index=True` below; a second
+        # explicit `Index("ix_waf_obs_project", ...)` here duplicated it
+        # (two identical btrees, the maintenance paid twice). The column's
+        # own index is what the per-project badge reads.
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: The target this was observed on, by identity and not by name. Two
+    #: targets that resolve to the same hostname are still two records.
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    #: The engagement that observed it, and it is NOT `Target.project_id`.
+    #:
+    #: A target can be shared (see `TargetShare`), and two projects looking
+    #: at the same host see the same capture. What project A concluded --
+    #: the product they identified, the note they wrote, which exchange
+    #: they looked at -- is a fact about their engagement: a note saying
+    #: "asked the client, it is theirs" is disclosure to project B, and
+    #: the distinction is the same one `Target.observed_waf` would lose if
+    #: sharing were ever made to roll it up. So the owning project is
+    #: explicit here and every read filters on it.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: WHAT was looked at: the endpoint as the operator writes it, e.g.
+    #: `/api/login` or `POST /api/v1/forms/submit`. Bounded Text rather
+    #: than String on purpose: a locator is a path or a URI and has reached
+    #: 8,221 characters in this database -- see `WebAddress.url` -- so a
+    #: narrow column would be a lie Postgres enforces at INSERT time.
+    #: Never indexed as text (btree entries cap near 2.7 KB) and NUL-stripped
+    #: on the way in, because a captured locator can carry one.
+    endpoint: Mapped[str] = mapped_column(Text)
+    #: Where that came from, when it came from something captured. SET NULL,
+    #: not CASCADE: an import that re-keys or prunes the exchange must not
+    #: take the record of what was concluded with it. `web_address_id` NULL
+    #: on a `saved_capture` row is then a real and reportable state --
+    #: `capture_deleted` -- and not a missing field.
+    web_address_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_addresses.id", ondelete="SET NULL"), index=True)
+    #: The product or signature the operator is willing to put their name
+    #: to. NULL means "not determined", which is not "none".
+    product: Mapped[str | None] = mapped_column(String(255))
+    #: What was seen to happen, using the same four words as
+    #: `Target.reachability` so the two cannot be read as different scales.
+    #: Nullable here where the target's copy is not: a record that says
+    #: "the client confirms Example Edge" often has nothing to say about
+    #: whether a request got through, and `unknown` would be putting a word
+    #: in the operator's mouth that a default wrote.
+    observed_result: Mapped[str | None] = mapped_column(String(16))
+    #: One of WAF_OBSERVATION_SOURCES.
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="observation",
+        default="observation")
+    #: When this was observed, where the operator knows. Optional, and NULL
+    #: is kept NULL: stamping `recorded_at` into it would record the day
+    #: somebody typed it up as the day it happened, which is a fact this
+    #: column exists to keep separate.
+    observed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    raised_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: The author, copied in at write time for the same reason as
+    #: `AuditEvent.username`: a record whose author resolves to a deleted
+    #: account no longer says who wrote it.
+    recorded_by: Mapped[str | None] = mapped_column(String(128))
+    #: The operator's evidence note. Stays in this row and in the audit
+    #: trail. It is deliberately NOT mirrored onto `events`, which is keyed
+    #: on the TARGET and therefore read by every project a shared target is
+    #: in -- see the router's `_mirror`.
+    note: Mapped[str | None] = mapped_column(Text)
+    #: The cited exchange proves nothing about who may read it. A
+    #: `WebAddress` has no owning project, and its `target_id` names the
+    #: host, which a shared target hands to everyone; so the capture's
+    #: provenance is read from `WebAddress.sources` -- see
+    #: `wafobs.captured_by` and the router's `_capture_visibility`.
+
+    target: Mapped[Target] = relationship(back_populates="waf_observations")
 
 
 class WebScreenshot(Base, TimestampMixin):
@@ -4471,6 +4644,11 @@ class TaskResourceSample(Base, TimestampMixin):
 AUDIT_SOURCES = (
     "middleware",   # an HTTP request, recorded by the AuditTrail middleware
     "ui",           # a deliberate action a person took in the SPA
+    # the in-product assistant acting on a person's behalf, in process
+    # (`agent`, not an HTTP request of its own). `ui` would have said a
+    # human typed what a model did; the router takes a hidden `source`
+    # for exactly this.
+    "agent",
     "ghost",         # a scanner enrolling, calling in, or returning results
     "backend",      # the server acting on its own: retention, workers, startup
 )

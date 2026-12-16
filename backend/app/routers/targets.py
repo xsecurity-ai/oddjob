@@ -1,14 +1,30 @@
-"""Targets: the asset table, scoped to a project, with live counts."""
+"""Targets: the asset table, scoped to a project, with live counts.
+
+The WAF write routes name WHO acted from `audit.current_actor()`, not from
+anything in the request. The in-product assistant (`app/agent/tools.py`)
+calls these functions IN PROCESS, as the same `User` the person is signed
+in as, so an audit row written with a hard-coded `"ui"` would say a human
+typed something a model did. The assistant wraps its call in
+`audit.acting_as_agent()`, which sets a contextvar the transport cannot
+touch; a browser's own request reads the default `"ui"`. This is why
+`source` is NOT a query parameter here: a value the caller sends is a
+claim the caller makes about itself, exactly what an audit trail must not
+take on trust. `user` is untouched -- being called in-process cannot skip
+`require_project`, `get_current_user` or any check, because those are the
+function's own parameters.
+"""
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
+from typing import get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, lifecycle, pocwork, ranking, webtargets
+from .. import addresses, audit, lifecycle, pocwork, ranking, wafobs, webtargets
 from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
@@ -29,6 +45,7 @@ from ..models import (
     TargetCredential,
     TargetOrigin,
     TargetShare,
+    TargetWafObservation,
     User,
     Vuln,
     WebAddress,
@@ -37,6 +54,7 @@ from ..models import (
 )
 from ..models import Poc as PocM
 from ..models import Service as SvcM
+from ..models import TargetWafObservation as WafObservation
 from ..models import Vuln as VulnM
 from ..portcoverage import LEVELS, Range, needed, parse_ports
 from ..query import apply_search, apply_sort, paginate
@@ -52,8 +70,12 @@ from ..schemas import (
     TargetDetail,
     TargetOriginOut,
     TargetOut,
+    TargetReachability,
     TargetUpdate,
     VulnOut,
+    WafObservationEdit,
+    WafObservationIn,
+    WafObservationOut,
 )
 from ..scopegate import assert_allowed, index_for
 from ..security import (
@@ -102,6 +124,8 @@ _TARGET_FILTERABLE: dict[str, object] = {
     "alive": Target.alive,
     "hacked": Target.hacked,
     "color": Target.color,
+    "observed_waf": Target.observed_waf,
+    "reachability": Target.reachability,
 }
 
 
@@ -345,7 +369,7 @@ def _out(row) -> TargetOut:
 @router.get("", response_model=Page[TargetOut])
 async def list_targets(
     project: str | None = Query(None, description="project code or id; omit for all projects"),
-    q: str | None = Query(None, description="full search across host, ip, os, notes, tags"),
+    q: str | None = Query(None, description="search host, IP, OS, notes, tags and WAF evidence"),
     hacked: bool | None = Query(None),
     alive: bool | None = Query(None),
     color: str | None = Query(
@@ -392,7 +416,8 @@ async def list_targets(
         stmt = stmt.where(Target.id.in_(
             await _cloud_ids(session, pr.id if project else None, vis, cloud)))
     stmt = apply_search(stmt, q, [Target.host, Target.os,
-                                  Target.notes, Target.tags, Project.code],
+                                  Target.notes, Target.tags, Project.code,
+                                  Target.observed_waf, Target.waf_notes],
                         extra=_address_like)
     stmt = _apply_target_filters(stmt, filters, logic)
     stmt = apply_sort(stmt, sort, order, {
@@ -406,6 +431,8 @@ async def list_targets(
         "kind": Target.kind, "geo_country": _first_country(),
         "hacked": Target.hacked, "os": Target.os, "updated_at": Target.updated_at,
         "color": Target.color,
+        "observed_waf": Target.observed_waf,
+        "reachability": Target.reachability,
         "project_code": Project.code,
         "total_vulns": func.coalesce(v.c.total_vulns, 0),
         "total_criticals": func.coalesce(v.c.total_criticals, 0),
@@ -684,6 +711,43 @@ async def column_values(field: str = Query(..., pattern="^(geo_country|kind|colo
     vals = sorted(((str(v), int(n)) for v, n in rows if str(v or "").strip()),
                   key=lambda r: (-r[1], r[0]))[:1000]
     return {"field": field, "values": [{"value": v, "count": n} for v, n in vals]}
+
+
+class WafProductCount(BaseModel):
+    product: str
+    count: int
+
+
+class WafSummary(BaseModel):
+    reachability: dict[TargetReachability, int]
+    products: list[WafProductCount]
+    no_product: int
+
+
+@router.get("/waf-summary", response_model=WafSummary)
+async def waf_summary(pr: Project = Depends(require_project("readonly")),
+                      session: AsyncSession = Depends(get_session)):
+    """Saved observations across the project inventory, including shared targets."""
+    rows = await session.execute(
+        select(Target.reachability, Target.observed_waf, func.count())
+        .where(in_project(pr.id))
+        .group_by(Target.reachability, Target.observed_waf)
+    )
+    reachability = Counter(dict.fromkeys(get_args(TargetReachability), 0))
+    products = Counter()
+    no_product = 0
+    for state, product, count in rows:
+        reachability[state] += count
+        if product is None:
+            no_product += count
+        else:
+            products[product] += count
+    return WafSummary(
+        reachability=reachability,
+        products=[WafProductCount(product=product, count=count) for product, count in
+                  sorted(products.items(), key=lambda item: (-item[1], item[0]))],
+        no_product=no_product,
+    )
 
 
 @router.get("/gaps", response_model=dict)
@@ -1210,6 +1274,293 @@ async def target_detail(project: str, host: str,
     )
 
 
+@router.get("/{project}/{host}/waf-observations",
+            response_model=Page[WafObservationOut])
+async def waf_observations(project: str, host: str,
+                           limit: int = Query(200, le=1000), offset: int = 0,
+                           pr: Project = Depends(require_project("readonly")),
+                           session: AsyncSession = Depends(get_session)):
+    """This target's dated, endpoint-scoped WAF evidence, newest first.
+
+    **Whose records.** Only the ones this project observed. A target can be
+    SHARED (`TargetShare`), and the two engagements then hold the same
+    host, the same exchanges and the same findings -- but a product one of
+    them confirmed and the note saying how they confirmed it are that
+    engagement's work product, and a shared target is not a reason to hand
+    one client's notes to another. So this is keyed on the RECORD's
+    project, not on the target's holder, and a shared target shows each
+    side its own records only. That is also why there is no cross-project
+    parameter here: a record is visible in exactly one project.
+
+    Nothing here is rolled up into the target. `Target.observed_waf` and
+    `Target.reachability` are the operator's conclusion and stay theirs to
+    edit -- see `TargetWafObservation`.
+
+    Conflicts are not resolved. Two records for the same endpoint on the
+    same day, one reachable and one blocked, are both returned; picking
+    one would be choosing for the operator.
+    """
+    t = await _find(session, project, host)
+    where = and_(WafObservation.target_id == t.id,
+                 WafObservation.project_id == pr.id)
+    total = int((await session.execute(
+        select(func.count()).select_from(WafObservation).where(where))
+        ).scalar_one())
+    # Pages in the index's order and comes back out in the reading order, so
+    # a short page is a "few records" answer that is never mistaken for the
+    # whole set: `total` is the count before limit/offset, as on every list.
+    rows = (await session.execute(
+        select(WafObservation).where(where)
+        # Newest observation first, undated last, and `created_at` then `id`
+        # beneath it. The date column alone is not enough: two records
+        # written in the same transaction share one `now()` -- `TimestampMixin`
+        # defaults both rows to a single timestamp -- and ordering by `id`
+        # alone would then put the newest first. An undated record still
+        # sorts by when it was written, which is the honest stand-in for
+        # "when it happened" when nobody said.
+        .order_by(WafObservation.observed_at.desc().nullslast(),
+                  WafObservation.created_at.desc(),
+                  WafObservation.id.desc())
+        .limit(limit).offset(offset))).scalars().all()
+    # One query for the captures behind the whole page, not one per row.
+    seen = await wafobs.captures(session, {r.web_address_id for r in rows})
+    items = [wafobs.present(r, pr.id, seen.get(r.web_address_id))
+             for r in rows]
+    for item in items:
+        item.project_code = pr.code
+    return Page[WafObservationOut](items=items, total=total,
+                                   limit=limit, offset=offset)
+
+
+async def _visible_record(session: AsyncSession, pr: Project, target_id: int,
+                          obs_id: int) -> WafObservation:
+    """The record if this project may see it, else 404.
+
+    404 and not 403, for the same reason `require_project` gives: an answer
+    that distinguishes "no such record" from "not yours" is a disclosure of
+    another engagement's activity on a shared host.
+    """
+    row = (await session.execute(
+        select(WafObservation).where(
+            WafObservation.id == obs_id,
+            WafObservation.target_id == target_id))).scalar_one_or_none()
+    if row is None or row.project_id != pr.id:
+        raise HTTPException(404, f"no WAF observation {obs_id} on this target")
+    return row
+
+
+async def _capture_on_target(session: AsyncSession, pr: Project,
+                             target: Target,
+                             web_address_id: int | None) -> WebAddress | None:
+    """The exchange to cite, refusing one this project may not cite.
+
+    Two checks, and the second is the one that matters:
+
+      * it must be on THIS target (`WebAddress.target_id`). A record that
+        says "the API is behind a filter" and cites a capture of some other
+        host is not evidence for its own claim, however readable it is.
+      * it must be attributable to THIS project, by the rule in
+        `app/wafattrib.py`: a durable `target_origins` row naming this
+        project, or a target in exactly one project. A username is not
+        evidence, so on a shared target a capture with no durable origin
+        is refused -- including when the person who captured it happens to
+        be a member here. Anything else would store a record whose evidence
+        can never honestly be shown.
+    """
+    if web_address_id is None:
+        return None
+    row = await session.get(WebAddress, web_address_id)
+    if row is None or row.target_id != target.id:
+        raise HTTPException(
+            422, f"web_address {web_address_id} is not a saved exchange on "
+                 f"{target.host!r}")
+    cap = (await wafobs.captures(session, {row.id}))[row.id]
+    if wafobs.attribute(cap.facts, pr.id) not in wafobs.CITABLE:
+        raise HTTPException(
+            422, f"web_address {web_address_id} cannot be attributed to "
+                 f"{pr.code}: it is not a saved exchange this engagement is "
+                 f"recorded as having captured")
+    return row
+
+
+async def _one_observation(session: AsyncSession, pr: Project,
+                           target_id: int, obs_id: int) -> WafObservationOut:
+    row = await _visible_record(session, pr, target_id, obs_id)
+    seen = await wafobs.captures(
+        session, {row.web_address_id} if row.web_address_id else set())
+    out = wafobs.present(row, pr.id, seen.get(row.web_address_id))
+    out.project_code = pr.code
+    return out
+
+
+def _no_timeline_entry(kind: str) -> str:
+    """Why a WAF record writes nothing to the shared timeline.
+
+    `events` is keyed on the TARGET, and `target_timeline` filters on the
+    target and nothing else, so a shared target's timeline is read by
+    every project in it. Everything else on a target -- services,
+    findings, captures -- really is shared, which is why that filter is
+    right for them. A WAF record is not: its endpoint, the product it
+    names and its note are one engagement's reading of a client's estate.
+
+    A pointer was not enough either. Even "recorded in WAF, record #12"
+    tells the other engagement that something happened, in a named
+    project, at a known time and on a shared host -- metadata about work
+    that is none of its business, and one that could be correlated count
+    by count. So the timeline gets NOTHING for a WAF %s, and the
+    project-scoped audit trail is the whole record of it: `source="ui"`,
+    `project_code`, the action and the ids, which only that project's
+    site admins and its own audit page can read.
+
+    This returns the sentence for the audit `detail` so the reason sits
+    next to the thing it explains rather than only in a comment.
+    """
+    return (f"{kind}; no timeline entry, because the timeline is shared "
+            f"across every project holding the target")
+
+
+@router.post("/{project}/{host}/waf-observations",
+             response_model=WafObservationOut, status_code=201)
+async def add_waf_observation(project: str, host: str, body: WafObservationIn,
+                              pr: Project = Depends(require_project("user")),
+                              user: User = Depends(get_current_user),
+                              session: AsyncSession = Depends(get_session)):
+    """Record what one endpoint did, at one time, by one person.
+
+    `user` on the project, not `readonly`: this is a statement somebody is
+    putting their name to. The name is taken from the authenticated caller
+    and cannot be sent, and `recorded_at` is the database's -- neither is a
+    field an observer can fill in.
+
+    WHO the audit row names comes from `audit.current_actor()`, not from
+    the request: a person's call is `ui`, and the in-product assistant's
+    in-process call is `agent` because it wraps the call in
+    `audit.acting_as_agent()`. A browser cannot set that, which is the
+    point -- see the module docstring and `app/audit.py`. The record's own
+    `recorded_by` is the caller either way: an entry written through the
+    assistant is the person's entry, recorded on their behalf.
+
+    Nothing is probed. A record is somebody's report, and the only thing
+    read while writing it is the saved exchange it may cite, to check that
+    it exists on this target and is this engagement's.
+
+    The endpoint and the note go into the record and the audit trail, both
+    of which are project-scoped. The shared timeline gets a pointer with no
+    content -- see `_no_timeline_entry`.
+    """
+    t = await _find(session, project, host)
+    await _capture_on_target(session, pr, t, body.web_address_id)
+    row = TargetWafObservation(
+        target_id=t.id, project_id=pr.id, endpoint=body.endpoint,
+        web_address_id=body.web_address_id, product=body.product,
+        observed_result=body.observed_result, source=body.source,
+        observed_at=body.observed_at, raised_by_id=user.id,
+        recorded_by=user.username, note=body.note)
+    session.add(row)
+    await session.flush()
+    # No `record()`: see `_no_timeline_entry`. The audit trail is the
+    # record of it, and it names its project.
+    await audit.record(session, audit.current_actor(), "target.waf.observe", user=user,
+                       project_code=pr.code, path=f"/api/targets/{pr.code}/"
+                                                 f"{t.host}/waf-observations",
+                       detail=f"{t.host} record #{row.id}; "
+                              f"{_no_timeline_entry('observe')}")
+    await session.commit()
+    await broker.publish("targets", action="update", host=t.host,
+                         project=pr.code)
+    return await _one_observation(session, pr, t.id, row.id)
+
+
+@router.patch("/{project}/{host}/waf-observations/{obs_id}",
+              response_model=WafObservationOut)
+async def edit_waf_observation(project: str, host: str, obs_id: int,
+                               body: WafObservationEdit,
+                               pr: Project = Depends(require_project("user")),
+                               user: User = Depends(get_current_user),
+                               session: AsyncSession = Depends(get_session)):
+    """Correct a record this project wrote.
+
+    The whole edit is refused if it would leave a `saved_capture` record
+    with nothing cited, so the invariant holds after the write and not
+    only on the way in. The author does not change: a correction is the
+    same observation, better stated.
+    """
+    t = await _find(session, project, host)
+    row = await _visible_record(session, pr, t.id, obs_id)
+    patch = body.model_dump(exclude_unset=True)
+    if "endpoint" in patch and not patch["endpoint"]:
+        # The schema cleans an empty locator to None and cannot refuse it
+        # (see WafObservationEdit._clean); this says why, as a 422, rather
+        # than letting a NOT NULL violation come back as a 500.
+        raise HTTPException(422, "endpoint cannot be empty")
+    source = patch.get("source", row.source)
+    cited = patch.get("web_address_id", row.web_address_id)
+    if source == "saved_capture" and cited is None:
+        raise HTTPException(
+            422, "a record whose source is 'saved_capture' must cite a "
+                 "web_address_id")
+    # Validate the EFFECTIVE citation exactly once, whenever this edit
+    # touches the citation at all -- a NEW/CHANGED `web_address_id`, OR a
+    # flip of `source` to `saved_capture`. The second is the one an
+    # `cited != row.web_address_id` guard missed: a source flip that keeps
+    # the same id makes that comparison FALSE, so an exchange that was
+    # never this project's could be adopted as `saved_capture` with no
+    # check. Validating the effective value on either trigger, and not
+    # also on a plain `endpoint`/`note` edit, keeps the check where it
+    # belongs and costs no extra query.
+    touches_citation = ((patch.get("web_address_id") is not None)
+                        or patch.get("source") == "saved_capture")
+    if cited is not None and touches_citation:
+        await _capture_on_target(session, pr, t, cited)
+    touched = {k for k in patch if getattr(row, k) != patch[k]}
+    for key, value in patch.items():
+        setattr(row, key, value)
+    # Field NAMES only -- they are the schema's, not the client's -- and in
+    # the audit trail, which is scoped to this project. No `record()`: see
+    # `_no_timeline_entry`.
+    fields = ", ".join(sorted(touched)) or "nothing"
+    # `audit.current_actor()`, NOT the record's own `source` above: that
+    # one says how the evidence was obtained (saved_capture/configuration/
+    # observation), which is a fact about the record, not about who is
+    # acting. Conflating them was the bug the query parameter invited.
+    await audit.record(session, audit.current_actor(), "target.waf.edit", user=user,
+                       project_code=pr.code,
+                       path=f"/api/targets/{pr.code}/{t.host}/waf-observations",
+                       detail=f"{t.host} record #{row.id}; fields: {fields}; "
+                              f"{_no_timeline_entry('edit')}")
+    await session.commit()
+    await broker.publish("targets", action="update", host=t.host,
+                         project=pr.code)
+    return await _one_observation(session, pr, t.id, row.id)
+
+
+@router.delete("/{project}/{host}/waf-observations/{obs_id}",
+               status_code=204)
+async def delete_waf_observation(project: str, host: str, obs_id: int,
+                                 pr: Project = Depends(require_project("user")),
+                                 user: User = Depends(get_current_user),
+                                 session: AsyncSession = Depends(get_session)):
+    """Withdraw a record this project wrote, by mistake.
+
+    The timeline gets nothing at all -- see `_no_timeline_entry`, and note
+    that this is the case where even a pointer would be a claim about the
+    other engagement's business with nothing left to read it against. The
+    withdrawal is in the audit trail, scoped to this project, and that is
+    the whole record of it.
+    """
+    t = await _find(session, project, host)
+    row = await _visible_record(session, pr, t.id, obs_id)
+    await audit.record(session, audit.current_actor(), "target.waf.delete", user=user,
+                       project_code=pr.code,
+                       path=f"/api/targets/{pr.code}/{t.host}/waf-observations",
+                       detail=f"{t.host} record #{row.id}; "
+                              f"{_no_timeline_entry('withdraw')}")
+    await session.delete(row)
+    await session.commit()
+    await broker.publish("targets", action="update", host=t.host,
+                         project=pr.code)
+
+
 @router.post("", response_model=TargetOut, status_code=201)
 async def create_target(body: TargetCreate, project: str = Query(..., description="project code"),
                         pr: Project = Depends(require_project("user")),
@@ -1284,9 +1635,35 @@ async def update_target(project: str, host: str, body: TargetUpdate,
         await record(session, t.id, "status",
                      "marked as compromised" if patch["hacked"]
                      else "no longer marked as compromised", actor=user)
+    # The WAF three are excluded from the shared diff for the same reason
+    # `notes` is, and more so. They are target-wide columns but
+    # project-private conclusions: a shared target's timeline is read by
+    # every project in it, so "observed_waf: none → Example Edge" would
+    # publish one engagement's reading of the client's estate to another.
+    # The VALUES never reach the timeline; nothing from the record's note
+    # or product is copied there either.
+    private = ("notes", "hacked", "observed_waf", "reachability", "waf_notes")
     if (diff := describe_changes(before, patch,
-                                 tuple(k for k in patch if k not in ("notes", "hacked")))):
+                                 tuple(k for k in patch if k not in private))):
         await record(session, t.id, "change", diff, actor=user)
+    moved = [k for k in ("observed_waf", "reachability", "waf_notes")
+             if k in patch and patch[k] != before.get(k)]
+    if moved:
+        # The target-wide summary keeps its existing behaviour: one entry
+        # saying the summary moved, whether or not the target is shared,
+        # because the columns themselves are target-wide and every project
+        # holding the target reads the same values. It names no value and
+        # no project -- an observation lifecycle entry would be a claim
+        # about work, but a field of THIS row moving is a fact about the
+        # row.
+        code = (await session.get(Project, t.project_id)).code
+        await record(session, t.id, "change", "WAF summary updated",
+                     actor=user)
+        await audit.record(
+            session, "ui", "target.waf.summary", user=user,
+            project_code=code,
+            path=f"/api/targets/{code}/{t.host}",
+            detail=f"{t.host} changed {', '.join(moved)}")
     await session.commit()
     await broker.publish("targets", action="update", host=t.host, project=project)
     return await _one(session, t.id)

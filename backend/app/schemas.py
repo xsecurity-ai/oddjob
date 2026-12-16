@@ -534,7 +534,215 @@ class TargetIn(_TargetFields):
     host: str
 
 
-class TargetUpdate(BaseModel):
+TargetReachability = Literal["unknown", "reachable", "partial", "blocked"]
+
+
+class _TargetWafFields(BaseModel):
+    observed_waf: str | None = Field(
+        default=None, max_length=255, description="Operator-entered WAF product or signature.")
+    reachability: TargetReachability = Field(
+        default="unknown", description="Whether observed requests reached the web application. "
+        "Unknown means insufficient evidence; reachable means all observed requests reached it; "
+        "partial means some reached it and some were blocked at the edge; "
+        "blocked means all observed requests were blocked at the edge.")
+    waf_notes: str | None = Field(default=None, description="Operator-entered WAF evidence notes.")
+
+
+def _clean_text(value):
+    """NUL out, trimmed, empty to None. A captured locator carries NUL
+    characters and Postgres refuses them in a text column."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").strip() or None
+    return value
+
+
+WafObservationSource = Literal["saved_capture", "configuration", "observation"]
+#: How a record's provenance stands now, derived on every read and never
+#: stored -- see `WafObservationOut.provenance`.
+WafProvenance = Literal["capture", "capture_deleted", "recorded"]
+#: Who captured the cited exchange, from a durable record of it -- never
+#: from a username. See `app/wafattrib.py` and
+#: `WafObservationOut.capture_provenance`.
+WafCaptureProvenance = Literal["own", "other", "shared", "ambiguous",
+                               "unattributed"]
+
+
+class WafObservationIn(BaseModel):
+    """One endpoint observation, as an operator writes it.
+
+    Everything about WHAT was observed is theirs to state; everything about
+    WHO and WHEN it was written is the server's. `recorded_by` is the
+    authenticated caller and is not an input; `recorded_at` is the database's.
+    `observed_at` is optional because a record written up on Friday about
+    Tuesday must not claim to have been seen on Friday.
+    """
+    endpoint: str = Field(
+        min_length=1, max_length=8192,
+        description="What was looked at: a path, or `METHOD /path`. Two "
+                    "records for the same endpoint that disagree are kept "
+                    "as two records, not merged.")
+    web_address_id: int | None = Field(
+        default=None,
+        description="An immutable saved exchange on this target. The record "
+                    "holds a reference to it and no copy of the response.")
+    product: str | None = Field(
+        default=None, max_length=255,
+        description="The product or signature the operator confirms, if any. "
+                    "Null means not determined, which is not 'none'.")
+    observed_result: TargetReachability | None = Field(
+        default=None,
+        description="What happened to the request, in the same four words as "
+                    "the target's own reachability. Null means the record "
+                    "does not say.")
+    source: WafObservationSource = Field(
+        default="observation",
+        description="saved_capture: from an exchange in this installation. "
+                    "configuration: read off the product's configuration. "
+                    "observation: anything else somebody saw.")
+    observed_at: datetime | None = Field(
+        default=None, description="When it was observed, if known. Never "
+                                  "defaulted to the time of writing.")
+    note: str | None = Field(
+        default=None, max_length=20000,
+        description="Evidence notes. Never copied from a response body.")
+
+    @model_validator(mode="after")
+    def _validate(self):
+        # Cleaned through the instance's dictionary rather than by
+        # assignment, so this validator does not report every field as
+        # sent -- see WafObservationEdit._clean for what that costs.
+        for f in ("endpoint", "product", "note"):
+            object.__setattr__(self, f, _clean_text(getattr(self, f)))
+        if not self.endpoint:
+            raise ValueError(
+                "endpoint is empty once control characters are removed")
+        if self.source == "saved_capture" and self.web_address_id is None:
+            raise ValueError("source 'saved_capture' requires web_address_id")
+        return self
+
+
+class WafObservationEdit(BaseModel):
+    """A correction to one record. Every field optional; `exclude_unset`
+    decides what was sent, as `TargetUpdate` does.
+
+    `target`, the owning project and the author do not move -- a correction
+    that could be re-filed under another engagement is a different record,
+    and `recorded_by` is who wrote it, not who last tidied it.
+
+    What is NOT checked here: whether the record still has a saved capture
+    after the patch. An edit that clears `web_address_id` while leaving
+    `source` at `saved_capture` is refused by the route, which can see the
+    stored row as well as the patch.
+    """
+    endpoint: str | None = Field(default=None, max_length=8192)
+    web_address_id: int | None = None
+    product: str | None = Field(default=None, max_length=255)
+    observed_result: TargetReachability | None = None
+    source: WafObservationSource | None = None
+    observed_at: datetime | None = None
+    note: str | None = Field(default=None, max_length=20000)
+
+    @model_validator(mode="after")
+    def _clean(self):
+        # The set is taken FIRST, and that is the whole subtlety: assigning
+        # a field adds it to `model_fields_set`, so a validator that cleans
+        # all three reports all three as sent and `exclude_unset` -- which
+        # is how the route decides what to patch -- sends `endpoint=None`
+        # along with a `product` edit. Cleaning only the fields actually
+        # present, and restoring the set afterwards, keeps "not sent" and
+        # "sent as empty" apart.
+        sent = set(self.model_fields_set)
+        # `source` is NOT NULL in the database, and it has no "clear"
+        # meaning: leaving it out already says "keep it". An explicit
+        # `source: null` is therefore a mistake we refuse here as a 422,
+        # rather than let the route `setattr(row, "source", None)` and
+        # turn a NOT NULL violation into a 500. Same shape as an empty
+        # `endpoint` -- cleaned below, refused by the route.
+        if "source" in sent and self.source is None:
+            raise ValueError(
+                "source cannot be null; omit it to keep the current value")
+        for f in ("endpoint", "product", "note"):
+            if f in sent:
+                object.__setattr__(self, f, _clean_text(getattr(self, f)))
+        object.__setattr__(self, "__pydantic_fields_set__", sent)
+        return self
+
+
+class WafCaptureOut(BaseModel):
+    """The cited exchange, as far as this project may see it.
+
+    Deliberately a summary: the locator, the verb and the status. The
+    capture's own body, headers and cookies are read through the packet
+    view, which already decides who may see them -- copying any of it into
+    this record would be a second, unscrubbed copy of a client's session.
+
+    Only ever present when the capture is attributed to the READING project
+    (`capture_provenance` is `own` or `shared`). An exchange captured by
+    another engagement, by a tool on a shared target, or recorded with no
+    origin at all is withheld whole and appears as `capture: null` plus
+    `capture_withheld`.
+    """
+    id: int
+    url: str
+    method: str | None = None
+    status_code: int | None = None
+
+
+class WafObservationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    target_id: int
+    #: The engagement that observed it. A record on a shared target is read
+    #: only where its own project is the caller's.
+    project_code: str
+    endpoint: str
+    product: str | None = None
+    observed_result: TargetReachability | None = None
+    source: WafObservationSource
+    observed_at: datetime | None = None
+    recorded_at: datetime
+    recorded_by: str | None = None
+    note: str | None = None
+    web_address_id: int | None = None
+    capture: WafCaptureOut | None = None
+    #: capture -- the cited exchange is still on file. capture_deleted --
+    #: the source was a saved capture and the exchange it named is gone, so
+    #: what is left is somebody's record of it. recorded -- there was never
+    #: an exchange; the record is what the operator wrote. Derived on every
+    #: read rather than stored, for the same reason share state is.
+    provenance: WafProvenance
+    #: WHO captured the cited exchange, decided by a durable record and
+    #: never by membership or a username -- both are unreliable when a
+    #: person holds two engagements, when membership changes, or when a
+    #: share is old. Null when nothing is cited.
+    #:
+    #:   own           a durable origin row names THIS project
+    #:   shared        no durable origin, and only this project holds the
+    #:                 target, so it cannot be anybody else's
+    #:   other         a durable origin row names another project
+    #:   ambiguous     shared target with no durable origin: unknowable,
+    #:                 and withheld rather than guessed
+    #:   unattributed  no recorded origin on a target this project does
+    #:                 not hold
+    #:
+    #: Only `own` and `shared` carry a `capture`; see `capture_withheld`.
+    capture_provenance: WafCaptureProvenance | None = None
+    #: Why `capture` is null although the record cites an exchange, or null
+    #: when it is shown. Never names another engagement. Read it as "this
+    #: record's evidence could not be checked here", not "the capture does
+    #: not exist".
+    capture_withheld: str | None = None
+    #: Read-only, TENTATIVE, and never saved. Present only for a capture
+    #: this project may see: the suggestion is derived from the captured
+    #: response, so it is withheld for exactly the same rows. A recognised
+    #: bot-filter refusal (see app/blocked.py) whose product the record does
+    #: not already name -- the record is the operator's, and this is the
+    #: installation offering a second opinion it has not adopted.
+    suggested_product: str | None = None
+    suggestion: str | None = None
+
+
+class TargetUpdate(_TargetWafFields):
     #: Sending either of these REPLACES the target's addresses. A PATCH
     #: that only wanted to append would have to say which of the four
     #: it meant to keep, and "set the address" meaning "and delete the
@@ -551,6 +759,13 @@ class TargetUpdate(BaseModel):
     #: One of the sixteen keys in app/targetcolors.py; null or "" clears.
     color: str | None = None
 
+    @field_validator("observed_waf", "waf_notes", mode="before")
+    @classmethod
+    def _clean_waf_text(cls, value):
+        if isinstance(value, str):
+            return value.replace("\x00", "").strip() or None
+        return value
+
     @field_validator("color")
     @classmethod
     def _color(cls, v):
@@ -558,7 +773,7 @@ class TargetUpdate(BaseModel):
         return clean(v)
 
 
-class TargetOut(_TargetFields):
+class TargetOut(_TargetFields, _TargetWafFields):
     model_config = ConfigDict(from_attributes=True)
     id: int
     host: str

@@ -34,6 +34,7 @@ import { countFits, countHelper, regionChoice } from '../src/lib/cloudRegions'
 import { makeScopePills, scopePills } from '../src/components/scopePills'
 import { cap, windowSlice } from '../src/lib/pillLayout'
 import { countryCell, extraAddresses, splitVersion } from '../src/lib/cellFacts'
+import * as waf from '../src/lib/waf'
 import { parseDomains } from '../src/lib/domainInput'
 import scopeCases from './scope-cases.json'
 import domainCases from './domain-cases.json'
@@ -1819,12 +1820,87 @@ console.log('\n== known software paging ==')
     q.startsWith('Remove queued nslookup') && q.includes('Nothing has been sent'))
 }
 
+// Upstream (Reports workspace #375): a report history link survives a reload.
 const reportRoute = parseRoute('/projects/ACME/reports', '?report=12&pane=history')
 check('a report history link survives a reload', reportRoute.report === 12
   && reportRoute.pane === 'history'
   && buildRoute(reportRoute) === '/projects/ACME/reports?report=12&pane=history')
 check('unrelated views do not open a report from query state',
   parseRoute('/projects/ACME/targets', '?report=12&pane=history').report === undefined)
+
+console.log('\n== WAF evidence: what a record says, and what it does not ==')
+{
+  // "Not stated" is a real answer and is not "unknown": a body sent with
+  // an empty box must reach the server as null, or the record claims a
+  // state nobody chose.
+  check('an untouched draft is "not stated", never "unknown"',
+    waf.EMPTY_DRAFT.observed_result === '' && waf.EMPTY_DRAFT.product === '')
+  const bare = waf.draftBody({ ...waf.EMPTY_DRAFT, endpoint: '  /api/login  ' })
+  check('blank boxes are sent as null and the locator is trimmed',
+    bare.endpoint === '/api/login' && bare.product === null
+    && bare.observed_result === null && bare.note === null
+    && bare.observed_at === null, JSON.stringify(bare))
+  check('an undated record stays undated — the date is never filled in for you',
+    bare.observed_at === null)
+
+  // The server refuses a saved-capture record with nothing cited, on
+  // create AND after an edit. Refusing it here says why before a request.
+  const bad = waf.draftProblem({ ...waf.EMPTY_DRAFT, endpoint: '/x', source: 'saved_capture' })
+  check('a saved-capture record with no exchange is refused, in words',
+    !!bad && bad.includes('must cite one'), String(bad))
+  check('...and quoting an exchange id clears it',
+    waf.draftProblem({ ...waf.EMPTY_DRAFT, endpoint: '/x', source: 'saved_capture',
+                       web_address_id: 12 }) === null)
+  check('the same rule holds for a record being corrected',
+    waf.draftProblem({ ...waf.EMPTY_DRAFT, endpoint: '/x', source: 'saved_capture',
+                       web_address_id: null }) !== null)
+  check('an endpoint is required', !!waf.draftProblem(waf.EMPTY_DRAFT))
+  check('an unreadable date is refused rather than dropped silently',
+    !!waf.draftProblem({ ...waf.EMPTY_DRAFT, endpoint: '/x',
+                         observed_at: 'the other tuesday' }))
+
+  // Provenance: a citation whose exchange is gone is CAPTURE MISSING,
+  // said out loud, not downgraded to a quiet blank.
+  check('a deleted capture is said, not blanked',
+    waf.PROVENANCE.capture_deleted.missing
+    && waf.PROVENANCE.capture_deleted.label === 'Capture missing')
+  check('a record that never cited anything is not "missing"',
+    !waf.PROVENANCE.recorded.missing && !waf.PROVENANCE.capture.missing)
+
+  // The outcome menu offers "not stated" as its own choice, first, and
+  // every reachability word behind it.
+  check('the outcome menu leads with "not stated", then the four words',
+    waf.OUTCOME_OPTIONS[0].value === ''
+    && waf.OUTCOME_OPTIONS.map(o => o.value).join(',') === ',unknown,reachable,partial,blocked')
+  check('every source has words for what it is',
+    waf.SOURCE_OPTIONS.length === 3
+    && waf.SOURCE_OPTIONS.every(s => s.label && s.meaning))
+
+  // The inventory marker. The value it renders and the room the Host cell
+  // reserves for it come from this one call, so a label and a reserve
+  // cannot disagree -- and the literal is the one the correction asked
+  // for, because "Blocked" alone reads as an ALIVE state beside UP.
+  check('the inventory marks exactly the two states about the edge',
+    waf.MARKED_REACHABILITY.join(',') === 'blocked,partial')
+  check('the marker says what it is about',
+    waf.wafMarkerLabel('blocked').text === 'WAF: Blocked'
+    && waf.wafMarkerLabel('partial').text === 'WAF: Partial')
+  // Three characters more than "Blocked" is where the room comes from: the
+  // reserve is this length, and the marker draws exactly these glyphs.
+  check('the reserve counts the context it draws',
+    waf.wafMarkerLabel('blocked').length === waf.REACHABILITY.blocked.label.length + 5
+    && waf.wafMarkerLabel('blocked').length === 'WAF: Blocked'.length)
+  check('the summary strip and host window keep the unprefixed word',
+    waf.REACHABILITY.blocked.label === 'Blocked')
+
+  // A `datetime-local` value is wall time where the person is; the
+  // server stores an instant. Round-tripping must not shift it.
+  const iso = waf.observedAtIso('2026-08-02T10:30')
+  check('a wall time is sent as the instant it names',
+    !!iso && waf.observedAtLocal(iso) === '2026-08-02T10:30', String(iso))
+  check('no date is no date', waf.observedAtIso('') === null
+    && waf.observedAtLocal(null) === '')
+}
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

@@ -43,6 +43,8 @@ import softwareFixture from '../../scripts/fixtures/known-software.json'
 import { AuthProvider } from '../src/lib/auth'
 import type { AgentSession, AgentSessionBrief } from '../src/lib/api'
 import type { ColumnDef, FilterModel } from '../src/lib/columns'
+import { WafEvidence } from '../src/components/WafEvidence'
+import type { Target, WafObservation } from '../src/lib/api'
 
 let pass = 0, fail = 0
 const check = (label: string, cond: boolean, extra = '') => {
@@ -437,6 +439,88 @@ check('the preview escapes HTML instead of rendering scripts', !reportPreview.in
   && reportPreview.includes('&lt;script&gt;'))
 check('the preview does not load remote images or navigate to relative files',
   !reportPreview.includes('<img') && !reportPreview.includes('href="companion/'))
+
+console.log('\n== WAF evidence ==')
+{
+  // Fixtures are acme.example, like every other one here.
+  const target = { host: 'web.acme.example', project_code: 'ACME',
+                   web_services: 1 } as unknown as Target
+  const rec = (over: Partial<WafObservation>): WafObservation => ({
+    id: 1, target_id: 10, project_code: 'ACME', endpoint: '/api/login',
+    product: null, observed_result: null, source: 'observation',
+    observed_at: null, recorded_at: '2026-08-02T10:00:00Z', recorded_by: 'operator',
+    note: null, web_address_id: null, capture: null, provenance: 'recorded',
+    capture_provenance: null, capture_withheld: null,
+    suggested_product: null, suggestion: null, ...over,
+  })
+  const mountEvidence = (items: WafObservation[], canWrite: boolean) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['waf-observations', 'ACME', 'web.acme.example', 50],
+                    { items, total: items.length, limit: 100, offset: 0 })
+    return renderToString(<QueryClientProvider client={qc}>
+      <WafEvidence project="ACME" host="web.acme.example" target={target}
+        canWrite={canWrite} />
+    </QueryClientProvider>)
+  }
+
+  const writer = mountEvidence([
+    rec({ id: 1, endpoint: '/api/login', observed_result: 'blocked' }),
+    rec({ id: 2, endpoint: '/api/v2/ping' }),
+  ], true)
+  check('the section is headed Evidence, endpoint by endpoint',
+        writer.includes('Evidence') && writer.includes('/api/login'))
+  check('a writer gets ONE obvious Add observation action',
+        (writer.match(/Add observation/g) ?? []).length === 1, String((writer.match(/Add observation/g) ?? []).length))
+  check('rows are collapsed: no author, notes or suggestion until opened',
+        !writer.includes('Recorded by') && !writer.includes('No notes on this record.'))
+  check('the summary above is not restated here as a conclusion',
+        !writer.includes('Reachability'))
+
+  const reader = mountEvidence([rec({ id: 1 })], false)
+  check('a reader sees the evidence and no way to write it',
+        reader.includes('/api/login') && !reader.includes('Add observation'))
+
+  const empty = mountEvidence([], true)
+  check('an empty list says so plainly and still offers the action',
+        empty.includes('No evidence recorded for this engagement.')
+        && empty.includes('Add observation'))
+
+  // A row expands on click, and nothing is clickable under a server
+  // render, so the header is where the absence of a capture has to be
+  // legible on its own — which is the point of saying it there.
+  const missing = mountEvidence([rec({
+    id: 3, source: 'saved_capture', web_address_id: 99,
+    provenance: 'capture_deleted', capture_provenance: 'unattributed',
+  })], true)
+  check('a citation that cannot be checked says CAPTURE MISSING on the row',
+        missing.includes('Capture missing'))
+
+  // The server withholds an exchange it cannot confirm as this
+  // engagement's. That is NOT the same as a deleted capture, and the row
+  // must not say so: "missing" is a claim about somebody else's evidence.
+  const withheld = mountEvidence([rec({
+    id: 4, source: 'saved_capture', web_address_id: 99,
+    provenance: 'capture_deleted', capture_provenance: 'other',
+    capture_withheld: 'This record cites an exchange captured by another '
+      + 'engagement. It is not shown here; nothing in this record was '
+      + 'derived from its response.',
+  })], true)
+  check('a withheld capture is labelled as withheld, not as missing',
+        withheld.includes('Capture not shown here') && !withheld.includes('Capture missing'))
+  check('the row never names the other engagement',
+        !withheld.includes('other engagement.') && withheld.includes('not shown here'))
+
+  // A suggestion is tentative and never a control: the section offers no
+  // way to adopt it, because adopting it is the operator's own edit.
+  const suggested = mountEvidence([rec({
+    id: 5, capture: { id: 12, url: 'https://web.acme.example/search', method: 'GET',
+                      status_code: 403 },
+    capture_provenance: 'own', provenance: 'capture',
+    suggested_product: 'Example Edge', suggestion: 'Suggested, not recorded.',
+  })], false)
+  check('a reader gets no way to adopt a suggestion either',
+        !suggested.includes('Add observation'))
+}
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

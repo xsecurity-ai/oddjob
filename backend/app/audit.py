@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import re
 import time
@@ -79,6 +80,53 @@ _SECRETISH = re.compile(
     r"|ojk_[A-Za-z0-9_\-]+"              # api keys
     r"|[A-Za-z0-9_\-]{24,})$"            # any long opaque blob
 )
+
+
+#: WHO is acting, when the caller is the server itself rather than the
+#: browser. A person's request to an endpoint is `ui`; the in-product
+#: assistant, calling the same endpoint function IN PROCESS, is `agent`.
+#:
+#: A contextvar, not a query parameter, and that is the whole point. The
+#: value names the actor in the audit trail, so it is exactly the kind of
+#: claim a caller must not be able to make about itself: a browser that
+#: could send `source=agent` would write a row saying a model did what a
+#: person did. FastAPI binds unknown query parameters to nothing, so a
+#: route that reads this reads a value the transport cannot set; only code
+#: already running in this process -- the assistant, through
+#: `acting_as_agent` -- can move it. Same shape and same reasoning as the
+#: `source` ARGUMENT on `routers.agents.queue_per_host`, which the browser
+#: reaches only through a route that decides it for them.
+#:
+#: This is NOT wired into `record()`: its `source` stays a caller argument,
+#: and nothing here changes an ordinary audit write. A route opts in by
+#: passing `current_actor()` -- the WAF write routes do, so an assistant's
+#: in-process call is labelled `agent` instead of `ui`. Every other caller
+#: is unaffected.
+ACTOR_SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "oddjob_actor_source", default="ui")
+
+
+@contextlib.contextmanager
+def acting_as_agent():
+    """Mark work done on a person's behalf by the in-product assistant.
+
+    Set around the in-process call an agent tool makes into a route, and
+    reset on the way out so it cannot leak into the next request this
+    task handles. Nested use restores the previous value, not `ui`, so a
+    tool that calls another tool does not silently relabel the outer
+    frame.
+    """
+    token = ACTOR_SOURCE.set("agent")
+    try:
+        yield
+    finally:
+        ACTOR_SOURCE.reset(token)
+
+
+def current_actor() -> str:
+    """The audit source for the work in progress: `ui` unless an in-process
+    assistant call has marked itself `agent`."""
+    return ACTOR_SOURCE.get()
 
 
 def for_log(raw) -> str:

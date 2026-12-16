@@ -627,9 +627,24 @@ const SHEET = {
 
   // A view's own markup gets a flex box with `minWidth: 0` around it so
   // that whatever ellipsis it set up actually has somewhere to clip.
+  //
+  // `position: relative` is what lets that markup anchor something to
+  // the CELL's edge. Without it the nearest containing block is `.custom`
+  // -- sized to its content because the cell centres it (the fix for
+  // giving `.custom` the cell's width is a rule here too) -- so a cell that
+  // wants a quiet trailing note (the WAF marker beside a hostname) would
+  // land that note at the end of its own text, a different pixel on every
+  // row, instead of on one edge. A cell's own absolute child is written
+  // against its own padding box either way, so this changes nothing for
+  // markup that does not position anything.
+  //
+  // `flex: 1` is the width fix: the cell centres its children, so this
+  // wrapper would otherwise be only as wide as the view's markup, and
+  // every `width: 100%` inside it would resolve against that instead of
+  // the column.
   '& .custom': {
     display: 'flex', alignItems: 'center', minWidth: 0,
-    maxWidth: '100%', overflow: 'hidden',
+    maxWidth: '100%', overflow: 'hidden', position: 'relative', flex: 1,
   },
   '& .plain': {
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',

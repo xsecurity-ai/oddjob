@@ -956,8 +956,19 @@ async def get_target(project: str, host: str) -> Any:
         return detail
     dns = await _req("GET", f"/api/targets/{project}/{host}/dns")
     lb = await _req("GET", f"/api/targets/{project}/{host}/logbook/digest")
+    # The WAF conclusion -- the target's own three editable fields -- and
+    # a short page of the evidence behind it. A failure to read the
+    # evidence is said out loud beside the conclusion and never replaces
+    # it: "the evidence could not be read" and "there is no evidence" are
+    # different answers, and this is the host view where that collapse
+    # would matter most.
+    waf = await _waf_brief(project, host, (detail.get("target") or {}))
     return {
         "target": detail.get("target"),
+        # The host's WAF CONCLUSION, never a roll-up: recording an
+        # observation does not move these (see add_waf_observation).
+        "waf": waf["headline"],
+        "waf_observations": waf["evidence"],
         # product and version are carried deliberately: they are what
         # service_leads matches on, and without them the obvious next
         # question — "is anything known about what this is running?" —
@@ -1011,8 +1022,13 @@ async def set_target_flags(project: str, host: str,
                            hacked: bool | None = None,
                            alive: bool | None = None,
                            notes: str | None = None,
-                           color: str | None = None) -> Any:
-    """Mark a target pwned, alive/dead, colored, or attach notes. Needs `user` on the project.
+                           color: str | None = None,
+                           observed_waf: str | None = None,
+                           reachability: Literal["unknown", "reachable",
+                                                 "partial", "blocked"] | None = None,
+                           waf_notes: str | None = None) -> Any:
+    """Mark a target pwned, alive/dead, colored, attach notes, or set its WAF
+    conclusion. Needs `user` on the project.
 
     `alive` is tri-state in the data model: leaving it unset means "not
     probed", which is a different claim from alive=false ("probed, no
@@ -1024,13 +1040,235 @@ async def set_target_flags(project: str, host: str,
     page shows and list_targets(color=...) filters on. What a color MEANS
     is the project's own legend (e.g. green=working, red=found,
     blue=exhausted); an unknown key is refused with the list of valid ones.
+
+    The WAF conclusion is three fields, and they are the host's own
+    summary, not a roll-up of the per-endpoint evidence:
+    `observed_waf` (the product or signature; "" clears it),
+    `reachability` (unknown|reachable|partial|blocked — whether observed
+    requests reached the application; "" resets it to unknown) and
+    `waf_notes` (the evidence reasoning; "" clears it). Only what you pass
+    changes, so setting a flag never resets a conclusion. 'unknown' is not
+    'no WAF': it means insufficient evidence. Record WHAT was seen with
+    add_waf_observation, and read it with list_waf_observations.
     """
     body = {k: v for k, v in (("hacked", hacked), ("alive", alive),
-                              ("notes", notes), ("color", color))
+                              ("notes", notes), ("color", color),
+                              ("observed_waf", observed_waf),
+                              ("waf_notes", waf_notes),
+                              ("reachability", reachability or "unknown"))
             if v is not None}
     if not body:
         return {"error": "nothing to change"}
     return await _req("PATCH", f"/api/targets/{project}/{host}", json=body)
+
+
+# ------------------------------------------------------------- WAF evidence
+#: The columns `list_waf_observations` returns per row. Named rather than
+#: written out as a dict literal so the answer to "does this drag a
+#: captured body into a model's context?" is one line to read.
+_WAF_ROW = ("id", "endpoint", "product", "observed_result", "source",
+            "observed_at", "recorded_at", "recorded_by", "note",
+            "provenance", "capture", "capture_provenance", "capture_withheld",
+            "suggested_product", "suggestion")
+
+#: How many evidence rows a host view carries. The listing pages; the
+#: one-round-trip host view says what it left out rather than paging.
+_WAF_BRIEF = 20
+
+
+async def _waf_brief(project: str, host: str, target: dict) -> dict:
+    """The WAF conclusion and a bounded slice of its evidence, for get_target."""
+    headline = {k: target.get(k) for k in ("observed_waf", "reachability",
+                                           "waf_notes")}
+    page = await _req("GET", f"/api/targets/{project}/{host}/waf-observations",
+                      params={"limit": _WAF_BRIEF, "offset": 0})
+    if _failed(page):
+        return {"headline": headline,
+                "evidence": {"error": "WAF evidence could not be read",
+                             "detail": page}}
+    items = [{k: r.get(k) for k in _WAF_ROW} for r in page.get("items", [])]
+    return {"headline": headline,
+            "evidence": {"total": page.get("total", len(items)),
+                         "returned": len(items),
+                         "truncated": (page.get("total") or 0) > len(items),
+                         "items": items,
+                         "note": ("This engagement's dated records only; an "
+                                  "observation never rolls up into `waf`. "
+                                  "Page and filter with "
+                                  "list_waf_observations.")}}
+
+
+@tool(agent_equivalent="get_waf_observations")
+async def list_waf_observations(project: str, host: str,
+                                endpoint: str | None = None,
+                                product: str | None = None,
+                                observed_result: str | None = None,
+                                limit: int = 50, offset: int = 0) -> Any:
+    """A host's recorded WAF evidence: one row per endpoint per act of looking.
+
+    This is the evidence the host's `waf` conclusion rests on. They are
+    separate on purpose — `set_target_flags` sets the conclusion, this
+    reads what was seen — and an observation never rolls up into it.
+
+    Each row: the endpoint, the product the operator recorded, what
+    happened (`reachable`/`partial`/`blocked`, null when the record does
+    not say), the source (saved_capture / configuration / observation),
+    when it was observed and who recorded it. A row citing a saved
+    exchange carries a `capture` SUMMARY (id, url, method, status) — never
+    a body or header; read the bytes with `get_web_packet` — or
+    `capture_withheld` when this key's engagement may not read that
+    exchange. `suggested_product` is tentative, derived from the capture
+    and never saved.
+
+    `endpoint` and `product` are case-insensitive substrings;
+    `observed_result` is exactly reachable, partial, blocked or unknown.
+    `total` is the whole set and `truncated` says when a page fell short.
+    """
+    fields = {"endpoint": endpoint, "product": product,
+              "observed_result": observed_result}
+    run = {k: v for k, v in fields.items() if v}
+    page = await _req("GET", f"/api/targets/{project}/{host}/waf-observations",
+                      params={"limit": 1000, "offset": 0})
+    if _failed(page):
+        return page
+
+    def matches(row: dict) -> bool:
+        for k, want in run.items():
+            # A record that does not say what happened is `unknown`, which
+            # is the word the host's own reachability uses for the same
+            # thing -- matched against the raw null it would be
+            # unqueryable.
+            have = row.get(k) if k != "observed_result" else (
+                row.get(k) or "unknown")
+            if want.lower() not in (have or "").lower():
+                return False
+        return True
+
+    items = [r for r in page.get("items", []) if matches(r)]
+    if run:
+        # Filtered HERE, over the whole set the route returned, so a
+        # filtered answer's `total` is the number that matched rather than
+        # the number of rows the page happened to hold.
+        wanted = max(1, min(int(limit or 50), 200))
+        start = max(0, int(offset or 0))
+        window = items[start:start + wanted]
+        return {"total": len(items), "returned": len(window),
+                "truncated": len(items) > start + len(window),
+                "filters": run,
+                "items": [{k: r.get(k) for k in _WAF_ROW} for r in window]}
+    return _rows(page, _WAF_ROW, max(1, min(int(limit or 50), 200)))
+
+
+@tool(writes=True, agent_equivalent="add_waf_observation")
+async def add_waf_observation(project: str, host: str, endpoint: str,
+                              product: str | None = None,
+                              observed_result: Literal["reachable", "partial",
+                                                       "blocked"] | None = None,
+                              source: Literal["saved_capture", "configuration",
+                                              "observation"] = "observation",
+                              observed_at: str | None = None,
+                              note: str | None = None,
+                              web_address_id: int | None = None) -> Any:
+    """Record that one endpoint was filtered and what happened there. Needs `user` on the project.
+
+    The evidence behind the host's WAF conclusion. Several per host is
+    normal, and two that disagree are both kept — picking a winner nobody
+    chose is not this tool's job.
+
+    `source` says how much of the row a reader can check: `saved_capture`
+    (with `web_address_id`, a web id from `list_web_addresses` on THIS
+    host that this engagement is recorded as having captured — anything
+    else is refused), `configuration` (read off the product's own
+    settings), or `observation` (a proxy, a scope call, the client saying
+    so).
+
+    `observed_at` is ISO-8601 and omitted if unknown — it is never
+    stamped with the time of writing. The author is the key's owner and
+    the recorded time is the server's; neither can be sent.
+
+    Does NOT move the host's `observed_waf` / `reachability`: use
+    `set_target_flags` for the conclusion this evidence supports.
+    """
+    body: dict[str, Any] = {"endpoint": endpoint, "source": source}
+    for k, v in (("product", product), ("observed_result", observed_result),
+                 ("observed_at", observed_at), ("note", note),
+                 ("web_address_id", web_address_id)):
+        if v not in (None, ""):
+            body[k] = v
+    out = await _req("POST", f"/api/targets/{project}/{host}/waf-observations",
+                     json=body)
+    if not _failed(out):
+        out["note"] = ("Evidence recorded. The host's own WAF conclusion is "
+                       "unchanged; set it with set_target_flags if this "
+                       "settles it.")
+    return out
+
+
+@tool(writes=True, agent_equivalent="edit_waf_observation")
+async def edit_waf_observation(project: str, host: str, observation_id: int,
+                               endpoint: str | None = None,
+                               product: str | None = None,
+                               observed_result: Literal["reachable", "partial",
+                                                        "blocked"] | None = None,
+                               source: Literal["saved_capture", "configuration",
+                                               "observation"] | None = None,
+                               observed_at: str | None = None,
+                               note: str | None = None,
+                               web_address_id: int | None = None,
+                               clear: str | None = None) -> Any:
+    """Correct one recorded observation; only the fields given change. Needs `user`.
+
+    `observation_id` is the row's `id` from `list_waf_observations` or a
+    returned record. Arguments left out are left alone; to EMPTY a field,
+    name it in `clear` (comma-separated: product, note,
+    observed_result, observed_at, web_address_id). An edit may not leave
+    `source="saved_capture"` with nothing cited.
+
+    The author and the engagement the record belongs to do not change — a
+    correction is the same observation, better stated — and
+    `suggested_product` cannot be set: it is derived from the capture on
+    every read, and the operator's `product` is the record.
+    """
+    body: dict[str, Any] = {}
+    for k, v in (("endpoint", endpoint), ("product", product),
+                 ("observed_result", observed_result), ("source", source),
+                 ("observed_at", observed_at), ("note", note),
+                 ("web_address_id", web_address_id)):
+        if v is not None:
+            body[k] = v
+    wanted = {c.strip() for c in (clear or "").split(",") if c.strip()}
+    known = {"endpoint", "product", "observed_result", "source", "observed_at",
+             "note", "web_address_id"}
+    unknown = sorted(wanted - known)
+    if unknown:
+        return {"error": f"clear names no such field: {', '.join(unknown)}"}
+    both = sorted(wanted & set(body))
+    if both:
+        return {"error": f"{', '.join(both)} is both set and cleared"}
+    for k in wanted:
+        body[k] = None
+    if not body:
+        return {"error": "nothing to change"}
+    return await _req("PATCH",
+                      f"/api/targets/{project}/{host}/waf-observations/{int(observation_id)}",
+                      json=body)
+
+
+@tool(writes=True, destructive=True,
+      agent_equivalent="delete_waf_observation")
+async def delete_waf_observation(project: str, host: str,
+                                 observation_id: int) -> Any:
+    """Withdraw one WAF observation recorded by mistake. Needs `user` on the project.
+
+    The withdrawal stays in the project's audit trail; the shared target
+    timeline gets nothing, deliberately — it is read by every engagement
+    the host is shared with. Only this engagement's records can be
+    deleted: another engagement's id answers 404, the same as one that
+    never existed, so an id cannot be used to probe a shared host.
+    """
+    return await _req(
+        "DELETE",
+        f"/api/targets/{project}/{host}/waf-observations/{int(observation_id)}")
 
 
 @tool(agent_equivalent="rank_targets")

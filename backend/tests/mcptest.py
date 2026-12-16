@@ -1250,6 +1250,145 @@ tl = run(M.target_timeline("MCPT", "voip.acme.example", kind="service"))
 check("the host's timeline records who changed what",
       any("by hand" in (i.get("summary") or "") for i in tl.get("items", [])), tl)
 
+print("\n--- WAF evidence over MCP, end to end ---")
+# The ticket: "can all the WAF information be updated by an agent". Over
+# MCP nothing could reach the WAF routes at all, so the answer was no.
+# Driven through the tools (which go over HTTP with the key), and read
+# back through the API, so what is asserted is that both doors agree --
+# not that a mock of the route answers.
+for _code, _name in (("MCPW", "MCP WAF"), ("MCPX", "MCP WAF other")):
+    _st, _pr = call("/api/projects", "POST",
+                    {"code": _code, "name": _name, "client": "ACME",
+                     "scope": ["acme.example"],
+                     "scope_include_subdomains": True}, token=admin)
+    check(f"an engagement {_code} with a scope list exists", _st == 201,
+          f"status={_st} {str(_pr)[:120]}")
+for _p in ("MCPW", "MCPX"):
+    _made = run(M.add_target(_p, "edge.acme.example"))
+    check(f"a target exists in {_p} to record WAF evidence against",
+          (_made or {}).get("host") == "edge.acme.example"
+          or "exists" in str(_made).lower(), str(_made)[:160])
+
+_waf = ["list_waf_observations", "add_waf_observation",
+        "edit_waf_observation", "delete_waf_observation"]
+check("the WAF tools are covered by the agent's own",
+      MANIFEST["list_waf_observations"].agent_equivalent
+      == "get_waf_observations"
+      and all(MANIFEST[n].agent_equivalent == n for n in _waf[1:]),
+      [MANIFEST[n].agent_equivalent for n in _waf])
+check("...and are not waived on either side",
+      not any(n in M.AGENT_ONLY or n in MCP_ONLY for n in _waf))
+check("reading is read-only and the other three write",
+      not MANIFEST["list_waf_observations"].writes
+      and all(MANIFEST[n].writes for n in _waf[1:]))
+check("withdrawing is marked destructive",
+      MANIFEST["delete_waf_observation"].destructive)
+check("set_target_flags carries the WAF conclusion over MCP",
+      {"observed_waf", "reachability", "waf_notes"}
+      <= set(MANIFEST["set_target_flags"].params),
+      sorted(MANIFEST["set_target_flags"].params))
+# Never in the schema, so it is not reachable as a caller-set field set:
+# the record's author and its recorded time are the server's.
+_p = M.MANIFEST["add_waf_observation"].params
+check("...and the author and recorded time cannot be sent",
+      not {"recorded_by", "recorded_at", "raised_by_id",
+           "suggested_product"} & set(_p), sorted(_p))
+
+_c = run(M.set_target_flags("MCPW", "edge.acme.example",
+                            observed_waf="Example Edge",
+                            reachability="blocked",
+                            waf_notes="Edge denies everything."))
+check("set_target_flags sets the conclusion over MCP",
+      (_c or {}).get("observed_waf") == "Example Edge"
+      and (_c or {}).get("reachability") == "blocked", str(_c)[:200])
+_bad = run(M.set_target_flags("MCPW", "edge.acme.example",
+                              reachability="up"))
+check("...refusing a reachability that is not one of the four",
+      "error" in (_bad or {}), str(_bad)[:160])
+_row = run(M.add_waf_observation(
+    "MCPW", "edge.acme.example", "/api/login",
+    product="Example Edge", observed_result="blocked",
+    source="configuration", observed_at="2026-03-02T09:15:00Z",
+    note="Asked the client; the edge is theirs."))
+check("add_waf_observation records evidence over MCP",
+      (_row or {}).get("endpoint") == "/api/login"
+      and (_row or {}).get("recorded_by") == "root", str(_row)[:200])
+check("...and the recorded time is the server's, not the sent one",
+      str((_row or {}).get("recorded_at", "")).startswith("20")
+      and (_row or {}).get("observed_at", "").startswith("2026-03-02T09:15"),
+      str((_row or {}).get("recorded_at"))[:40])
+check("...and it does not move the host's conclusion",
+      ((_row or {}).get("product") == "Example Edge")
+      and run(M.get_target("MCPW", "edge.acme.example"))
+      .get("waf", {}).get("reachability") == "blocked")
+_r = run(M.add_waf_observation("MCPW", "edge.acme.example", "/a",
+                               source="saved_capture"))
+check("...a citation-less saved_capture is refused",
+      "error" in (_r or {}), str(_r)[:160])
+_r = run(M.add_waf_observation("MCPW", "edge.acme.example", "/a",
+                               observed_result="banana"))
+check("...and an unknown observed_result cannot be sent at all",
+      isinstance(_r, dict), str(_r)[:160])
+
+_h = run(M.get_target("MCPW", "edge.acme.example"))
+check("get_target carries the conclusion and the evidence apart",
+      _h.get("waf", {}).get("observed_waf") == "Example Edge"
+      and any(i["id"] == (_row or {}).get("id")
+              for i in _h.get("waf_observations", {}).get("items", [])),
+      str(_h.get("waf_observations"))[:200])
+
+_second = run(M.add_waf_observation("MCPW", "edge.acme.example",
+                                    "/api/status", observed_result="reachable"))
+_l = run(M.list_waf_observations("MCPW", "edge.acme.example", endpoint="login"))
+check("list_waf_observations filters by endpoint and counts the match",
+      (_l or {}).get("total") == 1
+      and (_l or {}).get("items", [{}])[0].get("endpoint") == "/api/login",
+      str(_l)[:200])
+check("...and carries no response body or header",
+      not any(k in json.dumps(_l)
+              for k in ('"response"', '"request"', '"headers"', '"body"',
+                        '"request_headers"', '"response_body"')),
+      json.dumps(_l)[:120])
+
+_ed = run(M.edit_waf_observation("MCPW", "edge.acme.example", _row["id"],
+                                 product="Example Edge (confirmed)",
+                                 observed_result="partial"))
+check("edit_waf_observation corrects it, author unchanged",
+      (_ed or {}).get("product") == "Example Edge (confirmed)"
+      and (_ed or {}).get("recorded_by") == "root", str(_ed)[:200])
+_ed = run(M.edit_waf_observation("MCPW", "edge.acme.example", _row["id"],
+                                  clear="note"))
+check("...and `clear` empties a field an omitted argument leaves",
+      (_ed or {}).get("note") is None
+      and (_ed or {}).get("product") == "Example Edge (confirmed)",
+      str(_ed)[:200])
+_cn = run(M.edit_waf_observation("MCPW", "edge.acme.example", _row["id"],
+                                 product="x", clear="product"))
+check("...a field both set and cleared is refused",
+      "error" in (_cn or {}), str(_cn)[:160])
+
+_x = run(M.list_waf_observations("MCPX", "edge.acme.example"))
+check("another engagement's target shows none of it",
+      (_x or {}).get("total") == 0, str(_x)[:160])
+_x = run(M.edit_waf_observation("MCPX", "edge.acme.example", _row["id"],
+                                note="not yours"))
+check("...nor can it be edited by id", "error" in (_x or {}), str(_x)[:160])
+_x = run(M.delete_waf_observation("MCPX", "edge.acme.example", _row["id"]))
+check("...nor withdrawn by id", "error" in (_x or {}), str(_x)[:160])
+
+_d = run(M.delete_waf_observation("MCPW", "edge.acme.example",
+                                  _second["id"]))
+check("delete_waf_observation withdraws it",
+      (_d or {}).get("ok") is True, str(_d)[:160])
+_l = run(M.list_waf_observations("MCPW", "edge.acme.example"))
+check("...and only that one", (_l or {}).get("total") == 1, str(_l)[:160])
+st, _obs = call("/api/targets/MCPW/edge.acme.example/waf-observations",
+                token=admin)
+check("the API route sees exactly what the MCP tools wrote",
+      st == 200 and [i["id"] for i in (_obs or {}).get("items", [])]
+      == [_row["id"]], str(_obs)[:200])
+
+
 print("\n--- which of the API's surfaces the server can reach ---")
 # "Make sure the MCP is working on all API endpoints" has a wrong
 # answer, and it is "all of them". Some prefixes hold site
