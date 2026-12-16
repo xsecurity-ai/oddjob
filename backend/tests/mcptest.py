@@ -1537,6 +1537,12 @@ NEVER_EXPOSED = {
                     "write-back seams; the first slice ships no MCP tool for "
                     "it (the agent's `add_exploration_step` write is a "
                     "follow-up), so there is nothing to reach yet",
+    "/planner": "the autonomous planner (feat-06) is an engine that drives "
+                "the agent -- an MCP client reaching it would be a model "
+                "steering a model, the same reason `/agent` is withheld -- "
+                "and `step` is an operator's decision to let the engine act. "
+                "The first slice ships the endpoints and no MCP tool, so "
+                "there is nothing to reach yet",
     "/categories": "engagement-grouping vocabulary, an operator's "
                    "organisational labels over projects; the feat-12 first "
                    "slice ships no MCP tool for it (a follow-up could), so "

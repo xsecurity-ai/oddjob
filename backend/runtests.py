@@ -129,6 +129,10 @@ SUITES = [
     "tests/identitydifftest.py",
     "tests/logbooktest.py",
     "tests/explorationtest.py",
+    # feat-06: the autonomous planner -- the pure ranking over a frontier,
+    # then propose/step over HTTP (budget ceiling, deny gate, autonomy-off,
+    # missing-half reporting, one bounded cycle that records and re-reads).
+    "tests/plannertest.py",
     "tests/tagtest.py",
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",

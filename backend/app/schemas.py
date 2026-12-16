@@ -37,6 +37,13 @@ from .models import (
 )
 from .noise import NOISE_PROFILES
 
+#: The most bounded planner cycles one engagement may be set to run
+#: unattended (feat-06). A ceiling on the ceiling: the first slice runs
+#: one cycle a call, and even once a loop lands, an engagement is tens of
+#: moves of real work, not thousands, so a four-figure value is a typo,
+#: not an intent. See ProjectUpdate.autonomy_max_cycles.
+AUTONOMY_MAX_CYCLES_CAP = 100
+
 
 class Page[T](BaseModel):
     """Every list endpoint returns this. `total` is the count BEFORE
@@ -196,6 +203,31 @@ class ProjectUpdate(BaseModel):
     #: quiet | balanced | aggressive. None leaves it alone. See
     #: Project.noise_profile and app/noise.py.
     noise_profile: str | None = None
+    #: The autonomous planner's ceiling (feat-06): how many bounded
+    #: planner cycles this engagement may run unattended. 0 is OFF (the
+    #: planner only proposes); None leaves it alone. Capped so a typo
+    #: cannot turn one engagement into an unattended loop. See
+    #: Project.autonomy_max_cycles and app/agent/planner.py.
+    autonomy_max_cycles: int | None = None
+
+    @field_validator("autonomy_max_cycles")
+    @classmethod
+    def _autonomy_max_cycles(cls, v: int | None) -> int | None:
+        if v is None:
+            return None
+        # A bound, not a free integer: autonomy is the one setting here
+        # that makes the tool act on its own, so its ceiling is itself
+        # ceilinged. Negative reads as off rather than as an error, the
+        # same lenient reading app/agent/taskbudget.py gives a nonsense
+        # cap; above the cap is refused so "1000" cannot slip through as
+        # a surprise.
+        v = int(v)
+        if v < 0:
+            return 0
+        if v > AUTONOMY_MAX_CYCLES_CAP:
+            raise ValueError(
+                f"autonomy_max_cycles may not exceed {AUTONOMY_MAX_CYCLES_CAP}")
+        return v
 
     @field_validator("noise_profile")
     @classmethod
@@ -385,6 +417,9 @@ class ProjectOut(ProjectBase):
     #: quiet | balanced | aggressive. How hard this engagement's own
     #: fetchers may lean on a target host. See Project.noise_profile.
     noise_profile: str = "balanced"
+    #: feat-06: the autonomous planner ceiling. 0 is OFF (propose only).
+    #: See Project.autonomy_max_cycles and app/agent/planner.py.
+    autonomy_max_cycles: int = 0
     # The token itself is never returned — only whether an override exists.
     slack_token_set: bool = False
     # Whether a notification posted now would reach a channel: a token
@@ -1825,6 +1860,81 @@ class FrontierOut(BaseModel):
     stale_facts: list[FrontierFact]
     counts: dict[str, int]
     truncated: bool = False
+
+
+# ------------------------------------------------- the autonomous planner
+class PlanStep(BaseModel):
+    """One ranked move in a proposed plan, worst-explored first.
+
+    `kind` is what the move would do -- `probe_asset` (turn a dark host
+    into a recorded intent to probe), `recheck_fact` (a host whose only
+    attempts were inconclusive, worth another look) or `advance_intent`
+    (an intent already open, which needs a real-world action to conclude
+    and so is proposed but not auto-run in this slice). `actionable` says
+    whether a bounded cycle can execute it on its own now; `recorded_id`
+    is the intent node this step wrote, when proposing recorded it."""
+    kind: str
+    subject: str
+    host: str | None = None
+    target_id: int | None = None
+    #: For advance_intent: the open intent this move is about.
+    intent_node_id: int | None = None
+    rationale: str
+    actionable: bool
+    #: Which frontier list the move came from.
+    source: str
+    #: Set when proposing recorded this step as an intent node.
+    recorded_id: int | None = None
+
+
+class PlanOut(BaseModel):
+    """A ranked plan over the frontier, with the readiness it was built
+    against. `blocked` names the missing half when the planner cannot act
+    -- `no_model`, `no_budget` or `no_frontier` -- so a planner that
+    cannot proceed says which, rather than looping silently. `goal_id` is
+    the goal node the proposal recorded the steps under, when writes let
+    it; `recorded` counts the steps turned into intent nodes."""
+    project: str
+    generated_at: str
+    #: autonomy_max_cycles: 0 is OFF, propose-only.
+    autonomy_max_cycles: int
+    model_configured: bool
+    budget_ok: bool
+    #: True when at least one actionable move exists.
+    has_frontier: bool
+    #: None when ready; otherwise no_model | no_budget | no_frontier.
+    blocked: str | None = None
+    note: str = ""
+    steps: list[PlanStep]
+    goal_id: int | None = None
+    recorded: int = 0
+    counts: dict[str, int] = {}
+
+
+class CycleOut(BaseModel):
+    """The result of one bounded planner cycle (the `step` endpoint).
+
+    `executed` says whether a move actually ran; when it did not,
+    `blocked` names why -- `autonomy_off`, `no_model`, `no_budget`,
+    `no_frontier` or `gate` (an approval rule denied or held the action,
+    which is honored, never worked around). `step` is the move that was
+    chosen; `frontier_before`/`frontier_after` are the per-list counts
+    around the cycle, so the one subject the cycle advanced is visible."""
+    project: str
+    generated_at: str
+    executed: bool
+    blocked: str | None = None
+    note: str = ""
+    step: PlanStep | None = None
+    recorded_id: int | None = None
+    #: The gate's sentence when `blocked` is `gate`.
+    gate_reason: str | None = None
+    frontier_before: dict[str, int] = {}
+    frontier_after: dict[str, int] = {}
+    #: The planner ceiling and how much of it this call used (1, or 0 when
+    #: it could not act). The loop that spends the rest is a follow-up.
+    autonomy_max_cycles: int = 0
+    cycles_run: int = 0
 
 
 # --------------------------------------------------------------- actions
