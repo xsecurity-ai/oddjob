@@ -4873,6 +4873,67 @@ class AgentDebugLog(Base):
     line: Mapped[str] = mapped_column(Text)
 
 
+class GhostIpHistory(Base):
+    """One egress address a Ghost held, with the window it was live.
+
+    `agents.outbound_ip` is only the address a Ghost sends from *now*; a
+    rotation overwrites it and the `ghost.ip` audit line is pruned, so the
+    full set of addresses a Ghost used -- the one thing an engagement needs
+    after the fact, and otherwise only in the cloud provider's own
+    allocation log -- lived nowhere in Oddjob. This is where it lives.
+
+    An interval log: one row per address, `allocated_at` to `released_at`.
+    The single row per Ghost with `released_at` NULL is the live address; a
+    rotation closes it and opens the next. Written from one place --
+    `ghostip.record_rotation`, on the register path -- so it cannot drift
+    from the `ghost.ip` audit line. No TimestampMixin: `allocated_at` is the
+    time that matters and is set from the register, not a row-write clock.
+    """
+    __tablename__ = "ghost_ip_history"
+    __table_args__ = (
+        # Find the open row for a Ghost (release-on-rotation) without
+        # scanning its whole history.
+        Index("ix_ghost_ip_history_agent_open", "agent_id", "released_at"),
+        # The project export (`get_ips`) reads every row for one project
+        # in allocation order.
+        Index("ix_ghost_ip_history_project_alloc", "project_id", "allocated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: SET NULL, not CASCADE: the record of where a Ghost sent from is
+    #: audit-grade and must outlive the Ghost row being deleted. The name
+    #: is snapshotted below so the row still identifies the Ghost once the
+    #: link is gone.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    #: Carried rather than joined through the agent, so the project scope
+    #: filter is one predicate and the row survives agent deletion with its
+    #: engagement still attached. CASCADE: the history dies with the
+    #: engagement, as the rest of its data does.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The Ghost's name AS IT WAS when this address was allocated. A
+    #: snapshot on purpose: a rename should not rewrite which name sent
+    #: from an address six weeks ago, and the row must still name the Ghost
+    #: after the agent row is gone (agent_id SET NULL above).
+    ghost_name: Mapped[str | None] = mapped_column(String(128))
+    #: The egress address, exactly as the Ghost reported it -- the number a
+    #: client sees in their logs. v4 or v6, hence 45.
+    ip: Mapped[str] = mapped_column(String(45))
+    #: How the Ghost determined the address (its `outbound_ip_source`),
+    #: carried for context: an operator reading the history wants to know a
+    #: cloud EIP from a self-reported guess.
+    source: Mapped[str | None] = mapped_column(String(64))
+    #: When this address became the Ghost's egress -- first seen, or the
+    #: moment it rotated in. From the register, not a row-write clock.
+    allocated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True)
+    #: When the Ghost rotated OFF this address. NULL means it is the one
+    #: live now -- the single open row per Ghost.
+    released_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+
 class AgentTask(Base, TimestampMixin):
     """One unit of work handed to an agent.
 

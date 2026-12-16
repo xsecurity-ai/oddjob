@@ -105,6 +105,9 @@ SUITES = [
     "tests/slacktest.py",
     "tests/slackchattest.py",
     "tests/agenttest.py",
+    # Server + DB: the Ghost egress-IP interval log, driven both through
+    # record_rotation directly and through the real register path.
+    "tests/ghostiptest.py",
     # No server and no database: the approval-gate matcher, a pure
     # function, asserted directly (argv-prefix exactness, compound
     # commands rejected, malformed rules inert).
