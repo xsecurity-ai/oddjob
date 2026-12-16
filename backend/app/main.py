@@ -796,9 +796,9 @@ if _DIST.is_dir():
     # so webtest asserts it against route.ts instead. `ghost-debug`
     # is here because that test is what caught it missing.
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
-                  "coverage", "credentials", "reports", "import", "config",
-                  "users", "profile", "ghosts", "ghost-debug", "settings",
-                  "health", "agent", "c2", "timeline", "software")
+                  "coverage", "lineage", "credentials", "reports", "import",
+                  "config", "users", "profile", "ghosts", "ghost-debug",
+                  "settings", "health", "agent", "c2", "timeline", "software")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):
