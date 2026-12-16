@@ -1291,6 +1291,11 @@ async def _set_verification(
     changed, refused, unsupported = 0, [], []
     reasons: dict[int, str] = {}
     per_project: dict[str, list[int]] = {}
+    # Findings that just FLIPPED to verified, captured as plain values
+    # (the ORM rows expire on the commit below) so the channel can be told
+    # once a finding is confirmed. This is the one line a `quality` channel
+    # hears about a finding, in place of the unverified line it skipped.
+    verified_now: list[tuple] = []
     for vid in ids[:2000]:
         v = (await session.execute(
             select(Vuln).where(Vuln.id == vid))).scalar_one_or_none()
@@ -1319,6 +1324,9 @@ async def _set_verification(
                 if v.verification_status != "verified":
                     v.verification_status = "verified"
                     did = True
+                    verified_now.append(
+                        (t.project_id, v.severity, t.host, v.title,
+                         v.port, v.protocol, v.description, v.id))
             else:
                 unsupported.append(vid)
                 reasons[vid] = report.why
@@ -1338,6 +1346,22 @@ async def _set_verification(
         session, user, "vuln.verification",
         f"verification {status or ''} {poe_level or ''}".strip(),
         per_project, note)
+    # Announced AFTER the commit, so the channel is never told a finding is
+    # verified before the row that says so is durable. `transition=True`:
+    # the verbosity filter sends this only to `quality` channels (a debug
+    # or default channel already heard about the finding when it was
+    # recorded, and getting a second line now would be noise).
+    if verified_now:
+        proj_cache: dict[int, Project] = {}
+        for pid, sev, host, title, port, proto, detail, vid in verified_now:
+            if pid not in proj_cache:
+                proj_cache[pid] = await session.get(Project, pid)
+            pr = proj_cache[pid]
+            if pr is not None:
+                await slack.announce_finding(
+                    session, pr, severity=sev, host=host, title=title,
+                    port=port, protocol=proto, detail=detail, vuln_id=vid,
+                    verified=True, transition=True)
     return changed, refused, unsupported, reasons
 
 
@@ -2234,7 +2258,8 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
     # filing six thousand has not.
     await slack.announce_finding(
         session, pr, severity=v.severity, host=t.host, title=v.title,
-        port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id)
+        port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id,
+        verified=(v.verification_status == "verified"))
 
     # A finding somebody typed in. No scanner is responsible for
     # looking for it again, so its lifecycle reads `unconfirmed` and
@@ -2353,7 +2378,8 @@ async def create_secret_finding(body: SecretFindingCreate,
     # not in the message; only the title and where it is.
     await slack.announce_finding(
         session, pr, severity=v.severity, host=t.host, title=v.title,
-        port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id)
+        port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id,
+        verified=(v.verification_status == "verified"))
 
     row = (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first()
     return SecretFindingOut(

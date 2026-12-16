@@ -104,6 +104,9 @@ SUITES = [
     "tests/reporttest.py",
     "tests/slacktest.py",
     "tests/slackchattest.py",
+    # Server + DB: the /oddjob slash command's handlers (confined reads,
+    # per-project verbosity) and the pure verbosity-filter matrix.
+    "tests/slackcmdtest.py",
     "tests/agenttest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.

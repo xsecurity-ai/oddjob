@@ -174,6 +174,18 @@ class Worker:
             # slow answer would otherwise be asked three times.
             await ws.send(json.dumps({"envelope_id": env}))
 
+        if kind == "slash_commands":
+            # A `/oddjob …` invocation. Already acked above (the empty ack
+            # above is what keeps Slack from retrying and from showing the
+            # user a dispatch_failed); the real reply is posted from the
+            # handler via the payload's response_url. Dispatched like an
+            # event: bounded, its own session, never blocking the socket.
+            payload = msg.get("payload") or {}
+            task = asyncio.create_task(self._dispatch_command(payload, bot_token))
+            self._inflight.add(task)
+            task.add_done_callback(self._inflight.discard)
+            return
+
         if kind != "events_api":
             return
         event = ((msg.get("payload") or {}).get("event")) or {}
@@ -222,6 +234,25 @@ class Worker:
                 raise
             except Exception:                        # noqa: BLE001
                 log.exception("slack event dispatch failed")
+
+    async def _dispatch_command(self, payload: dict, bot_token: str) -> None:
+        from .routers.settings import load_all
+        from .slackcmd import on_command
+        # Same bound and same per-invocation session as an event: a slash
+        # command runs a DB query or the agent and must not starve the HTTP
+        # API's pool. Read settings fresh so a toggle in the UI takes effect
+        # without waiting for the socket to rotate.
+        async with self._slots:
+            try:
+                async with SessionLocal() as s:
+                    cfg = await load_all(s)
+                if not bool(cfg.get("slack.enabled", True)):
+                    return
+                await on_command(payload, bot_token, self.bot_user_id, cfg)
+            except asyncio.CancelledError:
+                raise
+            except Exception:                        # noqa: BLE001
+                log.exception("slack slash-command dispatch failed")
 
 
 worker = Worker()
