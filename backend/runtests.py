@@ -100,6 +100,13 @@ SUITES = [
     "tests/slacktest.py",
     "tests/slackchattest.py",
     "tests/agenttest.py",
+    # No server and no database: the approval-gate matcher, a pure
+    # function, asserted directly (argv-prefix exactness, compound
+    # commands rejected, malformed rules inert).
+    "tests/gatetest.py",
+    # Server: the approval gate end to end -- rules over HTTP, and the
+    # enforcement/turbo/provenance through the tool chokepoint.
+    "tests/approvaltest.py",
     "tests/usagetest.py",
     # feat-02: per-task LLM budgets (enforced against the usage above)
     # and the per-project noise governor profile.

@@ -992,12 +992,21 @@ async def model_chat(session, project, system: str, tools):
         # messages exist.
         messages, _shed = budget_fit(messages, budget, system)
         started = datetime.now(UTC)
-        if provider == "anthropic":
-            r = await anthropic_chat(token, model, system, messages, tools,
-                                     run_tool, steps)
-        else:
-            r = await openai_chat(token, model, system, messages, tools,
-                                  run_tool, steps, base_url=base_url)
+        # The approval gate applies in Slack too (a deny rule should hold
+        # wherever the agent runs). The Slack path has no AgentSession, so
+        # there is no thread turbo attaches to -- session_id None, turbo
+        # off; deny/require still bite. See app/agent/gate.py.
+        from .agent import gate as _gate
+        gate_ctx = _gate.GateContext(
+            project_id=(project.id if project else None),
+            session_id=None, turbo=False)
+        with _gate.active(gate_ctx):
+            if provider == "anthropic":
+                r = await anthropic_chat(token, model, system, messages, tools,
+                                         run_tool, steps)
+            else:
+                r = await openai_chat(token, model, system, messages, tools,
+                                      run_tool, steps, base_url=base_url)
         # The Slack path has no AgentSession and does not commit the
         # handling session, so the usage row lands on its own, in its
         # own short-lived session -- the spend is a project's either way.
