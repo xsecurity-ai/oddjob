@@ -27,6 +27,7 @@ from .routers import (
     collateral,
     credentials,
     domains,
+    exploration,
     explore,
     findings,
     google,
@@ -696,7 +697,7 @@ setup_tracing(app)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
-          explore.router, actions.router, settings.router, bulk.router,
+          explore.router, exploration.router, actions.router, settings.router, bulk.router,
           scans.router, web.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
           c2.router,
@@ -788,9 +789,9 @@ if _DIST.is_dir():
     # so webtest asserts it against route.ts instead. `ghost-debug`
     # is here because that test is what caught it missing.
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
-                  "credentials", "reports", "import", "config", "users",
-                  "profile", "ghosts", "ghost-debug", "settings", "health",
-                  "agent", "c2", "timeline", "software")
+                  "coverage", "credentials", "reports", "import", "config",
+                  "users", "profile", "ghosts", "ghost-debug", "settings",
+                  "health", "agent", "c2", "timeline", "software")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

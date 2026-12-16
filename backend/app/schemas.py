@@ -1650,6 +1650,46 @@ class ExploreOut(BaseModel):
     truncated: bool = False
 
 
+# ------------------------------------------------------ exploration graph
+#: The coverage states, honoring Oddjob's three-outcomes ethos: a host
+#: nothing has touched is NOT the same claim as one looked at and clean.
+#:   untouched  no lineage anchor and no sweep/scan record at all
+#:   unscanned  attempted but not concluded (only inconclusive facts, or
+#:              an intent with no fact yet, or ports scanned but no
+#:              finding sweep) -- amber
+#:   clean      >=1 conclusive fact anchor, or a FindingSweep, and no
+#:              finding -- looked at, nothing found
+#:   findings   one or more finding anchors -- `findings` says how many
+COVERAGE_STATES = ("untouched", "unscanned", "clean", "findings")
+
+
+class CoverageRow(BaseModel):
+    """One in-scope host, rolled up from its lineage anchors.
+
+    A computed row, hand-listed like `ExploreHost` -- these are
+    aggregates over anchors/nodes, not the columns of any one table, so
+    there is nothing to derive from a model here.
+    """
+    host: str
+    #: COVERAGE_STATES.
+    state: str
+    intents: int = 0
+    facts: int = 0
+    findings: int = 0
+    #: When the most recent fact was recorded here, ISO-8601, or null.
+    last_fact_at: str | None = None
+
+
+class CoverageOut(BaseModel):
+    """The coverage ledger for one project: the in-scope denominator and
+    a per-host rollup. Computed, never stored."""
+    total_in_scope: int
+    tested: int
+    untested: int
+    rows: list[CoverageRow]
+    truncated: bool = False
+
+
 # --------------------------------------------------------------- actions
 class ActionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)

@@ -1520,6 +1520,11 @@ NEVER_EXPOSED = {
            "two read routes would be safe on their own, but the transcript "
            "is where an operator's typed credentials end up, and splitting "
            "the prefix to expose them is not worth doing by halves",
+    "/exploration": "the coverage ledger is a computed read model for the "
+                    "UI and the feat-06 planner, filled from the lineage "
+                    "write-back seams; the first slice ships no MCP tool for "
+                    "it (the agent's `add_exploration_step` write is a "
+                    "follow-up), so there is nothing to reach yet",
 }
 
 from app.main import app as _app  # noqa: E402

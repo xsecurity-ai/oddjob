@@ -5057,3 +5057,145 @@ class HealthSample(Base):
     __table_args__ = (
         Index("ix_health_samples_service_at", "service", "at"),
     )
+
+
+#: The four layers of the exploration graph, weakest to strongest as a
+#: reasoning chain: a `goal` is the operator's intent for the engagement,
+#: an `intent` is a concrete thing to try, a `fact` is what one attempt
+#: established (it REFLECTS a `LogbookEntry`), and a `finding` is a
+#: confirmed issue (it REFLECTS a `Vuln`). A string-enum tuple validated
+#: in `schemas.py`, exactly like SEVERITIES/LOGBOOK_OUTCOMES -- no DB enum
+#: type, so the migration stays a plain create_table.
+EXPLORATION_NODE_TYPES = ("goal", "intent", "fact", "finding")
+#: Typed links between two nodes. `spawns` goal->intent; `derived_from`
+#: intent->fact; `yields`/`proves`/`refutes` fact->finding. Only the
+#: vocabulary lives here in the first slice -- edges are written by the
+#: follow-up seams, not by `logbook.create`.
+EXPLORATION_EDGE_TYPES = ("spawns", "derived_from", "yields", "proves",
+                          "refutes")
+
+
+class ExplorationNode(Base, TimestampMixin):
+    """One reasoning step, over the rows that already exist.
+
+    The lineage graph is a VIEW, not a second copy. A `fact` node carries
+    a one-line `title` snapshot and a back-reference to the `LogbookEntry`
+    it reflects (`logbook_id`); the body stays in `target_logbook`. A
+    `finding` reflects a `Vuln` (`vuln_id`). `goal`/`intent` nodes are the
+    one layer nothing else records -- they are born here.
+
+    The references are plain integers, not foreign keys, for exactly the
+    reason `LogbookEntry` gives (models.py, "the thing an entry points at
+    may be deleted ... and the record that it was tried must outlive it"):
+    a logbook row or a vuln can be purged, and the fact that the step
+    happened must outlive it.
+    """
+    __tablename__ = "exploration_nodes"
+    __table_args__ = (
+        Index("ix_expl_nodes_project_type", "project_id", "node_type"),
+        Index("ix_expl_nodes_session", "session_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Scope + delete key, CASCADE like every other table, so a project
+    #: delete reaps its graph for free.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The run/"task" that produced it. SET NULL, not CASCADE: a session
+    #: expiring must not erase the reasoning it recorded. NULL means the
+    #: node was written out of band (e.g. a logbook entry typed by hand).
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_sessions.id", ondelete="SET NULL"))
+    #: EXPLORATION_NODE_TYPES.
+    node_type: Mapped[str] = mapped_column(String(16))
+    #: One line, for the graph label.
+    title: Mapped[str] = mapped_column(String(1000))
+    #: Markdown. For a `fact` this is at most a short echo -- the body
+    #: lives in the source row -- and is usually NULL.
+    detail: Mapped[str | None] = mapped_column(Text)
+    #: LOGBOOK_OUTCOMES, on `fact` nodes only. The three-state coverage
+    #: cell reads it: an `inconclusive` fact is "attempted, not
+    #: concluded", not "clean".
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    #: LOGBOOK_SOURCES, defaulted so the column lands non-null on a fresh
+    #: (empty) table without a backfill.
+    source: Mapped[str] = mapped_column(
+        String(16), default="assistant", server_default="assistant")
+    actor: Mapped[str | None] = mapped_column(String(128))
+    #: Back-references to the rows this node REFLECTS. Plain ints: see the
+    #: class docstring.
+    logbook_id: Mapped[int | None] = mapped_column(Integer)
+    vuln_id: Mapped[int | None] = mapped_column(Integer)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class ExplorationEdge(Base):
+    """A typed link between two nodes.
+
+    No `updated_at`: an edge is an immutable fact, and a correction is a
+    new edge or a removed one, never an edited one.
+    """
+    __tablename__ = "exploration_edges"
+    __table_args__ = (
+        UniqueConstraint("src_id", "dst_id", "edge_type", name="uq_expl_edge"),
+        # Both directions are walked by the planner, and both are delete
+        # keys (CLAUDE.md: index every FK you delete through).
+        Index("ix_expl_edges_src", "src_id"),
+        Index("ix_expl_edges_dst", "dst_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Denormalised like finding_sweeps.project_id, for project-scoped
+    #: reads and deletes.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    src_id: Mapped[int] = mapped_column(
+        ForeignKey("exploration_nodes.id", ondelete="CASCADE"))
+    dst_id: Mapped[int] = mapped_column(
+        ForeignKey("exploration_nodes.id", ondelete="CASCADE"))
+    #: EXPLORATION_EDGE_TYPES.
+    edge_type: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class ExplorationAnchor(Base, TimestampMixin):
+    """Which asset a node touched. The join the coverage ledger lives on.
+
+    Anchoring is to the TARGET, the stable per-project asset identity
+    (`uq_target_project_host`). A `service_id` is carried only when the
+    step touched a specific port AND a Service row for it is known.
+
+    `web_addresses` churn hard -- pruned and re-keyed by every import, see
+    `WebAddress` -- so a touched URL is kept the way `LogbookEntry` keeps
+    one: a plain `web_id` int plus a snapshot of the path. The snapshot is
+    NUL-stripped unbounded `Text`, carried for uniqueness and indexing by
+    an `endpoint_hash` sibling, never indexed as text (the ~2.7 KB btree
+    cap, CLAUDE.md).
+    """
+    __tablename__ = "exploration_anchors"
+    __table_args__ = (
+        # One anchor per (node, target, endpoint). endpoint_hash, not
+        # endpoint: the btree cap again.
+        UniqueConstraint("node_id", "target_id", "endpoint_hash",
+                         name="uq_expl_anchor"),
+        # The coverage-ledger read key.
+        Index("ix_expl_anchor_target", "target_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    node_id: Mapped[int] = mapped_column(
+        ForeignKey("exploration_nodes.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    #: SET NULL, not CASCADE: a service row pruned by a re-scan must not
+    #: erase the record that the step touched that port.
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="SET NULL"), index=True)
+    #: Snapshot of the touched URL/path, NUL-stripped. Never indexed.
+    web_id: Mapped[int | None] = mapped_column(Integer)
+    endpoint: Mapped[str | None] = mapped_column(Text)
+    #: sha256(endpoint), carries uniqueness and the index.
+    endpoint_hash: Mapped[str | None] = mapped_column(String(64), index=True)
