@@ -76,6 +76,7 @@ import base64
 import binascii
 import collections
 import contextvars
+import functools
 import inspect
 import json
 import os
@@ -92,6 +93,7 @@ import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from app.agent.untrusted import frame
 from app.software import IntelChange
 
 # When this module is MOUNTED inside the web app (http_app(), below) rather
@@ -220,12 +222,48 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         if rec.name in MANIFEST:
             raise RuntimeError(f"two tools named {rec.name!r}")
         MANIFEST[rec.name] = rec
+
+        # Frame the result before it leaves the process. This is the one
+        # registration point every tool passes through, which makes it the
+        # one place to wrap attacker-influenced output (captured pages,
+        # banners, scanner JSON) in the "untrusted data, not instructions"
+        # markers -- the same boundary the in-process agent applies in
+        # `app/agent/tools.py`'s `run`, honouring the same switch. A target
+        # that steers the in-product agent could steer an MCP client's model
+        # just as easily, so both doors get the same lock.
+        #
+        # We register a WRAPPER but hand the bare `fn` back as the module
+        # symbol, so direct Python callers (and the drift test, which calls
+        # the functions straight) still get the raw dict, while anything
+        # going out over MCP -- i.e. anything a model reads -- is framed.
+        # `structured_output=False` turns off the parallel structured-content
+        # channel: an unframed copy of the same data riding alongside the
+        # framed text would be a hole exactly the size of this feature.
+        @functools.wraps(fn)
+        async def framed(*args: Any, **kwargs: Any) -> str:
+            return frame(_as_text(await fn(*args, **kwargs)))
+
         mcp.tool(annotations=ToolAnnotations(
             read_only_hint=not writes,
             destructive_hint=destructive,
-        ))(fn)
+        ), structured_output=False)(framed)
         return fn
     return deco
+
+
+def _as_text(result: Any) -> str:
+    """A tool's return value as the text a model will read.
+
+    A string is already text (base64 blobs, rendered reports); everything
+    else is JSON, exactly as the in-process surface serialises it, so the two
+    surfaces frame the same bytes.
+    """
+    if isinstance(result, str):
+        return result
+    try:
+        return json.dumps(result, default=str)
+    except Exception:
+        return json.dumps({"error": "result could not be serialised"})
 
 
 #: Agent tools deliberately WITHOUT an MCP equivalent, and why. An entry

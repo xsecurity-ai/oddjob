@@ -72,6 +72,7 @@ def run(coro):
 
 
 import app.slackchat as sc  # noqa: E402
+from app.agent.untrusted import unframe  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 
 # ==================================================================
@@ -671,10 +672,10 @@ async def one_host():
                                 channel_name="eng-aaa",
                                 slack_user_id="USLACKMAL")
         t = {x.name: x for x in sc.tools_for(s, az)}
-        return (json.loads(await run_tool(t["get_host"],
-                                          {"host": "web01.acme.example"})),
-                json.loads(await run_tool(t["find_by_technology"],
-                                          {"technology": "nginx"})))
+        return (json.loads(unframe(await run_tool(t["get_host"],
+                                          {"host": "web01.acme.example"}))),
+                json.loads(unframe(await run_tool(t["find_by_technology"],
+                                          {"technology": "nginx"}))))
 
 
 gh, fbt = run(one_host())
@@ -696,13 +697,13 @@ async def ask_for_b():
                                 slack_user_id="USLACKMAL")
         t = {x.name: x for x in sc.tools_for(s, az)}
         return {
-            "host": json.loads(await run_tool(t["get_host"],
-                                              {"host": "db01.corp.com"})),
-            "timeline": json.loads(await run_tool(t["host_timeline"],
-                                                  {"host": "db01.corp.com"})),
-            "leads": json.loads(await run_tool(t["exploit_leads"],
-                                               {"host": "db01.corp.com"})),
-            "projects": json.loads(await run_tool(t["list_projects"], {})),
+            "host": json.loads(unframe(await run_tool(t["get_host"],
+                                              {"host": "db01.corp.com"}))),
+            "timeline": json.loads(unframe(await run_tool(t["host_timeline"],
+                                                  {"host": "db01.corp.com"}))),
+            "leads": json.loads(unframe(await run_tool(t["exploit_leads"],
+                                               {"host": "db01.corp.com"}))),
+            "projects": json.loads(unframe(await run_tool(t["list_projects"], {}))),
         }
 
 named = run(ask_for_b())
