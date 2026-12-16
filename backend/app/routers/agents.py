@@ -62,6 +62,7 @@ from .. import (
     countrygate,
     decoy,
     geoip,
+    ghostip,
     heap,
     katanaargs,
     listeners,
@@ -5380,6 +5381,13 @@ async def register(body: RegisterIn, request: Request,
                   f"{old_outbound_ip} → {a.outbound_ip}{src}"
                   if old_outbound_ip else
                   f"{a.name} reported egress IP {a.outbound_ip}{src}")
+        # The durable side of the same fact: close the address this Ghost
+        # was on and open the new one, so "every address this Ghost used,
+        # and when" survives the audit log being pruned. Added before the
+        # audit commit below so the interval row and the audit line land in
+        # one transaction and cannot disagree.
+        await ghostip.record_rotation(
+            session, a, a.outbound_ip, source=a.outbound_ip_source)
         await audit.record(session, "ghost", "ghost.ip",
                            username=f"ghost:{a.name}", project_code=code,
                            detail=detail, commit=True)
