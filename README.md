@@ -721,7 +721,7 @@ project" may mean "not yours".
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
-| **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` |
+| **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
 
 Set **Ghost memory limit (MiB)** under the project or site **AWS account**
