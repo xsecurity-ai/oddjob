@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import identitydiff
+from .. import identitydiff, trafficcrypto
 from ..db import get_session
 from ..hosts import normalise_host
 from ..models import Project, Target, User, WebAddress
@@ -174,17 +174,29 @@ async def identity_diff(project: str = Query(...), host: str = Query(...),
     rows = (await session.execute(
         select(WebAddress.id, WebAddress.method, WebAddress.url,
                WebAddress.url_hash, WebAddress.path, WebAddress.status_code,
-               WebAddress.sources, WebAddress.response)
+               WebAddress.sources, WebAddress.response,
+               # The sealed body and how, so a response encrypted at rest can
+               # be decrypted for the diff (`app/trafficcrypto.py`). All NULL
+               # when no key is set, so this is the same data as before.
+               WebAddress.response_enc, WebAddress.enc_alg, WebAddress.enc_key_id)
         .where(WebAddress.target_id == t.id,
                WebAddress.sources.ilike(like_a) | WebAddress.sources.ilike(like_b))
         .order_by(WebAddress.id))).all()
 
     by_a: dict[tuple[str, str], identitydiff.Capture] = {}
     by_b: dict[tuple[str, str], identitydiff.Capture] = {}
-    for wid, method, url, url_hash, path, status, sources, response in rows:
+    for (wid, method, url, url_hash, path, status, sources, response,
+         response_enc, enc_alg, enc_key_id) in rows:
+        try:
+            body = trafficcrypto.reveal_columns(
+                response, response_enc, enc_alg, enc_key_id)
+        except trafficcrypto.WebBodyDecryptError:
+            # A response sealed under a key this instance no longer holds:
+            # treated as no body for the diff rather than failing the request.
+            body = None
         cap = identitydiff.Capture(web_id=wid, method=method or "", url=url,
                                    path=path or "/", status=status,
-                                   response=response)
+                                   response=body)
         key = ((method or "").upper(), url_hash)
         # Ordered by id, so the last write wins: the newest exchange is the
         # one a re-test of this identity most recently produced.

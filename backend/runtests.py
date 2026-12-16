@@ -151,6 +151,12 @@ SUITES = [
     # clean failure on an unopenable row, and the backfill script in dry run
     # and apply against the suite's own database.
     "tests/secretcryptotest.py",
+    # feat-13 follow-up: encryption at rest for captured web-exchange bodies --
+    # the inert default (no key => unchanged, reusing feat-13's key+switch),
+    # seal/reveal round-trip, read fallback, namespace separation from finding
+    # credentials, clean failure on an unopenable body, and the DRY_RUN backfill
+    # script in dry run and apply against the suite's own database.
+    "tests/trafficcryptotest.py",
     "tests/vulnfeedtest.py",
     "tests/nsetest.py",
     "tests/roetest.py",

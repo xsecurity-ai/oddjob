@@ -63,6 +63,7 @@ import re
 
 from sqlalchemy import select
 
+from . import trafficcrypto
 from .db import SessionLocal
 from .hosts import canonical_ip, host_port, normalise_host
 from .loginforms import looks_like_login
@@ -381,7 +382,7 @@ async def store(project_id: int, ex: Exchange) -> bool:
             return False
 
         path = (url.split("://", 1)[-1].split("/", 1) + ["/"])[1]
-        session.add(WebAddress(
+        row = WebAddress(
             target_id=t.id, url=url, url_hash=url_key(url),
             exchange_hash=xk,
             scheme="https" if url.startswith("https") else "http",
@@ -389,7 +390,6 @@ async def store(project_id: int, ex: Exchange) -> bool:
             status_code=ex.status,
             content_type=(header_value(head, "Content-Type") or None),
             webserver=(header_value(head, "Server") or None),
-            request=request, response=response,
             has_login=looks_like_login(response),
             truncated=(ex.req_truncated or ex.resp_truncated or body_dropped),
             # WHO captured THIS exchange. A `WebAddress` has no owner:
@@ -404,7 +404,12 @@ async def store(project_id: int, ex: Exchange) -> bool:
             # fact on the row it is creating. `wafobs` reads it back; no
             # other writer sets it, and NULL means "source unknown".
             captured_project_id=project_id,
-            sources=SOURCE))
+            sources=SOURCE)
+        # Seal the bodies when a key is set (`app/trafficcrypto.py`), else
+        # store plaintext exactly as before -- one capture, so sealed inline.
+        trafficcrypto.apply(row, "request", request)
+        trafficcrypto.apply(row, "response", response)
+        session.add(row)
         await session.commit()
     # This writer publishes no change event (a page load is dozens of
     # captures), so it tells the Known Software refresh directly. Cheap:

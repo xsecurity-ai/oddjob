@@ -37,7 +37,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, logbook, ranking
+from .. import assetsearch, dnsrecords, logbook, ranking, trafficcrypto
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..models import (
     ROLE_ORDER,
@@ -1022,7 +1022,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if row is None:
             return {"error": "no such web address in this engagement"}
         w, host = row
-        if not (w.request or w.response):
+        # Prefer the sealed body and decrypt, else the plaintext column
+        # (`app/trafficcrypto.py`). A body sealed under a key this instance no
+        # longer holds is reported as an error, never a crash or a wrong value.
+        try:
+            w_request = trafficcrypto.reveal(w, "request")
+            w_response = trafficcrypto.reveal(w, "response")
+        except trafficcrypto.WebBodyDecryptError as exc:
+            return {"id": w.id, "host": host, "url": w.url,
+                    "status": w.status_code, "sources": w.sources,
+                    "packet_kept": True, "error": str(exc)}
+        if not (w_request or w_response):
             # A status with no exchange behind it is the normal state
             # for a content-discovery hit: gobuster reports a code and
             # keeps no packet. Saying so is the difference between
@@ -1038,8 +1048,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 "status": w.status_code, "content_type": w.content_type,
                 "sources": w.sources, "packet_kept": True,
                 "truncated_at_capture": w.truncated,
-                "request": (w.request or "")[:20000],
-                "response": (w.response or "")[:60000]}
+                "request": (w_request or "")[:20000],
+                "response": (w_response or "")[:60000]}
 
     async def list_scope(search: str = "", limit: int = 100) -> dict:
         """What this engagement is authorised against."""

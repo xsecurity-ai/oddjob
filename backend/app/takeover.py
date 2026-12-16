@@ -1008,8 +1008,10 @@ async def refresh(session, project_id: int) -> Refreshed:
     import json as _json
 
     from sqlalchemy import delete as _delete
+    from sqlalchemy import or_
     from sqlalchemy import select as _select
 
+    from . import trafficcrypto
     from .lookuphistory import answered_empty, answered_with_data
     from .models import Takeover, Target, WebAddress
 
@@ -1056,11 +1058,26 @@ async def refresh(session, project_id: int) -> Refreshed:
 
     tids = [t for t, _, _ in interesting]
     bodies: dict[int, list[Capture]] = {}
-    for tid, scheme, body in (await session.execute(
+    for tid, scheme, body, body_enc, enc_alg, enc_key_id in (await session.execute(
             _select(WebAddress.target_id, WebAddress.scheme,
-                    WebAddress.response)
+                    WebAddress.response,
+                    # The sealed body and how, so a response encrypted at rest
+                    # is read for takeover fingerprinting (`app/trafficcrypto`).
+                    # All NULL with no key set: same rows, same data, as before.
+                    WebAddress.response_enc, WebAddress.enc_alg,
+                    WebAddress.enc_key_id)
             .where(WebAddress.target_id.in_(tids),
-                   WebAddress.response.isnot(None)))).all():
+                   # A response body in EITHER form.
+                   or_(WebAddress.response.isnot(None),
+                       WebAddress.response_enc.isnot(None))))).all():
+        try:
+            body = trafficcrypto.reveal_columns(body, body_enc, enc_alg, enc_key_id)
+        except trafficcrypto.WebBodyDecryptError:
+            # Sealed under a key this instance no longer holds: skip this
+            # capture rather than fail the detector.
+            continue
+        if body is None:
+            continue
         # Only the head of each response. A provider's "nothing is
         # here" page says so in the first screenful, and these rows
         # run to two megabytes apiece.
