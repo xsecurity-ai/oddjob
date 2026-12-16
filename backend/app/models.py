@@ -1445,9 +1445,9 @@ class Poc(Base, TimestampMixin):
         DateTime(timezone=True))
 
     target: Mapped[Target] = relationship(back_populates="pocs")
-    retest_of: Mapped["Poc"] = relationship(
+    retest_of: Mapped[Poc] = relationship(
         remote_side="Poc.id", back_populates="retests")
-    retests: Mapped[list["Poc"]] = relationship(
+    retests: Mapped[list[Poc]] = relationship(
         back_populates="retest_of", remote_side="Poc.retest_of_id")
 
 
