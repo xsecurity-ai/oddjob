@@ -1883,6 +1883,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    # Web research: one read-only tool, needs no project in view, so it is
+    # offered whether or not writes are on.
+    from .researchtools import build_research_tools
+    reads += build_research_tools(session, project, user, allow_writes, scope_ids, role)
     # The log book: reads always; `add_logbook_entry` only with writes
     # on, which the builder decides from the same two inputs.
     from .logbooktools import build_logbook_tools
