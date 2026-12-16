@@ -141,6 +141,10 @@ export const SCOPED_VIEWS = ['targets', 'services', 'web', 'software', 'vulns',
                              // because the denominator is one engagement's
                              // scope document.
                              'coverage',
+                             // The exploration lineage graph: the goal ->
+                             // intent -> fact -> finding steps and how they
+                             // link. Scoped, beside its coverage summary.
+                             'lineage',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,
