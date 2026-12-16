@@ -76,10 +76,12 @@ const (
 // none. Google then Cloudflare, in that order.
 //
 // score_resolvers and monitor_resolver_rate were asked for alongside
-// these, but config.Config in amass v4.2.0 / owasp-amass/config v0.1.5
-// has NO field for either — the resolver pool is not scored and its per-
-// resolver rate is not monitored from configuration in this version. So
-// those two knobs are deliberately NOT set here; see the PR body.
+// these. They were amass v3 INI options; the v4 rewrite moved resolver
+// scoring and per-resolver rate tracking INTO the owasp-amass/resolve
+// library, where they run automatically. config.Config in amass v4.2.0 /
+// owasp-amass/config v0.1.5 therefore has NO field for either — not
+// because the behaviour is gone, but because it is no longer a toggle.
+// The output reports both as "automatic" rather than a misleading false.
 var publicResolvers = []string{
 	"8.8.8.8", "8.8.4.4", // Google
 	"1.1.1.1", "1.0.0.1", // Cloudflare
@@ -284,11 +286,13 @@ func runAmassLib(ctx context.Context, args map[string]any, _ string) Result {
 				"min_for_recursive": cfg.MinForRecursive,
 				"bruteforce":        cfg.BruteForcing,
 				"alterations":       cfg.Alterations,
-				// Both unavailable in this amass version (no config
-				// field); reported as false so the block stays a complete
+				// Not config toggles in amass v4 — resolver scoring and
+				// per-resolver rate tracking are automatic inside the
+				// owasp-amass/resolve library. Reported as "automatic"
+				// (not a misleading false) so the block stays a complete
 				// record of the knobs asked for. See publicResolvers.
-				"score_resolvers":       false,
-				"monitor_resolver_rate": false,
+				"score_resolvers":       "automatic",
+				"monitor_resolver_rate": "automatic",
 				"max_dns_queries":       cfg.MaxDNSQueries,
 				"resolvers_qps":         cfg.ResolversQPS,
 				"resolvers":             plan.resolvers,
