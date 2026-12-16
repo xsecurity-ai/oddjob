@@ -36,6 +36,7 @@ from .routers import (
     meta,
     projects,
     reports,
+    research,
     rest,
     scans,
     services,
@@ -708,6 +709,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           logbook.router,
           tags.router,
           timeline.router,
+          research.router,
           meta.router):
     app.include_router(r)
 

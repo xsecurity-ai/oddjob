@@ -207,6 +207,59 @@ SPEC = [
              "person to rule on and are never crawled on their own — an "
              "archive records what a crawler saw, not what anybody "
              "authorised, and a path that existed in 2019 may be gone."},
+    # ------------------------------------------------- agent web search
+    # The one source here that lets the AGENT reach the live web. Like CT
+    # and the archive lookups it SENDS a query to a third party, and the
+    # query is written by a model reading engagement data -- so it carries
+    # the same warning, in the same place, and is off until somebody
+    # decides otherwise. What comes back is untrusted text; the agent tool
+    # frames every snippet as data rather than instructions.
+    {"key": "websearch.enabled", "group": "Site",
+     "label": "Let the agent search the web", "type": "bool",
+     "default": False,
+     "help": "Gives the in-product agent (and MCP callers) a tool to "
+             "research CVEs, exploits and vendor advisories mid-triage, "
+             "backed by a search provider you configure below. READ THIS "
+             "BEFORE ENABLING: a search SENDS A QUERY to a third-party "
+             "provider, and the query is written by a model reading this "
+             "engagement's data -- it may name the client's hosts or "
+             "software. That is customer context leaving for an external "
+             "service, which needs the same approval any other vendor "
+             "would. Off until somebody decides otherwise. Everything "
+             "Oddjob matches against local Exploit-DB/NVD still needs none "
+             "of this."},
+    {"key": "websearch.provider", "group": "Site",
+     "label": "Search provider", "type": "select",
+     "options": ["brave", "tavily", "openai"], "default": "brave",
+     "help": "Which third party the query is sent to. brave = Brave Search "
+             "API, tavily = Tavily, openai = any OpenAI-compatible search "
+             "relay (a POST taking a query, returning title/url/content), "
+             "for a self-hosted or proxied service -- set its address in "
+             "Search endpoint below."},
+    {"key": "websearch.api_key", "group": "Site",
+     "label": "Search API key", "type": "secret",
+     "help": "The key for the chosen provider. Stored here rather than in "
+             "a file on the host, write-only like every other secret, and "
+             "never written to a log or an audit entry."},
+    {"key": "websearch.base_url", "group": "Site",
+     "label": "Search endpoint (optional)", "type": "text", "default": "",
+     "help": "Overrides the provider's default URL. REQUIRED for the "
+             "openai relay, which has no canonical host; optional for "
+             "brave and tavily, e.g. to point at a cache or regional "
+             "endpoint."},
+    {"key": "websearch.max_results", "group": "Site",
+     "label": "Results per search", "type": "number", "default": 5,
+     "help": "How many hits one search returns. Kept small on purpose: the "
+             "agent re-sends every tool result on every later turn of a "
+             "shared thread, so a large page is paid for again and again. "
+             "Capped at 10 whatever is set here."},
+    {"key": "websearch.egress_proxy", "group": "Site",
+     "label": "Search egress proxy (optional)", "type": "text",
+     "default": "",
+     "help": "A proxy URL (http://host:port or socks5://host:port) that "
+             "ONLY the search tool's outbound calls go through, so search "
+             "traffic can leave from a different address than the rest of "
+             "Oddjob. Empty means the ordinary egress."},
     {"key": "report.blob_key", "group": "Site", "type": "secret",
      "label": "Report attachment encryption key",
      "help": "AES-256-GCM key for report attachments, as 64 hex characters or "

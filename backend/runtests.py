@@ -83,6 +83,9 @@ SUITES = [
     "tests/pocbuildtest.py",
     "tests/pocscripttest.py",
     "tests/cttest.py",
+    # No server and no network: the web-search provider against a
+    # MockTransport, like cttest.
+    "tests/websearchtest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
