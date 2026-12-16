@@ -104,10 +104,32 @@ def _anthropic_tools(tools) -> list[dict]:
              "input_schema": t.schema} for t in tools]
 
 
+def _anthropic_system(system: str):
+    """The system prompt as a cache-anchored block.
+
+    Anthropic caches a prompt's prefix in the order tools -> system ->
+    messages, so one `cache_control` breakpoint on the system block
+    covers the TOOL schema too -- which is the point. The agent carries
+    ~124 tools, and that schema plus the system prompt is the large,
+    unchanging payload re-sent on every step of the tool loop and every
+    turn of the shared thread (`budget.py` exists because the thread
+    grows without bound). Caching it re-sends the prefix at the cache
+    rate instead of in full.
+
+    An empty system stays a bare string: there is nothing to cache, and
+    it would not meet the 1024-token cache floor on its own anyway.
+    """
+    if not system:
+        return system
+    return [{"type": "text", "text": system,
+             "cache_control": {"type": "ephemeral"}}]
+
+
 async def anthropic_chat(token: str, model: str, system: str,
                          messages: list, tools, runner, max_steps: int) -> Reply:
     headers, _kind = anthropic_auth(token)
     spec = _anthropic_tools(tools)
+    sys_field = _anthropic_system(system)
     by_name = {t.name: t for t in tools}
     steps: list[Step] = []
     usage: dict[str, Any] = {}
@@ -116,7 +138,7 @@ async def anthropic_chat(token: str, model: str, system: str,
 
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for _ in range(max_steps + 1):
-            body = {"model": model, "max_tokens": 4096, "system": system,
+            body = {"model": model, "max_tokens": 4096, "system": sys_field,
                     "messages": convo}
             if spec:
                 body["tools"] = spec
