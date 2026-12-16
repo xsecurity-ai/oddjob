@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/capacity"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/tools"
 )
@@ -252,7 +253,15 @@ func extraArgs(args map[string]any) []string {
 // A project can override it -- see projects.user_agent -- and an
 // engagement that must be attributable to the tester rather than to
 // the tool normally should.
-const defaultUserAgent = "OddJob/1.0 (+https://oddjob.dev; " +
+//
+// The version is this build's (config.Version, stamped from the VERSION
+// file by -ldflags), not a literal "1.0", so a client's logs say WHICH
+// Oddjob reached them and the number tracks the single source of truth.
+// A var, not a const, because config.Version is resolved at build time;
+// "dev" in a bare `go build` or `go test`, which is honest. The server's
+// asset-fetch default (backend/app/routers/web.py) stamps the identical
+// number from the same file, so the two agree on the wire.
+var defaultUserAgent = "OddJob/" + config.Version + " (+https://oddjob.dev; " +
 	"Security Research; Compatible with Chrome/155.0.0.0)"
 
 // userAgent is what this task should call itself on the wire.
