@@ -1537,6 +1537,14 @@ NEVER_EXPOSED = {
                     "write-back seams; the first slice ships no MCP tool for "
                     "it (the agent's `add_exploration_step` write is a "
                     "follow-up), so there is nothing to reach yet",
+    "/categories": "engagement-grouping vocabulary, an operator's "
+                   "organisational labels over projects; the feat-12 first "
+                   "slice ships no MCP tool for it (a follow-up could), so "
+                   "there is nothing to reach yet",
+    "/templates": "engagement templates seed a NEW project's defaults at "
+                  "create time from the UI; the feat-12 first slice ships no "
+                  "MCP tool for managing them, so there is nothing to reach "
+                  "yet",
 }
 
 from app.main import app as _app  # noqa: E402

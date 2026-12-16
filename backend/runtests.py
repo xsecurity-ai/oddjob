@@ -126,6 +126,8 @@ SUITES = [
     "tests/logbooktest.py",
     "tests/explorationtest.py",
     "tests/tagtest.py",
+    # feat-12: engagement templates + project categories (first slice).
+    "tests/templatetest.py",
     "tests/pocrequesttest.py",
     "tests/verificationtest.py",
     "tests/vulnlifecycletest.py",
