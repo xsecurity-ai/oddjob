@@ -29,6 +29,7 @@ from datetime import datetime
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import lineage
 from .models import (
     LOGBOOK_OUTCOMES,
     LOGBOOK_SOURCES,
@@ -204,6 +205,19 @@ async def create(session: AsyncSession, target: Target, project_id: int, *,
     # it, so the one place a person reads "what happened here" has it.
     await record(session, target.id, "logbook", _summary(e),
                  detail=e.detail, actor=e.actor, source=f"logbook:{e.id}")
+    # And the exploration graph: every attempt -- success OR failure --
+    # becomes a `fact` node anchored to the host it was tried against, so
+    # the coverage ledger can tell a host that was looked at from one that
+    # was not. Additive and best-effort: `emit` rolls back only itself if
+    # it conflicts, never this write (see app/lineage.py). The fact is a
+    # VIEW of the entry -- it carries the one-line action and a
+    # back-reference, and the body stays here in `target_logbook`.
+    await lineage.emit(
+        session, project_id, node_type="fact", title=e.action,
+        outcome=e.outcome, source=e.source, actor=e.actor, logbook_id=e.id,
+        task_id=e.task_id,
+        anchors=[{"target_id": target.id, "web_id": e.web_id,
+                  "endpoint": e.url}])
     return e
 
 
