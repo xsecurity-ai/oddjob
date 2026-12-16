@@ -1895,6 +1895,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
     reads += [t for t in _lb if not t.writes]
     _lb_writes = [t for t in _lb if t.writes]
 
+    # The exploration graph's goal/intent write tool, beside the log book's
+    # (writes-only, user-role gated inside the builder).
+    from .explorationtools import build_exploration_tools
+    _lb_writes += build_exploration_tools(session, project, user, allow_writes,
+                                          role, _target)
+
     # Report writes require both writes-enabled mode and project access.
     from .reporttools import build_report_tools
     report_tools = build_report_tools(session, project, user, allow_writes, role)
@@ -2027,6 +2033,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
         session.add(v)
         await record(session, t.id, "vuln", f"{sev.upper()}: {title}"[:400],
                      detail=description or None, actor=f"agent({user.username})")
+        # The exploration graph gets a `finding` node for the same reason the
+        # routes do: a finding filed here must read as a finding in coverage.
+        if pid is not None:
+            from .. import lineage
+            await session.flush()          # the id, so the node can reflect it
+            await lineage.emit_finding(
+                session, pid, vuln_id=v.id, title=v.title, target_id=t.id,
+                source="assistant", actor=f"assistant({user.username})")
         await session.commit()
         return {"ok": True, "host": t.host, "title": title}
 

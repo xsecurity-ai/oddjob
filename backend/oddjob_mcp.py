@@ -271,6 +271,17 @@ def _as_text(result: Any) -> str:
 #: the reason when it reports coverage, so the reason has to be one you
 #: would still defend when it is read back to you.
 AGENT_ONLY: dict[str, str] = {
+    "add_exploration_step":
+        "Deliberately NOT here. The exploration graph's goal/intent layer "
+        "has no HTTP write door in this slice -- `routers/exploration.py` is "
+        "read-only, and the tool writes through `app/lineage.emit` in the "
+        "in-product agent's own transaction, not over the API every MCP tool "
+        "calls. `fact`/`finding` nodes, which an MCP client DOES create, are "
+        "born at the logbook and finding seams it already reaches "
+        "(add_logbook_entry, add_finding), so the graph fills from MCP too; "
+        "only the operator-objective layer is in-product for now. A public "
+        "create route and an MCP equivalent are a deliberate follow-up, not "
+        "an oversight.",
     "get_finding_secret":
         "Deliberately NOT here, for the reason `list_credentials` gives "
         "above and in the same words: this server serves a model whose "

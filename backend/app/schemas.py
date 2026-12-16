@@ -1726,6 +1726,107 @@ class CoverageOut(BaseModel):
     truncated: bool = False
 
 
+# ------------------------------------------------------- exploration graph
+class NodeOut(BaseModel):
+    """One exploration node, straight off the model -- the lineage view's
+    vertices. Derived from `ExplorationNode`, not hand-listed."""
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    project_id: int
+    session_id: int | None = None
+    node_type: str
+    title: str
+    detail: str | None = None
+    outcome: str | None = None
+    source: str
+    actor: str | None = None
+    logbook_id: int | None = None
+    vuln_id: int | None = None
+    task_id: int | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class EdgeOut(BaseModel):
+    """One typed link, off `ExplorationEdge`. The lineage view's edges."""
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    src_id: int
+    dst_id: int
+    edge_type: str
+
+
+class AnchorOut(BaseModel):
+    """Which asset a node touched. `host` is resolved in the router, so
+    this one is hand-listed -- it is a join, not a table row."""
+    id: int
+    node_id: int
+    target_id: int
+    host: str | None = None
+    service_id: int | None = None
+    web_id: int | None = None
+    endpoint: str | None = None
+
+
+class LineageOut(BaseModel):
+    """The graph for one host or one run: nodes, their typed edges, and
+    the assets they anchor to. The lean graph view reads this."""
+    nodes: list[NodeOut]
+    edges: list[EdgeOut]
+    anchors: list[AnchorOut]
+    truncated: bool = False
+
+
+class FrontierIntent(BaseModel):
+    """An open direction: an intent with nothing concluded under it yet."""
+    node_id: int
+    title: str
+    session_id: int | None = None
+    #: The anchored host, when the intent names one.
+    host: str | None = None
+    #: The goal that spawned it, when one did.
+    goal_title: str | None = None
+    created_at: str | None = None
+    #: Staleness, so the planner can prefer the oldest unfinished intent.
+    age_hours: float = 0.0
+
+
+class FrontierAsset(BaseModel):
+    """An in-scope host with no fact or finding anchored to it yet."""
+    host: str
+    target_id: int
+    #: Intents already pointed at it (0 = genuinely dark).
+    intents: int = 0
+    #: A pre-feature port scan or finding sweep touched it.
+    scanned: bool = False
+    #: "never explored" (dark) or "scanned, not probed".
+    reason: str = "never explored"
+
+
+class FrontierFact(BaseModel):
+    """A host whose only attempts were inconclusive -- attempted, never
+    concluded, so it is worth another look."""
+    host: str
+    target_id: int
+    inconclusive_facts: int = 0
+    last_fact_at: str | None = None
+
+
+class FrontierOut(BaseModel):
+    """What is unexplored or worth doing next, for a project -- the stable
+    read contract a future planner pops its frontier from. Three ranked
+    lists, each already ordered weakest-explored first; `counts` gives the
+    totals before the per-list `limit`, and `truncated` says a list was
+    cut."""
+    project: str
+    generated_at: str
+    open_intents: list[FrontierIntent]
+    untested_assets: list[FrontierAsset]
+    stale_facts: list[FrontierFact]
+    counts: dict[str, int]
+    truncated: bool = False
+
+
 # --------------------------------------------------------------- actions
 class ActionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
