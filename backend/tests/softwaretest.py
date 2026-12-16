@@ -568,6 +568,61 @@ check("deployments carry the reported version beside the established one",
           "/api/software/deployments?project=EXPO", token=admin).json()["items"]))
 
 
+# add_observation's O(1) index path (used by import_inventory) must decide
+# IDENTICALLY to the linear scan it falls back to -- the fix for the
+# quadratic software-refresh spin changes cost, never the result. Replay the
+# same observations, in the same order, through both and require identical
+# dossiers. Many observations land on a handful of endpoints and every one is
+# seen twice, so this drives both the dedup branch and the deployment-reuse
+# branch the index is meant to accelerate.
+from datetime import UTC as _UTC  # noqa: E402
+from datetime import datetime as _dt  # noqa: E402
+
+from app.software import Dossier as _Dossier  # noqa: E402
+from app.software import add_observation as _add_obs  # noqa: E402
+
+_obs_stream = []
+for _i in range(60):
+    row = (f"prod{_i % 3}", f"https://h{_i % 5}.acme.example/", f"v{_i % 4}",
+           f"src{_i % 2}", _dt(2026, 1, 1, tzinfo=_UTC), f"detail {_i}")
+    _obs_stream.append(row)
+    _obs_stream.append(row)        # the same observation again: a duplicate
+
+_linear: dict = {}
+_indexed: dict = {}
+_ev_seen: dict = {}
+_dep_idx: dict = {}
+for _name, _ep, _ver, _src, _obs, _det in _obs_stream:
+    _dl = _linear.setdefault(_name, _Dossier(name=_name))
+    _add_obs(_dl, _ep, _ver, _src, _obs, _det)
+    _di = _indexed.setdefault(_name, _Dossier(name=_name))
+    if _name not in _ev_seen:
+        _ev_seen[_name] = {e.id for e in _di.evidence}
+        _dep_idx[_name] = {dp.endpoint: dp for dp in _di.deployments}
+    _add_obs(_di, _ep, _ver, _src, _obs, _det,
+             seen_ev=_ev_seen[_name], dep_by_ep=_dep_idx[_name])
+
+
+def _shape(doc):
+    # only the fields add_observation sets, so the comparison does not depend
+    # on default-constructed intelligence/documentation sub-objects.
+    ev = sorted((e.id, e.source, e.applies_to, e.detail) for e in doc.evidence)
+    dep = sorted((d.endpoint, d.version, tuple(d.evidence_ids)) for d in doc.deployments)
+    return (ev, dep)
+
+
+check("add_observation indexed and linear paths produce identical dossiers",
+      {k: _shape(v) for k, v in _indexed.items()}
+      == {k: _shape(v) for k, v in _linear.items()},
+      f"{sorted(_indexed)} vs {sorted(_linear)}")
+_p0 = _indexed["prod0"]
+check("the duplicate observations were deduped under the index",
+      len(_p0.evidence) == len({e.id for e in _p0.evidence})
+      and len(_p0.deployments) == len({d.endpoint for d in _p0.deployments})
+      and len(_p0.deployments) <= 5,
+      f"ev={len(_p0.evidence)} dep={len(_p0.deployments)}")
+
+
 async def in_product():
     from sqlalchemy import select
 
