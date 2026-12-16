@@ -1254,10 +1254,14 @@ async def _announce_findings(session, project, findings: list) -> None:
                                      title=title, port=port, protocol=proto,
                                      detail=detail, vuln_id=vid)
     if len(worth) > ANNOUNCE_CAP:
+        # The overflow of the per-finding lines above, so it rides the
+        # same verbosity category: a `default` channel that saw the first
+        # few findings sees that there were more.
         await slack.announce(
             session, project,
             f":warning: …and {len(worth) - ANNOUNCE_CAP} more "
-            f"{'/'.join(ANNOUNCE_AT)} findings from this import. See Oddjob.")
+            f"{'/'.join(ANNOUNCE_AT)} findings from this import. See Oddjob.",
+            category="finding")
 
 
 async def _known(session: AsyncSession, project: Project) -> set[str]:

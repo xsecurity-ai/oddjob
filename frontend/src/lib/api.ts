@@ -123,6 +123,10 @@ export interface Project {
   /** site | override | both — which token(s) the project posts through. */
   slack_delivery: string
   slack_channel: string | null
+  /** debug | default | quality — how much this project's channel hears.
+   *  null means it follows the site default (Site Config → Slack). Set
+   *  live from Slack with `/oddjob verbosity`. */
+  slack_verbosity: string | null
   total_targets: number; total_services: number; total_vulns: number; total_pocs: number
   created_at: string; updated_at: string
 }

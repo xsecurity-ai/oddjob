@@ -108,6 +108,14 @@ VERIFICATION_STATES = ("unverified", "verified", "cannot_confirm")
 
 PROJECT_STATUSES = ("active", "paused", "complete", "archived")
 
+#: How much a project's Slack channel is told (`Project.slack_verbosity`,
+#: NULL inheriting the site default `slack.verbosity`). Ordered loudest to
+#: quietest -- the order the filter in `slack.py` reasons about.
+#:   debug   -- everything, which is today's behaviour.
+#:   default -- findings, new users, and permission changes.
+#:   quality -- only findings that have been verified.
+SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality")
+
 #: What `Project.auto_web` may be.
 #:
 #: `crawl` follows the application's own links; `gobuster` asks for
@@ -523,6 +531,14 @@ class Project(Base, TimestampMixin):
     # "both" is for an engagement that must be visible in the customer's
     # workspace AND stay on the internal record.
     slack_delivery: Mapped[str] = mapped_column(String(16), default="site")
+    # How much this engagement's channel is told: debug | default | quality.
+    # NULL inherits the site default (`slack.verbosity`), so changing the
+    # site policy moves every project that never chose, and one engagement
+    # can go quiet (quality) without silencing the rest. debug is today's
+    # behaviour -- everything. default = findings + membership changes.
+    # quality = only findings that have been verified. Set from the UI or
+    # the `/oddjob verbosity` slash command; the filter lives in slack.py.
+    slack_verbosity: Mapped[str | None] = mapped_column(String(16))
     # Per-project agent credentials. NULL means "use the site setting",
     # which is what makes one customer's engagement able to run on their
     # own account without every other project moving with it.
