@@ -2115,5 +2115,73 @@ async def amass_enrichment():
 asyncio.run(amass_enrichment())
 
 
+# =====================================================================
+# Part 4 — a policy that just turned on starts working at once
+# =====================================================================
+# The worker cycles on a timer, so an operator who flips a standing order
+# on used to wait out that timer before the first scan was even queued.
+# The loop now waits on a wake flag as well as the clock, and the PATCH
+# handler sets it on a real off->on change. Tested against the real loop:
+# a wake makes a second cycle happen in milliseconds, far inside the
+# 60-second CYCLE_SECS, so only the wake can explain it.
+print("\n--- enabling a standing order kicks the worker now ---")
+
+
+async def wake_runs_a_cycle_now():
+    w = _au.Worker()
+    cycles = 0
+
+    async def _count():
+        nonlocal cycles
+        cycles += 1
+
+    w._cycle = _count                     # type: ignore[method-assign]
+    w.start()
+    await asyncio.sleep(0.1)              # the first, immediate cycle
+    first = cycles
+    w.wake()
+    await asyncio.sleep(0.1)             # the woken cycle, well under CYCLE_SECS
+    second = cycles
+    if w.task:
+        w.task.cancel()
+        try:
+            await w.task
+        except asyncio.CancelledError:
+            pass
+    check("a started worker runs its first cycle", first >= 1, first)
+    check("a wake runs another cycle at once, not after CYCLE_SECS",
+          second > first, f"{first} -> {second}")
+    check("CYCLE_SECS is long enough that only the wake explains it",
+          _au.CYCLE_SECS >= 10, _au.CYCLE_SECS)
+
+
+asyncio.run(wake_runs_a_cycle_now())
+
+# The off->on classifier the PATCH handler uses to decide whether to
+# poke. A mode column is on when it is anything but "off"; a boolean when
+# it is true. Re-saving an already-on policy must not count (no pointless
+# cycle), and turning one off must not poke at all -- which is what the
+# handler gets by comparing this before and after.
+from app.routers.projects import _order_on as _oo  # noqa: E402
+
+check("a mode column is on when not 'off'", _oo("auto_web", "crawl"))
+check("...and off when 'off'", not _oo("auto_web", "off"))
+check("...and off when unset", not _oo("auto_nmap", None))
+check("a boolean order is on when true", _oo("auto_amass", True))
+check("...and off when false", not _oo("auto_amass", False))
+
+# Autoscaling has the same shape with its own flag the cloud-management
+# loop waits on. Just the primitive here; the loop that consumes it lives
+# in the app's lifespan and is driven there.
+import app.autoscale as _as  # noqa: E402
+
+_as.wake_event.clear()
+check("autoscale starts un-poked", not _as.wake_event.is_set())
+_as.wake()
+check("...and wake() asks the cloud loop for a sweep now",
+      _as.wake_event.is_set())
+_as.wake_event.clear()
+
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

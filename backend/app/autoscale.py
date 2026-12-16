@@ -51,6 +51,7 @@ a database or AWS; everything with side effects wraps it.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -60,6 +61,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import cloudaws
 from .models import Agent, AgentTask, CloudAccount, Project, ShellSession
 from .version import VERSION
+
+#: Set to make the cloud-management loop run a sweep NOW instead of
+#: waiting out its minute. The operator who just switched autoscaling on
+#: should see the fleet start moving within a moment, not on the next
+#: cycle boundary. One flag for the whole loop: a sweep also does IP
+#: rotation and the EIP pass, and running those early is a no-op because
+#: each is gated by its own cutoff. Created at import; not bound to a
+#: loop until first awaited, which is fine on 3.10+.
+wake_event = asyncio.Event()
+
+
+def wake() -> None:
+    """Cut the cloud-management loop's between-sweep wait short so a
+    sweep runs as soon as possible. Safe to call before the loop has
+    started (the flag is simply already set when it first waits) and safe
+    to call repeatedly (a sweep clears it). Must be called from the event
+    loop, which every request handler is."""
+    wake_event.set()
 
 #: Scale-DOWN thresholds. Constants, not settings: the operator sets only the
 #: scale-up threshold (`autoscale_hours`); these are the "it's basically done"
