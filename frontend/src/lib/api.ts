@@ -82,6 +82,10 @@ export interface Project {
   /** What tools that send a User-Agent should call themselves. null
    *  means the agent's own attributable default. */
   user_agent: string | null
+  /** Rotate the User-Agent per task from the vendored pool instead of
+   *  sending `user_agent`. When true the static value above is ignored
+   *  (and the field is greyed out in the UI). */
+  user_agent_random: boolean
   /** Bash run as root on every AWS Ghost's EC2 host after the Ghost
    *  container starts, during provisioning. null or empty is a no-op.
    *  Setting it is admin-only (root RCE on each instance); it is
@@ -4002,6 +4006,7 @@ export const api = {
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
     url_wordlist?: string | null; user_agent?: string | null
+    user_agent_random?: boolean
     /** Bash run as root on each AWS Ghost's EC2 host at provision.
      *  Admin only — the server answers 403 to anyone else, because it
      *  is root-level RCE on every instance the project launches.

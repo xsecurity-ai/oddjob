@@ -2858,6 +2858,68 @@ check("a per-task user agent survives the project's",
       (gb[0]["args"] if gb else {}).get("user_agent") == "One Off/1.0",
       str(gb[0]["args"] if gb else {})[:200])
 
+print("== random user agent rotates from the pool, ignoring the static one ==")
+# With the box checked the static string above is IGNORED and each task
+# gets a different real browser string. The pool the server draws from
+# is the same vendored file this test process reads, so membership is
+# checkable directly.
+from app import useragents  # noqa: E402  (local: only this block needs it)
+
+_finish(handed3)
+call("/api/projects/AGENT", "PATCH", {"user_agent_random": True}, token=admin)
+seen_random = set()
+for i in range(6):
+    call(f"/api/ghosts/{UAID}/tasks?project=AGENT", "POST",
+         {"kind": "httpx", "args": {"targets": [f"rot{i}.example"]}},
+         token=admin)
+    st, hbr = call("/api/ghosts/heartbeat", "POST", {"ready": True}, key=UAKEY)
+    rot = [t for t in (hbr.get("tasks")
+                       or ([hbr["task"]] if hbr.get("task") else []))
+           if t["kind"] == "httpx"]
+    if rot:
+        seen_random.add((rot[0]["args"] or {}).get("user_agent"))
+    _finish(hbr.get("tasks") or ([hbr["task"]] if hbr.get("task") else []))
+check("every rotated user agent is a real one from the vendored pool",
+      bool(seen_random) and all(ua in useragents.POOL for ua in seen_random),
+      str(seen_random)[:200])
+check("the static user agent is ignored while rotating",
+      "Acme Security (authorised test)" not in seen_random,
+      str(seen_random)[:200])
+# Six independent draws from ~100: all-identical is ~1e-10, so one
+# distinct value means it pinned rather than rotated, not a flake.
+check("and it rotates rather than pinning one string",
+      len(seen_random) > 1, str(sorted(seen_random))[:200])
+
+# An explicit per-task value still wins over rotation, exactly as it
+# wins over the static value -- the guard is the same.
+call(f"/api/ghosts/{UAID}/tasks?project=AGENT", "POST",
+     {"kind": "gobuster",
+      "args": {"targets": ["http://ovr.example/"],
+               "user_agent": "One Off/2.0"}}, token=admin)
+st, hbo = call("/api/ghosts/heartbeat", "POST", {"ready": True}, key=UAKEY)
+ovr = [t for t in (hbo.get("tasks")
+                   or ([hbo["task"]] if hbo.get("task") else []))
+       if t["kind"] == "gobuster"]
+check("an explicit per-task user agent still beats rotation",
+      (ovr[0]["args"] if ovr else {}).get("user_agent") == "One Off/2.0",
+      str(ovr[0]["args"] if ovr else {})[:200])
+_finish(hbo.get("tasks") or ([hbo["task"]] if hbo.get("task") else []))
+
+# Unchecking it returns to the static value -- the toggle, not a
+# one-way door, and proof the static value was only ignored, not lost.
+call("/api/projects/AGENT", "PATCH", {"user_agent_random": False}, token=admin)
+call(f"/api/ghosts/{UAID}/tasks?project=AGENT", "POST",
+     {"kind": "httpx", "args": {"targets": ["backto.example"]}}, token=admin)
+st, hbb = call("/api/ghosts/heartbeat", "POST", {"ready": True}, key=UAKEY)
+back = [t for t in (hbb.get("tasks")
+                    or ([hbb["task"]] if hbb.get("task") else []))
+        if t["kind"] == "httpx"]
+check("turning rotation off returns to the static user agent",
+      (back[0]["args"] if back else {}).get("user_agent")
+      == "Acme Security (authorised test)",
+      str(back[0]["args"] if back else {})[:200])
+_finish(hbb.get("tasks") or ([hbb["task"]] if hbb.get("task") else []))
+
 print("== one run of a tool against one URL is one task ==")
 # Two separate guarantees, and the incident violated the second.
 #

@@ -562,6 +562,40 @@ check("...and stores nothing rather than an empty string",
       (cleared or {}).get("user_agent") is None,
       repr((cleared or {}).get("user_agent")))
 
+print("== rotate the User-Agent instead of sending a fixed one ==")
+st, fresh = call("/api/projects/RTRIP", token=admin)
+check("rotation is off by default",
+      (fresh or {}).get("user_agent_random") is False,
+      (fresh or {}).get("user_agent_random"))
+# Set a static value and turn rotation on. The static value is IGNORED
+# while rotating, but kept -- so unchecking the box restores it rather
+# than losing what the operator typed.
+call("/api/projects/RTRIP", "PATCH",
+     {"user_agent": "Acme Security (authorised test)"}, token=admin)
+st, _ = call("/api/projects/RTRIP", "PATCH",
+             {"user_agent_random": True}, token=admin)
+check("the rotate flag is accepted", st == 200, st)
+st, on = call("/api/projects/RTRIP", token=admin)
+check("...and reads back on",
+      (on or {}).get("user_agent_random") is True,
+      (on or {}).get("user_agent_random"))
+check("the static value is kept while rotating, not cleared",
+      (on or {}).get("user_agent") == "Acme Security (authorised test)",
+      (on or {}).get("user_agent"))
+# None means "leave it alone": a partial update that does not mention
+# the flag must not reset it, the same contract as every other field.
+call("/api/projects/RTRIP", "PATCH", {"client": "Someone"}, token=admin)
+st, still = call("/api/projects/RTRIP", token=admin)
+check("a partial update that omits it leaves it alone",
+      (still or {}).get("user_agent_random") is True,
+      (still or {}).get("user_agent_random"))
+st, _ = call("/api/projects/RTRIP", "PATCH",
+             {"user_agent_random": False}, token=admin)
+st, off = call("/api/projects/RTRIP", token=admin)
+check("it can be turned back off",
+      (off or {}).get("user_agent_random") is False,
+      (off or {}).get("user_agent_random"))
+
 # =====================================================================
 # A static path under a parameterised one
 # =====================================================================

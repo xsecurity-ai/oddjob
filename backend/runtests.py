@@ -76,6 +76,7 @@ SUITES = [
     "tests/katanaargstest.py",
     # Also no server: a port scan's `ports`, merged and checked.
     "tests/portargstest.py",
+    "tests/useragenttest.py",
     # Also no server: a pure function over a message list.
     "tests/budgettest.py",
     # Also no server: a function over a Poc and a payload.

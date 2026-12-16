@@ -80,7 +80,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
   const [busy, setBusy] = useState(false)
   const [details, setDetails] = useState({ name: '', client: '', codename: '',
                                            description: '', status: 'active',
-                                           urlWordlist: '', userAgent: '' })
+                                           urlWordlist: '', userAgent: '',
+                                           userAgentRandom: false })
   // The Ghost post-install hook. Its own piece of state, not folded into
   // `details`, because it saves from its own section under "Ghost config"
   // and is admin-gated separately from the engagement details.
@@ -139,6 +140,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
       status: loaded.status ?? 'active',
       urlWordlist: loaded.url_wordlist ?? '',
       userAgent: loaded.user_agent ?? '',
+      userAgentRandom: loaded.user_agent_random ?? false,
     })
     setGhostHook(loaded.ghost_post_install ?? '')
     // Keyed on the id and not on `loaded` itself, which is a fresh object
@@ -191,6 +193,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     status: details.status,
     url_wordlist: details.urlWordlist.trim() || null,
     user_agent: details.userAgent.trim() || null,
+    user_agent_random: details.userAgentRandom,
   }))
 
   // Save only the Ghost post-install hook. Trim-or-null so clearing the
@@ -419,13 +422,24 @@ export function ProjectConfigView({ project }: { project: string | null }) {
             httpx — and is filled in when each task is handed over, so
             changing it here does not mean draining the queue. */}
         <TextField size="small" label="User-Agent" value={details.userAgent}
-          fullWidth sx={{ mt: 1.5 }}
+          fullWidth sx={{ mt: 1.5, opacity: details.userAgentRandom ? 0.5 : 1 }}
+          disabled={details.userAgentRandom}
           placeholder="Acme Security (authorised external assessment)"
-          helperText="Sent by nmap's http scripts, gobuster, katana, nuclei
-                      and httpx. Left empty, each agent uses its own
-                      attributable default — not a blank header, which some
-                      WAFs block outright."
+          helperText={details.userAgentRandom
+            ? 'Ignored while a random User-Agent is rotated. Uncheck to use this.'
+            : `Sent by nmap's http scripts, gobuster, katana, nuclei and httpx.
+               Left empty, each agent uses its own attributable default — not a
+               blank header, which some WAFs block outright.`}
           onChange={(e) => setDetails((d) => ({ ...d, userAgent: e.target.value }))} />
+        {/* Rotate instead of attribute. When checked, every task that
+            sends a User-Agent gets a different real browser string from
+            the server's vendored pool, and the field above is ignored
+            (and greyed) — the point is to not look like one fixed client
+            across a scan. Off by default: attribution is the norm. */}
+        <FormControlLabel sx={{ mt: 0.5 }}
+          control={<Checkbox size="small" checked={details.userAgentRandom}
+            onChange={(e) => setDetails((d) => ({ ...d, userAgentRandom: e.target.checked }))} />}
+          label="Random user agent (rotate per task from the top browsers)" />
         <Button size="small" variant="outlined" disabled={busy} sx={{ mt: 1.5 }}
           onClick={saveDetails}>Save</Button>
         {/* The code is the join key for every target, finding and report

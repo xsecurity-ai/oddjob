@@ -79,6 +79,7 @@ from .. import (
     shellwork,
     slack,
     taskqueue,
+    useragents,
 )
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
@@ -1756,17 +1757,32 @@ def nmap_skip_discovery(args: dict) -> dict:
     return {**args, "extra": " ".join([*words, "-Pn"])}
 
 
-async def _project_ua(session: AsyncSession, project_id: int) -> str | None:
-    """The engagement's User-Agent, or None for the agent's default.
+async def _project_ua_policy(
+    session: AsyncSession, project_id: int
+) -> tuple[bool, str | None]:
+    """How this engagement wants its User-Agent handled, read once.
 
-    Validated on the way in -- see schemas.ProjectBase._ua -- so this
-    does not re-check it. Trimmed to empty is stored as NULL there, so
-    an empty string here would mean somebody wrote to the column
-    directly.
+    Returns ``(rotate, static)``:
+
+    - ``rotate`` -- the project rotates per task from the vendored pool
+      (models.Project.user_agent_random). When True the static value is
+      IGNORED, which is the whole point of the box: not one fixed client
+      across a scan.
+    - ``static`` -- the engagement's one attribution string, or None for
+      the agent's own default. Validated on the way in (schemas
+      ProjectBase._ua) and trimmed-to-empty is stored as NULL, so an
+      empty string here would mean a direct column write; normalise it.
+
+    One query for the batch; the per-task random choice is made at the
+    call site so each task gets a different string, not one for the
+    whole hand-over.
     """
     pr = await session.get(Project, project_id)
-    ua = (getattr(pr, "user_agent", None) or "").strip() if pr else ""
-    return ua or None
+    if pr is None:
+        return (False, None)
+    rotate = bool(getattr(pr, "user_agent_random", False))
+    static = (getattr(pr, "user_agent", None) or "").strip() or None
+    return (rotate, static)
 
 
 async def _project_words(session: AsyncSession, project_id: int) -> list[str]:
@@ -6369,7 +6385,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # A sentinel rather than None, because None is a real answer here
     # -- "this project sets no User-Agent" -- and using it as "not
     # looked up yet" would re-query on every task in the batch.
-    _ua: str | None | object = _UNSET
+    # The project's User-Agent policy (rotate?, static value), looked up
+    # once for the batch. _UNSET distinguishes "not looked up" from the
+    # real answer "(False, None)" -- no project UA -- so a project
+    # without one does not re-query on every task.
+    _ua_policy: tuple[bool, str | None] | object = _UNSET
     for t in chosen:
         targs = json.loads(t.args) if t.args else {}
         if t.kind == "reverse_ip" and not targs.get("candidates"):
@@ -6402,10 +6422,21 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # `not targs.get(...)` so an explicit per-task value wins.
             # A dialog that let somebody set one for a single run would
             # be pointless if this overwrote it.
-            if _ua is _UNSET:
-                _ua = await _project_ua(session, a.project_id)
-            if _ua:
-                targs = {**targs, "user_agent": _ua}
+            if _ua_policy is _UNSET:
+                _ua_policy = await _project_ua_policy(session, a.project_id)
+            _rotate, _static = _ua_policy  # type: ignore[misc]
+            if _rotate:
+                # A different real browser string PER TASK -- chosen here,
+                # not cached with the policy, so two tasks in one
+                # hand-over do not share one. None when the pool is
+                # missing: fall through to the agent's own attributable
+                # default rather than a blank header, never to the static
+                # value, which the box exists to ignore.
+                _choice = useragents.random_user_agent()
+                if _choice:
+                    targs = {**targs, "user_agent": _choice}
+            elif _static:
+                targs = {**targs, "user_agent": _static}
         if t.kind == katanaargs.KIND:
             # The engagement's permission to validate secrets, as it
             # stands NOW. See katanaargs.for_handover.

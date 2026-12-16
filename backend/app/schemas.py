@@ -180,6 +180,10 @@ class ProjectUpdate(BaseModel):
     #: What tools that send a User-Agent should call themselves.
     #: None or "" leaves the agent's own attributable default alone.
     user_agent: str | None = None
+    #: Rotate the User-Agent per task from the vendored pool instead of
+    #: sending `user_agent`. None means "leave it alone" (a partial
+    #: update does not touch it); when True, `user_agent` is ignored.
+    user_agent_random: bool | None = None
     #: Bash run as root on every AWS Ghost's EC2 host after the Ghost
     #: container starts. None (unset) leaves it alone; "" clears it;
     #: either way an empty hook is a no-op at provision. Setting this is
@@ -399,6 +403,10 @@ class ProjectOut(ProjectBase):
     kitchen_sink: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
+    #: Reported so the checkbox shows the state the server holds. When
+    #: True the UI greys out the static User-Agent field and the server
+    #: rotates instead; see models.Project.user_agent_random.
+    user_agent_random: bool = False
     #: Operator bash run on each AWS Ghost's EC2 host at provision.
     #: Serialized back so the settings UI shows the stored value; it is
     #: not a secret (it is readable on the instance by design), but it
