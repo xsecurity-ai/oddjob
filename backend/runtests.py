@@ -123,6 +123,10 @@ SUITES = [
     "tests/proofselecttest.py",
     # No server and no database: the per-skill RoE tier gate, pure.
     "tests/roeskilltest.py",
+    # No server and no database: the fan-out concurrency budget, pure.
+    "tests/concurrencytest.py",
+    # No server and no database: the eval-harness scoring, pure.
+    "tests/evalscoretest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
@@ -136,6 +140,7 @@ SUITES = [
     "tests/reporttest.py",
     "tests/skillsapitest.py",
     "tests/facttest.py",
+    "tests/orchestratortest.py",
     "tests/slacktest.py",
     "tests/slackchattest.py",
     # Server + DB: the /oddjob slash command's handlers (confined reads,
@@ -183,6 +188,7 @@ SUITES = [
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
     "tests/verificationtest.py",
+    "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     # No server: query-shape decisions, asserted directly.
     "tests/dbperftest.py",

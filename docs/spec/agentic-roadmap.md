@@ -180,18 +180,47 @@ results to `budget.py`.
 
 ### 3.2 Campaign orchestrator (P2)
 
-- `agent/orchestrator.py` — a worker that, per ranked target (`rank_targets`): recon →
-  fingerprint → select skill → queue Ghost task(s) → validation worker → write finding,
-  pausing at each blast-radius step for the existing plan-confirm. Pattern: `pocworker`'s
-  loop, driving a skill instead of a single template; state in the fact-graph.
-- Test: a dry-run produces a plan (hosts, tasks, scope-refusals named) and queues nothing
-  without confirmation — same contract as `task_ghost` today.
+- **Shipped (this PR):** `app/orchestrator.py` `plan()` — the DRY-RUN planner. Per ranked
+  target (`app/ranking.py`): match skills (skillindex), list each skill's Ghost tasks, and
+  mark every task `queue` (recon-tier + in scope, auto-eligible), `confirm` (active-tier,
+  needs the plan-confirm), `operator` (operator-go/untiered, draft for a person) or
+  `refused` (scope/RoE ceiling forbids it — `roe.refusal`). It queues NOTHING. Exposed as
+  `GET /api/campaign/plan`, agent tool `plan_campaign`, and the MCP wrapper.
+- **Shipped (executor):** `app/orchestrator.py` `execute()` — the gated other half.
+  `confirm=False` is `plan()` (queues nothing); `confirm=True` queues the `queue`-marked
+  tasks and ONLY those (recon-tier, in-scope), routing each through `create_pooled_task` —
+  the one chokepoint `task_ghost` and the Ghost page use — so scope and the RoE are enforced
+  in one place and the orchestrator cannot queue what an operator could not. `confirm` tasks
+  are held, `operator` drafted, `refused` never run. Each queue is written to 3.1's
+  fact-graph as a `campaign:<host>` intent, so the run is a record. Exposed as
+  `POST /api/campaign/run`, agent WRITE tool `run_campaign`, and the MCP wrapper.
+- **Deferred:** confirming the `confirm`-tier tasks individually (a per-task human go), and a
+  standing worker that re-plans as results land. Validation + the finding write stay with the
+  existing import/verification pipeline the queued task reports into — not re-implemented here.
+- Test: `tests/orchestratortest.py` — the dry-run names hosts/skills/decisions and the
+  scope-refusal and creates no `AgentTask`; `run confirm=false` queues nothing; `run
+  confirm=true` queues exactly the one recon-tier task, holds the active/refused ones, creates
+  the `AgentTask`, and records the `campaign:<host>` fact-graph intent.
 
 ### 3.3 Sub-agent fan-out (P2)
 
-- Specialized disjoint-scope workers (recon / web / validate / report) coordinated through
-  the fact-graph, bounded by `agent/budget.py` and disjoint host sets. Cap concurrency the
-  way the human workflow already does (few agents, shared connection budget).
+- **Shipped:** `app/orchestrator.py` `fanout()` + `app/concurrency.py`. The plan's
+  rank-ordered targets are dealt round-robin into **disjoint** host shards — no host in two
+  shards, every planned host in one — so parallel sub-agents never double-work. The worker
+  count and each shard's slice of a **shared** connection budget come from `concurrency.py`
+  (`MAX_WORKERS=5`, `CONNECTION_BUDGET=64`, divided not multiplied), which is the human
+  workflow's "few agents, one budget" rule in code. Exposed as `GET /api/campaign/fanout`,
+  agent tool `fanout_campaign`, and the MCP wrapper. Queues nothing — it is the division of
+  labour; each shard is then driven by `run_campaign`.
+  - *(Named `concurrency.py`, not `agent/budget.py` as first sketched: that path is taken —
+    `app/agent/budget.py` already means fitting a conversation to the context window.)*
+- **Deferred:** specialised worker *roles* (recon / web / validate / report) rather than
+  host partitions, and actually spawning the sub-agents; the partition + budget is the safe,
+  deterministic core they would build on, coordinated through 3.1's fact-graph.
+- Test: `tests/concurrencytest.py` (the budget, pure — the cap holds at the edges, the
+  budget divides) and `tests/orchestratortest.py` (fan-out is disjoint and complete, capped
+  at `MAX_WORKERS`, the per-worker budget is `64/workers`, and a `workers` request can only
+  ask for fewer).
 
 ---
 
@@ -214,17 +243,39 @@ results to `budget.py`.
 
 ### 4.2 Trap / decoy awareness (P2)
 
-- Honeypots and shadow-routing now target LLM attackers specifically. Before a worker trusts
-  a "success," add a liveness/decoy heuristic and record a decoy-likelihood on the target;
-  a suspected trap downgrades a "success" to "could-not-determine" rather than a finding.
-- Test: a target flagged decoy-likely cannot auto-promote a finding to `validated`.
+- **Shipped:** `app/traps.py`. A conservative heuristic over a host's own signals (improbable
+  port count, one banner faked across many ports, a service that names itself a honeypot)
+  scores trap-likelihood; `reconcile` flags the target with a withdrawable `trap:likely` tag
+  (like `skillhints`), run in the fingerprint sweep so a signal that goes away withdraws the
+  flag. The verification gate (`routers/findings.py::_set_verification`) reads it: a finding
+  whose evidence is *supported* on a trap-likely host is recorded `cannot_confirm`
+  (could-not-determine), **never** auto-promoted to `verified` — a trap's "success" is the
+  thing to distrust. It only ever downgrades; it never invents a finding.
+  - *(Named `trap`, not `decoy`: `app/decoy.py` already means OUR Ghost's takeover-proof
+    page. This is about THEIR honeypot catching us.)*
+- **Deferred:** active liveness probing and shadow-routing detection (sending a crafted
+  request and reading the response for trap tells), beyond the passive signal heuristic.
+- Test: `tests/trapstest.py` — the same supported finding verifies on a normal host but is
+  held at `cannot_confirm` on a trap-flagged one (the roadmap's "cannot auto-promote to
+  validated"), plus the score heuristic and the tag reconcile/withdraw.
 
 ### 4.3 Eval harness (P2)
 
-- `backend/evals/` — replay a frozen past engagement (de-identified) and score the agent:
-  triage precision, FP rate, proof success. Lets any of the above be shown better, not
-  asserted better. Optionally wire public suites (XBOW validation-benchmarks, Cybench) as
-  external fixtures.
+- **Shipped:** `backend/evals/` — `score.py` computes triage **precision**, **false-positive
+  rate**, **recall** and **proof success** from label rows (a row carries the agent's
+  `predicted` verdict and the ground-truth `actual`, plus optional proof outcome), with a
+  verdict normaliser over the many spellings and divide-by-zero handled. `run.py`
+  (`python -m evals.run [fixture]`) loads a fixture and prints the scores; `fixtures/sample.json`
+  is a fully de-identified sample; `README.md` documents the metrics and how to freeze a real
+  engagement. Precision is the headline for the FP-reduction work (2.1 / 2.2 / 4.2); recall is
+  reported alongside so it can't be gamed by calling everything false.
+- **Deferred:** the *replay* itself — producing the `predicted` verdicts by re-running the
+  agent against a de-identified engagement snapshot — and wiring public suites (XBOW
+  validation-benchmarks, Cybench) as external fixtures. The scoring is the half that lets any
+  of those be shown better, not asserted better; it is in place for the replay to feed.
+- Test: `tests/evalscoretest.py` (pure) — the confusion counts and every ratio on a hand-built
+  set, the normaliser's synonyms and the unlabelled drop, empty input, and the bundled fixture
+  loading and scoring in range.
 
 ---
 

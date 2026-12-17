@@ -63,6 +63,13 @@ const uiLoginForm = `<!doctype html><html><head><title>Sign in</title>
   <input type="password" name="password" id="password">
   <button type="submit" id="go">Sign in</button>
 </form>
+<script>
+ document.addEventListener('pointermove', event => {
+   if (event.isTrusted) window.fixturePointer = {
+     x: event.clientX, y: event.clientY, screenX: event.screenX, screenY: event.screenY
+   };
+ });
+</script>
 </body></html>`
 
 const uiHome = `<!doctype html><html><head><title>Dashboard</title></head><body>
@@ -234,6 +241,50 @@ func clickDisplay(t *testing.T, v *viewer, x, y int) {
 	}
 }
 
+// fixtureOrigin uses a real RFB pointer move to locate the painted fixture.
+// The browser's outer and inner heights may briefly disagree with the window
+// tree on a busy runner. Wait for trusted pointer delivery without clicking or
+// using DevTools to inject an event, then use that viewport-to-screen offset.
+func fixtureOrigin(t *testing.T, v *viewer, s *Session) (left, top int, scale float64) {
+	t.Helper()
+	const x, y = 320, 320
+	if err := v.pointer(x-2, y, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.pointer(x, y, 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(s.tab, 8*time.Second)
+	defer cancel()
+	var point *struct {
+		X       float64 `json:"x"`
+		Y       float64 `json:"y"`
+		ScreenX float64 `json:"screenX"`
+		ScreenY float64 `json:"screenY"`
+		Scale   float64 `json:"scale"`
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := chromedp.Run(ctx, chromedp.Evaluate(
+			"window.fixturePointer ? {...window.fixturePointer, scale: devicePixelRatio} : null", &point)); err != nil {
+			t.Fatalf("could not observe delivery of the RFB pointer to the fixture: %v", err)
+		}
+		// Chrome can deliver a trusted event for its initial cursor position
+		// before our RFB move is processed. Match the point we actually sent.
+		if point != nil && point.Scale > 0 &&
+			math.Abs(point.ScreenX*point.Scale-x) <= 1 && math.Abs(point.ScreenY*point.Scale-y) <= 1 {
+			return int(math.Round((point.ScreenX - point.X) * point.Scale)),
+				int(math.Round((point.ScreenY - point.Y) * point.Scale)), point.Scale
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the fixture did not receive a trusted RFB pointer move")
+		case <-tick.C:
+		}
+	}
+}
+
 func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
 	exe := desktopSkip(t)
 	app := newUIApp(t)
@@ -248,14 +299,14 @@ func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
 
 	v, lines := openTestViewer(t, ctx, s)
 
-	left, top := contentOrigin(t, ctx, s, "Sign in")
+	left, top, scale := fixtureOrigin(t, v, s)
 
 	for _, item := range []struct{ selector, value string }{{"#username", "ops"}, {"#password", "Secret1"}, {"#go", ""}} {
 		x, y, ok := fieldRect(s, item.selector)
 		if !ok {
 			t.Fatalf("no position for %s", item.selector)
 		}
-		clickDisplay(t, v, int(x)+left, int(y)+top)
+		clickDisplay(t, v, int(math.Round(float64(x)*scale))+left, int(math.Round(float64(y)*scale))+top)
 		if err := v.typeString(item.value); err != nil {
 			t.Fatal(err)
 		}
@@ -281,20 +332,20 @@ func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
 	// The POST with its body, and the response that followed the redirect.
 	post := findPOST(seen)
 	if post == nil {
-		t.Fatalf("the sign-in POST was not recorded: %v", eventsOf(seen, "http"))
+		t.Fatal("the fixture's sign-in POST was not recorded")
 	}
 	body, _ := post["request_body"].(string)
 	if !strings.Contains(body, "username=ops") ||
 		!strings.Contains(body, "password=Secret1") {
-		t.Fatalf("the POST body was not recorded: %q", body)
+		t.Fatal("the captured POST body did not contain both expected fixture fields")
 	}
 	if post["status"] != float64(303) || post["redirect_to"] != "/home" {
 		t.Fatalf("redirect not recorded: status=%v location=%v", post["status"], post["redirect_to"])
 	}
 	if doc := findDoc200(seen); doc == nil {
-		t.Fatalf("the dashboard's response was not recorded: %v", eventsOf(seen, "http"))
+		t.Fatal("the fixture's dashboard response was not recorded")
 	} else if rb, _ := doc["response_body"].(string); !strings.Contains(rb, "Welcome back") {
-		t.Fatalf("the dashboard's response body was not recorded: %q", rb)
+		t.Fatal("the captured dashboard response body did not contain the fixture marker")
 	}
 
 	// This must come from the running snapshot loop, before finishing.

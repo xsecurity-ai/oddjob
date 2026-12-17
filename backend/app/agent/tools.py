@@ -755,6 +755,66 @@ def build(session: AsyncSession, project: Project | None, user: User,
                            "body": f.body, "source": f.source} for f in rows],
                 "total": len(rows), "scope": project.code}
 
+    async def plan_campaign(limit: int = 10, kind: str = "all") -> dict:
+        """A DRY-RUN campaign plan for this engagement: the highest-value
+        hosts, the skills each host's fingerprint matches, and the Ghost tasks
+        those skills would run — each marked `queue` (recon-tier, in scope, so
+        auto-eligible), `confirm` (active-tier, needs the plan-confirm),
+        `operator` (operator-run, draft it for a person) or `refused` (out of
+        scope/RoE). It queues NOTHING: review it, then run the pieces you
+        choose. `kind='web'` restricts to hosts with a web surface."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.plan(session, project, limit=limit, kind=k)
+
+    async def fanout_campaign(limit: int = 10, kind: str = "all",
+                              workers: int = 0) -> dict:
+        """Split the campaign plan into DISJOINT host shards for parallel
+        sub-agents — no host in two shards — each with a slice of the shared
+        connection budget (a few agents, one budget divided, so parallel work
+        never becomes a DoS). Queues nothing: it is the division of labour.
+        `workers` caps how many sub-agents (0 = the default cap)."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.fanout(session, project,
+                                         workers=workers or None,
+                                         limit=limit, kind=k)
+
+    async def run_campaign(limit: int = 10, kind: str = "all",
+                           confirm: bool = False) -> dict:
+        """Run `plan_campaign`'s plan. With confirm=false (the default) it
+        queues NOTHING and returns the plan; with confirm=true it queues the
+        auto-eligible (recon-tier, in-scope) tasks and ONLY those — `confirm`
+        and `operator` tasks are held, `refused` never run. Each queue goes
+        through the same Ghost-task chokepoint as `task_ghost`, so scope and
+        the RoE are enforced once, and each is recorded to the fact-graph.
+        Review the plan with `plan_campaign` first; this is the go."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        if focus is not None:
+            return {"error": (f"refused: this session is bound to "
+                              f"{focus.host}. A campaign spans the whole "
+                              f"engagement — run it from an unbound session, or "
+                              f"task this host directly with `task_ghost`."),
+                    "bound_to": focus.host}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.execute(session, project, user, limit=limit,
+                                          kind=k, confirm=confirm)
+
     async def exploit_leads(host: str = "", product: str = "",
                             version: str = "", limit: int = 15) -> dict:
         """Public exploits and CVEs that might apply.
@@ -2092,6 +2152,26 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
              rank_targets),
+        Tool("plan_campaign",
+             "A DRY-RUN plan across this engagement's top-ranked hosts: the "
+             "skills each host's fingerprint matches and the Ghost tasks they "
+             "would run, each marked queue (auto-eligible), confirm (needs the "
+             "plan-confirm), operator (draft for a person) or refused (out of "
+             "scope/RoE). Queues NOTHING — review it, then run what you choose. "
+             "The orchestrator's view of 'what next', in one call.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]}}),
+             plan_campaign),
+        Tool("fanout_campaign",
+             "Split the campaign plan into DISJOINT host shards for parallel "
+             "sub-agents (no host in two shards), each with a slice of the "
+             "shared connection budget — a few agents, one budget divided, so "
+             "parallel work never becomes a DoS. Queues nothing; it is the "
+             "division of labour. `workers` caps the sub-agent count.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]},
+                   "workers": {"type": "integer"}}),
+             fanout_campaign),
         Tool("find_by_technology",
              "Hosts running a given technology — php, wordpress, nginx, "
              "jboss. Matches service product, version and banner, and "
@@ -3905,6 +3985,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "kind": {"type": "string",
                             "enum": ["fact", "intent", "hint"]}},
                   ["subject", "body"]), record_fact, writes=True),
+        Tool("run_campaign",
+             "Run plan_campaign's plan. confirm=false (default) queues nothing "
+             "and returns the plan; confirm=true queues the auto-eligible "
+             "(recon-tier, in-scope) tasks and ONLY those — confirm/operator "
+             "tasks are held, refused never run. Routes each queue through the "
+             "same chokepoint as task_ghost (scope + RoE enforced once) and "
+             "records it to the fact-graph. Review with plan_campaign first.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]},
+                   "confirm": {"type": "boolean"}}),
+             run_campaign, writes=True),
         Tool("add_target", "Add a host to this engagement. It is recorded as "
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},

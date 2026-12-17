@@ -29,6 +29,7 @@ from .. import (
     slack,
     timeline,
     trafficcrypto,
+    traps,
     verification,
 )
 from ..db import get_session
@@ -1320,7 +1321,19 @@ async def _set_verification(
             # writes which quotes landed and when, so a refusal is itself
             # recorded evidence of what was missing.
             report = await verification.evaluate(session, v, persist=True)
-            if report.supported:
+            if report.supported and await traps.is_likely(session, t.id):
+                # Trap-aware gate (4.2): the evidence is verbatim, but the host
+                # is flagged a suspected honeypot, where a "success" is exactly
+                # what it wants you to believe. Downgrade to could-not-determine
+                # rather than promote — never auto-validate a trap's answer.
+                if v.verification_status != "cannot_confirm":
+                    v.verification_status = "cannot_confirm"
+                    did = True
+                unsupported.append(vid)
+                reasons[vid] = ("target is flagged trap-likely (suspected "
+                                "honeypot): a success here is "
+                                "could-not-determine, not verified")
+            elif report.supported:
                 if v.verification_status != "verified":
                     v.verification_status = "verified"
                     did = True
