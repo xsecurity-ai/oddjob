@@ -44,6 +44,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ROOT = _pathlib.Path(__file__).resolve().parents[2]
@@ -84,9 +85,10 @@ from app.agent.tools import build  # noqa: E402
 # That is what makes this check possible without a hook in tools.py — and
 # it is why the check does not need to touch that file, which two other
 # agents are editing.
-AGENT = {t.name: t for t in build(None, None, None, allow_writes=True,
+_project = SimpleNamespace(id=1, code="MCPT")
+AGENT = {t.name: t for t in build(None, _project, None, allow_writes=True,
                                   scope_ids=None, role="admin")}
-AGENT_READS = {t.name for t in build(None, None, None, allow_writes=False,
+AGENT_READS = {t.name for t in build(None, _project, None, allow_writes=False,
                                      scope_ids=None, role="admin")}
 check("agent surface enumerated without a database", len(AGENT) >= 20,
       f"{len(AGENT)} tools")
@@ -222,6 +224,10 @@ check("manifest and MCP registry hold the same names",
       f"{len(registered)} registered / {len(MANIFEST)} in manifest")
 check("every tool has a description the model can act on",
       all(len(t.description or "") > 30 for t in registered.values()))
+from app.intel_guide import GUIDE as TARGET_INTEL_GUIDE  # noqa: E402
+
+check("registered MCP Intel write tool carries the application-owned curation guide",
+      TARGET_INTEL_GUIDE.strip() in (registered["intel_change"].description or ""))
 check("declared params match the registered schemas",
       all(set(MANIFEST[n].required) ==
           set(t.input_schema.get("required", []))
@@ -465,6 +471,29 @@ check("add_target", run(M.add_target("MCPT", "web.acme.example",
 refused = run(M.add_target("MCPT", "web.corp.example"))
 check("the scope gate still has the last say over MCP",
       "error" in refused, refused.get("detail"))
+
+print("\n--- target intel over MCP ---")
+mount = run(M.intel_ls(project="MCPT"))
+tid = next((x["target_id"] for x in mount.get("items", [])
+            if x.get("host") == "web.acme.example"), None)
+check("intel ls resolves a host to its stable target ID", tid is not None, mount)
+if tid is not None:
+    note = f"/targets/{tid}/intel/notes.md"
+    body = "# Entry points\n\nThe /sso/callback route was documented."
+    made = run(M.intel_change("MCPT", tid, [{"op": "put", "path": note, "body": body,
+                                             "expected": "absent"}]))
+    check("intel change commits through the API", len(made.get("changed", [])) == 1, made)
+    text = run(M.intel_read(path=note))
+    check("intel read accepts a path and an omitted project", "/sso/callback" in str(text), text)
+    found = run(M.intel_find(name="notes.md", project="MCPT"))
+    check("intel find matches a filename without returning the body",
+          note in str(found) and body not in str(found), found)
+    hits = run(M.intel_grep("/sso/callback", files_only=True))
+    check("intel grep can discover paths without content over MCP",
+          note in str(hits) and "was documented" not in str(hits), hits)
+check("intel change is annotated as a potentially destructive write",
+      MANIFEST["intel_change"].writes and MANIFEST["intel_change"].destructive
+      and "project" in MANIFEST["intel_change"].required)
 
 run(M.bulk_import("MCPT", services=[
     {"host": "web.acme.example", "port": 443, "protocol": "tcp", "state": "open",

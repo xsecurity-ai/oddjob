@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,38 @@ EXCLUDED_URLS = os.environ.get(
     "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
     "api/ghosts/heartbeat,api/auth/setup-required,api/events,healthz,metrics",
 )
+_INTEL_URLS = r"/api/intel(?:/|$)"
 
+
+class _IntelURLFilter(logging.Filter):
+    """Paths are user-curated data; do not log a read/list query string."""
+
+    def filter(self, record):
+        args = record.args
+        index = 2 if record.name == "uvicorn.access" else 1
+        if isinstance(args, tuple) and len(args) > index:
+            raw = str(args[index])
+            try:
+                path = urlsplit(raw).path
+            except ValueError:
+                return True
+            if "/api/intel/" in path and "?" in raw:
+                record.args = (*args[:index], raw.split("?", 1)[0], *args[index + 1:])
+        return True
+
+
+def redact_intel_urls() -> None:
+    for name in ("uvicorn.access", "httpx"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _IntelURLFilter) for f in logger.filters):
+            logger.addFilter(_IntelURLFilter())
+
+    # The HTTPX instrumentor reads its exclusions from the OTel environment
+    # when instrument() runs; it silently ignores an excluded_urls kwarg.
+    name = "OTEL_PYTHON_HTTPX_EXCLUDED_URLS"
+    existing = os.environ.get(name, os.environ.get("OTEL_PYTHON_EXCLUDED_URLS", ""))
+    if _INTEL_URLS not in existing.split(","):
+        os.environ[name] = ",".join(filter(None, (existing, _INTEL_URLS)))
 
 
 def _sqlalchemy_instrumentable() -> bool:
@@ -91,7 +123,9 @@ def setup_tracing(app) -> bool:
     # to THIS app rather than patching FastAPI itself, so the test suite can
     # build other apps without inheriting a tracer pointed at a collector
     # that is not there.
-    FastAPIInstrumentor.instrument_app(app, excluded_urls=EXCLUDED_URLS)
+    # URL spans can contain query parameters (including a curated file path).
+    exclusions = ",".join(filter(None, (EXCLUDED_URLS, _INTEL_URLS)))
+    FastAPIInstrumentor.instrument_app(app, excluded_urls=exclusions)
 
     # SQLAlchemyInstrumentor pins itself to sqlalchemy < 2.1.0 and, on
     # anything newer, logs an ERROR and then instruments nothing. This
@@ -107,6 +141,7 @@ def setup_tracing(app) -> bool:
         SQLAlchemyInstrumentor().instrument(enable_commenter=True)
 
     AsyncPGInstrumentor().instrument()
+    redact_intel_urls()
     HTTPXClientInstrumentor().instrument()
 
     log.info("tracing enabled, exporting to %s", ENDPOINT)

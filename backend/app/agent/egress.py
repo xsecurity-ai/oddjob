@@ -185,9 +185,15 @@ async def guard(tool_name: str, args: dict | None) -> EgressDecision | None:
     the first refusal.
     """
     from . import gate
+    from .inteltools import LOCAL_INTEL_TOOLS
     ctx = gate.current()
     if ctx is None:
         return None
+
+    if tool_name in LOCAL_INTEL_TOOLS:
+        # URL-shaped text here is local Markdown or a search operand, not
+        # a destination. The approval gate still matches the complete call.
+        return EgressDecision(allow=True)
 
     dests = destinations(args or {})
     if not dests:

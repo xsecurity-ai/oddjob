@@ -48,7 +48,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses as addr_mod
-from .. import audit, clouds, collateral, geoip, lookups
+from .. import audit, clouds, collateral, geoip, intel, lookups
 from .. import merge as merge_mod
 from ..db import get_session
 from ..domains import registrable
@@ -1335,6 +1335,8 @@ async def merge_targets(body: MergeIn, host: str = Query(...),
     await session.commit()
     await broker.publish("targets", action="merge", host=dst.host,
                          project=pr.code)
+    if done.intel_files_moved:
+        await intel.publish(session, dst.id, "merge")
     for ch in ("services", "vulns", "web"):
         await broker.publish(ch, action="merge", project=pr.code)
     return {"ok": True, "surviving": dst.host, "removed": p.source,

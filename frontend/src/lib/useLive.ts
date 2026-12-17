@@ -71,7 +71,7 @@ const DATA = ['target', 'stats', 'explore', 'timeline']
 const KIND_KEYS: Record<string, string[]> = {
   agents: ['agents', 'ghost', 'enumerate-pending', 'targets-unscanned', 'web-pending',
            'probe-pending', 'standing-order'],
-  targets: [...DATA, 'enumerate', 'takeovers', 'scope-', 'dns-records', 'merge-plan',
+  targets: [...DATA, 'intel', 'enumerate', 'takeovers', 'scope-', 'dns-records', 'merge-plan',
             'web-pending', 'probe-pending', 'asset-search', 'tags', 'tagged'],
   services: [...DATA, 'services'],
   vulns: [...DATA, 'vuln', 'remediation'],
@@ -80,13 +80,14 @@ const KIND_KEYS: Record<string, string[]> = {
   c2: [...DATA, 'c2', 'proxy-grants'],
   credentials: [...DATA, 'credentials', 'secret', 'test-accounts', 'test-account-recordings'],
   tags: [...DATA, 'tags', 'tagged'],
-  projects: [...DATA, 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
+  projects: [...DATA, 'intel', 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
+  intel: ['intel', 'target-detail'],
   reports: ['report', 'pack-history', 'pack-usage'],
   // A log book write also lands on the target's timeline (DATA).
   logbook: [...DATA, 'logbook'],
   actions: ['actions', 'audit'],
   users: ['users', 'groups', 'acl', 'me', 'api-keys'],
-  acl: ['acl', 'users', 'groups', 'project', 'me'],
+  acl: ['acl', 'users', 'groups', 'project', 'me', 'intel'],
   settings: ['settings', 'site-health', 'slack-bot-status', 'project-slack',
              'auth-methods', 'project-config'],
 }

@@ -9,12 +9,13 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .agentseal import AgentSeal
 from .db import init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
+from .intel import IntelError
 from .routers import (
     accounts as accountroutes,
 )
@@ -41,6 +42,7 @@ from .routers import (
     google,
     health,
     identity_diff,
+    intel,
     logbook,
     magic,
     meta,
@@ -139,7 +141,8 @@ async def lifespan(app: FastAPI):
     # queues scans against a client, so every candidate is re-gated and
     # the whole thing is paced. See app/automation.py.
     from .automation import worker as standing_orders
-    standing_orders.start()
+    if os.environ.get("ODDJOB_STANDING_ORDERS", "1") != "0":
+        standing_orders.start()
 
     # Reading the JavaScript a client's own pages serve. Unlike the
     # standing orders above this has NO switch and runs for every
@@ -633,7 +636,7 @@ from .metrics import (  # noqa: E402
     start_runtime_monitors,
     stop_runtime_monitors,
 )
-from .tracing import setup_tracing  # noqa: E402
+from .tracing import redact_intel_urls, setup_tracing  # noqa: E402
 
 # ORDER. `add_middleware` prepends, so the LAST one added is the
 # outermost and therefore the last to touch a response on the way out.
@@ -748,6 +751,7 @@ setup_metrics(app)
 # the ones SecurityHeaders and Gatekeeper short-circuit. A trace that stops
 # at the gate cannot tell you why the gate refused. No-op unless
 # OTEL_EXPORTER_OTLP_ENDPOINT is set -- see tracing.py.
+redact_intel_urls()
 setup_tracing(app)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
@@ -765,7 +769,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           reports_draft.router, reports.router,
           audit.router,
           vulnfeeds.router,
-          health.router,
+          health.router, intel.router,
           logbook.router,
           tags.router,
           categories.router,
@@ -775,6 +779,11 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           meta.router,
           accountroutes.router, accountroutes.task_router):
     app.include_router(r)
+
+
+@app.exception_handler(IntelError)
+async def intel_error(_request: Request, exc: IntelError):
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
 
 # The MCP server, served from this app so a client needs no local checkout:
 # `claude mcp add --transport http oddjob https://HOST/mcp --header
@@ -853,7 +862,7 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
-                  "settings", "health", "agent", "c2", "timeline", "software")
+                  "settings", "health", "agent", "c2", "timeline", "software", "intel")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

@@ -449,8 +449,13 @@ jobs:
           DEPLOY_DIR: ${{ secrets.ODDJOB_DEPLOY_DIR }}
         run: |
           set -euo pipefail
+          # The Compose directory is operational config, not a secret, so it
+          # defaults to the standard install path when ODDJOB_DEPLOY_DIR is
+          # unset -- which is why this step never ran. HOST and KEY stay
+          # required below, and setting the secret still overrides this.
+          DEPLOY_DIR="${DEPLOY_DIR:-/opt/oddjob}"
           if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_KEY" || "$DEPLOY_DIR" != /* ]]; then
-            echo "::error::Set the deployment host, SSH key, and absolute Compose directory"
+            echo "::error::Set the deployment host and SSH key (ODDJOB_DEPLOY_HOST / ODDJOB_DEPLOY_SSH_KEY)"
             exit 1
           fi
           # Quote one argument for the remote POSIX shell, including apostrophes.
@@ -486,9 +491,11 @@ jobs:
           # running. .Image is the resolved image ID (sha256:…), not the
           # tag, so a force-recreate that pulled nothing — registry lag —
           # would show the old ID and read as "deployed but unchanged"
-          # rather than a clean success.
+          # rather than a clean success. Resolve the container through the
+          # Compose service: the real name is "<project>-app-1", so a bare
+          # "docker inspect oddjob-app" is "no such object" and fails the step.
           sleep 5
-          image_id=$(remote 'docker inspect oddjob-app --format "{{.Image}}"')
+          image_id=$(remote "cd $deploy_dir && docker inspect \$(docker compose ps -q app) --format '{{.Image}}'")
           echo "| container | running image |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
           echo "| oddjob-app | \`${image_id:0:19}…\` |" >> "$GITHUB_STEP_SUMMARY"

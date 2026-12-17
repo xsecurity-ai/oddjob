@@ -23,11 +23,13 @@ import contextlib
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from _pg import connect, create_database, drop_database, sa_url
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from psycopg.errors import CheckViolation
 from sqlalchemy import create_engine, inspect
 
 #: The backend root: where alembic.ini is, and what every subprocess
@@ -575,6 +577,85 @@ with scratch("reports") as (url, env):
             check("the rendered attachment keeps its original bytes",
                   con.execute("SELECT data FROM legacy_report_renders WHERE report_id = %s",
                               (rid,)).fetchone() == (artifact,))
+
+
+with scratch("intelagents") as (url, env):
+    print("\n== reserving the virtual AGENTS.md path preserves stored target intel ==")
+    before, under = "b688bc306d9e", "e51a06bd2c38"
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", before], cwd=BACKEND,
+                   env=env, capture_output=True, text=True, timeout=300, check=True)
+    with connect(url) as con:
+        pid = con.execute(
+            "INSERT INTO projects (code, name, status, slack_delivery, created_at, updated_at) "
+            "VALUES ('ACME', 'ACME example', 'active', 'site', now(), now()) RETURNING id"
+        ).fetchone()[0]
+        tid = con.execute(
+            "INSERT INTO targets (project_id, host, kind, hacked, created_at, updated_at) "
+            "VALUES (%s, 'acme.example', 'host', false, now(), now()) RETURNING id", (pid,)
+        ).fetchone()[0]
+        # A live root head can coexist with old tombstones of that same path.
+        # A maximum-length descendant must also get an addressable new path.
+        original = [(1, "AGENTS.md", "[[intel-file:3]]", None),
+                    (2, "AGENTS.md", "deleted draft", datetime(2026, 1, 2, tzinfo=UTC)),
+                    (3, "AGENTS.md/" + "a" * 499 + ".md", "long-path note", None)]
+        untouched = [(4, "legacy-AGENTS-1.md/child.md", "occupies a directory", None),
+                     (5, "legacy-AGENTS-1-1.md", "occupies a tombstone",
+                      datetime(2026, 1, 3, tzinfo=UTC)),
+                     (6, "notes/AGENTS.md", "nested file", None),
+                     (7, "AGENTS.md.backup.md", "similar filename", None),
+                     (8, "agents.md", "lowercase file", None)]
+        for fid, path, body, deleted in original + untouched:
+            con.execute(
+                "INSERT INTO intel_files (id, target_id, path, body, revision, deleted_at, "
+                "updated_by, source, created_at, updated_at) "
+                "VALUES (%s, %s, %s, %s, 1, %s, 'operator', 'web', now(), now())",
+                (fid, tid, path, body, deleted))
+            con.execute(
+                "INSERT INTO intel_revisions (file_id, revision, path, body, operation, actor, "
+                "source, reason, created_at) VALUES (%s, 1, %s, %s, %s, 'operator', 'web', '', now())",
+                (fid, path, body, "remove" if deleted else "write"))
+        con.execute("INSERT INTO intel_links (file_id, kind, ref_id) VALUES (1, 'intel-file', 3)")
+
+        result = subprocess.run([sys.executable, "-m", "alembic", "upgrade", under],
+                                cwd=BACKEND, env=env, capture_output=True, text=True, timeout=300)
+        check("upgrade succeeds with live and deleted reserved paths", result.returncode == 0,
+              result.stderr[-1500:] if result.returncode else "")
+        if result.returncode == 0:
+            heads = {fid: rest for fid, *rest in con.execute(
+                "SELECT id, path, body, revision, deleted_at, target_id FROM intel_files")}
+            paths = [heads[fid][0] for fid, *_ in original]
+            occupied = {path for _, path, *_ in untouched}
+            check("each recovered path is canonical and avoids files, directories and tombstones",
+                  len(set(paths)) == len(original)
+                  and all(p.isascii() and p.endswith(".md") and "/" not in p and len(p) <= 512
+                          and p != "AGENTS.md" and p not in occupied
+                          and not any(q.startswith(p + "/") for q in occupied) for p in paths))
+            check("the same heads retain their body, target and exact tombstone timestamp",
+                  len(heads) == len(original) + len(untouched)
+                  and all(heads[fid][1:] == [body, 2, deleted, tid]
+                          for fid, _, body, deleted in original))
+            check("paths outside the reserved namespace are unchanged",
+                  all(heads[fid] == [path, body, 1, deleted, tid]
+                      for fid, path, body, deleted in untouched))
+            for fid, path, body, _ in original:
+                history = con.execute(
+                    "SELECT revision, path, body, operation, reason FROM intel_revisions "
+                    "WHERE file_id = %s ORDER BY revision", (fid,)).fetchall()
+                check(f"file {fid} retains its old snapshot and records the move",
+                      len(history) == 2 and history[0][:3] == (1, path, body)
+                      and history[1][:4] == (2, heads[fid][0], body, "move")
+                      and path in history[1][4])
+            check("ID-based references are unchanged", con.execute(
+                "SELECT file_id, kind, ref_id FROM intel_links").fetchall() == [(1, "intel-file", 3)])
+
+            for fid, path in ((1, "AGENTS.md"), (2, "AGENTS.md/child.md")):
+                try:
+                    con.execute("UPDATE intel_files SET path = %s WHERE id = %s", (path, fid))
+                except CheckViolation as exc:
+                    rejected = exc.diag.constraint_name == "ck_intel_files_root_agents_reserved"
+                else:
+                    rejected = False
+                check(f"the database rejects {path} even outside the app", rejected)
 
 
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

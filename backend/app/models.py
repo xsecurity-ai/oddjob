@@ -823,6 +823,72 @@ class Target(Base, TimestampMixin):
         return sum(1 for a in self.addresses if a.geo_at is None)
 
 
+class IntelFile(Base, TimestampMixin):
+    """The current head of a target text file, including tombstones."""
+
+    __tablename__ = "intel_files"
+    __table_args__ = (
+        CheckConstraint("NOT (path = 'AGENTS.md' OR starts_with(path, 'AGENTS.md/'))",
+                        name="ck_intel_files_root_agents_reserved"),
+        Index("uq_intel_files_live_path", "target_id", "path", unique=True,
+              postgresql_where=text("deleted_at IS NULL")),
+        Index("ix_intel_files_target_origin", "target_id", "origin_key"),
+        Index("ix_intel_files_live_body_trgm", "body", postgresql_using="gin",
+              postgresql_ops={"body": "gin_trgm_ops"},
+              postgresql_where=text("deleted_at IS NULL")),
+        Index("ix_intel_files_live_path_trgm", "path", postgresql_using="gin",
+              postgresql_ops={"path": "gin_trgm_ops"},
+              postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str] = mapped_column(String(512))
+    body: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(32))
+    origin_key: Mapped[str | None] = mapped_column(String(100))
+    origin_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class IntelRevision(Base):
+    """Immutable snapshot of a file head at a particular version."""
+
+    __tablename__ = "intel_revisions"
+    __table_args__ = (UniqueConstraint("file_id", "revision"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("intel_files.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(String(512))
+    body: Mapped[str] = mapped_column(Text)
+    operation: Mapped[str] = mapped_column(String(16))
+    actor: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IntelLink(Base):
+    """Typed mentions derived from live heads; not an access grant."""
+
+    __tablename__ = "intel_links"
+    __table_args__ = (
+        UniqueConstraint("file_id", "kind", "ref_id"),
+        Index("ix_intel_links_reference", "kind", "ref_id"),
+        CheckConstraint("kind IN ('finding', 'web', 'logbook', 'poc', 'intel-file')",
+                        name="ck_intel_links_kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("intel_files.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    ref_id: Mapped[int] = mapped_column(Integer)
+
+
 class TargetAddress(Base, TimestampMixin):
     """One address, within one project.
 
