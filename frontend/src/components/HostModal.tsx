@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, createContext, lazy, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent,
   DialogTitle, Divider, IconButton, List, ListItemButton, ListItemText, MenuItem,
@@ -18,7 +18,7 @@ import { Timeline } from './Timeline'
 import { LogBook } from './LogBook'
 import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
-import { TargetAgentPane } from './TargetAgentPane'
+import { ViewBoundary } from './ViewBoundary'
 import { ShareTargetDialog } from './ShareTargetDialog'
 import { WafEvidence } from './WafEvidence'
 import { useStoredFlag } from '../lib/useStoredFlag'
@@ -26,6 +26,8 @@ import { useAuth } from '../lib/auth'
 import { parse, push } from '../lib/route'
 import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
+
+const TargetAgentPane = lazy(() => import('./TargetAgentPane').then((m) => ({ default: m.TargetAgentPane })))
 
 /* --------------------------------------------------------------------------
    A single modal instance lives at the app root; any grid cell opens it via
@@ -1125,7 +1127,11 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
                 borderTop: { xs: `1px solid ${alpha(neon.cyan, 0.3)}`, md: 'none' },
                 minHeight: 0, display: 'flex', flexDirection: 'column',
                 backgroundColor: alpha(neon.bgDeep, 0.6) }}>
-                <TargetAgentPane project={at.project} host={at.host} />
+                <ViewBoundary>
+                  <Suspense fallback={<Typography role="status" sx={{ p: 2 }}>Opening agent pane…</Typography>}>
+                    <TargetAgentPane project={at.project} host={at.host} />
+                  </Suspense>
+                </ViewBoundary>
               </Box>
             </>
           ) : (

@@ -202,7 +202,6 @@ export function WebView({ project }: { project: string | null }) {
       limit: table.query.pageSize,
       offset: table.query.page * table.query.pageSize,
     }),
-    placeholderData: (prev) => prev,
   })
 
   // The three numbers behind the chooser. Deliberately NOT given
@@ -221,7 +220,6 @@ export function WebView({ project }: { project: string | null }) {
       filters: table.query.filters || undefined,
       logic: table.query.logic,
     }),
-    placeholderData: (prev) => prev,
   })
 
   // Taken off `table` rather than called through it. useServerTable

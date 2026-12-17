@@ -37,6 +37,7 @@
 import { renderToString } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TableGrid, EmptyRows } from '../src/components/TableGrid'
+import { DataTable } from '../src/components/DataTable'
 import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentPanel } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
@@ -87,6 +88,15 @@ const columns: ColumnDef[] = [
 ]
 
 console.log('== the table renders ==')
+const loadingTable = renderToString(
+  <QueryClientProvider client={new QueryClient()}>
+    <DataTable rows={rows} columns={columns} loading />
+  </QueryClientProvider>)
+check('loading rows keep search available', /<input[^>]*placeholder="search"[^>]*>/.test(loadingTable))
+check('loading shows a status instead of exposing old rows',
+      loadingTable.includes('Loading rows…') && !loadingTable.includes('a.acme.example'))
+check('loading prevents exporting old rows', /<button[^>]*disabled=""[^>]*>[^]*?Export<\/button>/.test(loadingTable))
+
 const html = renderToString(
   <TableGrid rows={rows} columns={columns} columnVisibility={{ port: false }}
     sort={[{ field: 'host', sort: 'asc' }]} onSort={() => {}} density="compact"
@@ -200,23 +210,13 @@ function primed() {
   return qc
 }
 
-/** The panel under the two providers it reads from. `AuthProvider`
- *  is there for `SlackHandlePrompt`, which the panel renders because
- *  it is the one component every signed-in view mounts with the open
- *  engagement in hand. */
+/** An open panel with the cached conversations available. */
 const mount = (qc: QueryClient) => renderToString(
   <QueryClientProvider client={qc}>
-    <AuthProvider>
-      <AgentPanel project="ACME" open onClose={() => {}} />
-    </AuthProvider>
+    <AgentPanel project="ACME" open onClose={() => {}} />
   </QueryClientProvider>)
 
-// Two components under here read `window.localStorage` while
-// rendering — the handle prompt and the panel's docked/popped-out
-// preference — and node has no window at all. The shim is the
-// smallest thing that lets a server render reach them, and doubling
-// as the preference store is what makes the popped-out shape
-// testable below.
+// The drawer's docked/popped-out preference reads localStorage.
 const store: Record<string, string> = {}
 ;(globalThis as { window?: unknown }).window = {
   // The handle prompt asks the URL whether it is on a project page.

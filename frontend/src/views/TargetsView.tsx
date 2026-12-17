@@ -13,6 +13,7 @@ import { api, type Target } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { useServerTable } from '../lib/useServerTable'
+import { TARGET_TABS, TARGET_TABLE, targetPageOptions } from '../lib/targetTable'
 import { CloudTargetsPanel } from '../components/CloudTargetsPanel'
 import { CollateralPanel } from '../components/CollateralPanel'
 import { useHostModal } from '../components/HostModal'
@@ -179,7 +180,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const { open } = useHostModal()
   const writable = canWrite(project)
-  const [tab, setTab] = useTab(['scope', 'cloud', 'collateral'], 'scope',
+  const [tab, setTab] = useTab(TARGET_TABS, 'scope',
                                 useRouteParam('tab'))
   const [importing, setImporting] = useState(false)
   // The target that would be absorbed and removed.
@@ -223,31 +224,8 @@ export function TargetsView({ project }: { project: string | null }) {
   // once per row. The browser then split it into two tabs and
   // counted two gaps out of it; both of those are the server's job
   // now, which is what made paging possible at all.
-  const table = useServerTable('targets', {
-    sort: 'host', order: 'asc', pageSize: 100,
-    filterable: ['host', 'kind', 'geo_country', 'tag', 'ip_address', 'alive',
-                 'hacked', 'color', 'observed_waf', 'reachability'],
-  })
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['targets', project, tab, table.query],
-    queryFn: () => api.targetPage({
-      project: project ?? undefined,
-      q: table.query.q || undefined,
-      sort: table.query.sort,
-      order: table.query.order,
-      // The tab IS the filter. `cloud_family` is computed from the
-      // host rather than stored, so this cannot be a plain column
-      // filter -- see `_cloud_ids`, which applies the same
-      // classifier the API exposes.
-      cloud: tab === 'cloud',
-      limit: table.query.pageSize,
-      offset: table.query.page * table.query.pageSize,
-      filters: table.query.filters || undefined,
-      logic: table.query.logic,
-    }),
-    enabled: !!project,
-    placeholderData: (prev) => prev,
-  })
+  const table = useServerTable('targets', TARGET_TABLE)
+  const { data, isLoading, error } = useQuery(targetPageOptions(project, tab, table.query))
   const { setTotal, setPage } = table
   // The color the grid is filtered to by a legend click, if any.
   const colorFilter = (table.filterModel.items.find(
@@ -355,7 +333,6 @@ export function TargetsView({ project }: { project: string | null }) {
     queryKey: ['target-tags-map', project, rowIds.join(',')],
     queryFn: () => api.tagsMap(project!, 'target', rowIds),
     enabled: !!project && rowIds.length > 0,
-    placeholderData: (prev) => prev,
   })
   const tagMap = useMemo(() => tagMapQ.data ?? {}, [tagMapQ.data])
 
