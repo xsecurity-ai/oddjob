@@ -175,9 +175,14 @@ results to `budget.py`.
   `b2f7a4c91d6e`). Project-scoped routes `GET`/`POST /api/facts` (`require_project`
   readonly/user), agent tools `read_facts` / `record_fact`, and their MCP wrappers. Reads
   filter hard on `project_id`, so one engagement's memory is invisible to another.
-- **Deferred:** `budget.py` — when tool results are dropped, prefer regenerating from the
-  fact-graph over a blind re-call; the placeholder points at the fact subject. (The
-  substrate is in place; wiring it into the drop path is a follow-up.)
+- **Shipped (recall pointer):** `budget.py` `fit()` takes a `recall_tool`; when a project is in
+  view the caller (`routers/agent.py`, `slackchat.py`) passes `read_facts`, and a dropped
+  result's placeholder points the model at recalling a distilled fact from the fact-graph before
+  re-running the whole tool — cheaper than regenerating 200 rows. With no project (the
+  all-engagements scope) there is no fact-graph, so the plain placeholder stands.
+- **Deferred:** INLINE regeneration — the drop path reading the fact-graph itself and
+  substituting the distilled fact's text (and naming the exact subject), rather than pointing
+  the model at `read_facts`. That needs the DB in the (currently pure) trim path.
 - Cross-engagement technique KB (P2 follow-up): index past logbook/findings so FP signatures
   (challenge-token keys, non-canonical token formats, distro backports, advertised≠accepted)
   are recalled, not rediscovered.
