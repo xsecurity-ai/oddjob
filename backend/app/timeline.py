@@ -165,8 +165,8 @@ NOTEWORTHY_FIELDS = frozenset({
 #: the hand-rolled equivalent in `routers/scans.py`. A clause that does NOT
 #: start with a bare identifier and a colon is therefore not a field diff at
 #: all — it is prose written by a deliberate operation, and the two that
-#: produce it are a rename ("named corp.com from a reverse lookup on …")
-#: and a merge ("merged acme.example into corp.com: 2 findings moved").
+#: produce it are a rename ("named corp.example from a reverse lookup on …")
+#: and a merge ("merged acme.example into corp.example: 2 findings moved").
 #: Both are exactly the kind of thing the digest should count, so an
 #: unrecognised clause is treated as noteworthy rather than ignored. The
 #: failure mode of that choice is an occasional extra count; the failure

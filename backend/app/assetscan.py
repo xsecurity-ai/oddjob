@@ -111,19 +111,15 @@ TIMEOUT = 300.0
 
 #: Address space ceiling for a scanner subprocess.
 #:
-#: Nothing bounded opengrep before this. On a batch of large bundles
-#: opengrep-core reached 1.8G resident and 2.7G virtual while this
-#: process was holding the same bodies, and the container's 2G cgroup
-#: killed whichever of the two the kernel picked -- 126 times in a
-#: row, so oddjob.helms.world served 502 to everything for forty
-#: minutes. A ceiling HERE turns a scan that will not fit into one
-#: failed batch instead of an outage.
+#: Scanning large bundles can run the container out of memory while
+#: the application still holds the same bodies. A process ceiling
+#: turns a scan that will not fit into a failed batch instead of an outage.
 #:
 #: Against ADDRESS SPACE, not resident size: Linux has not enforced
 #: RLIMIT_RSS since 2.6, so RLIMIT_AS is the only one the kernel will
 #: honour. That means the number has to clear opengrep's real virtual
 #: footprint rather than its resident one, or every scan fails
-#: instead -- 2.7G was the figure measured, so 3.5G here.
+#: instead.
 MEM_LIMIT_BYTES = 3584 * 1024 * 1024
 
 #: What opengrep will spend on one rule against one file, in MiB.
@@ -387,22 +383,14 @@ def shannon(value: str) -> float:
 
 #: Below this, a keyword-matched value is a word rather than a key.
 #:
-#: Measured on the estate's own false positives: the survivors of
-#: the first pass were English UI strings out of a localisation
-#: bundle ("The password you entered...") and telemetry event names
-#: (`eOTT_OneTimeCode`). Both are structured text and score well
-#: under this; a generated credential scores above it because that
-#: is what makes it a credential.
+#: UI strings and telemetry event names are structured text and often
+#: score below this; generated credentials tend to score higher.
 MIN_KEYWORD_ENTROPY = 3.2
 
 #: Longest a high-entropy string can be and still be a credential.
 #:
-#: Measured on 1,498 entropy findings from a live estate: 163 were
-#: over 200 characters and the commonest single length was 452 --
-#: inline source-map fragments, base64 fonts and data URIs. Nothing
-#: is ISSUED at that size. JWTs are the one long credential and they
-#: have their own detector and an `eyJ` prefix, so they do not come
-#: through here.
+#: Very long entropy hits are often inline source-map fragments,
+#: base64 fonts or data URIs. JWTs have their own detector.
 MAX_ENTROPY_LEN = 200
 
 #: How many entropy hits one file may produce before none of them is
@@ -412,12 +400,8 @@ MAX_ENTROPY_LEN = 200
 #: generated data, not a file with a secret in it. A real leaked
 #: credential is one or two in a file.
 #:
-#: Twelve because of where the real distribution falls, not because
-#: it is a round number: across the same estate the per-file counts
-#: were 311, 5, 4, 3, 3, 3, 3, 3, 2, 2 and nine files with 1. There
-#: is nothing at all between 5 and 311, so any cap in that gap
-#: separates the blob from the rest, and a low one leaves no room
-#: for a file that genuinely holds a handful.
+#: Leave room for a file with a handful of candidates while rejecting
+#: files with large clusters of generated data.
 MAX_ENTROPY_PER_FILE = 12
 
 #: A bare `www.`/host-looking string with a path. Caught separately
@@ -434,8 +418,8 @@ _WORD_JOINERS = re.compile(r"[-_.]+")
 def _compound_identifier(v: str) -> bool:
     """Is this words joined by separators rather than a generated value?
 
-    `ForeignTaxResidency_Investorsummary_Deceased_Message_YES_WARNING`
-    is a message constant. `Notification-sc-1ok6jey-0.gigMLv.Pending`
+    `ProductSummary_StockLevel_Status_Message_YES_WARNING`
+    is a message constant. `Notification-sc-demo42-0.Sample.PendingReview`
     is a resource key. Both have respectable entropy, both contain a
     credential-ish word somewhere, and neither is a secret.
 
@@ -450,9 +434,7 @@ def _compound_identifier(v: str) -> bool:
 
     **The trade, said plainly:** a passphrase-style secret —
     `correct-horse-battery-staple` — is this shape and would be
-    dropped. That is a real cost. It is worth paying because on the
-    estate this was measured against, the shape appeared 1,498 times
-    and was a credential none of them.
+    dropped. That is a trade-off against false positives from UI strings.
     """
     if not v:
         return False
@@ -550,7 +532,7 @@ def implausible_secret(value: str, detector: str) -> str | None:
         # No digits at all. Issued credentials essentially always
         # mix them in; a run of words joined by underscores is a
         # symbol somebody typed. On the estate this separated
-        # `eOTT_OneTimePassword` and `eOTT_NoPasswordAccountLogin`
+        # `ui_OneTimePassword` and `ui_NoPasswordAccountLogin`
         # -- telemetry event names -- from a base64 JWT that has
         # digits throughout and is worth looking at.
         if not any(ch.isdigit() for ch in v):

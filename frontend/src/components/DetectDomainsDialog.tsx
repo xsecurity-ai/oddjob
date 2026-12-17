@@ -193,7 +193,7 @@ export function DetectDomainsDialog({ project, onClose, seed = [], onQueued }: {
           <PillInput
             label="Domains" value={domain} onChange={setDomain}
             analyse={domainPills} separator={BY_ANY} accent={neon.cyan}
-            placeholder="corp.com, other.example — one per line also fine"
+            placeholder="corp.example, other.example — one per line also fine"
             helperText={kitchenSink
               ? (typed.length
                   ? 'Walked back to their registrable domains, alongside the '

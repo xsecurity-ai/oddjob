@@ -106,7 +106,7 @@ SEV = {"critical": "critical", "high": "high", "med": "medium",
 def name_for(h: dict) -> str | None:
     """Prefer a hostname over an address, matching the importers.
 
-    Faraday keys hosts by IP, but a target called `api.corp.com` from a scan
+    Faraday keys hosts by IP, but a target called `api.corp.example` from a scan
     import and the same box called `10.0.0.5` here would otherwise be two
     rows. The hostname wins so they converge.
     """

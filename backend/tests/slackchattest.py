@@ -355,7 +355,7 @@ st, tok = call("/api/auth/login", "POST",
 ADMIN = (tok or {}).get("access_token")
 check("the site admin signs in", bool(ADMIN), str(st))
 
-for code, host in (("AAA", "web01.acme.example"), ("BBB", "db01.corp.com")):
+for code, host in (("AAA", "web01.acme.example"), ("BBB", "db01.corp.example")):
     call("/api/projects", "POST",
          {"code": code, "name": f"Engagement {code}", "client": code},
          token=ADMIN)
@@ -386,7 +386,7 @@ async def _web_rows():
     from app.weburl import exchange_key, url_key
     async with SessionLocal() as s:
         for code, host in (("AAA", "web01.acme.example"),
-                           ("BBB", "db01.corp.com")):
+                           ("BBB", "db01.corp.example")):
             t = (await s.execute(select(Target).where(
                 Target.host == host))).scalar_one()
             url = f"https://{host}/"
@@ -653,8 +653,8 @@ PROBES = [{}, {"search": "corp"}, {"search": "db"}, {"technology": "nginx"},
 blob, names = run(sweep(("CAAA", "eng-aaa", "USLACKMAL"), PROBES))
 check("the sweep actually called something", len(blob) > 200, str(len(blob)))
 check("project B's hostname appears NOWHERE in any tool result",
-      "db01.corp.com" not in blob,
-      blob[max(0, blob.find("db01.corp.com") - 200):][:400])
+      "db01.corp.example" not in blob,
+      blob[max(0, blob.find("db01.corp.example") - 200):][:400])
 check("nor project B's finding", "BBB only finding" not in blob)
 check("nor project B's code as a reachable project",
       '"code": "BBB"' not in blob, blob[:300])
@@ -698,11 +698,11 @@ async def ask_for_b():
         t = {x.name: x for x in sc.tools_for(s, az)}
         return {
             "host": json.loads(unframe(await run_tool(t["get_host"],
-                                              {"host": "db01.corp.com"}))),
+                                              {"host": "db01.corp.example"}))),
             "timeline": json.loads(unframe(await run_tool(t["host_timeline"],
-                                                  {"host": "db01.corp.com"}))),
+                                                  {"host": "db01.corp.example"}))),
             "leads": json.loads(unframe(await run_tool(t["exploit_leads"],
-                                               {"host": "db01.corp.com"}))),
+                                               {"host": "db01.corp.example"}))),
             "projects": json.loads(unframe(await run_tool(t["list_projects"], {}))),
         }
 
@@ -749,8 +749,8 @@ async def sweep_scope_only(probes):
 
 weak = run(sweep_scope_only(PROBES))
 check("scope_ids ALONE confines every read tool, with no project passed",
-      "db01.corp.com" not in weak and "BBB only finding" not in weak,
-      weak[max(0, weak.find("db01.corp.com") - 200):][:400])
+      "db01.corp.example" not in weak and "BBB only finding" not in weak,
+      weak[max(0, weak.find("db01.corp.example") - 200):][:400])
 check("and that sweep really did reach the data",
       "web01.acme.example" in weak, weak[:300])
 

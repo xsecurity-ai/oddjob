@@ -41,7 +41,7 @@ st, r = call("/api/targets")
 check("unauthenticated read is 401", st == 401, f"status={st}")
 
 st, r = call("/api/auth/setup", "POST",
-             {"username": "brandon", "password": "correct-horse-battery", "email": "b@x.io"})
+             {"username": "brandon", "password": "correct-horse-battery", "email": "b@example.test"})
 check("setup creates first user", st == 201, f"status={st}")
 admin = r["access_token"]
 check("first user is site admin", r["user"]["is_site_admin"] is True)
@@ -293,9 +293,9 @@ check("a real path and a made-up one still differ only in the echoed path",
 st, _, hd = raw("/wp-admin", BROWSER)
 check("so does an obvious probe", st == 302, f"status={st}")
 
-st, _, hd = raw("/projects/ACME//evil.com", BROWSER)
+st, _, hd = raw("/projects/ACME//evil.example", BROWSER)
 check("a crafted next cannot become an open redirect",
-      "//evil.com" not in hd.get("location", "").split("next=")[-1],
+      "//evil.example" not in hd.get("location", "").split("next=")[-1],
       hd.get("location"))
 
 st, _, _ = raw("/openapi.json")
@@ -587,7 +587,7 @@ _time.sleep(0.4)
 SMTP_DRAFT = {"smtp.host": "127.0.0.1", "smtp.port": SMTP_PORT,
               "smtp.security": "none", "smtp.from_address": "noreply@acme.example"}
 st, r = call("/api/settings/test/smtp", "POST",
-             {"values": SMTP_DRAFT, "to": "b@x.io"}, token=admin)
+             {"values": SMTP_DRAFT, "to": "b@example.test"}, token=admin)
 check("smtp test passes against the sink", st == 200 and r["ok"] is True, str(r)[:110])
 st, r = call("/api/settings", "PATCH",
              {"values": SMTP_DRAFT, "test_tokens": {"smtp": r.get("token")}}, token=admin)
@@ -781,7 +781,7 @@ check("and no credential at all is 401", st == 401, f"status={st}")
 
 print("\n== sign-in cannot be turned into an open redirect ==")
 # `next` is where the browser lands after Google sign-in. It used to be
-# accepted on `startswith("/")` alone, and `//evil.com` satisfies that
+# accepted on `startswith("/")` alone, and `//evil.example` satisfies that
 # — a browser resolves a protocol-relative URL as a different ORIGIN.
 # The attack is not a stolen cookie, it is credibility: the victim
 # follows a link to the real site, sees a genuine Google consent

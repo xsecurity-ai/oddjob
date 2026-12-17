@@ -477,9 +477,9 @@ check("the operator's example, in full",
           "e.f.com", "f.com"],
       str(_walk("a.b.c.d.e.f.com")))
 check("the host itself is included, not just its parents",
-      _walk("one.corp.com")[0] == "one.corp.com", str(_walk("one.corp.com")))
+      _walk("one.example.com")[0] == "one.example.com", str(_walk("one.example.com")))
 check("a registrable domain walks to itself alone",
-      _walk("corp.com") == ["corp.com"], str(_walk("corp.com")))
+      _walk("example.com") == ["example.com"], str(_walk("example.com")))
 
 # The floor. `co.uk` is a public suffix: nobody owns it, enumerating it
 # is enumerating every British company at once, and it is the one name
@@ -490,8 +490,8 @@ check("a two-level public suffix stops at the registrable domain",
       str(_uk))
 check("and the suffix itself is never produced", "co.uk" not in _uk, str(_uk))
 check("nor the TLD", "uk" not in _uk, str(_uk))
-check("the same for .com", "com" not in _walk("a.b.corp.com"),
-      str(_walk("a.b.corp.com")))
+check("the same for .com", "com" not in _walk("a.b.example.com"),
+      str(_walk("a.b.example.com")))
 
 check("an address has no zone to walk", _walk("198.51.100.5") == [],
       str(_walk("198.51.100.5")))
@@ -682,7 +682,7 @@ call("/api/ghosts/register", "POST",
      {"platform": "linux", "arch": "amd64", "privileged": True},
      key=ks4a["callback_key"])
 for _h in ("ec2-203-0-113-7.eu-west-1.compute.amazonaws.com",
-           "7.113.0.203.bc.googleusercontent.com",
+           "8.113.0.203.bc.googleusercontent.com",
            # DigitalOcean and Oracle name their boxes under zones that
            # were NOT in the provider table until this change. They
            # are the reason the table and `cloudnames.py` have to

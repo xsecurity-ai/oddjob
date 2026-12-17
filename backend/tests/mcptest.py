@@ -462,7 +462,7 @@ print("\n--- targets, findings and the one-round-trip detail ---")
 check("add_target", run(M.add_target("MCPT", "web.acme.example",
                                      ip_address="198.51.100.10")).get("host")
       == "web.acme.example")
-refused = run(M.add_target("MCPT", "web.corp.com"))
+refused = run(M.add_target("MCPT", "web.corp.example"))
 check("the scope gate still has the last say over MCP",
       "error" in refused, refused.get("detail"))
 
@@ -869,7 +869,7 @@ check("task_ghost queues against a named ghost", t.get("id"), t)
 tid = t.get("id")
 check("...with the target in its args", t["args"]["targets"] == ["web.acme.example"])
 check("...at interactive priority, ahead of the backlog", t.get("priority") == 100, t)
-oos = run(M.task_ghost("MCPT", "nmap", "web.corp.com", agent_id=aid))
+oos = run(M.task_ghost("MCPT", "nmap", "web.corp.example", agent_id=aid))
 check("a target outside scope refuses the whole task", "error" in oos, oos)
 # install and shell now reach the server rather than being refused by the
 # tool, but the server still holds install to its allowlist.
@@ -913,17 +913,17 @@ check("replay needs a real exchange to base on",
           "GET / HTTP/1.1\r\nHost: web.acme.example\r\n\r\n")))
 
 sw = run(M.enumerate_ghosts("MCPT", "httpx",
-                            "web.acme.example 198.51.100.11 bad.corp.com"))
+                            "web.acme.example 198.51.100.11 bad.corp.example"))
 check("a sweep queues one task per host", sw.get("queued") == 2, sw)
 refused = sw.get("refused", {})
 if not isinstance(refused, dict):
     refused = {}
 # Compared as a whole rather than with `in`: that host is the only one
 # of the three that scope should refuse, so naming the full set is the
-# stronger claim. It also keeps CodeQL from reading `"bad.corp.com" in
+# stronger claim. It also keeps CodeQL from reading `"bad.corp.example" in
 # refused` as a URL substring check -- it is a dict key lookup.
 check("...and names what scope refused rather than failing the batch",
-      sorted(refused) == ["bad.corp.com"], refused)
+      sorted(refused) == ["bad.corp.example"], refused)
 
 q = run(M.ghost_queue("MCPT"))
 check("ghost_queue shows the waiting work", q["total"] == 3, q)
@@ -1311,7 +1311,7 @@ check("a host that is not a target is refused, not created",
       nohost)
 check("...and no target was made behind the scope gate's back",
       run(M.get_target("MCPT", "nobody.acme.example")).get("error") == "HTTP 404")
-oos = run(M.add_service("MCPT", "web.corp.com", 443, "nginx"))
+oos = run(M.add_service("MCPT", "web.corp.example", 443, "nginx"))
 check("an out-of-scope host is refused", "error" in oos, oos)
 _bt = run(M.add_target("MCPT", "barred.acme.example", ip_address="198.51.100.30"))
 check("a target that will be barred", _bt.get("host") == "barred.acme.example", _bt)

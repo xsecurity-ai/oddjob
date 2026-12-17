@@ -1084,13 +1084,8 @@ def page_ext(url: str, content_type: str | None,
     ct = (content_type or "").split(";")[0].strip().lower()
     if ct in _PAGE_TYPES:
         return _PAGE_TYPES[ct]
-    # No extension and no type at all is not the edge case it looks
-    # like: on the engagement this was built against, 48,990 of the
-    # 51,059 eligible responses declared no content type -- 96%. So
-    # whatever this branch returns is what the sweep actually does,
-    # and `.txt` sent nearly every page to the `generic` ruleset,
-    # whose `gitleaks.generic-api-key` rule then supplied 54% of
-    # everything the first 300 pages produced.
+    # Many responses declare no type. Defaulting them to `.txt`
+    # sends them to generic rules and can overwhelm useful results.
     #
     # The body is the evidence and it is already in hand, so it
     # decides. `None` only when there is nothing to go on.

@@ -1323,7 +1323,7 @@ digest = Digest()
 
 # ------------------------------------------------- ghost lifecycle
 def _ghost_where(country: str | None, ip: str | None) -> str:
-    """`JP · 20.222.74.8`, and what is honestly known when it is not.
+    """`JP · 192.0.2.18`, and what is honestly known when it is not.
 
     A ghost that has never connected has no address at all, which is
     NOT the same as an address that failed to geolocate. The first is

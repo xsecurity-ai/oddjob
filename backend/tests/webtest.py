@@ -50,20 +50,20 @@ def imp(content, fmt="auto", project="WEB", mode="open"):
 
 # ===================================================== web address capture
 HTTPX = "\n".join(json.dumps(x) for x in [
-    {"url": "https://shop.corp.com", "input": "shop.corp.com", "host": "10.0.0.1",
+    {"url": "https://shop.corp.example", "input": "shop.corp.example", "host": "10.0.0.1",
      "port": 443, "scheme": "https", "status_code": 200, "title": "Shop",
      "webserver": "nginx", "tech": ["Nginx"], "content_length": 900},
-    {"url": "http://shop.corp.com:8080/admin", "input": "shop.corp.com",
+    {"url": "http://shop.corp.example:8080/admin", "input": "shop.corp.example",
      "host": "10.0.0.1", "port": 8080, "scheme": "http", "status_code": 401,
      "title": "Admin"},
 ])
 NUCLEI = json.dumps({
     "template-id": "exposed-env", "info": {"name": "Exposed .env", "severity": "high"},
-    "host": "https://shop.corp.com", "matched-at": "https://shop.corp.com/.env"})
+    "host": "https://shop.corp.example", "matched-at": "https://shop.corp.example/.env"})
 BURP = """<?xml version="1.0"?>
 <issues burpVersion="2024.1">
 <issue><serialNumber>1</serialNumber><type>5244928</type><name>Reflected XSS</name>
-<host ip="10.0.0.1">https://shop.corp.com</host><path>/search</path>
+<host ip="10.0.0.1">https://shop.corp.example</host><path>/search</path>
 <severity>High</severity></issue>
 </issues>"""
 
@@ -79,26 +79,26 @@ st, page = call("/api/web?project=WEB", token=admin)
 urls = sorted(w["url"] for w in page["items"])
 check("all four kept distinct", len(urls) == 4, str(urls))
 check("default port dropped from the canonical url",
-      "https://shop.corp.com/" in urls, str(urls))
+      "https://shop.corp.example/" in urls, str(urls))
 check("non-default port kept", any(":8080" in u for u in urls), str(urls))
 
 by_url = {w["url"]: w for w in page["items"]}
-root = by_url["https://shop.corp.com/"]
+root = by_url["https://shop.corp.example/"]
 check("status captured", root["status_code"] == 200)
 check("title captured", root["title"] == "Shop")
 check("webserver captured", root["webserver"] == "nginx")
 check("tech captured", root["tech"] == ["Nginx"], str(root["tech"]))
 check("crawled flag set by a tool that fetched it", root["crawled"] is True)
-check("linked to the right host", root["host"] == "shop.corp.com")
+check("linked to the right host", root["host"] == "shop.corp.example")
 check("linked to its service", root["service_id"] is not None)
 
 print("\n== the same page found twice is one row with two sources ==")
 st, r = imp(json.dumps({
     "template-id": "tech-detect", "info": {"name": "nginx", "severity": "info"},
-    "host": "https://shop.corp.com", "matched-at": "https://shop.corp.com"}))
+    "host": "https://shop.corp.example", "matched-at": "https://shop.corp.example"}))
 check("no new row", r["urls_created"] == 0, str(r["urls_created"]))
-st, page = call("/api/web?project=WEB&q=shop.corp.com", token=admin)
-root = next(w for w in page["items"] if w["url"] == "https://shop.corp.com/")
+st, page = call("/api/web?project=WEB&q=shop.corp.example", token=admin)
+root = next(w for w in page["items"] if w["url"] == "https://shop.corp.example/")
 check("both tools recorded against it",
       "httpx" in root["sources"] and "nuclei" in root["sources"], root["sources"])
 
@@ -137,43 +137,43 @@ st, r = call("/api/web", "POST", {"target_id": tid, "url": "ftp://x/y"}, token=a
 check("a non-http scheme is refused", st == 422, f"status={st}")
 
 print("\n== a timeline entry records the discovery ==")
-st, tl = call("/api/targets/WEB/shop.corp.com/timeline?kind=web", token=admin)
+st, tl = call("/api/targets/WEB/shop.corp.example/timeline?kind=web", token=admin)
 check("web discoveries land on the timeline", tl["total"] >= 1, str(tl["total"]))
 
 # ======================================================= domain discovery
 print("\n== a service that answered means the host is alive ==")
 call("/api/projects", "POST", {"code": "ALIVE", "name": "Alive"}, token=admin)
 st, r = call("/api/bulk", "POST", {"project": "ALIVE", "targets": [
-    {"host": "answers.corp.com"}, {"host": "silent.corp.com"},
-    {"host": "filtered.corp.com"}],
+    {"host": "answers.corp.example"}, {"host": "silent.corp.example"},
+    {"host": "filtered.corp.example"}],
     "services": [
-      {"host": "answers.corp.com", "port": 443, "state": "open", "name": "https"},
-      {"host": "filtered.corp.com", "port": 80, "state": "filtered", "name": "http"},
+      {"host": "answers.corp.example", "port": 443, "state": "open", "name": "https"},
+      {"host": "filtered.corp.example", "port": 80, "state": "filtered", "name": "http"},
     ]}, token=admin)
 check("bulk import ok", st == 200, f"status={st}")
 by = {t["host"]: t for t in call("/api/targets?project=ALIVE", token=admin)[1]["items"]}
 check("an open service marks the host alive",
-      by["answers.corp.com"]["alive"] is True, str(by["answers.corp.com"]["alive"]))
+      by["answers.corp.example"]["alive"] is True, str(by["answers.corp.example"]["alive"]))
 check("a filtered port proves nothing and leaves it unprobed",
-      by["filtered.corp.com"]["alive"] is None, str(by["filtered.corp.com"]["alive"]))
+      by["filtered.corp.example"]["alive"] is None, str(by["filtered.corp.example"]["alive"]))
 check("a host with no services at all stays unprobed",
-      by["silent.corp.com"]["alive"] is None, str(by["silent.corp.com"]["alive"]))
+      by["silent.corp.example"]["alive"] is None, str(by["silent.corp.example"]["alive"]))
 
 # A later payload that mentions no open ports must not undo it.
 call("/api/bulk", "POST", {"project": "ALIVE", "services": [
-    {"host": "answers.corp.com", "port": 8080, "state": "closed", "name": "x"}]},
+    {"host": "answers.corp.example", "port": 8080, "state": "closed", "name": "x"}]},
     token=admin)
 by = {t["host"]: t for t in call("/api/targets?project=ALIVE", token=admin)[1]["items"]}
 check("liveness is never revoked by a later import",
-      by["answers.corp.com"]["alive"] is True)
+      by["answers.corp.example"]["alive"] is True)
 
 # and through the scan importer
-imp("\n".join([json.dumps({"url": "https://scanned.corp.com", "input": "scanned.corp.com",
+imp("\n".join([json.dumps({"url": "https://scanned.corp.example", "input": "scanned.corp.example",
                            "host": "10.3.3.3", "port": 443, "scheme": "https",
                            "status_code": 200})]), project="ALIVE")
 by = {t["host"]: t for t in call("/api/targets?project=ALIVE", token=admin)[1]["items"]}
 check("the scan importer applies the same rule",
-      by["scanned.corp.com"]["alive"] is True, str(by["scanned.corp.com"]["alive"]))
+      by["scanned.corp.example"]["alive"] is True, str(by["scanned.corp.example"]["alive"]))
 
 # ================================================== chained filters
 # A table that pages in SQL cannot filter in the browser: the browser
@@ -1131,7 +1131,7 @@ print("\n== handing domains to an agent ==")
 # Refused rather than queued when nothing can run it: work accepted
 # with no agent sits looking submitted, which reads as a broken scan.
 st, e = call("/api/domains/enumerate?project=DOM", "POST",
-             {"domains": "corp.com"}, token=admin)
+             {"domains": "corp.example"}, token=admin)
 check("with no agent online it is refused, not silently queued",
       st == 409, f"status={st} {str(e)[:120]}")
 check("and says what to do about it",
@@ -1217,13 +1217,13 @@ print("\n== found_by: who discovered the URL, not whether we fetched it ==")
 # importer from the tool name and is not settable over the API, which
 # is the right way round -- it is a record of what found the URL, not
 # a field anyone gets to assert.
-imp(json.dumps({"sites": ["https://src.corp.com/"], "by_type": {},
-                "urls": ["https://src.corp.com/by-crawl",
-                         "https://src.corp.com/by-both"]}))
+imp(json.dumps({"sites": ["https://src.corp.example/"], "by_type": {},
+                "urls": ["https://src.corp.example/by-crawl",
+                         "https://src.corp.example/by-both"]}))
 # Both `found` and `hits`, which is what the agent actually sends
 # (ghost/internal/tasks/gobuster.go) and what format detection needs:
 # `looks_like` keys on "found" plus one of "wordlist"/"hits".
-imp(json.dumps({"url": "https://src.corp.com/", "wordlist": "w",
+imp(json.dumps({"url": "https://src.corp.example/", "wordlist": "w",
                 "found": ["by-both", "by-disco", "by-disco2"],
                 "hits": [{"path": "by-both", "status": 200},
                          {"path": "by-disco", "status": 403},
@@ -1309,24 +1309,24 @@ check("a trailing dot is the same name, because resolvers disagree about it",
 check("case is not a different provider",
       _tk.provider_for("PAGE.GITHUB.IO") is not None)
 check("something nobody hands out is not a provider",
-      _tk.provider_for("www.corp.com") is None)
+      _tk.provider_for("www.corp.example") is None)
 check("an empty cname is not a provider", _tk.provider_for("") is None)
 
 print("\n== the three verdicts are three different claims ==")
-d = _tk.decide("a.corp.com", ["a.herokuapp.com"],
+d = _tk.decide("a.corp.example", ["a.herokuapp.com"],
                unresolved={"a.herokuapp.com"})
 check("a chain reaching a name that does not resolve is `dangling`",
       d is not None and d.verdict == "dangling", d and d.verdict)
 check("...and says which name it was",
       d is not None and "a.herokuapp.com" in (d.evidence or ""), d and d.evidence)
 
-d = _tk.decide("b.corp.com", ["b.herokuapp.com"], bodies=["<h1>No such app</h1>"])
+d = _tk.decide("b.corp.example", ["b.herokuapp.com"], bodies=["<h1>No such app</h1>"])
 check("a provider's own unclaimed page is `fingerprint`",
       d is not None and d.verdict == "fingerprint", d and d.verdict)
 check("...and quotes the marker, so nobody has to refetch the page to know why",
       d is not None and d.evidence == "No such app", d and d.evidence)
 
-d = _tk.decide("c.corp.com", ["c.myshopify.com"], bodies=["a perfectly live store"])
+d = _tk.decide("c.corp.example", ["c.myshopify.com"], bodies=["a perfectly live store"])
 check("a provider with neither piece of evidence is `candidate`, not a finding",
       d is not None and d.verdict == "candidate", d and d.verdict)
 # It carries no evidence FOR a takeover -- that is what `candidate`
@@ -1340,10 +1340,10 @@ check("...but saying why it could not be settled",
       d and d.evidence)
 
 check("a host pointing nowhere interesting is not a row at all",
-      _tk.decide("d.corp.com", ["d.corp.com.cdn.internal"]) is None)
-check("no cname at all is not a row", _tk.decide("e.corp.com", []) is None)
+      _tk.decide("d.corp.example", ["d.corp.example.cdn.internal"]) is None)
+check("no cname at all is not a row", _tk.decide("e.corp.example", []) is None)
 check("dangling outranks a fingerprint when both could apply",
-      (_tk.decide("f.corp.com", ["f.herokuapp.com"],
+      (_tk.decide("f.corp.example", ["f.herokuapp.com"],
                   bodies=["No such app"],
                   unresolved={"f.herokuapp.com"}) or _tk.Candidate(
                       "", "", [], "", True, "", None)).verdict == "dangling")
@@ -1390,19 +1390,19 @@ print("\n== an undetermined row says WHAT is missing ==")
 # they need to go and settle it. Three genuinely different
 # situations hide behind that phrase and each implies a different
 # next action.
-_elb = _tk.decide("a.corp.com", ["x.elb.eu-west-1.amazonaws.com"])
+_elb = _tk.decide("a.corp.example", ["x.elb.eu-west-1.amazonaws.com"])
 check("a provider with no unclaimed page says so",
       "no distinctive unclaimed page" in (_elb.evidence or ""), _elb.evidence)
 check("...and names the lookup that would settle it",
       "Run a DNS lookup" in (_elb.evidence or ""), _elb.evidence)
 
-_none = _tk.decide("b.corp.com", ["b.s3.amazonaws.com"])
+_none = _tk.decide("b.corp.example", ["b.s3.amazonaws.com"])
 check("nothing fetched says nothing was fetched",
       "nothing has been fetched" in (_none.evidence or ""), _none.evidence)
 check("...and says what to run", "httpx" in (_none.evidence or ""),
       _none.evidence)
 
-_live = _tk.decide("c.corp.com", ["c.s3.amazonaws.com"],
+_live = _tk.decide("c.corp.example", ["c.s3.amazonaws.com"],
                    bodies=["<html>a perfectly live bucket</html>"])
 check("a page that is NOT the unclaimed one says the resource looks live",
       "suggests the resource is live" in (_live.evidence or ""), _live.evidence)
@@ -1450,14 +1450,14 @@ _plain = lambda b: _tk.Capture(b, secure=False)   # noqa: E731
 # over http, and the SAME hostname over https returned the WAF page.
 # CloudFront routes on the TLS name, so a plaintext answer from it
 # says nothing about whether the name is claimed.
-d = _tk.decide("a.corp.com", ["a.cloudfront.net"],
+d = _tk.decide("a.corp.example", ["a.cloudfront.net"],
                bodies=[_plain(_CF_UNCLAIMED)])
 check("a plaintext CloudFront 'Bad request.' does NOT convict",
       d is not None and d.verdict == "candidate", d and d.verdict)
 check("...and says it was the scheme that stopped it",
       d is not None and "came over http" in (d.evidence or ""), d and d.evidence)
 
-d = _tk.decide("b.corp.com", ["b.cloudfront.net"],
+d = _tk.decide("b.corp.example", ["b.cloudfront.net"],
                bodies=[_tls(_CF_UNCLAIMED)])
 check("the same page over https DOES convict",
       d is not None and d.verdict == "fingerprint", d and d.verdict)
@@ -1467,7 +1467,7 @@ check("the same page over https DOES convict",
 for _label, _body in (("a WAF block", _CF_WAF),
                       ("a 405", _CF_METHOD),
                       ("a geo block", _CF_GEO)):
-    d = _tk.decide("c.corp.com", ["c.cloudfront.net"], bodies=[_tls(_body)])
+    d = _tk.decide("c.corp.example", ["c.cloudfront.net"], bodies=[_tls(_body)])
     check(f"{_label} from CloudFront is `live`, not a takeover",
           d is not None and d.verdict == "live", d and d.verdict)
     check(f"...and {_label} says why the name is claimed",
@@ -1476,7 +1476,7 @@ for _label, _body in (("a WAF block", _CF_WAF),
 # `Bad request.` is four words that appear on a thousand error pages.
 # Without the guard the fingerprint matches a page CloudFront did not
 # serve at all.
-d = _tk.decide("e.corp.com", ["e.cloudfront.net"],
+d = _tk.decide("e.corp.example", ["e.cloudfront.net"],
                bodies=[_tls("<html><body>Bad request.</body></html>")])
 check("'Bad request.' on a page CloudFront did not generate is not a hit",
       d is not None and d.verdict == "candidate", d and d.verdict)
@@ -1484,7 +1484,7 @@ check("'Bad request.' on a page CloudFront did not generate is not a hit",
 # Both at once is not a verdict. It is two observations that cannot
 # both describe the same moment, and picking the louder one is how
 # the thirteen false positives were written.
-d = _tk.decide("f.corp.com", ["f.cloudfront.net"],
+d = _tk.decide("f.corp.example", ["f.cloudfront.net"],
                bodies=[_tls(_CF_UNCLAIMED), _tls(_CF_WAF)])
 check("evidence that disagrees with itself is not a finding",
       d is not None and d.verdict == "candidate", d and d.verdict)
@@ -1495,7 +1495,7 @@ check("...and says so, rather than picking one",
 # A dangling chain still outranks everything, including a live page:
 # a resolver reporting the hop empty is a fact about DNS, and the
 # page may simply be older.
-d = _tk.decide("g.corp.com", ["g.cloudfront.net"], bodies=[_tls(_CF_WAF)],
+d = _tk.decide("g.corp.example", ["g.cloudfront.net"], bodies=[_tls(_CF_WAF)],
                unresolved={"g.cloudfront.net"})
 check("a chain that does not resolve still outranks a live page",
       d is not None and d.verdict == "dangling", d and d.verdict)
@@ -1504,7 +1504,7 @@ check("a chain that does not resolve still outranks a live page",
 # route on SNI. Changing the shape must not quietly disarm the rest
 # of the table.
 check("a bare string body still works for a provider without tls_only",
-      (_tk.decide("h.corp.com", ["h.herokuapp.com"],
+      (_tk.decide("h.corp.example", ["h.herokuapp.com"],
                   bodies=["No such app"]) or
        _tk.Candidate("", "", [], "", True, "", None)).verdict == "fingerprint")
 
@@ -1531,8 +1531,8 @@ print("\n== 'nobody looked' and 'it resolves' are different answers ==")
 # nobody has looked up AND of one that answered an hour ago. A reader
 # told the first when the second is true is being told the check has
 # not happened when it has.
-_never = _tk.decide("a.corp.com", ["x.elb.eu-west-1.amazonaws.com"])
-_does = _tk.decide("b.corp.com", ["x.elb.eu-west-1.amazonaws.com"],
+_never = _tk.decide("a.corp.example", ["x.elb.eu-west-1.amazonaws.com"])
+_does = _tk.decide("b.corp.example", ["x.elb.eu-west-1.amazonaws.com"],
                    resolved={"x.elb.eu-west-1.amazonaws.com"})
 check("with no lookup, it asks for one",
       "Run a DNS lookup" in (_never.evidence or ""), _never.evidence)
@@ -1549,7 +1549,7 @@ check("the two are genuinely different sentences",
 # upgrade an observation into a conclusion.
 check("a resolving hop is not claimed to prove anything more",
       _does.verdict == "candidate", _does.verdict)
-_live = _tk.decide("c.corp.com", ["c.s3.amazonaws.com"],
+_live = _tk.decide("c.corp.example", ["c.s3.amazonaws.com"],
                    bodies=["<html>a perfectly live bucket</html>"],
                    resolved={"c.s3.amazonaws.com"})
 check("...and with a live-looking page too, it still says 'without proving'",
@@ -1557,7 +1557,7 @@ check("...and with a live-looking page too, it still says 'without proving'",
 
 # An EMPTY answer still outranks everything: that is the one case
 # where the record is provably pointing at nothing.
-_gone = _tk.decide("d.corp.com", ["d.herokuapp.com"],
+_gone = _tk.decide("d.corp.example", ["d.herokuapp.com"],
                    unresolved={"d.herokuapp.com"},
                    resolved={"d.herokuapp.com"})
 check("an empty answer still wins over a stale resolving one",
@@ -1565,24 +1565,24 @@ check("an empty answer still wins over a stale resolving one",
 
 
 print("\n== not every dangling record is an exploitable takeover ==")
-d = _tk.decide("g.corp.com", ["g.elasticbeanstalk.com"],
+d = _tk.decide("g.corp.example", ["g.elasticbeanstalk.com"],
                unresolved={"g.elasticbeanstalk.com"})
 check("beanstalk still dangles and is still reported",
       d is not None and d.verdict == "dangling", d and d.verdict)
 check("...but is marked unclaimable, so a report does not overstate it",
       d is not None and d.claimable is False, d and d.claimable)
 check("an S3 bucket by contrast is claimable",
-      (_tk.decide("h.corp.com", ["h.s3.amazonaws.com"]) or
+      (_tk.decide("h.corp.example", ["h.s3.amazonaws.com"]) or
        _tk.Candidate("", "", [], "", False, "", None)).claimable is True)
 
 print("\n== the chain is kept, not just the hop that matched ==")
-d = _tk.decide("i.corp.com", ["edge.corp.com", "i.github.io"])
+d = _tk.decide("i.corp.example", ["edge.corp.example", "i.github.io"])
 check("an intermediate hop does not hide the provider behind it",
       d is not None and d.provider == "GitHub Pages", d and d.provider)
 check("...and the cname recorded is the hop that landed on it",
       d is not None and d.cname == "i.github.io", d and d.cname)
 check("...while the whole chain survives for a reader",
-      d is not None and d.chain == ["edge.corp.com", "i.github.io"], d and d.chain)
+      d is not None and d.chain == ["edge.corp.example", "i.github.io"], d and d.chain)
 
 print("\n== a takeover becomes a finding ==")
 def _sev(verdict, claimable):
@@ -1721,7 +1721,7 @@ check("a verdict the table has never met cannot reach critical",
 check("...nor on the easiest provider either",
       _tk.severity_for(_tk.Candidate("h", "c", ["c"], "AWS S3", True,
                                      "something-new", None)) != "critical")
-_c = _tk.Candidate("x.corp.com", "y.elb.eu-west-1.amazonaws.com",
+_c = _tk.Candidate("x.corp.example", "y.elb.eu-west-1.amazonaws.com",
                    ["y.elb.eu-west-1.amazonaws.com"], "AWS ELB",
                    False, "candidate", None)
 _d = _tk.vuln_description(_c)
@@ -1730,7 +1730,7 @@ check("the description says the verdict could not be determined, rather "
       "Neither check could be run" in _d, _d[:80])
 check("...and says plainly that it is not an exploitable takeover",
       "not an exploitable takeover" in _d, _d[:80])
-_c2 = _tk.Candidate("y.corp.com", "b.s3.amazonaws.com",
+_c2 = _tk.Candidate("y.corp.example", "b.s3.amazonaws.com",
                     ["b.s3.amazonaws.com"], "AWS S3", True,
                     "fingerprint", "NoSuchBucket")
 _d2 = _tk.vuln_description(_c2)
@@ -1741,12 +1741,12 @@ check("...and quotes the evidence that convicted it",
 
 print("\n== the endpoint ==")
 TAKEOVER_HTTPX = "\n".join(json.dumps(x) for x in [
-    {"url": "https://dead.corp.com", "input": "dead.corp.com",
+    {"url": "https://dead.corp.example", "input": "dead.corp.example",
      "host": "10.0.0.77", "port": 443, "scheme": "https", "status_code": 404,
      "cname": ["dead.herokuapp.com"]},
-    {"url": "https://live.corp.com", "input": "live.corp.com",
+    {"url": "https://live.corp.example", "input": "live.corp.example",
      "host": "10.0.0.78", "port": 443, "scheme": "https", "status_code": 200,
-     "cname": ["live.corp.com.edge.internal"]},
+     "cname": ["live.corp.example.edge.internal"]},
 ])
 imp(TAKEOVER_HTTPX)
 st, r = call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
@@ -1766,16 +1766,16 @@ st, r = call("/api/web/takeovers?project=WEB", token=admin)
 check("the endpoint answers", st == 200, st)
 hosts = {i["hostname"]: i for i in (r or {}).get("items", [])}
 check("the host pointing at heroku is listed",
-      "dead.corp.com" in hosts, list(hosts))
+      "dead.corp.example" in hosts, list(hosts))
 check("...as a candidate, because nothing here proved it dangles",
-      hosts.get("dead.corp.com", {}).get("verdict") == "candidate",
-      hosts.get("dead.corp.com"))
-check("...naming the provider", hosts.get("dead.corp.com", {}).get("provider") == "Heroku",
-      hosts.get("dead.corp.com"))
+      hosts.get("dead.corp.example", {}).get("verdict") == "candidate",
+      hosts.get("dead.corp.example"))
+check("...naming the provider", hosts.get("dead.corp.example", {}).get("provider") == "Heroku",
+      hosts.get("dead.corp.example"))
 check("the host pointing at internal infrastructure is NOT listed",
-      "live.corp.com" not in hosts, list(hosts))
+      "live.corp.example" not in hosts, list(hosts))
 
-tid = hosts.get("dead.corp.com", {}).get("id")
+tid = hosts.get("dead.corp.example", {}).get("id")
 st, r = call(f"/api/web/takeovers/{tid}?project=WEB", "PATCH",
              {"state": "false_positive", "note": "client owns it"}, token=admin)
 check("an operator can triage a row", st == 200 and r["state"] == "false_positive",
@@ -1787,8 +1787,8 @@ call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
 st, r = call("/api/web/takeovers?project=WEB", token=admin)
 again = {i["hostname"]: i for i in (r or {}).get("items", [])}
 check("a refresh keeps the triage an operator already did",
-      again.get("dead.corp.com", {}).get("state") == "false_positive",
-      again.get("dead.corp.com"))
+      again.get("dead.corp.example", {}).get("state") == "false_positive",
+      again.get("dead.corp.example"))
 
 # The finding side of the same pass.
 print("\n== the finding is raised, once, and tracks the record ==")
@@ -1796,7 +1796,7 @@ st, vs = call("/api/vulns?project=WEB&limit=500", token=admin)
 tv = [v for v in (vs or {}).get("items", [])
       if (v.get("external_id") or "").startswith("takeover:")]
 check("a finding was raised for the takeover", len(tv) >= 1, len(tv))
-# dead.corp.com points at Heroku, which IS first-come -- but nothing
+# dead.corp.example points at Heroku, which IS first-come -- but nothing
 # here showed the name to be unclaimed, so the verdict is `candidate`.
 # Severity now follows DIFFICULTY, and an unchecked row is capped at
 # `hard` however easy the provider, which is Medium.
@@ -1822,7 +1822,7 @@ check("three refreshes do not make three findings",
 
 # The Low half of the pair: a provider surface nobody can re-register.
 ELB_HTTPX = json.dumps(
-    {"url": "https://lb.corp.com", "input": "lb.corp.com",
+    {"url": "https://lb.corp.example", "input": "lb.corp.example",
      "host": "10.0.0.90", "port": 443, "scheme": "https",
      "status_code": 200,
      "cname": ["lb-9f2.elb.ap-southeast-1.amazonaws.com"]})
@@ -1830,7 +1830,7 @@ imp(ELB_HTTPX)
 call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
 st, vs3 = call("/api/vulns?project=WEB&limit=500", token=admin)
 elb = [v for v in (vs3 or {}).get("items", [])
-       if (v.get("external_id") or "") == "takeover:lb.corp.com"]
+       if (v.get("external_id") or "") == "takeover:lb.corp.example"]
 check("an ELB-backed record is raised too", len(elb) == 1, len(elb))
 check("...at Low, because the name is AWS-assigned and not re-registerable",
       elb and elb[0]["severity"] == "low", elb and elb[0]["severity"])
@@ -1840,7 +1840,7 @@ check("...at Low, because the name is AWS-assigned and not re-registerable",
 # test for it the severity column could be stuck on Low and nothing
 # would say so.
 S3_HTTPX = json.dumps(
-    {"url": "https://gone.corp.com", "input": "gone.corp.com",
+    {"url": "https://gone.corp.example", "input": "gone.corp.example",
      "host": "10.0.0.91", "port": 443, "scheme": "https",
      "status_code": 404, "cname": ["gone-assets.s3.amazonaws.com"],
      "response": "HTTP/1.1 404\r\n\r\n<Error><Code>NoSuchBucket</Code>"
@@ -1850,7 +1850,7 @@ imp(S3_HTTPX)
 call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
 st, vs4 = call("/api/vulns?project=WEB&limit=500", token=admin)
 s3 = [v for v in (vs4 or {}).get("items", [])
-      if (v.get("external_id") or "") == "takeover:gone.corp.com"]
+      if (v.get("external_id") or "") == "takeover:gone.corp.example"]
 check("an evidenced takeover on a first-come provider is raised",
       len(s3) == 1, len(s3))
 # An S3 bucket name is free, global and first-come, and this one is
@@ -1860,8 +1860,8 @@ check("...at Critical: evidenced, on a provider anyone can claim from",
       s3 and s3[0]["severity"] == "critical", s3 and s3[0]["severity"])
 
 check("...and the note with it",
-      again.get("dead.corp.com", {}).get("note") == "client owns it",
-      again.get("dead.corp.com"))
+      again.get("dead.corp.example", {}).get("note") == "client owns it",
+      again.get("dead.corp.example"))
 
 
 print("\n== a row that is serving raises nothing ==")
@@ -1875,7 +1875,7 @@ print("\n== a row that is serving raises nothing ==")
 # Closed rather than deleted, deliberately: "we found this and it
 # was not real" is a thing a report should be able to say.
 LIVE_ONLY = json.dumps(
-    {"url": "https://cdn.corp.com", "input": "cdn.corp.com",
+    {"url": "https://cdn.corp.example", "input": "cdn.corp.example",
      "host": "10.0.0.92", "port": 443, "scheme": "https",
      "status_code": 403, "cname": ["d111111abcdef8.cloudfront.net"],
      "response": "HTTP/1.1 403\r\n\r\n<HTML><H1>403 ERROR</H1>"
@@ -1887,7 +1887,7 @@ call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
 
 st, tks = call("/api/web/takeovers?project=WEB&verdict=live", token=admin)
 rows = [t for t in (tks or {}).get("items", [])
-        if t["hostname"] == "cdn.corp.com"]
+        if t["hostname"] == "cdn.corp.example"]
 check("a WAF page from CloudFront decides the row `live`", len(rows) == 1,
       [t["hostname"] for t in (tks or {}).get("items", [])])
 check("...and says what it saw, not that it could not tell",
@@ -1896,7 +1896,7 @@ check("...and says what it saw, not that it could not tell",
 
 st, vs5 = call("/api/vulns?project=WEB&limit=500", token=admin)
 cdn = [v for v in (vs5 or {}).get("items", [])
-       if (v.get("external_id") or "") == "takeover:cdn.corp.com"]
+       if (v.get("external_id") or "") == "takeover:cdn.corp.example"]
 # This is the number that was 13 on the live engagement.
 check("NO finding is raised for it", len(cdn) == 0,
       [v["title"] for v in cdn])
@@ -1914,7 +1914,7 @@ print("\n== plaintext cannot convict a provider that routes on SNI ==")
 # answer, or every one of the thirteen would come back as
 # `candidate` instead of being settled.
 PLAINTEXT_BAD = json.dumps(
-    {"url": "http://cdn.corp.com", "input": "cdn.corp.com",
+    {"url": "http://cdn.corp.example", "input": "cdn.corp.example",
      "host": "10.0.0.92", "port": 80, "scheme": "http",
      "status_code": 403, "cname": ["d111111abcdef8.cloudfront.net"],
      "response": "HTTP/1.1 403\r\n\r\n<HTML><H1>403 ERROR</H1>"
@@ -1925,13 +1925,13 @@ imp(PLAINTEXT_BAD)
 call("/api/web/takeovers/refresh?project=WEB", "POST", {}, token=admin)
 st, tks2 = call("/api/web/takeovers?project=WEB", token=admin)
 row2 = [t for t in (tks2 or {}).get("items", [])
-        if t["hostname"] == "cdn.corp.com"]
+        if t["hostname"] == "cdn.corp.example"]
 check("the http page does not argue with the https one",
       row2 and row2[0]["verdict"] == "live",
       row2 and (row2[0]["verdict"], row2[0]["evidence"]))
 st, vs6 = call("/api/vulns?project=WEB&limit=500", token=admin)
 cdn2 = [v for v in (vs6 or {}).get("items", [])
-        if (v.get("external_id") or "") == "takeover:cdn.corp.com"]
+        if (v.get("external_id") or "") == "takeover:cdn.corp.example"]
 check("...and still raises nothing", len(cdn2) == 0,
       [v["title"] for v in cdn2])
 

@@ -355,7 +355,7 @@ async def enumerate_domains(body: EnumerateRequest, project: str = Query(...),
         # RFC 3986 reg-name gate. `validate_host` is lenient about
         # underscores (SRV/TXT records) and accepts any sequence of legal
         # DNS labels. Amass zones must be proper hostnames: file-path
-        # pollution like `robots.txt.checkpoints-in.files.openai.com`
+        # pollution like `robots.txt.docs.files.acme.example`
         # passes label validation but is not a zone worth enumerating.
         if not valid_reg_name(d):
             refused[d] = (f"{d!r} is not a valid RFC 3986 hostname — "

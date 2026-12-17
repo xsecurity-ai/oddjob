@@ -241,7 +241,7 @@ func runVhost(ctx context.Context, args map[string]any, workDir string) Result {
 // The wordlist supplies DIRECTORY words as well as names -- SecLists'
 // common.txt has `.git/logs/` and `.bash_history` in it, because the
 // same list feeds content discovery next door -- and with
-// `AppendDomain: true` those become `".git/logs/.media.weavy.ai"`,
+// `AppendDomain: true` those become `".git/logs/.media.acme.example"`,
 // which is not a name: no resolver accepts it, no certificate will
 // ever cover it, and stored as a hostname it becomes a bucket findings
 // accumulate in. The backend importer applies the same rule to what

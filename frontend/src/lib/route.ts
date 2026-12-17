@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState } from 'react'
  * instead means a remount re-derives exactly where you were.
  *
  * **A page became a thing you can paste to someone.** `/projects/ACME/
- * targets/web01.corp.com/services/tcp/443` opens that service, and the
+ * targets/web01.corp.example/services/tcp/443` opens that service, and the
  * same URL handed to curl returns the JSON for it — the server
  * redirects non-browser clients to `/api/…` of the same path.
  *
@@ -259,9 +259,9 @@ function parsePath(pathname: string): Route {
     if (view === null) return { view: DEFAULT_VIEW, project }
     const out: Route = { view, project }
 
-    // /projects/ACME/targets/web01.corp.com
+    // /projects/ACME/targets/web01.corp.example
     if (parts.length >= 4) out.host = parts[3].toLowerCase()
-    // /projects/ACME/targets/web01.corp.com/services/tcp/443
+    // /projects/ACME/targets/web01.corp.example/services/tcp/443
     if (parts.length >= 7 && parts[4].toLowerCase() === 'services') {
       out.protocol = parts[5].toLowerCase()
       const port = Number(parts[6])
@@ -411,7 +411,7 @@ function here(): string {
  * The gate redirects an unauthenticated navigation to `/?next=<path>`,
  * so the page someone asked for survives the detour. Validated here as
  * well as on the server: `next` arrives in a URL anyone can craft, and a
- * value like `//evil.com` is a protocol-relative URL that browsers
+ * value like `//evil.example` is a protocol-relative URL that browsers
  * follow off-site. Checking it in one place only is how that becomes a
  * phishing link.
  */
@@ -427,7 +427,7 @@ const PATH_OK = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/?#%[\]]+$/
  * an ALLOWLIST of what a path may contain, applied after removing the
  * characters a browser discards. The first version of this was a
  * denylist — reject `//`, reject `://` — and five inputs walked through
- * it, including `/<TAB>/evil.com`, which Chrome strips to `//evil.com`
+ * it, including `/<TAB>/evil.example`, which Chrome strips to `//evil.example`
  * and then follows off-site. You cannot enumerate what a browser will
  * normalise; you can enumerate what a path is allowed to look like.
  *

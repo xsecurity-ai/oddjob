@@ -72,7 +72,7 @@ const rowCount = (html: string) => (html.match(/<div role="row"/g) ?? []).length
 const rows = [
   { id: 1, host: 'a.acme.example', port: 443, status_code: 500, sev: 'low', secret: 'hunter2' },
   { id: 2, host: 'b.acme.example', port: 80, status_code: 404, sev: 'critical', secret: 'hunter2' },
-  { id: 3, host: 'c.corp.com', port: 8080, status_code: 503, sev: 'high', secret: 'hunter2' },
+  { id: 3, host: 'c.corp.example', port: 8080, status_code: 503, sev: 'high', secret: 'hunter2' },
 ]
 
 const columns: ColumnDef[] = [
