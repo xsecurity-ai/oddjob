@@ -67,7 +67,8 @@ check('and it is NOT loaded before anything renders',
 // The views that cost the most. Each must be reachable only by
 // opening it.
 for (const view of ['TargetsView', 'GhostsView', 'VulnsView', 'WebView',
-                    'C2View', 'HealthView', 'SoftwareView', 'ReportsView']) {
+                    'C2View', 'HealthView', 'SoftwareView', 'ReportsView',
+                    'AgentPanel']) {
   const f = files.find((x) => x.startsWith(view + '-'))
   check(`${view} is a chunk of its own`, !!f, f ? '' : 'not split out')
   if (f) check(`  …and is not in the first load`, !eager.has(f))

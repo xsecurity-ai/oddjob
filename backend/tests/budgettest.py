@@ -82,6 +82,19 @@ check("...and names the tool to call again",
       holes[0]["content"][:70] if holes else None)
 check("...which is what DROPPED promises", "{tool}" in DROPPED)
 
+print("\n== with a fact-graph in view, the placeholder points at recall ==")
+out2, shed2 = fit(big, BUDGET, recall_tool="read_facts")
+holes2 = [m for m in out2 if m.get("role") == "tool"
+          and m["content"].startswith("[")]
+check("it still sheds and marks the gap", shed2 > 0 and holes2, (shed2, len(holes2)))
+check("...and the gap names the recall tool (read_facts)",
+      all("read_facts" in m["content"] for m in holes2),
+      holes2[0]["content"][:90] if holes2 else None)
+check("...and still names the tool to call again",
+      all("list_vulns" in m["content"] for m in holes2))
+check("without recall_tool the placeholder does NOT mention read_facts",
+      all("read_facts" not in m["content"] for m in holes))
+
 print("\n== the newest exchange is never touched ==")
 # A request trimmed past the question being asked has nothing worth
 # sending, so the last user message and everything after it is kept

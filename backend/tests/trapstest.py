@@ -66,6 +66,48 @@ bait_sc, _ = traps.score([80], [{"port": 80, "name": "http", "banner": ""}],
 check("a self-naming honeypot is flagged likely",
       bait_sc >= traps.LIKELY_AT, bait_sc)
 
+print("\n== active probe_tells reads trap tells from responses (pure) ==")
+# A normal host: the absent path 404s, real pages differ, no honeypot words.
+normal_probes = [
+    {"label": "/", "status": 200, "body": "<html>Acme Store homepage</html>"},
+    {"label": "/about", "status": 200, "body": "<html>About Acme, our team</html>"},
+    {"label": "/zzx9-nope", "status": 404, "body": "Not Found", "expect_absent": True},
+]
+ns, _ = traps.probe_tells(normal_probes)
+check("a normal host scores no active tells", ns == 0.0, ns)
+
+answers_everything = [
+    {"label": "/zzx9-nope", "status": 200, "expect_absent": True,
+     "body": "<html>Welcome! You found the admin panel</html>"},
+]
+ae, ae_r = traps.probe_tells(answers_everything)
+check("answering a path that should not exist is a tell",
+      ae >= 0.5 and any("should not exist" in r for r in ae_r), (ae, ae_r))
+
+canned = [
+    {"label": "/a", "status": 200, "body": "X" * 200},
+    {"label": "/b", "status": 200, "body": "X" * 200},
+]
+cs, cs_r = traps.probe_tells(canned)
+check("a byte-identical response to different requests is a tell",
+      cs >= 0.4 and any("canned responder" in r for r in cs_r), (cs, cs_r))
+
+check("a retry of ONE probe is not mistaken for the canned tell",
+      traps.probe_tells([{"label": "/a", "status": 200, "body": "X" * 200},
+                         {"label": "/a", "status": 200, "body": "X" * 200}])[0]
+      == 0.0)
+
+check("a honeypot signature in a probe response is decisive",
+      traps.probe_tells([{"label": "/", "status": 200,
+                          "server": "cowrie SSH honeypot",
+                          "body": "login:"}])[0] >= traps.LIKELY_AT)
+
+check("tells are additive and capped at 1.0",
+      traps.probe_tells(answers_everything + canned
+                        + [{"label": "/x", "body": "t-pot " + "y" * 50}])[0] <= 1.0)
+check("empty probe list is no tell, not a crash",
+      traps.probe_tells([]) == (0.0, []))
+
 # ------------------------------------------------------------- the gate setup
 PW = "traps-test-password"
 admin = call("/api/auth/setup", "POST",

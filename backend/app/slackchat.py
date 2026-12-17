@@ -999,7 +999,9 @@ async def model_chat(session, project, system: str, tools):
         # and an agent that goes quiet in Slack is harder to notice
         # rather than easier. Inside `chat`, which is where the
         # messages exist.
-        messages, _shed = budget_fit(messages, budget, system)
+        messages, _shed = budget_fit(
+            messages, budget, system,
+            recall_tool="read_facts" if project is not None else None)
         started = datetime.now(UTC)
         # The approval gate applies in Slack too (a deny rule should hold
         # wherever the agent runs). The Slack path has no AgentSession, so

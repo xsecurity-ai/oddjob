@@ -35,7 +35,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: api.me,
     // A 401 here is the normal signed-out state, not a failure worth retrying.
     retry: (count, err) => !(err instanceof ApiError && err.status === 401) && count < 1,
-    enabled: setup.data?.setup_required === false,
   })
 
   const refresh = useCallback(async () => {
@@ -50,7 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [qc])
 
   const value = useMemo<Ctx>(() => {
-    const data = (me.data as Me | undefined) ?? null
+    // The reads overlap, but setup still decides whether we can enter the app.
+    const data = setup.data?.setup_required === false ? me.data ?? null : null
     const roleOn = (code: string | null) => (code ? data?.projects?.[code] ?? null : null)
     return {
       me: data,
