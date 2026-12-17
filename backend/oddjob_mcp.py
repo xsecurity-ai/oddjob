@@ -1428,6 +1428,18 @@ async def get_skill(slug: str) -> Any:
     return await _req("GET", f"/api/skills/{slug}")
 
 
+@tool(agent_equivalent="plan_campaign")
+async def plan_campaign(limit: int = 10, kind: str = "all",
+                        project: str | None = None) -> Any:
+    """A DRY-RUN campaign plan for this engagement: the highest-value hosts,
+    the skills each host's fingerprint matches, and the Ghost tasks those
+    skills would run — each marked queue (auto-eligible), confirm (needs the
+    plan-confirm), operator (draft for a person) or refused (out of scope/RoE).
+    Queues NOTHING. `kind='web'` restricts to hosts with a web surface."""
+    return await _req("GET", "/api/campaign/plan",
+                      params={"project": project, "limit": limit, "kind": kind})
+
+
 @tool(agent_equivalent="read_facts")
 async def read_facts(subject: str = "", kind: str = "",
                      project: str | None = None) -> Any:

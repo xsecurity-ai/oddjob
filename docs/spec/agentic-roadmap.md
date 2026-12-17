@@ -180,12 +180,18 @@ results to `budget.py`.
 
 ### 3.2 Campaign orchestrator (P2)
 
-- `agent/orchestrator.py` — a worker that, per ranked target (`rank_targets`): recon →
-  fingerprint → select skill → queue Ghost task(s) → validation worker → write finding,
-  pausing at each blast-radius step for the existing plan-confirm. Pattern: `pocworker`'s
-  loop, driving a skill instead of a single template; state in the fact-graph.
-- Test: a dry-run produces a plan (hosts, tasks, scope-refusals named) and queues nothing
-  without confirmation — same contract as `task_ghost` today.
+- **Shipped (this PR):** `app/orchestrator.py` `plan()` — the DRY-RUN planner. Per ranked
+  target (`app/ranking.py`): match skills (skillindex), list each skill's Ghost tasks, and
+  mark every task `queue` (recon-tier + in scope, auto-eligible), `confirm` (active-tier,
+  needs the plan-confirm), `operator` (operator-go/untiered, draft for a person) or
+  `refused` (scope/RoE ceiling forbids it — `roe.refusal`). It queues NOTHING. Exposed as
+  `GET /api/campaign/plan`, agent tool `plan_campaign`, and the MCP wrapper.
+- **Deferred:** the *executing* worker — `pocworker`'s loop shape, queuing the `queue` tasks
+  (and the `confirm` ones once a human confirms), driving the validation worker, writing the
+  finding, with the campaign state kept in 3.1's fact-graph. The planner is the safe half;
+  it decides, the executor acts.
+- Test: `tests/orchestratortest.py` — a dry-run names the hosts, the skills, and each task's
+  decision (queue/confirm/refused), names the scope-refusal, and creates no `AgentTask`.
 
 ### 3.3 Sub-agent fan-out (P2)
 
