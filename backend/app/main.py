@@ -141,7 +141,8 @@ async def lifespan(app: FastAPI):
     # queues scans against a client, so every candidate is re-gated and
     # the whole thing is paced. See app/automation.py.
     from .automation import worker as standing_orders
-    standing_orders.start()
+    if os.environ.get("ODDJOB_STANDING_ORDERS", "1") != "0":
+        standing_orders.start()
 
     # Reading the JavaScript a client's own pages serve. Unlike the
     # standing orders above this has NO switch and runs for every

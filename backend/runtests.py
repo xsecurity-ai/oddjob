@@ -237,6 +237,11 @@ SUITES = [
 #: Server environment a suite needs beyond the defaults below. Kept to
 #: the suites that test the thing being switched.
 SUITE_ENV = {
+    # This suite drives the standing-orders cycles itself against the
+    # server's database. A second scheduler can observe the same gap and
+    # queue it before either transaction sees the other's task. Other
+    # suites (including the worker health check) keep the normal startup.
+    "tests/automationtest.py": {"ODDJOB_STANDING_ORDERS": "0"},
     # One second of quiet, so the suite can watch an import reach Known
     # Software on its own without waiting out the production default.
     "tests/fingerprinttest.py": {"ODDJOB_SOFTWARE_REFRESH": "1"},

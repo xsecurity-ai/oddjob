@@ -495,6 +495,10 @@ print("\n--- the settings round-trip, and refuse nonsense ---")
 
 admin = call("/api/auth/setup", "POST",
              {"username": "root", "password": "root-password-1"})[1]["access_token"]
+st, health = call("/api/health/site", token=admin)
+check("the suite alone drives standing-order cycles",
+      st == 200 and (health or {}).get("workers", {}).get(
+          "standing_orders", {}).get("running") is False, st)
 call("/api/projects", "POST", {"code": "AUTO2", "name": "Standing orders"},
      token=admin)
 
@@ -1448,7 +1452,9 @@ async def cancelled_is_not_done():
         check("...and cancelling it puts the host back in the report",
               g.get("auto_nmap") == 1, g)
 
-        await run_once(s, pr)
+        # Drive the actual project's selection and queueing from a new
+        # worker session, without a competing scheduler in the API process.
+        await _au.Worker()._cycle()
         rows = await nmaps()
         check("...and the next cycle scans it", len(rows) == 2,
               [(r.status, r.id) for r in rows])
