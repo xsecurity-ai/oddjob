@@ -1245,14 +1245,11 @@ async def on_event(event: dict, bot_token: str, bot_user_id: str | None,
     except asyncio.CancelledError:
         raise
     except Exception as e:                           # noqa: BLE001
-        # The reason goes to the log, not to the channel. An engagement
-        # channel is frequently in the CUSTOMER's workspace, and a
-        # provider error carries a model name, an endpoint and whatever
-        # the API felt like saying. Silence would be worse — it looks
-        # identical to the bot being offline and the person waits — so
-        # the failure is reported and the detail is not.
-        log.exception("answering a slack message failed: %s: %s",
-                      type(e).__name__, e)
+        # Provider errors can quote tool results (including target intel)
+        # from the model context. Keep both channel and installation logs
+        # free of that data; the exception type still identifies the class
+        # of failure without a traceback carrying its message.
+        log.warning("answering a slack message failed: %s", type(e).__name__)
         text = (":warning: I could not answer that — something went wrong "
                 "on the Oddjob side. It is in the server log.")
     if not text:

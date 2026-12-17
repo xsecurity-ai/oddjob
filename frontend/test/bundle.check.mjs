@@ -66,7 +66,7 @@ check('and it is NOT loaded before anything renders',
 
 // The views that cost the most. Each must be reachable only by
 // opening it.
-for (const view of ['TargetsView', 'GhostsView', 'VulnsView', 'WebView',
+for (const view of ['TargetsView', 'TargetIntel', 'IntelView', 'GhostsView', 'VulnsView', 'WebView',
                     'C2View', 'HealthView', 'SoftwareView', 'ReportsView',
                     'AgentPanel']) {
   const f = files.find((x) => x.startsWith(view + '-'))

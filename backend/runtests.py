@@ -183,6 +183,7 @@ SUITES = [
     # bucketing, then the endpoint over two replay-produced identities.
     "tests/identitydifftest.py",
     "tests/logbooktest.py",
+    "tests/inteltest.py",
     "tests/explorationtest.py",
     # feat-06: the autonomous planner -- the pure ranking over a frontier,
     # then propose/step over HTTP (budget ceiling, deny gate, autonomy-off,
@@ -236,6 +237,11 @@ SUITES = [
 #: Server environment a suite needs beyond the defaults below. Kept to
 #: the suites that test the thing being switched.
 SUITE_ENV = {
+    # This suite drives the standing-orders cycles itself against the
+    # server's database. A second scheduler can observe the same gap and
+    # queue it before either transaction sees the other's task. Other
+    # suites (including the worker health check) keep the normal startup.
+    "tests/automationtest.py": {"ODDJOB_STANDING_ORDERS": "0"},
     # One second of quiet, so the suite can watch an import reach Known
     # Software on its own without waiting out the production default.
     "tests/fingerprinttest.py": {"ODDJOB_SOFTWARE_REFRESH": "1"},
@@ -445,6 +451,10 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
             srv.kill()
 
     body = r.stdout + r.stderr
+    if os.environ.get("ODDJOB_INTEL_BENCHMARK") == "1" and suite == "tests/inteltest.py":
+        for line in body.splitlines():
+            if line.startswith("INTEL_BENCHMARK "):
+                print(line, flush=True)
     m = re.findall(r"(\d+) passed, (\d+) failed", body)
     if not m:
         return 0, 1, body[-2500:]

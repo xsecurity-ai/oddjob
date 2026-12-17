@@ -199,6 +199,71 @@ async def db_section():
         check("run() lets an in-scope call reach the tool",
               ran["called"] and '"ok"' in out, out[:120])
 
+    from sqlalchemy import select
+
+    from app.agent.tools import build, run
+    from app.agent.untrusted import unframe
+    from app.models import Approval, ApprovalRule, Project, ProjectACL, Target, User
+
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        user = User(username="intel-tester")
+        target = Target(project_id=pid, host="intel.acme.example")
+        s.add_all([user, target])
+        await s.flush()
+        s.add_all([
+            ProjectACL(project_id=pid, user_id=user.id, role="user"),
+            ApprovalRule(project_id=pid, name="Confirm intel draft", pattern_type="string",
+                         pattern="review-marker", effect="require"),
+        ])
+        await s.commit()
+        tools = {t.name: t for t in build(s, pr, user, True, [pid], "user")}
+        for project, allowed, role in [(None, True, "admin"), (pr, False, "user"),
+                                       (pr, True, "readonly")]:
+            names = {t.name for t in build(s, project, user, allowed, [pid], role)}
+            check("intel reads available; changes require a write-enabled project user",
+                  "intel_ls" in names and "intel_change" not in names, (project, allowed, role))
+
+        url = "https://www.other.example/reference"
+        path = f"/targets/{target.id}/intel/README.md"
+        args = {"target_id": target.id, "changes": [{
+            "op": "put", "path": path, "expected": "absent",
+            "body": f"# Review\n\nreview-marker: {url}",
+        }]}
+        with gate.active(ctx):
+            held = await run(tools["intel_change"], args)
+            check("the approval rule still sees intel body text", '"approval_required"' in held, held)
+            async with SessionLocal() as approvals:
+                row = await approvals.scalar(select(Approval).where(
+                    Approval.project_id == pid, Approval.tool_name == "intel_change"))
+                check("approval record does not contain intel payload or an argv command",
+                      row is not None and "review-marker" not in row.subject and row.command is None)
+                if row is not None:
+                    row.status = "approved"
+                    await approvals.commit()
+
+            different = await run(tools["intel_change"], {**args, "reason": "a different call"})
+            check("approval is bound to the exact intel arguments", '"approval_required"' in different)
+            written = await run(tools["intel_change"], args)
+            check("an approved local change accepts an out-of-scope URL without fetching it",
+                  '"changed": [{' in written and "egress_blocked" not in written, written)
+            path2 = f"/targets/{target.id}/intel/rolled-back.md"
+            failed_batch = await run(tools["intel_change"], {"target_id": target.id, "changes": [
+                {"op": "put", "path": path2, "expected": "absent", "body": "not committed"},
+                {"op": "put", "path": path, "expected": "absent", "body": "stale edit"},
+            ]})
+            absent = await run(tools["intel_read"], {"path": path2})
+            check("a conflicting batch changes nothing and the chat session remains usable",
+                  '"status": 409' in failed_batch and '"status": 404' in absent, failed_batch)
+            found = await run(tools["intel_grep"], {"pattern": url})
+            check("intel grep searches URL-shaped text in the local database and frames its result",
+                  url in unframe(found) and unframe(found) != found, found)
+            detail = await run(tools["get_host"], {"host": target.host})
+            check("get_host carries a compact scoped intel brief",
+                  '"file_count": 1' in detail and '"readme_preview":' in detail, detail)
+            compare = await run(tool, {"url": url})
+            check("the same URL is still blocked for a network tool", '"egress_blocked"' in compare)
+
 
 asyncio.run(db_section())
 

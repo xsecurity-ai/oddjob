@@ -28,6 +28,10 @@ export interface Route {
   project: string | null
   /** A target to open the host modal on. */
   host?: string
+  /** Target Intel selection on top of a scoped host dialog. */
+  intelTarget?: number
+  intelFile?: number
+  intelLine?: number
   /** A service to open, when the path names one. */
   protocol?: string
   port?: number
@@ -135,7 +139,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  screen and is global: `/projects/ACME/config` would read as a
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
-export const SCOPED_VIEWS = ['targets', 'services', 'web', 'software', 'vulns',
+export const SCOPED_VIEWS = ['targets', 'intel', 'services', 'web', 'software', 'vulns',
                              // The exploration coverage ledger: which
                              // in-scope hosts have been looked at. Scoped,
                              // because the denominator is one engagement's
@@ -195,6 +199,14 @@ function clean(s: string): string {
 export function parse(pathname: string, search?: string): Route {
   const r = parsePath(pathname)
   const q = new URLSearchParams(search ?? currentSearch())
+  const intelTarget = Number(q.get('intelTarget'))
+  if (r.host && Number.isSafeInteger(intelTarget) && intelTarget > 0) {
+    r.intelTarget = intelTarget
+    const file = Number(q.get('intelFile'))
+    const line = Number(q.get('intelLine'))
+    if (Number.isSafeInteger(file) && file > 0) r.intelFile = file
+    if (r.intelFile && Number.isSafeInteger(line) && line > 0) r.intelLine = line
+  }
   const n = Number(q.get('finding'))
   // `Number('')` is 0 and `Number(null)` is 0, so the guard is on the
   // value being a positive integer rather than on the string being
@@ -325,6 +337,10 @@ function query(r: Route): string {
   // one -- and dropping it here would break them silently.
   if (r.finding) q.set('finding', String(r.finding))
   else q.delete('finding')
+  for (const key of ['intelTarget', 'intelFile', 'intelLine'] as const) {
+    if (r.host && r.intelTarget && r[key]) q.set(key, String(r[key]))
+    else q.delete(key)
+  }
   if (r.tab) q.set('tab', r.tab)
   else q.delete('tab')
   if (r.expand) q.set('expand', r.expand)
@@ -456,7 +472,8 @@ export function pendingNext(): string | null {
 export function consumeNext(): Route | null {
   const next = pendingNext()
   if (!next) return null
-  const route = parse(next.split('?')[0])
+  const url = new URL(next, window.location.origin)
+  const route = parse(url.pathname, url.search)
   window.history.replaceState(null, '', build(route))
   return route
 }
@@ -527,7 +544,7 @@ export function useRouteFinding(): number | null {
  *  by hand-editing the URL opens it exactly as clicking would. */
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
-    | 'jail' | 'session' | 'pane',
+    | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]

@@ -50,7 +50,7 @@ export function ShareTargetDialog({ project, target, onClose }: {
     || typed.replace(/\s+/g, '').toUpperCase() === want.toUpperCase()
 
   const refresh = () => {
-    for (const k of ['targets', 'target-detail', 'projects', 'vulns', 'services']) {
+    for (const k of ['targets', 'target-detail', 'projects', 'vulns', 'services', 'intel']) {
       void qc.invalidateQueries({ queryKey: [k] })
     }
   }
@@ -75,7 +75,8 @@ export function ShareTargetDialog({ project, target, onClose }: {
           Sharing makes this <b>one target</b> a member of another engagement
           as well — not a copy. Its services, findings, notes and Ghost
           results are the same in both, work from either side shows in the
-          other, and it appears in both projects’ reports.
+          other, and it appears in both projects’ reports. Both projects can also see
+          the target’s Intel tree, including its revision history.
         </Typography>
 
         {shared && (

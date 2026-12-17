@@ -28,22 +28,31 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Integer, any_, bindparam, func, select, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import audit
 from . import tags as tags_mod
 from .addresses import attach, normalise_address
+from .intel.access import IntelError
+from .intel.paths import address, check_relative
+from .intel.store import MAX_BODY, README, TYPED, replace_links, snapshot
 from .models import (
     AgentSession,
     Event,
     Implant,
+    IntelFile,
+    IntelLink,
     LogbookEntry,
     Poc,
     Service,
     Target,
     TargetOrigin,
+    TargetShare,
     Vuln,
     WebAddress,
+    utcnow,
 )
 from .targetshare import projects_of
 
@@ -65,6 +74,11 @@ class Plan:
     web_moved: int = 0
     implants_moved: int = 0
     events_moved: int = 0
+    #: All source intel files, including tombstones. Stable IDs allow clients
+    #: to keep following these after the old target goes away.
+    intel_files_moved: int = 0
+    intel_moves: list[dict] = field(default_factory=list)
+    intel_conflicts: list[dict] = field(default_factory=list)
     #: Ports present on both. Their records are combined, not dropped,
     #: but an operator should see that it is happening.
     service_conflicts: list[str] = field(default_factory=list)
@@ -140,6 +154,150 @@ async def _svc_key(session: AsyncSession, target_id: int) -> dict[tuple, Service
     return {(s.port, s.protocol): s for s in rows}
 
 
+class _IntelPaths:
+    """Track both leaf and directory occupancy for exact and prefix conflicts."""
+
+    def __init__(self):
+        self.files: set[str] = set()
+        self.dirs: set[str] = set()
+
+    @staticmethod
+    def ancestors(path: str):
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            yield path
+
+    def add(self, path: str) -> None:
+        self.files.add(path)
+        self.dirs.update(self.ancestors(path))
+
+    def conflicts(self, path: str) -> bool:
+        return (path in self.files or path in self.dirs
+                or any(p == README or p in self.files for p in self.ancestors(path)))
+
+
+async def _plan_intel(session: AsyncSession, src: Target, dst: Target, p: Plan) -> None:
+    rows = (await session.execute(select(
+        IntelFile.id, IntelFile.target_id, IntelFile.path, IntelFile.deleted_at
+    ).where(IntelFile.target_id.in_((src.id, dst.id))).order_by(
+        IntelFile.deleted_at.is_not(None), IntelFile.path, IntelFile.id))).all()
+    used = _IntelPaths()
+    live_paths = _IntelPaths()
+    for _, tid, path, deleted_at in rows:
+        if tid == dst.id:
+            used.add(path)
+            if deleted_at is None:
+                live_paths.add(path)
+    moves = {}
+    conflicts = []
+    # Reserve all unconflicted live paths before assigning archive names.
+    # Tombstones don't displace any live page but get non-colliding paths too.
+    for fid, tid, path, deleted_at in rows:
+        if tid != src.id:
+            continue
+        occupied = used if deleted_at is not None else live_paths
+        if occupied.conflicts(path) or (deleted_at is not None and path == README):
+            conflicts.append((fid, path, deleted_at))
+        else:
+            used.add(path)
+            if deleted_at is None:
+                live_paths.add(path)
+            moves[fid] = (path, path, deleted_at)
+
+    # A valid extensionless file can occupy either component of the archive
+    # directory. Pick a free ancestor before trying file-level fallback names.
+    root = "merged"
+    counter = 0
+    while root in used.files:
+        counter += 1
+        root = f"merged-{counter}"
+    folder = f"{root}/{src.id}"
+    counter = 0
+    while folder in used.files:
+        counter += 1
+        folder = f"{root}/{src.id}-{counter}"
+
+    for fid, path, deleted_at in conflicts:
+        new = f"{folder}/{path}"
+        name = path.rsplit("/", 1)[-1]
+        extension = "." + name.rsplit(".", 1)[-1] if "." in name else ""
+        if len(extension) > 32:
+            extension = ""
+        try:
+            check_relative(new, file=True)
+        except IntelError:
+            new = f"{folder}/file-{fid}{extension}"
+        counter = 0
+        while used.conflicts(new):
+            counter += 1
+            new = f"{folder}/file-{fid}-{counter}{extension}"
+        used.add(new)
+        moves[fid] = (path, new, deleted_at)
+
+    for fid, (before, after, deleted_at) in sorted(moves.items()):
+        item = {"file_id": fid, "path": address(src.id, before),
+                "destination": address(dst.id, after), "deleted": deleted_at is not None}
+        p.intel_moves.append(item)
+        if before != after:
+            p.intel_conflicts.append(item)
+    p.intel_files_moved = len(moves)
+    if p.intel_conflicts:
+        p.warnings.append(f"Review target intel under {folder}/ after merging.")
+
+
+async def _merge_intel(session: AsyncSession, src: Target, dst: Target, actor: str,
+                       plan: Plan, duplicate_web: dict[int, int]) -> None:
+    moves = {item["file_id"]: item["destination"].removeprefix(address(dst.id))
+             for item in plan.intel_moves}
+    if not moves:
+        return
+    rows = (await session.scalars(select(IntelFile).where(
+        IntelFile.target_id == src.id).execution_options(populate_existing=True))).all()
+    link_groups: dict[int, set[tuple[str, int]]] = {}
+    if duplicate_web:
+        duplicate_ids = bindparam("duplicate_ids", list(duplicate_web), type_=ARRAY(Integer))
+        file_ids = select(IntelLink.file_id).where(
+            IntelLink.kind == "web", IntelLink.ref_id == any_(duplicate_ids)
+        ).distinct().subquery()
+        for fid, kind, ref in (await session.execute(select(
+            IntelLink.file_id, IntelLink.kind, IntelLink.ref_id
+        ).join(file_ids, IntelLink.file_id == file_ids.c.file_id).join(
+            IntelFile, IntelFile.id == IntelLink.file_id
+        ).where(IntelFile.target_id == src.id))).all():
+            link_groups.setdefault(fid, set()).add((kind, ref))
+
+    def remap(match):
+        kind, ref = match.groups()
+        if kind == "web" and len(ref) <= 10 and int(ref) in duplicate_web:
+            return f"web:{duplicate_web[int(ref)]}"
+        return match[0]
+
+    now = utcnow()
+    for row in rows:
+        row.target_id = dst.id
+        row.path = moves[row.id]
+        row.revision += 1
+        row.updated_at, row.updated_by, row.source = now, actor, "merge"
+        if duplicate_web:
+            rewritten = TYPED.sub(remap, row.body)
+            oversized = len(rewritten.encode("utf-8")) > MAX_BODY
+            if not oversized:
+                row.body = rewritten
+            if row.id in link_groups:
+                refs = {(kind, duplicate_web.get(ref, ref)) if kind == "web" else (kind, ref)
+                        for kind, ref in link_groups[row.id]
+                        if not (oversized and kind == "web" and ref in duplicate_web)}
+                await replace_links(session, row.id, refs)
+            if oversized:
+                plan.warnings.append(
+                    f"Intel file {row.id} needs manual review of deduplicated references.")
+        snapshot(session, row, "merge", f"Merged from target {src.id}")
+        await audit.record(session, "merge", "intel.merge", username=actor,
+                           detail=f"target_id={dst.id} source_target_id={src.id} "
+                                  f"file_id={row.id} revision={row.revision}")
+    await session.flush()
+
+
 async def plan(session: AsyncSession, src: Target, dst: Target) -> Plan:
     """What merging `src` into `dst` would do. Writes nothing."""
     p = Plan(source=src.host, destination=dst.host)
@@ -167,6 +325,8 @@ async def plan(session: AsyncSession, src: Target, dst: Target) -> Plan:
         p.warnings.append(
             f"different kinds: {src.kind} and {dst.kind}. Check this is "
             f"really one asset before merging.")
+
+    await _plan_intel(session, src, dst, p)
 
     dst_svcs = await _svc_key(session, dst.id)
     for port, proto in await _svc_key(session, src.id):
@@ -248,6 +408,20 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     one not carried becomes an alternate name on the survivor, so
     choosing a name moves it rather than losing it.
     """
+    # Share checks and namespace planning must follow acquisition of the same
+    # target-row locks used by intel writes. Order locks for concurrent merges.
+    if src.id == dst.id:
+        return await plan(session, src, dst)
+    ids = sorted((src.id, dst.id))
+    locked = (await session.scalars(select(Target.id).where(
+        Target.id.in_(ids)).order_by(Target.id).with_for_update())).all()
+    if list(locked) != ids:
+        return Plan(source=src.host, destination=dst.host,
+                    warnings=["these targets are no longer both available; reload before merging"])
+    # A concurrent unshare deletes the membership row, not necessarily a
+    # target row. Lock these too before rechecking the member sets.
+    await session.execute(select(TargetShare.id).where(TargetShare.target_id.in_(ids))
+                          .order_by(TargetShare.id).with_for_update())
     p = await plan(session, src, dst)
     if any(w.startswith(("a target cannot", "these targets are")) for w in p.warnings):
         return p
@@ -279,12 +453,14 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     # Exact duplicates go; everything else moves. `exchange_hash` is
     # the whole request and response, so two rows sharing one are the
     # same capture and keeping both preserves nothing.
-    dst_hashes = {h for (h,) in (await session.execute(
-        select(WebAddress.exchange_hash)
-        .where(WebAddress.target_id == dst.id))).all()}
+    dst_hashes = dict((await session.execute(
+        select(WebAddress.exchange_hash, WebAddress.id)
+        .where(WebAddress.target_id == dst.id))).all())
+    duplicate_web = {}
     for w in (await session.execute(
             select(WebAddress).where(WebAddress.target_id == src.id))).scalars():
         if w.exchange_hash in dst_hashes:
+            duplicate_web[w.id] = dst_hashes[w.exchange_hash]
             await session.delete(w)
         else:
             w.target_id = dst.id
@@ -335,6 +511,8 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
         await session.execute(
             update(model).where(model.target_id == src.id)
             .values(target_id=dst.id))
+
+    await _merge_intel(session, src, dst, actor, p, duplicate_web)
 
     # The union, not a choice. The source row is about to go, and an
     # address it carried is an observed fact about this machine that
@@ -393,7 +571,8 @@ def describe(p: Plan) -> str:
     bits = []
     for n, what in ((p.services_moved, "service"), (p.vulns_moved, "finding"),
                     (p.pocs_moved, "PoC"), (p.web_moved, "web exchange"),
-                    (p.implants_moved, "implant"), (p.events_moved, "event")):
+                    (p.implants_moved, "implant"), (p.events_moved, "event"),
+                    (p.intel_files_moved, "intel file")):
         if n:
             bits.append(f"{n} {what}{'' if n == 1 else 's'}")
     moved = ", ".join(bits) or "nothing"
@@ -427,6 +606,8 @@ def describe(p: Plan) -> str:
     if p.web_duplicates:
         out.append(f"{p.web_duplicates} identical web exchange(s) dropped as "
                    f"duplicates of ones already held")
+    if p.intel_conflicts:
+        out.append(f"{len(p.intel_conflicts)} intel files relocated for curation")
     if p.fields_filled:
         out.append("filled in: " + "; ".join(p.fields_filled))
     if p.fields_differing:

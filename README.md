@@ -708,6 +708,7 @@ project" may mean "not yours".
 | **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
+| **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
@@ -768,6 +769,20 @@ attempts, failures first) and `logbook_check` answers "have we tried
 this?" with a one-line verdict. Log failures too: a failed attempt is as
 valuable as a success, because it tells the next person not to repeat
 it.
+
+**Target Intel** is the maintained picture of one target: concise UTF-8 files in the
+format that best conveys the knowledge (prose, JSON, CSV, source, text diagrams), with
+evidence references and open questions. It is not a duplicate of the log book or a
+catch-all finding. Open **Target Intel** in the sidebar to search, or **Intel** on a target
+to browse and edit. Start with its README and the read-only root `AGENTS.md` curation
+guide. The same rules are included in the agent and MCP write tools. `intel_find`
+discovers target-authored files and `intel_grep`
+searches their current contents across the projects you can read. Use `intel_read` for
+specific lines and `intel_change` for version-checked changes. A shared target has one
+shared tree. Keep secret values and raw captures in their protected stores. Existing
+notes and findings remain intact; importing legacy text is an explicit preview/apply action.
+Opaque binary files are not stored in the Intel tree.
+See the [design and operational limits](docs/spec/target-intel.md).
 
 The exploit tools match against Oddjob's own copy of Exploit-DB and NVD,
 so a lookup tells nobody what the client runs — see

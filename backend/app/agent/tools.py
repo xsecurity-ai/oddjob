@@ -64,6 +64,7 @@ from ..models import (
 from ..scopegate import index_for
 from ..targetshare import in_project, in_projects
 from ..timeline import record
+from .inteltools import LOCAL_INTEL_TOOLS, IntelTools
 from .untrusted import frame
 
 
@@ -246,6 +247,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
     banner or a note named it.
     """
     pid = project.id if project else None
+    intel_tools = IntelTools(session, project, user, allow_writes, scope_ids, role)
     #: The caller's role on the project in view. Some actions need more
     #: than "writes are allowed": enrolling an agent creates something
     #: that runs privileged commands on a machine, which is an admin's
@@ -541,11 +543,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
                         "would make exploit matching possible")
 
         return {
-            "host": t.host, "ip": t.ip_address, "ips": t.ip_addresses,
+            "target_id": t.id, "host": t.host, "ip": t.ip_address, "ips": t.ip_addresses,
                       "alive": t.alive,
             "kind": t.kind, "provider": t.provider,
             "compromised": t.hacked, "os": t.os, "os_accuracy": t.os_accuracy,
             "notes": t.notes,
+            "intel": await intel_tools.summary(t.id),
             # product and version, not just the service name: "http" is
             # not actionable and "Apache 2.4.49" is.
             "services": [{"id": s.id, "port": s.port, "protocol": s.protocol, "state": s.state,
@@ -1897,9 +1900,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
                              "green, blue, ...)"},
                    "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
              list_targets),
-        Tool("get_host", "Everything known about one host: services, findings, "
-             "C2 implants, web addresses, and its log book digest -- what has "
-             "already been tried there and how it went, failures first. "
+        Tool("get_host", "Host details: services, findings, web addresses, a compact "
+             "target intel brief (use intel_ls/read for more), and its log book digest -- "
+             "what has already been tried there and how it went, failures first. "
              "Read `logbook` before proposing an attack so you do not repeat "
              "one that already failed.",
              _obj({"host": {"type": "string"}}, ["host"]), get_host),
@@ -2293,6 +2296,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    target_intel_tools = intel_tools.tools()
+    reads += [tool for tool in target_intel_tools if not tool.writes]
     # Web research: one read-only tool, needs no project in view, so it is
     # offered whether or not writes are on.
     from .researchtools import build_research_tools
@@ -4049,7 +4054,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},
                   ["host"]), add_target, writes=True),
-        Tool("add_finding", "File a finding against a host.",
+        Tool("add_finding", "File one independently triageable issue against a host. "
+             "Use target intel for durable synthesis and open questions, not a catch-all finding.",
              _obj({"host": {"type": "string"}, "title": {"type": "string"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
@@ -4076,7 +4082,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "candidates, to be offered rather than chosen. Scope is "
              "enforced on every name and address, exactly as in the UI.",
              _obj({}), apply_lookup_results, writes=True),
-    ] + _lb_writes + [tool for tool in report_tools if tool.writes]
+    ] + _lb_writes + [tool for tool in report_tools + target_intel_tools if tool.writes]
 
 
 async def run(tool: Tool, args: dict) -> str:
@@ -4124,9 +4130,12 @@ async def run(tool: Tool, args: dict) -> str:
     try:
         out = await tool.fn(**(args or {}))
     except TypeError as e:
-        out = {"error": f"bad arguments for {tool.name}: {e}"}
+        out = {"error": (f"bad arguments for {tool.name}; check the tool schema"
+                         if tool.name in LOCAL_INTEL_TOOLS
+                         else f"bad arguments for {tool.name}: {e}")}
     except Exception as e:
-        out = {"error": f"{type(e).__name__}: {e}"}
+        out = {"error": ("Target intel operation failed" if tool.name in LOCAL_INTEL_TOOLS
+                         else f"{type(e).__name__}: {e}")}
     try:
         body = json.dumps(out, default=str)[:60000]
     except Exception:

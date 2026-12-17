@@ -1749,6 +1749,7 @@ class TargetDetail(BaseModel):
     services: list[ServiceOut]
     vulns: list[VulnOut]
     pocs: list[PocOut]
+    intel: dict = {}
     implants: list[ImplantOut] = []
     #: Where this target came from, when anything recorded it. Empty
     #: means nothing did — see `TargetOriginOut`.

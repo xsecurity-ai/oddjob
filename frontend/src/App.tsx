@@ -7,6 +7,7 @@ import {
 import TuneIcon from '@mui/icons-material/TuneOutlined'
 import FolderIcon from '@mui/icons-material/FolderOutlined'
 import DnsIcon from '@mui/icons-material/DnsOutlined'
+import ManageSearchIcon from '@mui/icons-material/ManageSearchOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
 import SoftwareIcon from '@mui/icons-material/Inventory2Outlined'
 import BugReportIcon from '@mui/icons-material/BugReportOutlined'
@@ -43,6 +44,7 @@ import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
 const loadTargets = () => import('./views/TargetsView').then((m) => ({ default: m.TargetsView }))
 const TargetsView = lazy(loadTargets)
+const IntelView = lazy(() => import('./views/IntelView').then((m) => ({ default: m.IntelView })))
 const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
@@ -335,6 +337,7 @@ export default function App() {
   const NAV: NavNode[] = [
     { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" /> },
     { key: 'targets', label: 'Targets', icon: <DnsIcon fontSize="small" /> },
+    { key: 'intel', label: 'Target Intel', icon: <ManageSearchIcon fontSize="small" /> },
     // Services is a group, not a leaf: a URL is one protocol's view of a
     // port, and SMB shares, SNMP trees and database instances will want
     // the same treatment. Nesting them now means adding the next one is a
@@ -424,6 +427,7 @@ export default function App() {
         setRoute(next)
       }} />,
     targets: <TargetsView project={scope} />,
+    intel: <IntelView project={scope} />,
     services: <ServicesView project={scope} />,
     software: <SoftwareView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,

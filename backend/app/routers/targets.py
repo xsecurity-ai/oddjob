@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import (
     addresses,
     audit,
+    intel,
     lifecycle,
     pocwork,
     ranking,
@@ -1264,6 +1265,7 @@ async def target_detail(project: str, host: str,
 
     return TargetDetail(
         target=await _one(session, t.id),
+        intel=await intel.summary(session, await intel.access(session, user, project=_), t.id),
         services=[ServiceOut(**{k: getattr(x, k) for k in _SERVICE_KEYS},
                              host=t.host, project_code=code) for x in svcs],
         vulns=[_vuln(x) for x in vulns],
@@ -1774,6 +1776,8 @@ async def _share_into_existing(session: AsyncSession, src: Target,
     for code in (pr.code, other.code):
         await broker.publish("targets", action="update", host=dst.host,
                              project=code)
+    if done.intel_files_moved:
+        await intel.publish(session, dst.id, "merge")
     return await _one(session, dst.id)
 class WebOriginOut(BaseModel):
     """One web server on a target: an origin you can open."""

@@ -1,5 +1,15 @@
 # Agent eval harness (Phase 4.3)
 
+The separate [target-intel interface trial](../../docs/spec/target-intel-experiment.md)
+uses synthetic filesystem state to compare search and curation interactions. Its
+`fixtures/target-intel-trial.json` receipt is replayed by `evals.intel_fs_checks`, not
+the finding-scoring commands below.
+
+For the separate real-Postgres target-intel search benchmark (100,000 synthetic current
+files, 1,000 targets), run `ODDJOB_INTEL_BENCHMARK=1 .venv/bin/python runtests.py inteltest`
+from `backend/`. The harness creates and removes a disposable database and prints warm
+module timings and `EXPLAIN (ANALYZE, BUFFERS)` plans. No engagement data is needed.
+
 Replay a frozen, de-identified past engagement and score the in-product agent
 against the ground truth a human reached on it — so the skills, validation, and
 trap-awareness work can be **shown** better, not asserted better.

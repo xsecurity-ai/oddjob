@@ -27,6 +27,8 @@ import { useAuth } from '../lib/auth'
 
 /** A long scanner paragraph, shown as written rather than reflowed:
  *  the line breaks in a tool's output usually mean something. */
+import { IntelBacklinks } from './IntelBacklinks'
+
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
   return (
@@ -596,6 +598,7 @@ export function VulnModal({ id, onClose, onHost }: {
             <VerificationPanel data={data} canWrite={canWrite(data.project_code)} />
 
             <Prose label="Description" text={data.description} />
+            <IntelBacklinks target={data.target_id} finding={data.id} project={data.project_code} onFollow={onClose} />
 
             {/* Only for findings that carry one. Judged on the
                 external_id rather than on a separate request: the
