@@ -334,6 +334,7 @@ async def frontier(
     concluded: set[int] = set()
     goal_of: dict[int, int] = {}
     host_at: dict[int, str] = {}
+    target_at: dict[int, int] = {}
     if intent_ids:
         concluded = {sid for (sid,) in (await session.execute(
             select(distinct(ExplorationEdge.src_id)).where(
@@ -348,11 +349,12 @@ async def frontier(
                     ExplorationEdge.edge_type == "spawns"))).all():
             goal_of.setdefault(dst, src)
         # The host each intent is anchored to, if any (first by target).
-        for nid, host in (await session.execute(
-                select(ExplorationAnchor.node_id, Target.host)
+        for nid, host, tid in (await session.execute(
+                select(ExplorationAnchor.node_id, Target.host, Target.id)
                 .join(Target, Target.id == ExplorationAnchor.target_id)
                 .where(ExplorationAnchor.node_id.in_(intent_ids)))).all():
             host_at.setdefault(nid, host)
+            target_at.setdefault(nid, tid)
     goal_titles: dict[int, str] = {}
     want = set(goal_of.values())
     if want:
@@ -374,7 +376,7 @@ async def frontier(
         gsrc = goal_of.get(n.id)
         open_intents.append(FrontierIntent(
             node_id=n.id, title=n.title, session_id=n.session_id,
-            host=host_at.get(n.id),
+            host=host_at.get(n.id), target_id=target_at.get(n.id),
             goal_title=goal_titles.get(gsrc) if gsrc is not None else None,
             created_at=created.isoformat() if created is not None else None,
             age_hours=round(age, 3)))
