@@ -1176,7 +1176,9 @@ async def chat(body: ChatRequest, project: str = Query(...),
     # Old tool results go first because they are the one thing that
     # can be regenerated; see app/agent/budget.py.
     budget = int(cfg.get("agent.context_tokens") or 0)
-    messages, shed = budget_fit(messages, budget, system)
+    messages, shed = budget_fit(
+        messages, budget, system,
+        recall_tool="read_facts" if pr is not None else None)
     if shed:
         log.info("agent: dropped %d old tool result(s) to fit %d tokens",
                  shed, budget)

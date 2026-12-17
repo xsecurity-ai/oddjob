@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import {
   AppBar, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton,
-  List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Select, Stack,
+  List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Select, Skeleton, Stack,
   Toolbar, Tooltip, Typography, alpha, useMediaQuery, useTheme,
 } from '@mui/material'
 import TuneIcon from '@mui/icons-material/TuneOutlined'
@@ -28,19 +28,22 @@ import TimelineIcon from '@mui/icons-material/Timeline'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
 import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
 import TerminalIcon from '@mui/icons-material/Terminal'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './lib/api'
 import { useAuth } from './lib/auth'
 import { useLive, type LiveState } from './lib/useLive'
 import { useAnyUnseen } from './lib/c2unseen'
 import { useStoredFlag } from './lib/useStoredFlag'
+import { firstTargetPage } from './lib/targetTable'
 import { lastProject, onNavigate, parse, push, rememberProject, replace,
          type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
 const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
-const TargetsView = lazy(() => import('./views/TargetsView').then((m) => ({ default: m.TargetsView })))
+const loadTargets = () => import('./views/TargetsView').then((m) => ({ default: m.TargetsView }))
+const TargetsView = lazy(loadTargets)
+const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
@@ -58,7 +61,9 @@ const ProjectConfigView = lazy(() => import('./views/ProjectConfigView').then((m
 import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
-import { AgentPanel, AgentView } from './components/AgentPanel'
+import { SlackHandlePrompt } from './components/SlackHandlePrompt'
+const AgentPanel = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentPanel })))
+const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
 import { sorted } from './lib/sortOptions'
@@ -112,6 +117,7 @@ function StatChip({ label, value, color }: { label: string; value: number; color
 
 export default function App() {
   const { me, loading, setupRequired, signOut } = useAuth()
+  const qc = useQueryClient()
   // Initialised FROM the URL, so a theme switch — which remounts the
   // tree to recompute alpha() colors — lands back where you were
   // instead of resetting to Targets.
@@ -120,15 +126,30 @@ export default function App() {
   // the default tab of the page it named.
   const [route, setRoute] = useState<Route>(() => parse(window.location.pathname, window.location.search))
   const view = route.view
+  const project = route.project ?? lastProject() ?? ALL
+  const scope = project === ALL ? null : project
+  const warmTargets = useCallback((code: string | null, tab?: string) => {
+    if (code && tab !== 'collateral') void qc.prefetchQuery(firstTargetPage(code, tab))
+  }, [qc])
+  // Also cover an authenticated cold deep link. Once mounted, the view
+  // owns subsequent filters and pagination rather than prefetching page zero.
+  const [initialRoute] = useState(route)
+  useEffect(() => {
+    if (me && initialRoute.view === 'targets' && route === initialRoute) {
+      warmTargets(scope, initialRoute.tab)
+    }
+  }, [me, initialRoute, route, scope, warmTargets])
   const setView = useCallback((v: View) => {
+    if (v === 'targets' && view !== v) warmTargets(scope, route.tab)
     setRoute((r) => {
       const next = { ...r, view: v, host: undefined,
                      protocol: undefined, port: undefined }
       push(next)
       return next
     })
-  }, [])
-  const [agentOpen, setAgentOpen] = useState(false)
+  }, [route.tab, scope, view, warmTargets])
+  const [agentDrawer, setAgentDrawer] = useState<'unopened' | 'open' | 'closed'>('unopened')
+  const agentOpen = agentDrawer === 'open'
   // Which nav groups are open. Undefined means "follow the selection", so
   // landing on Web from a link opens Services without being told to.
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
@@ -136,7 +157,6 @@ export default function App() {
   // has no room for one. Remembering the last engagement keeps the
   // header selector meaningful there, and keeps it selected on the way
   // back out to Targets.
-  const project = route.project ?? lastProject() ?? ALL
   const setProject = useCallback((code: string) => {
     rememberProject(code === ALL ? null : code)
     setRoute((r) => {
@@ -206,7 +226,6 @@ export default function App() {
   const { data: projects } = useQuery({
     queryKey: ['projects'], queryFn: api.projects, enabled: authed,
   })
-  const scope = project === ALL ? null : project
   // Above the early returns with every other hook -- see the note
   // by `webCheck`. Scoped like every other view: a session on an
   // engagement you are not looking at must not blink a tab that
@@ -240,7 +259,7 @@ export default function App() {
 
   if (loading) {
     return <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}>
-      <CircularProgress sx={{ color: neon.cyan }} />
+      <CircularProgress aria-label="Checking session" sx={{ color: neon.cyan }} />
     </Box>
   }
   if (setupRequired || !authed) {
@@ -274,6 +293,8 @@ export default function App() {
   const navItem = (n: NavLeaf, on: boolean, depth: number) => withLabel(
     n.key, n.label, depth,
     <ListItemButton key={`${depth}-${n.key}`} selected={on}
+      onPointerEnter={n.key === 'targets' ? preloadTargets : undefined}
+      onFocus={n.key === 'targets' ? preloadTargets : undefined}
       onClick={() => { setView(n.key); setNavOpen(false) }}
       sx={{
         mx: 1, mb: 0.3, borderRadius: 1,
@@ -391,6 +412,7 @@ export default function App() {
       // Back land on the project's target list rather than the list of
       // projects you came from.
       const next: Route = { view: 'targets', project: c }
+      warmTargets(c)
       push(next)
       setRoute(next)
     }}
@@ -444,10 +466,11 @@ export default function App() {
     // failure instead of trying.
     <ViewBoundary key={view}>
     <Suspense fallback={
-      <Box sx={{ flex: 1, display: 'flex', alignItems: 'center',
-                 justifyContent: 'center', p: 4 }}>
-        <CircularProgress size={22} sx={{ color: neon.cyan }} />
-      </Box>
+      <Stack role="status" spacing={1} sx={{ p: 2 }}>
+        <Typography color="text.secondary">Opening {view}…</Typography>
+        <Skeleton animation={false} variant="rounded" height={36} />
+        <Skeleton animation={false} variant="rounded" height={28} />
+      </Stack>
     }>{views[view]}</Suspense>
     </ViewBoundary>
   )
@@ -698,7 +721,7 @@ export default function App() {
               : agentOpen ? 'Close the agent' : 'Ask the agent about this engagement'}>
               <span>
                 <IconButton size="small" disabled={project === ALL}
-                  onClick={() => setAgentOpen((o) => !o)}
+                  onClick={() => setAgentDrawer((d) => d === 'open' ? 'closed' : 'open')}
                   sx={{
                     color: agentOpen ? neon.cyan : alpha(neon.muted, 0.8),
                     filter: agentOpen ? `drop-shadow(0 0 6px ${neon.cyan})` : undefined,
@@ -721,8 +744,13 @@ export default function App() {
         {body}
       </Box>
 
-      <AgentPanel project={project === ALL ? null : project}
-        open={agentOpen} onClose={() => setAgentOpen(false)} />
+      <SlackHandlePrompt project={scope} />
+      {agentDrawer !== 'unopened' && <ViewBoundary>
+        <Suspense fallback={agentOpen ? <CircularProgress aria-label="Opening drawer"
+          size={22} sx={{ position: 'fixed', top: 64, right: 24 }} /> : null}>
+          <AgentPanel project={scope} open={agentOpen} onClose={() => setAgentDrawer('closed')} />
+        </Suspense>
+      </ViewBoundary>}
     </Box>
   );
 }

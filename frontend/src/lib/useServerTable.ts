@@ -106,6 +106,33 @@ function restoreFilters(stored: FilterModel | undefined,
   return { items, logicOperator: stored?.logicOperator === 'or' ? 'or' : 'and' }
 }
 
+type TableDefaults = {
+  sort: string; order?: 'asc' | 'desc'; pageSize?: number; filterable?: string[]
+}
+
+function serializeFilters(model: FilterModel) {
+  const armed = (model.items ?? []).filter(isArmed)
+  return armed.length ? JSON.stringify(armed.map((i) => ({
+    field: i.field, op: i.operator, value: i.value,
+  }))) : ''
+}
+
+/** Both navigation prefetch and the mounted table must use the same key. */
+export function initialServerTable(id: string, defaults: TableDefaults) {
+  const saved = load(id)
+  const filterModel = restoreFilters(saved.filterModel, defaults.filterable)
+  const query: ServerQuery = {
+    page: 0,
+    pageSize: saved.pageSize && PAGE_SIZES.includes(saved.pageSize)
+      ? saved.pageSize : (defaults.pageSize ?? 100),
+    sort: saved.sort ?? defaults.sort,
+    order: saved.order ?? defaults.order ?? 'asc',
+    q: '', filters: serializeFilters(filterModel),
+    logic: filterModel.logicOperator === 'or' ? 'or' : 'and',
+  }
+  return { query, filterModel }
+}
+
 function save(id: string, q: ServerQuery, filterModel: FilterModel) {
   try {
     const { pageSize, sort, order } = q
@@ -130,20 +157,15 @@ const DEBOUNCE = 300
 
 export function useServerTable(
   id: string,
-  defaults: { sort: string; order?: 'asc' | 'desc'; pageSize?: number
-              filterable?: string[] },
+  defaults: TableDefaults,
 ): ServerTable {
-  const saved = useMemo(() => load(id), [id])
+  const [initial] = useState(() => initialServerTable(id, defaults))
   const [page, setPageRaw] = useState(0)
-  const [pageSize, setPageSizeRaw] = useState(
-    saved.pageSize && PAGE_SIZES.includes(saved.pageSize)
-      ? saved.pageSize : (defaults.pageSize ?? 100))
-  const [sort, setSort] = useState(saved.sort ?? defaults.sort)
-  const [order, setOrder] = useState<'asc' | 'desc'>(
-    saved.order ?? defaults.order ?? 'asc')
+  const [pageSize, setPageSizeRaw] = useState(initial.query.pageSize)
+  const [sort, setSort] = useState(initial.query.sort)
+  const [order, setOrder] = useState(initial.query.order)
   const [typed, setTyped] = useState('')
-  const [filterModel, setFilterModelRaw] = useState<FilterModel>(
-    () => restoreFilters(saved.filterModel, defaults.filterable))
+  const [filterModel, setFilterModelRaw] = useState(initial.filterModel)
   const [q, setQ] = useState('')
   const [total, setTotal] = useState(0)
 
@@ -168,13 +190,7 @@ export function useServerTable(
   // `value`, and raises 400 on a field or operator it does not know
   // rather than returning unfiltered rows. Any number of conditions may
   // go, combined by `logic`.
-  const filters = useMemo(() => {
-    const armed = (filterModel.items ?? []).filter(isArmed)
-    if (!armed.length) return ''
-    return JSON.stringify(armed.map((i) => ({
-      field: i.field, op: i.operator, value: i.value,
-    })))
-  }, [filterModel])
+  const filters = useMemo(() => serializeFilters(filterModel), [filterModel])
 
   const logic = (filterModel.logicOperator === 'or' ? 'or' : 'and') as 'and' | 'or'
 

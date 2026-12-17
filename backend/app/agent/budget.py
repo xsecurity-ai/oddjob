@@ -25,7 +25,10 @@ from anywhere, so they are kept to the last.
 **And the drop is said out loud.** A model reading a thread with a
 hole in it, and no indication there is a hole, will answer from what
 it half-remembers. The placeholder tells it the rows were there and
-are gone, which turns a wrong answer into a second tool call.
+are gone, which turns a wrong answer into a second tool call. When a
+project is in view the placeholder points first at the engagement's
+working memory (`read_facts`, Phase 3.1): a fact the run already
+distilled is cheaper to recall than the whole tool is to re-run.
 
 Whole turns are only dropped once every old tool result has already
 gone, and the newest exchange is never dropped: a request that cannot
@@ -54,6 +57,16 @@ CHARS_PER_TOKEN = 3.0
 #: model knows what to call again rather than guessing.
 DROPPED = ("[{tool}'s earlier output was dropped to fit this model's "
            "context window. Call it again if you still need it.]")
+
+#: The same, when a fact-graph is in reach (a project is in view, so
+#: `read_facts` exists). Regenerating a distilled fact the engagement already
+#: wrote to its working memory is cheaper than re-running the whole tool and
+#: re-reading 200 rows, so the placeholder points there FIRST and falls back to
+#: re-calling the tool (Phase 3.1 working memory; see `app/factgraph.py`).
+DROPPED_RECALL = ("[{tool}'s earlier output was dropped to fit this model's "
+                  "context window. If any of it was noted to this "
+                  "engagement's working memory, recall that with {recall} — "
+                  "cheaper than a fresh call; otherwise call {tool} again.]")
 
 
 def estimate(messages: list[dict], system: str = "") -> int:
@@ -85,12 +98,20 @@ def _tool_name(m: dict, by_id: dict[str, str]) -> str:
 
 
 def fit(messages: list[dict], budget_tokens: int,
-        system: str = "") -> tuple[list[dict], int]:
+        system: str = "", recall_tool: str | None = None) -> tuple[list[dict], int]:
     """-> (messages that fit, how many tool results were dropped).
 
     `budget_tokens` of 0 or less means no limit, which is what a
     deployment that has not configured one gets. The caller decides
     the number; this decides what goes.
+
+    `recall_tool` is the name of the tool that reads the engagement's
+    working memory (`read_facts`), passed by a caller that has a project in
+    view. When set, a dropped result's placeholder points the model at
+    recalling a distilled fact from the fact-graph before re-running the whole
+    tool — because a fact the engagement already wrote is cheaper to recall
+    than 200 rows are to regenerate. With no project (the all-engagements
+    scope) there is no fact-graph to point at, so it is left unset.
 
     Never drops the last exchange. A request trimmed down past the
     question being asked has nothing worth sending, and failing
@@ -123,7 +144,9 @@ def fit(messages: list[dict], budget_tokens: int,
             break
         if i >= keep_from or m.get("role") != "tool":
             continue
-        text = DROPPED.format(tool=_tool_name(m, by_id))
+        tool = _tool_name(m, by_id)
+        text = (DROPPED_RECALL.format(tool=tool, recall=recall_tool)
+                if recall_tool else DROPPED.format(tool=tool))
         if m.get("content") == text:
             continue
         m["content"] = text

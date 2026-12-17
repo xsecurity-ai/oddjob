@@ -102,9 +102,6 @@ export function VulnsView({ project }: { project: string | null }) {
       limit: table.query.pageSize,
       offset: table.query.page * table.query.pageSize,
     }),
-    // The old page stays on screen while the next one is fetched.
-    // Without it every sort and every page flashes the empty state.
-    placeholderData: (prev) => prev,
   })
 
   // The count the footer pages against. The hook cannot know it --

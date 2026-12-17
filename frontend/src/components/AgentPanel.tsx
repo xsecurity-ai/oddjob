@@ -14,7 +14,6 @@ import { lazy, Suspense } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type AgentSessionBrief, type AgentStatus,
          type AgentStep } from '../lib/api'
-import { SlackHandlePrompt } from './SlackHandlePrompt'
 import { ApprovalsPanel } from './ApprovalsPanel'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { neon, glow, TAB_SX } from '../theme'
@@ -103,13 +102,6 @@ export function AgentPanel({ project, open, onClose }: {
 
   return (
     <>
-      {/* Not the agent's business, but this is the one component App
-          renders for every signed-in view with the open engagement already
-          in hand — so it is where a once-per-engagement prompt can live
-          without being repeated in eight views and still missing the
-          ninth. It renders its own dialog or nothing; the panel below is
-          unaffected either way. */}
-      <SlackHandlePrompt project={project} />
       <Drawer anchor="right" open={open} onClose={onClose} variant="persistent"
         slotProps={{ paper: { sx: {
           // Popped out is the same Drawer at full width, deliberately:

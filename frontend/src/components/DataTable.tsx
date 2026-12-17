@@ -2,8 +2,8 @@ import {
   useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode,
 } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Paper, Stack, Tooltip, Typography, alpha,
+  Alert, Box, Button, Chip, Dialog, DialogActions,
+  DialogContent, DialogTitle, Paper, Skeleton, Stack, Tooltip, Typography, alpha,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
@@ -29,6 +29,7 @@ import { neon, glow } from '../theme'
 /** A stable empty list, so a table with nothing ticked does not hand its
  *  view a new array on every render and restart whatever that triggers. */
 const NO_IDS: number[] = []
+const NO_ROWS: readonly never[] = []
 
 /** One field, escaped for CSV — and defused.
  *
@@ -43,7 +44,7 @@ function csvCell(v: unknown): string {
 }
 
 export function DataTable({
-  rows, columns, loading, error, initialSort, hiddenColumns, note,
+  rows: result, columns, loading, error, initialSort, hiddenColumns, note,
   kind, project, canWrite = false, extraActions, tableId, server, getRowId,
   renderDetail, expanded, onExpand,
   onSelectionChange, onRowClick, activeRowId, onRowContextMenu,
@@ -102,6 +103,7 @@ export function DataTable({
   onRowContextMenu?: (row: any, e: MouseEvent<HTMLElement>) => void
 }) {
   const qc = useQueryClient()
+  const rows = loading ? NO_ROWS : result
 
   // Sort, filters, the search box, column visibility, page size and
   // density survive a reload. See lib/useTableState.
@@ -260,16 +262,6 @@ export function DataTable({
     }
   }
 
-  if (error) {
-    return (
-      <Alert severity="error" variant="outlined"
-        sx={{ m: 2, fontFamily: `'Share Tech Mono', monospace`,
-              borderColor: alpha(neon.red, 0.6), color: neon.text }}>
-        {error.message}
-      </Alert>
-    )
-  }
-
   const btn = (c: string) => ({
     color: c, borderColor: alpha(c, 0.5), fontSize: 11, py: 0.3,
     '&:hover': { borderColor: c, boxShadow: `0 0 10px ${alpha(c, 0.35)}` },
@@ -331,7 +323,7 @@ export function DataTable({
         onColumnVisibility={view.setColumns}
         density={view.density}
         onDensity={view.setDensity}
-        onExport={exportCsv}
+        onExport={loading || (error && !rows.length) ? undefined : exportCsv}
         serverSide={!!server}
         actions={
           <>
@@ -392,12 +384,9 @@ export function DataTable({
         }
       />
 
-      {loading && (
-        <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
-                   zIndex: 5, background: alpha(neon.bgDeep, 0.45) }}>
-          <CircularProgress sx={{ color: neon.cyan }} />
-        </Box>
-      )}
+      {error && <Alert severity="error" variant="outlined" sx={{ mx: 1, my: 0.5 }}>
+        {error.message}
+      </Alert>}
 
       <Box sx={{ flex: 1, minHeight: 0 }}>
         <TableGrid
@@ -422,7 +411,13 @@ export function DataTable({
           filterableFields={new Set(shownColumns.filter((c) => c.filterable !== false).map((c) => c.field))}
           filterModel={filterModel}
           onFilterChange={setFilterModel}
-          empty={filtering
+          empty={loading ? (
+            <Stack role="status" spacing={1} sx={{ width: 'min(60vw, 320px)' }}>
+              <Typography sx={{ fontSize: 12.5, color: neon.muted }}>Loading rows…</Typography>
+              <Skeleton animation={false} variant="rounded" height={18} />
+              <Skeleton animation={false} variant="rounded" height={18} />
+            </Stack>
+          ) : error ? null : filtering
             ? (
               <Stack spacing={1} sx={{
                 alignItems: "center"

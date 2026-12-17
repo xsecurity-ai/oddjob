@@ -18,6 +18,13 @@ The score is a deliberately conservative first-pass heuristic over what a host
 already shows (its services and captured web surface); it is meant to be added
 to, and it only ever *downgrades* a verdict to could-not-determine — it never
 invents a finding — so a false positive costs a re-check, not a wrong report.
+
+`probe_tells` is the ACTIVE companion: given the responses to a set of crafted
+probes (a random path that should 404, two different requests that should
+differ), it reads the tells a honeypot or a shadow route leaves — answering
+everything, one canned response wearing many URLs, a honeypot signature in the
+reply. It is pure analysis; SENDING the probes is a live act left to a Ghost
+task or an operator. It is additive with `score()` and, like it, only downgrades.
 """
 from __future__ import annotations
 
@@ -79,6 +86,79 @@ def score(ports: list, services: list[dict], webs: list[dict]) -> tuple[float, l
     if any(b in hay for b in BAIT_WORDS):
         s += 0.6
         reasons.append("a title/banner names a known honeypot outright")
+
+    return min(1.0, s), reasons
+
+
+#: A body shorter than this is too small to compare or to count as "answered"
+#: — an empty 404 page matching an empty 404 page is not a tell.
+MIN_BODY = 16
+
+
+def _answered(p: dict) -> bool:
+    """A probe that came back with a real page rather than a refusal."""
+    try:
+        status = int(p.get("status") or 0)
+    except (TypeError, ValueError):
+        status = 0
+    return 200 <= status < 400 and len((p.get("body") or "").strip()) >= MIN_BODY
+
+
+def probe_tells(probes: list[dict]) -> tuple[float, list[str]]:
+    """Read trap tells from the RESPONSES to a set of crafted probes. Pure.
+
+    This is the analysis half of active liveness / shadow-routing detection.
+    SENDING the crafted requests is a live act — a Ghost task or an operator —
+    and stays out of this module; given what came back, this scores the tells a
+    honeypot or a shadow route leaves. It is additive with `score()` (the
+    passive signal) and, like it, only ever downgrades a verdict, so a false
+    read costs a re-check and never a wrong report.
+
+    Each probe is a plain dict, so this is testable without a network:
+      `label`         what was sent (a path, a vhost) — the unit a tell is per
+      `status`        the response status code
+      `server`        the `Server` header, if any
+      `body`          the response body (or a prefix of it)
+      `expect_absent` True for a probe of something that should NOT exist (a
+                      random path/vhost), whose whole job is to catch a host
+                      that says yes to everything.
+    """
+    ps = list(probes or ())
+    s = 0.0
+    reasons: list[str] = []
+
+    # 1. Answered a request that should not exist. A real server 404s a random
+    #    path; a honeypot built to look juicy hands back a page anyway.
+    for p in ps:
+        if p.get("expect_absent") and _answered(p):
+            s += 0.5
+            reasons.append(
+                f"{p.get('label') or 'a probe'} for something that should not "
+                f"exist returned {p.get('status')} with a body — the host "
+                f"answers everything")
+            break
+
+    # 2. Identical response to different requests. Two DISTINCT probes coming
+    #    back byte-identical is one canned responder wearing many URLs (a
+    #    shadow route / tarpit), not many real services. Keyed on distinct
+    #    labels, so a retry of one probe is not mistaken for the tell.
+    sized = [(p.get("label"), p.get("body") or "") for p in ps
+             if len(p.get("body") or "") >= MIN_BODY]
+    if len({lbl for lbl, _ in sized}) >= 2:
+        top_body, _ = Counter(b for _, b in sized).most_common(1)[0]
+        sharing = {lbl for lbl, b in sized if b == top_body}
+        if len(sharing) >= 2:
+            s += 0.4
+            reasons.append(
+                f"{len(sharing)} different requests returned a byte-identical "
+                f"response — one canned responder, not many services")
+
+    # 3. A honeypot signature in a response. Decisive, like the passive one.
+    hay = " ".join((p.get("server") or "") + " " + (p.get("body") or "")[:4000]
+                   for p in ps).lower()
+    if any(b in hay for b in BAIT_WORDS):
+        s += 0.6
+        reasons.append("a probe response names a known honeypot outright")
 
     return min(1.0, s), reasons
 

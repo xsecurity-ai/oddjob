@@ -76,7 +76,6 @@ export function TimelineView({ project }: { project: string | null }) {
       offset: table.query.page * table.query.pageSize,
     }),
     enabled: !!project,
-    placeholderData: (prev) => prev,
   })
 
   const rows = useMemo(

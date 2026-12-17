@@ -61,7 +61,7 @@ export function TableToolbar({
   onColumnVisibility: (next: Record<string, boolean>) => void
   density: Density
   onDensity: (next: Density) => void
-  onExport: () => void
+  onExport?: () => void
   serverSide?: boolean
   /** Add / edit / delete and whatever the view adds. */
   actions?: ReactNode
@@ -147,10 +147,10 @@ export function TableToolbar({
           Density
         </Button>
         <Tooltip title="Download the rows on screen as CSV">
-          <Button size="small" startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
-            onClick={onExport} sx={btn}>
+          <span><Button size="small" startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
+            disabled={!onExport} onClick={onExport} sx={btn}>
             Export
-          </Button>
+          </Button></span>
         </Tooltip>
       </Stack>
 
