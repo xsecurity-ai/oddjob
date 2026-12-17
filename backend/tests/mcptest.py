@@ -717,6 +717,14 @@ check("the API itself does return the plaintext",
       raw["items"][0]["secret"] == "hunter2-correct-horse")
 cr = run(M.list_credentials(project="MCPT"))
 check("list_credentials finds the credential", cr["total"] == 1, cr)
+check("test account catalogue is an MCP read and session task is a write",
+      not MANIFEST["list_test_accounts"].writes and MANIFEST["get_test_session"].writes)
+accounts = run(M.list_test_accounts(project="MCPT"))
+check("MCP provisioned catalogue uses the project route, not captured credentials",
+      accounts.get("total") == 0 and accounts.get("items") == [], accounts)
+missing_account = run(M.get_test_session(project="MCPT", account_id=999999))
+check("MCP session queue reports the server's missing-account refusal",
+      missing_account.get("error") == "HTTP 404", missing_account)
 check("...reports that a secret was captured",
       cr["items"][0]["secret_captured"] is True)
 check("...and the plaintext is nowhere in the result",

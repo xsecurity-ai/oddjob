@@ -35,6 +35,9 @@ import { makeScopePills, scopePills } from '../src/components/scopePills'
 import { cap, windowSlice } from '../src/lib/pillLayout'
 import { countryCell, extraAddresses, splitVersion } from '../src/lib/cellFacts'
 import * as waf from '../src/lib/waf'
+import * as rec from '../src/lib/recorder'
+import { accountsAllowInvalidTls } from '../src/lib/api'
+
 import { parseDomains } from '../src/lib/domainInput'
 import scopeCases from './scope-cases.json'
 import domainCases from './domain-cases.json'
@@ -1581,6 +1584,9 @@ console.log('\n== a rollup expansion shows each thing once ==')
   check('a Ghost task update refreshes the queues and not the grids',
         touches(['ghost-tasks', 'X'], ['agents']) && !touches(['targets', 'X'], ['agents']))
   check('an unknown kind still refreshes data', touches(['vulns', 'X'], ['something-new']))
+  check('credentials events refresh provisioned accounts', touches(['test-accounts', 'X'], ['credentials']))
+  check('generic data events also refresh provisioned accounts', touches(['test-accounts', 'X'], ['data']))
+  check('an agent heartbeat alone does not refresh provisioned accounts', !touches(['test-accounts', 'X'], ['agents']))
   check('...but never the static set', !touches(['me'], ['something-new']))
   check('a settings change does reach Slack status',
         touches(['project-slack', 'X'], ['settings']))
@@ -1900,6 +1906,290 @@ console.log('\n== WAF evidence: what a record says, and what it does not ==')
     !!iso && waf.observedAtLocal(iso) === '2026-08-02T10:30', String(iso))
   check('no date is no date', waf.observedAtIso('') === null
     && waf.observedAtLocal(null) === '')
+}
+
+
+// ------------------------------------------------- the account recorder
+//
+// A recording drives a browser on a client's host. The parts here are the
+// ones where being wrong is silent: an origin that is accepted with a
+// path in it records from somewhere the operator did not choose; a
+// dropped socket reported as "cancelled" claims a browser stopped and a
+// flow was stored neither of which happened; a TLS switch offered as
+// though it were a site setting invites somebody to turn verification off
+// for an application real users sign in to.
+console.log('\n== the recorder: origin, trace, lifecycle ==')
+{
+  // The origin the operator typed is what the recording is FOR. The
+  // server normalises and would record from the origin of a URL with a
+  // path in it; refusing it here is the difference between "recorded from
+  // where I meant" and a flow that starts somewhere else.
+  check('a bare https origin is accepted',
+    rec.originProblem('https://app.acme.example') === null)
+  check('and normalises to the origin without a trailing slash',
+    rec.normaliseOrigin('https://App.ACME.example/') === 'https://app.acme.example')
+  check('a port that is not the scheme default is kept',
+    rec.normaliseOrigin('https://app.acme.example:8443') === 'https://app.acme.example:8443')
+  check('a default port is dropped, as the server drops it',
+    rec.normaliseOrigin('https://app.acme.example:443') === 'https://app.acme.example')
+  check('a path is refused rather than silently narrowed',
+    rec.originProblem('https://app.acme.example/login') === 'has-path'
+    && rec.normaliseOrigin('https://app.acme.example/login') === null)
+  check('a query is refused', rec.originProblem('https://app.acme.example/?next=1') === 'has-query')
+  check('userinfo in the address is refused: it would be stored and sent',
+    rec.originProblem('https://u:p@app.acme.example') === 'has-userinfo')
+  check('a non-http scheme is refused', rec.originProblem('ftp://files.acme.example') === 'not-http')
+  check('nonsense is not-a-url', rec.originProblem('app.acme.example') === 'not-a-url')
+  check('an empty box says so', rec.originProblem('   ') === 'empty')
+  check('every refusal has a sentence, not a code',
+    Object.values(rec.ORIGIN_HELP).every((t) => t.length > 20
+      && /[.!]$|example$|\/\/$/.test(t))
+    && Object.keys(rec.ORIGIN_HELP).length === 6)
+
+  // The trace is the operator's answer to "is it recording what I think".
+  const line = (s: Record<string, unknown>) => rec.stepLine(s as never)
+  check('a fill says which field by NAME, never a value',
+    line({ kind: 'fill', secret: 'signup.password' }) === 'filled the signup password field')
+  check('a goto says where, as a path',
+    line({ kind: 'goto', url: 'https://app.acme.example/account/settings?tab=1' })
+      === 'went to /account/settings?…')
+  check('a click names the element it hit, not the whole selector',
+    rec.shortSelector('#app > form > div:nth-child(2) > input[name=password]')
+      === 'input (name=password)')
+  check('an unnameable click still says something',
+    rec.shortSelector('') === 'something on the page')
+  check('a long selector is truncated rather than clipped by layout',
+    rec.shortSelector('a'.repeat(100)).endsWith('…'))
+  check('no step line can carry a secret: none of the kinds puts one in',
+    ![...Object.values(rec.PHASE_LABEL)].some((t) => /{{|secret=/i.test(t))
+    && line({ kind: 'human' }) === 'typed by you in the browser')
+
+  // ---- the lifecycle. Each transition here differs from its neighbour
+  // in what the operator is told and what is stored.
+  const started = rec.reduce(rec.INITIAL, { t: 'start' })
+  // `starting` is live: the socket is open from the POST, and a refusal
+  // arrives as a close while the phase is still `starting`. Treating it
+  // as not-yet-live swallowed that close and left the dialog "starting".
+  check('starting is a phase, and already live enough to hear a refusal',
+    started.phase === 'starting' && rec.isLive(started) && rec.canCancel(started))
+  const job = { job: 7, token: 'tok', origin: 'https://app.acme.example', agent_id: 2,
+                ws_path: '/api/credentials/live?job=7', desktop_ws_path: '/w?job=7' }
+  const opened = rec.reduce(
+    rec.reduce(started, { t: 'started', job }),
+    { t: 'socket-open', of: 7 })
+  check('the socket opening is waiting-for-a-browser, not live',
+    opened.phase === 'waiting' && rec.isLive(opened))
+  check('nothing can be finished with no steps, and it says why',
+    !rec.canFinish(opened, 'x') && /Nothing has been recorded/.test(rec.finishHint(opened, 'x') ?? ''))
+  const authenticated = rec.reduce(opened, { t: 'server', of: 7, msg: { t: 'hello' } })
+  const attached = rec.reduce(authenticated, { t: 'server', of: 7, msg: { t: 'attached' } })
+  check('attach makes it a desktop recording', attached.phase === 'desktop')
+  check('a name is still required to finish',
+    /name first/.test(rec.finishHint(attached, '  ') ?? ''))
+
+  const withSteps = rec.reduce(attached, { t: 'server', of: 7,
+    msg: { t: 'trace', events: 2, dropped: 1 } })
+  check('native trace counts enable Finish without a draft of steps',
+    rec.canFinish(withSteps, 'ACME user') && rec.finishHint(withSteps, 'ACME user') === null
+    && withSteps.traceDropped === 1 && withSteps.draft.steps.length === 0)
+
+  const saved = rec.reduce(rec.reduce(withSteps, { t: 'finish' }),
+    { t: 'server', of: 7, msg: { t: 'saved', recording_id: 41, account_id: 12, label: 'ACME user' } })
+  check('saved is saved, and names the ACCOUNT it stored',
+    saved.phase === 'saved' && rec.savedRecordingId(saved.saved) === 12)
+  // `recording_id` is the job id and is on every `saved`; the account is
+  // not, when an existing account was linked. Reading the job id as the
+  // account points the list at a row that may not exist.
+  check('a recording id alone is not an account id',
+    rec.savedRecordingId({ recording_id: 41 }) === null)
+  check('one that names neither invents nothing',
+    rec.savedRecordingId({}) === null && rec.savedRecordingId(null) === null)
+  check('the trace is reported as kept when the server says so',
+    /kept the traffic trace/.test(rec.savedTraceNote({ recording_id: 5, has_trace: true }) ?? ''))
+  check('and its absence is stated, not glossed over',
+    /without a trace/.test(rec.savedTraceNote({ recording_id: 5 }) ?? ''))
+  check('Finish is finish-then-save, and `stop` is the end of the assignment',
+    rec.reduce(rec.reduce(withSteps, { t: 'finish' },
+      ), { t: 'server', of: 7, msg: { t: 'stop', reason: 'finished' } }).phase === 'saving'
+    && /being stored/.test(rec.reduce(withSteps, { t: 'server', of: 7,
+      msg: { t: 'stop', reason: 'finished' } }).note ?? ''))
+
+  // The honest endings. A save that is refused puts the operator back in
+  // the browser -- the flow is still there, and telling them it failed
+  // while hiding the browser loses the recording.
+  const refused = rec.reduce(rec.reduce(withSteps, { t: 'finish' }),
+    { t: 'server', of: 7, msg: { t: 'error', detail: 'a test account needs a label', status: 422 } })
+  check('a refused save returns to the recording, with the reason',
+    refused.phase === 'desktop' && /needs a label/.test(refused.error ?? ''))
+  const liveErr = rec.reduce(attached, { t: 'server', of: 7,
+    msg: { t: 'error', detail: 'the browser is not connected', status: 409 } })
+  check('an error during a live recording does not end it',
+    liveErr.phase === 'desktop' && /not connected/.test(liveErr.error ?? ''))
+  // Dismissing a notice is not cancelling: the trace has to survive it,
+  // or a single failed click wipes a half-finished sign-up.
+  const dismissed = rec.reduce(withSteps, { t: 'dismiss-error' })
+  check('dismissing a notice keeps the recording and its steps',
+    dismissed.phase === 'desktop' && dismissed.traceEvents === 2
+    && dismissed.error === null)
+
+  // A dropped socket is neither a cancel nor a save.
+  const dropped = rec.reduce(attached, { t: 'socket-closed', of: 7,
+    asked: false, sawHello: true })
+  check('a dropped socket is "lost", never "cancelled"',
+    dropped.phase === 'lost' && !/cancel/i.test(dropped.error ?? ''))
+  // Before `hello` the server never opened the recording, so a close is a
+  // refusal-to-open, not a connection that dropped: different sentence,
+  // and one the operator can act on.
+  const beforeHello = rec.reduce(attached, { t: 'socket-closed', of: 7,
+    asked: false, sawHello: false })
+  check('a close before the server opened the recording says so plainly',
+    /before the server opened it/.test(beforeHello.error ?? '')
+    && !/not known/.test(beforeHello.error ?? ''))
+  const droppedAfterFinish = rec.reduce(rec.reduce(withSteps, { t: 'finish' }),
+    { t: 'socket-closed', of: 7, asked: true, sawHello: true })
+  check('a socket closing after Finish is still not called cancelled',
+    droppedAfterFinish.phase === 'lost'
+    && /not known/.test(droppedAfterFinish.error ?? ''))
+
+  // A refusal sends its sentence as an `error` frame and then closes. The
+  // close carries no `hello` before it, and the frame is the answer.
+  const refusedOpen = rec.reduce(started, { t: 'socket-closed', of: 0,
+    asked: false, sawHello: false, why: '', says: 'no ghost on ACME could run a browser' })
+  check('a refusal carries the server\u2019s own sentence, shown as an error',
+    refusedOpen.phase === 'failed'
+    && refusedOpen.error === 'no ghost on ACME could run a browser')
+  const refusedByReason = rec.reduce(started, { t: 'socket-closed', of: 0,
+    asked: false, sawHello: false, why: 'wrong owner token for this recording' })
+  check('a close reason with no frame is still its sentence',
+    refusedByReason.phase === 'failed'
+    && refusedByReason.error === 'wrong owner token for this recording')
+
+  // Cancel is immediate and honest: the viewer goes at once so a
+  // half-typed password is not left on screen, and nothing is stored.
+  const cancelled = rec.reduce(attached, { t: 'cancel' })
+  check('cancelling is final and stops being live at once',
+    cancelled.phase === 'cancelled' && !rec.isLive(cancelled) && !rec.canCancel(cancelled))
+  check('a server bye after cancel does not resurrect it',
+    rec.reduce(cancelled, { t: 'server', of: 7, msg: { t: 'bye', reason: 'stopped' } }).phase === 'cancelled')
+  check('a bye during a live recording is the cancel it is',
+    rec.reduce(attached, { t: 'server', of: 7, msg: { t: 'bye', reason: 'stopped' } }).phase === 'cancelled')
+
+  // A message about another job must not move this one.
+  const other = rec.reduce(attached, { t: 'server', of: 6, msg: { t: 'saved', account_id: 1 } })
+  check('a frame for a different job is ignored',
+    other.phase === 'desktop' && other.saved === null)
+  check('a bye for a finished job cannot cancel a new one',
+    rec.reduce(rec.reduce(withSteps, { t: 'reset' }), { t: 'server', of: 7, msg: { t: 'bye' } })
+      .phase === 'form')
+  check('a saved frame for another job cannot mark this one saved',
+    rec.reduce(attached, { t: 'server', of: 6, msg: { t: 'saved', account_id: 99 } }).phase
+      === 'desktop')
+
+  // The viewer: opening it is a state, and a server that sends no desktop
+  // path is named as the contract mismatch it is rather than papered
+  // over with a screenshot.
+  check('no viewer asked for is "off"', rec.viewerState(opened, false) === 'off')
+  check('asked for and not ready is connecting',
+    rec.viewerState(rec.reduce(opened, { t: 'open-viewer' }), true) === 'connecting')
+  check('ready is live', rec.viewerState(rec.reduce(opened, { t: 'viewer-ready' }), true) === 'live')
+  check('the contract gap is named, with the field',
+    /desktop_ws_path/.test(rec.NO_DESKTOP))
+  check('an unknown frame is not a frame this build understands',
+    rec.asServerFrame({ t: 'something-new' }) === null
+    && rec.asServerFrame({ t: 'desktop_ready' })?.t === 'desktop_ready'
+    && rec.asServerFrame('nope') === null)
+}
+
+console.log('\n== the recorder: certificate handling is per account ==')
+{
+  // Optional TLS bypass must never read as a global or session setting.
+  check('the switch is off by default and says what turning it on accepts',
+    /self-signed/.test(rec.TLS_WARNING)
+    && /wrong host/.test(rec.TLS_WARNING)
+    && /Do not use it/.test(rec.TLS_WARNING))
+  check('the on-chip says checks are off, not that TLS is "insecure mode"',
+    rec.TLS_ON_CHIP === 'TLS checks off')
+  const off = rec.tlsState(false), on = rec.tlsState(true)
+  check('off is described as normal verification',
+    /normal verification/.test(off.label) && /stop/.test(off.hint))
+  check('on is described as accepting any certificate, and how to undo it',
+    /accepting any certificate/.test(on.label) && /Turn it off/.test(on.hint))
+  // The three refusals the server makes, said before the click.
+  check('a retired account\u2019s certificate setting is frozen',
+    rec.tlsEditable({ retired_at: '2026-01-01', busy: false }, true).ok === false)
+  check('a running recording or replay is why a change waits',
+    /right now/.test(rec.tlsEditable({ retired_at: null, busy: true }, true).why ?? ''))
+  check('read-only can look but not change it',
+    rec.tlsEditable({ retired_at: null, busy: false }, false).ok === false)
+  check('the ordinary case is editable, with nothing to explain',
+    rec.tlsEditable({ retired_at: null, busy: false }, true).ok === true)
+  // An account that never had the field must not sprout a warning.
+  check('an absent allow_invalid_tls reads as off, and only true is on',
+    accountsAllowInvalidTls({}) === false
+    && accountsAllowInvalidTls({ allow_invalid_tls: undefined }) === false
+    && accountsAllowInvalidTls({ allow_invalid_tls: true }) === true)
+}
+
+console.log('\n== the recorder: the plain-HTTP warning is said, not silenced ==')
+{
+  check('a secure page has nothing to warn about', rec.viewerWarning(true) === null)
+  const w = rec.viewerWarning(false)
+  check('plain HTTP says the page is not secure and what that means',
+    !!w && /not secure/.test(w) && /readable on this network/.test(w))
+
+  // The viewer works over plain HTTP only because nothing is disabled to
+  // make it: the app authenticates the socket on its first frame and the
+  // RFB handshake behind it is None. That is a claim about the source, so
+  // it is checked against the source -- ignore-certificate flags in a
+  // browser launch, a relaxed webSecurity, or an https-only assertion
+  // turning up here would each be a different (and worse) product.
+  const desktop = readFileSync(join('src', 'components', 'NativeDesktop.tsx'), 'utf8')
+  const dialog = readFileSync(join('src', 'components', 'RecorderDialog.tsx'), 'utf8')
+  const viewerSrc = desktop + dialog
+  check('the viewer hands noVNC an already-open socket, not a URL',
+    /new RFB\(el, sock,/.test(desktop) && !/new RFB\([^)]*["'`](ws|wss):/.test(desktop))
+  // These two read the SOURCE, so they are compared on positions within
+  // the file that actually contains the call -- an index into a different
+  // string is -1 and would pass for the wrong reason.
+  const rfbLib = join('src', 'components', 'NativeDesktop.tsx')
+  const lib = readFileSync(rfbLib, 'utf8')
+  // Matched as CODE SHAPES, not substrings: the file's own doc comment
+  // mentions `new RFB(target, url)` and `binaryType`, and a bare indexOf
+  // found those and compared prose against prose.
+  const at = (re: RegExp) => lib.search(re)
+  const binary = at(/sock\.binaryType\s*=\s*'arraybuffer'/)
+  const construct = at(/=\s*new RFB\(/)
+  const ready = at(/m\.t === 'ready'/)
+  check('binaryType is set on the socket before RFB can receive a frame',
+    binary > 0 && construct > 0 && binary < construct)
+  // `handed` is set BEFORE the constructor, because the constructor
+  // attaches the socket synchronously and the first RFB bytes can be
+  // dispatched from inside it -- after which our handler must be gone.
+  const handedAt = lib.indexOf('handed = true')
+  check('RFB is constructed inside the ready handler, once, on the open socket',
+    ready > 0 && ready < handedAt && handedAt < construct
+    && (lib.match(/=\s*new RFB\(/g) ?? []).length === 1
+    && /new RFB\(el, sock,/.test(lib))
+  check('the viewer scales the remote screen and does not resize the session',
+    /scaleViewport = true/.test(desktop) && /resizeSession = false/.test(desktop))
+  check('the owner token goes in the first frame, never in a URL',
+    /\{ t: 'auth', token \}/.test(desktop)
+    && !/desktop_ws_path[^\n]*token/.test(viewerSrc)
+    && !/ws_path[^\n]*token=/.test(viewerSrc))
+  check('nothing in the viewer disables a browser security control',
+    !/ignore-certificate|webSecurity\s*=\s*false|isSecureContext\s*=/.test(viewerSrc))
+  check('and the operator is told about plain HTTP instead',
+    /viewerWarning/.test(dialog))
+  // The contract's order: `finish` ends the assignment, `save` stores the
+  // flow and the trace. One without the other closes a browser and saves
+  // nothing, or saves with the recorded origin still open.
+  const fin = dialog.indexOf("socket.send(JSON.stringify({ t: 'finish' })")
+  const sav = dialog.indexOf("socket.send(JSON.stringify({ t: 'save'")
+  check('Finish sends finish, then save', fin > 0 && sav > fin)
+  const load = desktop.indexOf("await import('@novnc/novnc')")
+  const open = desktop.indexOf('const sock = new WebSocket(')
+  check('noVNC load completes before WebSocket creation', load > 0 && open > load)
+
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

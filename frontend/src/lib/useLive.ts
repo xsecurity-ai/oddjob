@@ -78,7 +78,7 @@ const KIND_KEYS: Record<string, string[]> = {
   web: [...DATA, 'web', 'packet', 'replay', 'takeovers', 'secret', 'asset'],
   pocs: [...DATA, 'poc', 'vuln'],
   c2: [...DATA, 'c2', 'proxy-grants'],
-  credentials: [...DATA, 'credentials', 'secret'],
+  credentials: [...DATA, 'credentials', 'secret', 'test-accounts', 'test-account-recordings'],
   tags: [...DATA, 'tags', 'tagged'],
   projects: [...DATA, 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
   reports: ['report', 'pack-history', 'pack-usage'],

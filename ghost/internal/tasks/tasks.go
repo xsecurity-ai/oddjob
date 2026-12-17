@@ -78,7 +78,17 @@ var Runners = map[string]Runner{
 	// and the heaviest thing this agent runs -- see screenshot.go for
 	// both, and capacity.kindMemMB for what it costs.
 	"screenshot": runScreenshot,
-	"nuclei":     runNuclei,
+	// A recorded sign-in, replayed in a fresh browser. It reports what
+	// the page WAS -- status, whether a credential field is showing,
+	// whether a cookie exists -- and the server judges that; see
+	// browser.go for why the verdict is not made here.
+	"browser_replay": runBrowserReplay,
+	// Present so that a recording queued as a task is REFUSED with an
+	// explanation rather than reported as "this agent has no runner".
+	// A recording is a live browser a person drives over the proxy
+	// tunnel, not a unit of queued work.
+	"browser_record": runBrowserRecord,
+	"nuclei":         runNuclei,
 	// Same runner, same binary. A separate KIND so that the server
 	// can tell "this URL has had the CVE templates" apart from "this
 	// URL has been fingerprinted" -- it dedupes on (kind, subject),

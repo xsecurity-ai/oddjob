@@ -21,6 +21,7 @@ import os
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import jwt
 from argon2 import PasswordHasher
@@ -131,6 +132,11 @@ def _token_digest(token: str) -> str:
 
 
 # ------------------------------------------------------------ current user
+class _AuditActor(NamedTuple):
+    id: int
+    username: str
+
+
 async def get_current_user(request: Request,
                            session: AsyncSession = Depends(get_session)) -> User:
     auth = request.headers.get("Authorization", "")
@@ -171,7 +177,7 @@ async def get_current_user(request: Request,
                 await session.commit()
             u = await session.get(User, k.user_id)
             if u and u.is_active:
-                request.state.auth_user = u      # see the note below
+                request.state.audit_actor = _AuditActor(u.id, u.username)
                 # Which key, by its name. The log book labels an entry
                 # written through a key (the operator's MCP client) with
                 # it, so "who tried this" says "claude-laptop" rather
@@ -187,11 +193,9 @@ async def get_current_user(request: Request,
     u = await session.get(User, int(payload.get("sub", 0)))
     if not u or not u.is_active:
         raise HTTPException(401, "user not found or disabled")
-    # The audit middleware runs outside the gate and so has no way to
-    # name who acted. Stamping it here costs nothing and is the only way
-    # an API-key caller gets a name in the log without an argon2 verify
-    # on every single request purely to write it down.
-    request.state.auth_user = u
+    # The middleware reads this after the route's session may have rolled
+    # back and detached the ORM user.
+    request.state.audit_actor = _AuditActor(u.id, u.username)
     return u
 
 

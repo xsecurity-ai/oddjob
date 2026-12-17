@@ -5104,6 +5104,10 @@ class AgentTask(Base, TimestampMixin):
 
     kind: Mapped[str] = mapped_column(String(32), index=True)
     args: Mapped[str | None] = mapped_column(Text)              # JSON
+    #: Only the sealed browser-session endpoint may set this verdict.
+    browser_validation_state: Mapped[str | None] = mapped_column(String(24))
+    #: User-requested protected visit path. Only the sealed plan carries it.
+    browser_visit_path: Mapped[str | None] = mapped_column(String(512))
     #: Higher goes first. Zero for everything a scan queues.
     #:
     #: Four bands, named in `app/taskqueue.py`: critical 200, high 100,
@@ -5870,3 +5874,302 @@ class Approval(Base, TimestampMixin):
         DateTime(timezone=True))
     #: An optional note left with a human decision.
     note: Mapped[str | None] = mapped_column(Text)
+
+
+# ---------------------------------------------------- test accounts
+#
+# Provisioned accounts live BESIDE the captured credentials, not among
+# them. A `Credential` is a fact somebody found -- a password in a config
+# file, a token in a bundle -- and the whole captured store is built on
+# that reading (see `credsession` for what replaces it here). An account
+# is a thing with a lifecycle: it was signed up or signed in, its flow
+# may or may not be repeatable, its session expires, and it exists so an
+# agent can be given a working sign-in rather than a password. Folding
+# that into `credentials` would change the behaviour of a feature that
+# already works, which is the one thing this must not do.
+
+ACCOUNT_KINDS = ("signup", "signin")
+
+
+class TestAccount(Base, TimestampMixin):
+    """One provisioned test account on the client's own application.
+
+    **No plaintext values on this row.** The active values a flow needs are in
+    `TestAccountSecret`, sealed; this holds the label, the scope, the
+    flow and the state. The rule exists because this table is read by
+    list endpoints and by the agent's tools, and neither should be one
+    forgotten `SELECT *` away from a password.
+
+    `kind` is the one thing a reviewer must be able to see at a glance:
+
+      * `signup`  -- the account was CREATED by the recorded flow. It can
+                     run once, ever. Running it again would create a
+                     second account, which is an act on the client's
+                     application nobody asked for.
+      * `signin`  -- the flow signs in to an account that already exists.
+                     It may be repeated, which is what makes automatic
+                     renewal possible.
+
+    `state` is what the last check found, never what we hoped:
+    `authenticated` / `not_authenticated` / `unknown` are `credsession`'s
+    three answers, and `unrecorded` is a row whose flow has not been run
+    end to end yet. `unknown` is not a session.
+    """
+    __tablename__ = "test_accounts"
+    __table_args__ = (
+        Index("ix_test_accounts_project_state", "project_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: Free text, for a person: "admin on app.acme.example". Never a
+    #: secret, and never used as a key.
+    label: Mapped[str] = mapped_column(String(200))
+    #: The application this account is for, as an origin
+    #: (`https://app.acme.example`). One account belongs to one
+    #: application; a cookie for one is meaningless at another, which is
+    #: the isolation rule the replay depends on.
+    origin: Mapped[str] = mapped_column(String(400), index=True)
+    #: signup | signin -- see the class note.
+    kind: Mapped[str] = mapped_column(String(16), default="signin", index=True)
+    #: The target this account's application is, when the inventory knows
+    #: it. Optional: an account can exist for an app the estate has not
+    #: scanned yet, and refusing to record one until nmap had run would
+    #: make the feature useless exactly when it is wanted.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+
+    #: The recorded flow, as `credsession.Flow.as_dict()`. Never a value.
+    flow: Mapped[str | None] = mapped_column(Text)         # JSON
+    signup_flow: Mapped[str | None] = mapped_column(Text)
+    #: The latest staged sign-in attempt and its temporary sealed envelope.
+    #: `flow` and TestAccountSecret remain the active version until promotion.
+    candidate_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)
+    candidate_sealed: Mapped[bytes | None] = mapped_column(LargeBinary)
+    candidate_nonce: Mapped[str | None] = mapped_column(String(64))
+    candidate_key_version: Mapped[int | None] = mapped_column(Integer)
+    #: The origins the flow observed, for a cheap allowlist check without
+    #: parsing the flow on every navigation.
+    origins: Mapped[str | None] = mapped_column(Text)      # JSON list
+    #: authenticated | not_authenticated | unknown | unrecorded
+    state: Mapped[str] = mapped_column(String(24), default="unrecorded",
+                                       index=True)
+    #: Why the last check said what it said, in the operator's words.
+    state_detail: Mapped[str | None] = mapped_column(String(1000))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Which Ghost last ran the flow. Kept because "renewal started
+    #: failing on Tuesday and the agent was replaced on Tuesday" is a
+    #: diagnosis, and there is no other row that would connect them.
+    last_agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    #: Set when a signup has been spent, or when an operator withdrew it.
+    #: A retired account keeps its history and holds no session.
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Whether a replay of this account's flow skips TLS verification for
+    #: its origin. Default FALSE, which is `verify`: an install that never
+    #: touches this verifies certificates. An operator turns it off for one
+    #: origin at a time -- a test application with a self-signed certificate
+    #: is the case it exists for -- and turning it back on is the same
+    #: narrow route in reverse. It travels to the Ghost in the sealed
+    #: plan, so a Ghost too old to read the field keeps verifying.
+    allow_invalid_tls: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+
+
+class TestAccountSecret(Base):
+    """One value a test account's flow needs, sealed at rest.
+
+    The envelope is `report.blobs`'s construction -- AES-256-GCM under the
+    installation's blob key -- and deliberately NOT a key this feature
+    invents: an installation that has not set one stores nothing here at
+    all (see `app/credseal.py`), because "encrypted" by a key sitting
+    beside the ciphertext is a label rather than a protection.
+
+    `nonce` and `key_version` are `blobs.seal`'s return values and are
+    what lets a value sealed under an old key still be read after the key
+    is rotated in (the version mismatch is reported, not guessed at).
+    """
+    __tablename__ = "test_account_secrets"
+    __table_args__ = (
+        UniqueConstraint("account_id", "name",
+                         name="uq_test_account_secrets_account_name"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("test_accounts.id", ondelete="CASCADE"), index=True)
+    #: The name the flow refers to it by: `login.username`,
+    #: `signup.password`. A dotted path, validated by `credsession.name_ok`.
+    name: Mapped[str] = mapped_column(String(120))
+    #: supplied | minted -- who produced the value. Minted means the
+    #: application accepted a password we generated, which is worth
+    #: knowing when a replay of a signup starts failing.
+    origin: Mapped[str] = mapped_column(String(16), default="supplied")
+    #: The sealed bytes. LargeBinary, not Text: ciphertext contains NUL,
+    #: which Postgres rejects in a text column outright.
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[str | None] = mapped_column(String(64))
+    key_version: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC))
+
+
+class TestSession(Base):
+    """A sign-in we hold as cookies; grants are separate, holder-bound rows.
+
+    **Cookies, not a jar and not a header.** Each one keeps the domain,
+    path and flags the browser reported it with, because a replay plants
+    them with `Network.setCookie` and the browser then applies the site's
+    own rules: a cookie set for `.acme.example` and path `/app` goes to
+    `/app` and nowhere else. Turning these into one `Cookie:` header and
+    sending it on every request -- the tempting shortcut -- sends one
+    site's session to every subresource the page loads.
+
+    The material is sealed (see `TestAccountSecret` for why the key is the
+    installation's). It never leaves through a list, a tool reply or a
+    task's `args`; the holder gets a separate single-use grant.
+    """
+    __tablename__ = "test_sessions"
+    __table_args__ = (
+        Index("ix_test_sessions_account_state", "account_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("test_accounts.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: valid | expired | failed | unknown -- what the check found when
+    #: this session was obtained. `valid` is the only one an agent may be
+    #: given.
+    state: Mapped[str] = mapped_column(String(16), default="unknown", index=True)
+    #: Which agent obtained it last, for the same diagnosis as
+    #: `TestAccount.last_agent_id`.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    #: The cookies, sealed, as JSON `[{name,value,domain,path,secure,
+    #: http_only,same_site,expires}]`. Never rendered.
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[str | None] = mapped_column(String(64))
+    key_version: Mapped[int | None] = mapped_column(Integer)
+    #: The earliest expiry among the cookies, or None for a session cookie
+    #: -- which is not the same as "valid forever": it means the site did
+    #: not say, and it dies with the browser either way.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    obtained_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class TestSessionHandle(Base):
+    """Who may spend which session, and how long they have.
+
+    A handle is issued to one named holder -- an agent, or an operator --
+    for one project, and is refused for anyone else. This is the same
+    shape as `ProxyGrant`: possession of the string is not enough, the
+    holder has to match, so a handle quoted into the wrong conversation
+    is a handle that does nothing.
+    """
+    __tablename__ = "test_session_handles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("test_sessions.id", ondelete="CASCADE"), index=True)
+    #: The agent the handle was issued to, or NULL when a person asked.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class BrowserJob(Base, TimestampMixin):
+    """A recording, in progress or finished, as the Credentials tab shows it.
+
+    Only the recorder needs one: it binds the operator and Ghost for the
+    live socket. A replay is an ordinary `AgentTask` and files nothing
+    here, because its result belongs on the account.
+
+    `state` is `starting` / `running` / `needs_human` / `done` /
+    `failed` / `cancelled`. `needs_human` is the MFA pause and the
+    failed-flow pause, and nothing else -- there is no approval queue.
+
+    The relay tracks live interaction in memory. If no relay exists,
+    the heartbeat uses `updated_at` to expire an abandoned job row.
+    """
+    __tablename__ = "browser_jobs"
+    __table_args__ = (
+        Index("ix_browser_jobs_project_state", "project_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    requested_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: Recording only; replay is an ordinary AgentTask.
+    kind: Mapped[str] = mapped_column(String(16), default="record")
+    state: Mapped[str] = mapped_column(String(16), default="starting",
+                                       index=True)
+    #: The origin the browser was pointed at.
+    origin: Mapped[str] = mapped_column(String(400))
+    #: Why it is paused or stopped, for `needs_human` and `failed`.
+    note: Mapped[str | None] = mapped_column(String(1000))
+    #: Token that 401s an operator who is not the one driving it. Held
+    #: out of every response: the dialog got it when it started the job.
+    owner_token_hash: Mapped[str | None] = mapped_column(String(128))
+    #: The account this recording became, once saved.
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("test_accounts.id", ondelete="SET NULL"), index=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The heartbeat uses this clock if the live relay has gone away.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    #: What the operator said this recording would become when they opened
+    #: it: `signup` or `signin` (`routers/accounts.start_recording`). The
+    #: save may still choose -- this is what the Ghost and the viewer are
+    #: told so the UI can label the session, and what the account lock reads
+    #: if the operator never says.
+    recording_kind: Mapped[str | None] = mapped_column(String(16))
+    #: Skip TLS verification for `origin` in the browser this job opens.
+    #: Read once, into the plan the heartbeat sends; see `TestAccount`'s own
+    #: column for why it exists and why the default is verify.
+    allow_invalid_tls: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+
+    #: The native traffic trace the browser observed: one sealed JSON
+    #: document (events + end facts), under the installation's report blob
+    #: key with AAD `oddjob-recording-trace:<job id>`. Sealed for the same
+    #: reason a fill value is: it holds request bodies, field values and
+    #: page text from a client's application, and the account tables are
+    #: read by list endpoints and by models.
+    trace_sealed: Mapped[bytes | None] = mapped_column(LargeBinary)
+    trace_nonce: Mapped[str | None] = mapped_column(String(64))
+    trace_key_version: Mapped[int | None] = mapped_column(Integer)
+    #: Bounded counts, so a list can say "412 events" without opening the
+    #: trace, and so a document that grew past the cap says by how much.
+    trace_events: Mapped[int | None] = mapped_column(Integer)
+    trace_bytes: Mapped[int | None] = mapped_column(Integer)
+    trace_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: How many events the Ghost dropped for going over the cap. Non-zero
+    #: means the trace is incomplete, and reading it says so.
+    trace_dropped: Mapped[int | None] = mapped_column(Integer)
+    #: The fresh-browser replay that validates a flow derived from this
+    #: trace. Set by `save_test_signin_flow`; NOT by `browser_jobs.account_id`
+    #: (which is what the recording became), because a recording can be
+    #: re-derived and the validation is about the flow, not the account.
+    replay_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)

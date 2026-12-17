@@ -79,8 +79,14 @@ ARRIVED = 0x06
 #: like ARRIVED, is agent->server and carries the id the server must
 #: bind rather than one the server chose.
 HOSTSHELL = 0x07
+#: A live browser a recording is driving. Agent->server, carrying the
+#: recording's job id (uint32) the server must file the stream against.
+#: Its own type rather than a HOSTSHELL with a different payload for the
+#: reason the ghost's `socksrelay.BROWSER` gives: a mixup between a PTY
+#: and a browser puts one operator's keystrokes into another's page.
+BROWSER = 0x08
 
-TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL)
+TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER)
 
 #: Biggest payload in one frame. Not a protocol limit -- it is a cap
 #: on how much a single misbehaving stream can make the other side
@@ -207,7 +213,22 @@ VECTORS: tuple[tuple[str, int, int, bytes, str], ...] = (
     # A host shell refused: session 9, reason follows the id.
     ("host shell refused", HOSTSHELL, 0, struct.pack("!I", 9) + b"off",
      "0700000000" + "00000009" + "6f6666"),
-    # The boundary that catches a signed/unsigned mistake in either
-    # language: a stream id with the top bit set.
     ("high stream id", DATA, 0xFFFFFFFF, b"x", "04ffffffff78"),
+    # A live browser opened for recording job 11 on stream 9.
+    ("a recording's browser opened", BROWSER, 9, struct.pack("!I", 11),
+     "0800000009" + "0000000b"),
 )
+
+
+def encode_browser(stream: int, job_id: int) -> bytes:
+    """A BROWSER carries the recording's job id, which the server issued."""
+    return encode(BROWSER, stream, struct.pack("!I", job_id))
+
+
+def decode_browser(f: Frame) -> int:
+    """The job id out of a BROWSER frame."""
+    if f.kind != BROWSER:
+        raise FrameError("not a BROWSER frame")
+    if len(f.payload) < 4:
+        raise FrameError("BROWSER frame truncated")
+    return struct.unpack("!I", f.payload[:4])[0]

@@ -16,6 +16,9 @@ from .agentseal import AgentSeal
 from .db import init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
 from .routers import (
+    accounts as accountroutes,
+)
+from .routers import (
     actions,
     agent,
     agents,
@@ -616,6 +619,8 @@ app = FastAPI(
 
 from . import headers as _headers  # noqa: E402
 from .audit import AuditTrail  # noqa: E402
+from .desktopview import DesktopView  # noqa: E402
+from .livedrive import LiveDrive  # noqa: E402
 from .tracing import setup_tracing  # noqa: E402
 
 # ORDER. `add_middleware` prepends, so the LAST one added is the
@@ -708,6 +713,20 @@ app.add_middleware(ApiSlash)
 # that stops a response being stamped.
 app.add_middleware(AuditTrail)
 
+# A WebSocket rather than HTTP, so the middleware chain above does not
+# reach it: the operator route authenticates in the endpoint instead.
+# Added BEFORE SecurityHeaders so that one stays outermost and every
+# HTTP response keeps its headers. See app/livedrive.py for why a live
+# browser cannot travel as an ordinary request.
+#
+# TWO sockets, because they carry different kinds of thing: the control
+# socket (`LiveDrive`) takes the operator's JSON commands, the desktop
+# viewer (`DesktopView`) takes raw RFB bytes for noVNC. Both authenticate
+# the cookie AND the job's one-time owner token in their first frame, and
+# neither names a Ghost or an endpoint. Added in this order so LiveDrive
+# is the inner one and answers first for its own path.
+app.add_middleware(DesktopView)
+app.add_middleware(LiveDrive)
 # Last, so it is OUTERMOST: a span should cover the whole request, including
 # the ones SecurityHeaders and Gatekeeper short-circuit. A trace that stops
 # at the gate cannot tell you why the gate refused. No-op unless
@@ -736,7 +755,8 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           templates.router,
           timeline.router,
           research.router,
-          meta.router):
+          meta.router,
+          accountroutes.router, accountroutes.task_router):
     app.include_router(r)
 
 # The MCP server, served from this app so a client needs no local checkout:

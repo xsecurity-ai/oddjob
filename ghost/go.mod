@@ -10,6 +10,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/creack/pty v1.1.24
 	github.com/happyhackingspace/dit v0.0.36
+	github.com/jezek/xgb v1.3.1
 	github.com/miekg/dns v1.1.74
 	github.com/owasp-amass/amass/v4 v4.2.0
 	github.com/owasp-amass/config v0.1.5

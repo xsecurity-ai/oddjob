@@ -1,6 +1,33 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"slices"
+	"testing"
+)
+
+func TestDisplayPrefixFromEnv(t *testing.T) {
+	const name = "GHOST_DISPLAY_PREFIX"
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	cfg.FromEnv()
+	if cfg.DisplayPrefix != nil {
+		t.Fatalf("unset display prefix must allow host detection, got %#v", cfg.DisplayPrefix)
+	}
+	t.Setenv(name, " \t ")
+	cfg.FromEnv()
+	if cfg.DisplayPrefix != nil {
+		t.Fatalf("blank display prefix must allow host detection, got %#v", cfg.DisplayPrefix)
+	}
+	t.Setenv(name, "aa-exec -p chrome --")
+	cfg.FromEnv()
+	if !slices.Equal(cfg.DisplayPrefix, []string{"aa-exec", "-p", "chrome", "--"}) {
+		t.Fatalf("explicit display prefix was not passed through: %v", cfg.DisplayPrefix)
+	}
+}
 
 // GHOST_INSECURE is how a provisioned cloud Ghost is told to accept a
 // self-signed Oddjob certificate. Truthy spellings turn verification

@@ -137,6 +137,21 @@ type Config struct {
 	// server is told, rather than opening a session that never
 	// connects.
 	HostShell bool
+
+	// Browser is the Chromium binary the live browser (a NATIVE window,
+	// relayed as RFB) drives. Empty means "find one under the usual
+	// names"; it is an explicit setting because a native window and a
+	// `headless_shell` are not interchangeable, and the box may hold
+	// both.
+	Browser string
+	// DisplayPrefix wraps every process the live browser starts: Xvfb,
+	// x11vnc and the browser. A TRUSTED argv set by whoever deployed this
+	// Ghost, never by the server. Its usual job is Ubuntu's AppArmor rule
+	// on unprivileged user namespaces, where
+	// `aa-exec -p chrome --` is the difference between bubblewrap
+	// building a sandbox and refusing to. Empty on hosts where plain
+	// bubblewrap works.
+	DisplayPrefix []string
 }
 
 // hasSavedIdentity reports whether a previous run already enrolled.
@@ -344,6 +359,15 @@ func (c *Config) FromEnv() {
 		} else {
 			log.Printf("WARNING: GHOST_PARALLEL=%q is not a count — "+
 				"sizing from the host instead", v)
+		}
+	}
+	if c.Browser == "" {
+		c.Browser = env("BROWSER")
+	}
+	if len(c.DisplayPrefix) == 0 {
+		// A nil prefix lets the desktop detect the host's sandbox wrapper.
+		if prefix := strings.Fields(env("DISPLAY_PREFIX")); len(prefix) > 0 {
+			c.DisplayPrefix = prefix
 		}
 	}
 	// GHOST_INSECURE only ever turns verification OFF on top of a flag

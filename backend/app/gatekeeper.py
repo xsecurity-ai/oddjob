@@ -97,8 +97,15 @@ PUBLIC_PREFIX = (
 #: more public than `result` is — see `task_secret`, which requires
 #: the agent to hold that task and the proof to have declared it
 #: needs a credential.
+#
+# `plan` and `session` are the recorded sign-in a replay runs: the plan is
+# which account and how many steps, and a session step is one field and the
+# value to type in it. Both authenticate the AGENT by key and by the task
+# it was assigned (`routers/accounts.py`), and both seal their reply. Named
+# here rather than opened as a prefix, for the reason above.
 PUBLIC_AGENT_ROUTE = re.compile(
-    r"^/api/ghosts/tasks/\d+/(start|result|secret)$")
+    r"^/api/ghosts/tasks/\d+/(start|result|secret|plan|browser-session)$"
+    r"|^/api/ghosts/tasks/\d+/session/\d+$")
 
 
 def is_public(path: str) -> bool:

@@ -112,6 +112,54 @@ five scans because somebody typed 5 into a form.
 
 ---
 
+## The live browser (native desktop over RFB)
+
+An operator can sign in to, and sign up for, a client's application in a
+**real Chromium window** on the Ghost, relayed to the server as RFB. It is the
+browser they would use: address bar, tabs, real form controls, real file
+pickers -- but on a private X display, inside a bubblewrap sandbox, with the
+filesystem reduced to the Chrome distribution plus system libraries and fonts.
+
+**Requirements, verified on Ubuntu 24.04 with Chrome for Testing:**
+
+```sh
+sudo apt-get install -y xvfb x11vnc xauth bubblewrap
+# plus a Chromium/Chrome binary; point the Ghost at it:
+export GHOST_BROWSER=/path/to/chrome
+```
+
+* Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so
+  plain `bwrap` fails with `setting up uid map: Permission denied`. The
+  distribution's own `chrome` profile lifts that restriction; the Ghost uses
+  it automatically when `/etc/apparmor.d/chrome` and `aa-exec` exist, or
+  explicitly with
+  `GHOST_DISPLAY_PREFIX="aa-exec -p chrome --"`.
+* Run `ghost run` with its usual enrollment/server settings. `GHOST_BROWSER`
+  selects the binary for recording and replay; if unset, the native recorder
+  looks for Chromium or Chrome on `PATH`. The startup dependency check reports
+  missing tools or a namespace refusal. The recorder requires the sandbox.
+
+**Verified with local synthetic fixtures on Ubuntu 24.04:** Chromium for
+Testing in bubblewrap, Xvfb and the x11vnc socketpair, native RFB frames and
+keyboard/pointer input, trace evidence through login and a redirect, the sealed
+Ghost relay's start/finish/stop, and default TLS refusal with per-job opt-in.
+Run `CHROME=/path/to/chrome go test ./internal/desktop ./internal/shell` from
+`ghost/` to repeat the component tests. Install `x11-utils` for the native test
+that locates the X window. This test setup does not enroll a Ghost.
+
+The standard Docker image is not a verified recording setup. It doesn't ship
+Xvfb, x11vnc or bubblewrap, and the runtime must permit the unprivileged
+namespaces bubblewrap needs. Use a Linux host install for recording; no
+additional privileges are enabled for the stock image. Keep Ghost work and
+credentials outside the mounted system directories. The desktop shares the host network namespace; Chromium's scoped proxy
+and the recording tab's Fetch gate enforce the application origin.
+
+**With the viewer, not before it:** the recording does not send RFB until the
+operator's viewer is attached (`rfb_open`), so no handshake byte is sent to a
+socket nobody is reading; and there is no flag that turns the sandbox off.
+
+---
+
 ## Region configuration
 
 Regions are **declared by you on both sides**, never looked up. Resolving

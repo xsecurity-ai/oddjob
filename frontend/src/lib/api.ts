@@ -930,6 +930,129 @@ export interface Credential {
   created_at: string; updated_at: string
 }
 
+/** One provisioned test account: the account a browser signup made, or the
+ *  one a recorded sign-in renews. Beside the captured credentials, not
+ *  among them — see docs/credentials-recorder.md.
+ *
+ *  Never carries a value and never carries a cookie. `session` is what we
+ *  HOLD, not what it contains. Only a scoped Ghost receives material. */
+export interface TestAccount {
+  id: number
+  label: string
+  /** `https://app.acme.example` — one account belongs to one application. */
+  origin: string
+  /** `signup` runs once, ever. `signin` is the renewable one. */
+  kind: 'signup' | 'signin'
+  /** authenticated | not_authenticated | unknown | unrecorded */
+  state: string
+  /** Why the last check said what it said, in the operator's words. */
+  state_detail: string | null
+  checked_at: string | null
+  retired_at: string | null
+  target_id: number | null
+  recorded: boolean
+  repeatable: boolean
+  has_trace?: boolean
+  can_renew?: boolean
+  replay_active?: boolean
+  readiness?: 'retired' | 'runnable' | 'trace_only' | 'signup_only' | 'unrecorded'
+  validation?: RecordingValidation
+  validation_task_id?: number | null
+  candidate_validation?: RecordingValidation
+  candidate_task_id?: number | null
+  /** The names of the values the flow needs AND we hold. Names only. */
+  secrets: string[]
+  session: { state: string; obtained_at: string; expires_at: string | null } | null
+  /** Replay and the recorder accept any certificate this origin presents.
+   *  An account's own property, on its one origin — never a site-wide or
+   *  session-wide setting. Absent on servers that predate it, which reads
+   *  as `false` (normal verification); see `accountsAllowInvalidTls`. */
+  allow_invalid_tls?: boolean
+  created_at: string
+}
+
+export type RecordingValidation = 'none' | 'pending' | 'passed' | 'failed' | 'unknown'
+
+export interface AccountRecording {
+  id: number
+  account_id: number | null
+  kind: 'signup' | 'signin'
+  state: string
+  started_at: string | null
+  closed_at: string | null
+  trace_at: string | null
+  has_trace: boolean
+  trace_events: number | null
+  trace_dropped: number | null
+  validation: RecordingValidation
+  validation_detail?: string | null
+  replay_task_id: number | null
+}
+
+export interface AccountRecordingsPage {
+  items: AccountRecording[]
+  returned: number
+  offset: number
+  limit: number
+  next_offset: number | null
+}
+
+export interface RecordingTrace {
+  events: (Record<string, unknown> & { kind: string; ts?: number })[]
+  dropped: number
+}
+
+export interface SignInPreparation {
+  task_id: number
+  validation: 'pending'
+  account: TestAccount
+}
+
+export type SignInTraceAction = 'fill' | 'click' | 'page' | 'navigation' | 'human' | 'check' | 'submit'
+export type SignInTraceStep = Partial<Record<SignInTraceAction, number>> & {
+  name?: string
+  selector?: string
+  marker?: string
+  marker_index?: number
+}
+
+export interface SignInReview {
+  steps: SignInTraceStep[]
+  summary: string
+}
+
+/** The API's `allow_invalid_tls` with "absent" read as off, and only
+ *  `true` read as on — a string "false" from a hand-written proxy must not
+ *  put a warning chip on an account that verifies normally. */
+export function accountsAllowInvalidTls(a: { allow_invalid_tls?: boolean }): boolean {
+  return a.allow_invalid_tls === true
+}
+
+/** What `POST /record` returns: the job, and the ONE time the owner token
+ *  is sent. The token is what stops a second operator attaching to this
+ *  browser.
+ *
+ *  `desktop_ws_path` is the second socket: cookie + `{t:'auth'}` first,
+ *  then `{t:'ready'}` and binary RFB only. It is optional because the
+ *  field is newer than the route; `RecorderDialog` says so plainly rather
+ *  than falling back to a screenshot. */
+export interface RecordingStarted {
+  job: number
+  token: string
+  origin: string
+  agent_id: number
+  /** The control socket: JSON both ways, traces and saved/bye. */
+  ws_path: string
+  /** The viewer socket: binary RFB once `ready` arrives. */
+  desktop_ws_path?: string | null
+}
+
+/** One recorded step. A `fill` names its field and the VALUE BY NAME —
+ *  the value itself is never in a step and never crosses the socket.
+ *  The canonical shape lives in `lib/recorder.ts`, next to the code that
+ *  reads it; re-exported here so API types stay in one place. */
+export type { RecordedStep } from './recorder'
+
 export interface Action {
   id: number; kind: string; service_id: number; status: string
   result: string | null; error: string | null
@@ -2738,6 +2861,63 @@ export const api = {
 
   credentials: (project?: string) =>
     req<Page<Credential>>('/api/credentials' + qs({ project, limit: 100000 })),
+  // Provisioned test accounts: these UI calls never return a value or cookie.
+  testAccounts: (project: string, search?: string) =>
+    req<TestAccount[]>('/api/credentials/accounts' + qs({ project, q: search })),
+  accountRecordings: (project: string, accountId: number, limit: number, offset: number, signal?: AbortSignal) =>
+    req<AccountRecordingsPage>('/api/credentials/accounts/recordings' + qs({ project, account_id: accountId, limit, offset }), { signal }),
+  // Sensitive result. Call only from the mounted trace viewer, outside the query cache.
+  getRecordingTrace: (project: string, id: number, signal: AbortSignal) =>
+    req<AccountRecording & { trace: RecordingTrace }>(`/api/credentials/accounts/recordings/${id}` + qs({ project }),
+      { signal, cache: 'no-store' }),
+  prepareRecordedSignIn: (project: string, id: number, account: Pick<TestAccount, 'id' | 'label'>) =>
+    req<SignInPreparation>(`/api/credentials/accounts/recordings/${id}/signin` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ auto: true, account_id: account.id, label: account.label }) }),
+  reviewRecordedSignIn: (project: string, id: number) =>
+    req<SignInReview>(`/api/credentials/accounts/recordings/${id}/review` + qs({ project }),
+      { method: 'POST', body: '{}', cache: 'no-store' }),
+  testReviewedSignIn: (project: string, id: number, steps: SignInTraceStep[]) =>
+    req<SignInPreparation>(`/api/credentials/accounts/recordings/${id}/signin` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ steps }) }),
+  /** Open a recording job. Refuses (409) with a sentence when there is no
+   *  blob key to seal with, or no Ghost that could run a browser.
+   *
+   *  `allow_invalid_tls` is the operator's explicit choice for THIS
+   *  recording's origin, and is sent on every call so a server that
+   *  requires it never sees an ambiguous request. It is not a session or
+   *  site setting — an account carries its own (see `setAccountTls`). */
+  startRecording: (project: string, body: {
+    origin: string
+    kind: 'signup' | 'signin'
+    label: string
+    account_id?: number
+    allow_invalid_tls: boolean
+  }) =>
+    req<RecordingStarted>('/api/credentials/accounts/record' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
+  /** Per-account certificate handling. `false` restores normal
+   *  verification; the account metadata comes back so the row updates
+   *  without a refetch that could race another operator's edit.
+   *
+   *  409 while a recording or a replay is using the account. */
+  setAccountTls: (project: string, accountId: number, allow: boolean) =>
+    req<TestAccount>(
+      `/api/credentials/accounts/${accountId}/tls` + qs({ project }),
+      { method: 'PATCH', body: JSON.stringify({ allow_invalid_tls: allow }) }),
+  /** Ask for a fresh session: replays the recorded sign-in on a Ghost.
+   *  Returns the queued AgentTask's id. */
+  renewTestSession: (project: string, accountId: number) =>
+    req<{ task_id: number; account: TestAccount }>(
+      `/api/credentials/accounts/${accountId}/renew` + qs({ project }),
+      { method: 'POST' }),
+  retireTestAccount: (project: string, accountId: number) =>
+    req<TestAccount>(
+      `/api/credentials/accounts/${accountId}/retire` + qs({ project }),
+      { method: 'POST' }),
+  deleteTestAccount: (project: string, accountId: number) =>
+    req<void>(`/api/credentials/accounts/${accountId}` + qs({ project }),
+      { method: 'DELETE' }),
+
   createCredential: (project: string, body: Record<string, unknown>) =>
     req<Credential>('/api/credentials' + qs({ project }), { method: 'POST', body: JSON.stringify(body) }),
   assignTargetCredentials: (project: string, host: string, credentialIds: number[]) =>

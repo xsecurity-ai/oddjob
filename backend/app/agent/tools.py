@@ -142,8 +142,8 @@ async def _via(fn, **kw):
     contextvar that `audit.record` does NOT read globally -- the audit
     source is a caller argument there, as it always was. What reads it
     is `audit.current_actor()`, and only the routes that opt in call
-    that: today that is the WAF write routes, so their audit rows name
-    the assistant (`agent`) rather than a person (`ui`) when written
+    that: the WAF write routes and provisioned-account renewal, so their
+    audit rows name the assistant (`agent`) rather than a person (`ui`) when written
     through here. Every other route's audit row is unchanged. Set here,
     once, rather than by each caller passing a `source`, because a value
     the caller could send is what an audit trail must not trust, and
@@ -1490,6 +1490,155 @@ def build(session: AsyncSession, project: Project | None, user: User,
                        "validated": c.validated, "secret_captured": bool(c.secret)}
                       for c in rows], MAX_ROWS, total)
 
+    # The provisioned test accounts, NOT the captured store above: these
+    # are accounts on the client's own application, recorded once and
+    # replayed for a session. `app/credaccounts.py` owns every rule, and
+    # `routers/accounts.py` calls the same functions, so a model and the
+    # Credentials tab cannot disagree about what may be replayed.
+    async def list_test_accounts(search: str = "", limit: int = 100,
+                                 origin: str = "") -> dict:
+        from .. import credaccounts
+        if project is None:
+            return {"error": "test accounts are per engagement; pick a "
+                             "project first"}
+        if rank < ROLE_ORDER["readonly"]:
+            return {"error": "listing accounts requires project access", "status": 403}
+        items = await credaccounts.list_accounts(session, project.id,
+                                                 search or None)
+        if origin:
+            # Filtered here rather than in the service: `list_accounts`
+            # has one `search` that matches label and origin together,
+            # and narrowing it would take the label half away.
+            want = origin.strip().lower().rstrip("/")
+            items = [a for a in items
+                     if (a.get("origin") or "").lower().rstrip("/") == want]
+        n = max(1, min(int(limit or 100), MAX_ROWS))
+        return _rows(items[:n], MAX_ROWS, len(items))
+
+    async def get_test_session(account_id: int, visit_path: str | None = None,
+                               agent_id: int | None = None) -> dict:
+        """Queue the same scoped verification/renewal the UI and MCP use."""
+        from .. import credaccounts
+        from ..models import TestAccount
+        from ..routers.accounts import renew_session
+        if project is None:
+            return {"error": "test accounts are per engagement; pick a "
+                             "project first", "status": 404}
+        if rank < ROLE_ORDER["user"]:
+            return {
+                "error": "renewal and visiting require user access on this project", "status": 403,
+            }
+        if not allow_writes:
+            return {"error": "requesting a renewal queues Ghost work; enable writes", "status": 403}
+        try:
+            numeric_id = int(account_id)
+            credaccounts.recording_id(numeric_id, "account_id")
+            account = await session.get(TestAccount, numeric_id)
+        except credaccounts.Refused as e:
+            return {"error": e.detail, "status": e.status}
+        except (TypeError, ValueError):
+            account = None
+        if account is None or account.project_id != project.id:
+            return {"error": f"no test account {account_id} in {project.code}",
+                    "status": 404}
+        if focus is not None:
+            from ..scopegate import task_hosts
+            if any(not focus.allows(host) for host in task_hosts({"url": account.origin})):
+                return {
+                    "error": "the account origin is outside this target-bound session",
+                    "status": 403,
+                }
+        return await _via(renew_session, account_id=account.id, agent_id=agent_id,
+                          visit_path=visit_path, user=user, pr=project, session=session)
+
+    # Shared agent surfaces have metadata and constrained writes, not raw traces.
+    async def list_test_recordings(origin: str = "", limit: int = 50) -> dict:
+        from .. import credaccounts
+        if project is None:
+            return {"error": "recordings are per engagement; pick a "
+                             "project first"}
+        if rank < ROLE_ORDER["readonly"]:
+            return {"error": "listing recordings requires project access",
+                    "status": 403}
+        got = await credaccounts.list_recordings(session, project.id,
+                                                 origin or None,
+                                                 max(1, min(int(limit or 50), MAX_ROWS)))
+        if focus is not None:
+            # A metadata row names an origin, so it is scoped too: a
+            # target-bound conversation should not even learn that another
+            # application was recorded.
+            from ..scopegate import task_hosts
+            got["items"] = [r for r in got["items"]
+                            if all(focus.allows(h)
+                                   for h in task_hosts({"url": r.get("origin") or ""}))]
+        return {"recordings": got["items"], "returned": len(got["items"]),
+                "note": ("metadata only; use Credentials review or an authorized "
+                         "private MCP client for the evidence. "
+                         "A recording whose validation is "
+                         "`pending` has a derived flow that has not been "
+                         "proven yet.")}
+
+    async def save_test_signin_flow(recording_id: int, label: str,
+                                    steps: list[dict],
+                                    account_id: int | None = None) -> dict:
+        from ..routers.accounts import save_signin_flow as _save_flow
+        if project is None:
+            return {"error": "recordings are per engagement; pick a "
+                             "project first", "status": 404}
+        if rank < ROLE_ORDER["user"]:
+            return {"error": "saving a flow requires user access", "status": 403}
+        if not allow_writes:
+            return {"error": "saving a sign-in flow writes an account and "
+                             "queues a Ghost replay; enable writes", "status": 403}
+        if focus is not None:
+            from ..models import BrowserJob
+            from ..scopegate import task_hosts
+            job = await session.get(BrowserJob, int(recording_id))
+            if job is None or job.project_id != project.id:
+                return {"error": f"no recording {recording_id} on this engagement",
+                        "status": 404}
+            if any(not focus.allows(h) for h in task_hosts({"url": job.origin})):
+                return {"error": "this recording is outside this target-bound "
+                                 "session", "status": 403}
+        return await _via(_save_flow, recording_id=recording_id,
+                          body={"label": label, "steps": steps,
+                                "account_id": account_id},
+                          user=user, pr=project, session=session)
+
+    async def ghost_task_status(task_id: int) -> dict:
+        if pid is None:
+            return {"error": "needs one engagement in view"}
+        if rank < ROLE_ORDER["readonly"]:
+            return {"error": "reading task status requires project access", "status": 403}
+        t = await session.get(AgentTask, int(task_id))
+        if t is None or t.project_id != pid:
+            return {"error": f"no task {task_id} on this engagement"}
+        a = await session.get(Agent, t.agent_id) if t.agent_id else None
+        imp = None
+        if t.import_result:
+            try:
+                imp = json.loads(t.import_result)
+            except ValueError:
+                imp = None
+        out = {"id": t.id, "kind": t.kind, "status": t.status,
+               "agent": a.name if a else None,
+               "summary": t.summary, "error": t.error,
+               "needs_decision": bool(imp and imp.get("needs_decision")),
+               "unknown_hosts": [u.get("host") for u in
+                                 (imp or {}).get("unknown_hosts", [])]}
+        if t.kind == "browser_replay":
+            from ..browserkinds import agent_result, task_note
+            from ..scopegate import task_hosts
+            if focus is not None and any(not focus.allows(h) for h in task_hosts(_as_args(t.args))):
+                return {
+                    "error": "this browser task is outside this target-bound session",
+                    "status": 403,
+                }
+            out["browser_result"] = agent_result(t.output)
+            out["summary"] = task_note(t.status, t.summary)
+            out["error"] = task_note(t.status, t.error)
+        return out
+
     async def timeline(host: str, limit: int = 40) -> dict:
         t = await _target(host)
         if t is None:
@@ -1961,6 +2110,25 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "only — the secrets themselves are never returned.",
              _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
              list_credentials),
+        Tool("list_test_accounts",
+             "Provisioned test accounts on this engagement's own "
+             "applications: what each is for, whether it is a signup (which "
+             "runs once) or a signin (renewable), its origin, its verified "
+             "state, and whether a usable session is held right now. No "
+             "secret is returned — to queue verification or a scoped visit use "
+             "get_test_session.",
+             _obj({"search": {"type": "string",
+                              "description": "matches label and origin"},
+                   "limit": {"type": "integer"},
+                   "origin": {"type": "string",
+                              "description": "only accounts on this origin, "
+                                             "e.g. https://app.acme.example"}}),
+             list_test_accounts),
+        Tool("ghost_task_status",
+             "How a queued Ghost task is getting on, whether its results need a decision, "
+             "and a browser task's bounded structural visit result.",
+             _obj({"task_id": {"type": "integer"}}, ["task_id"]),
+             ghost_task_status),
         Tool("host_timeline", "What was found and done to one host, newest first.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}, ["host"]),
              timeline),
@@ -2082,6 +2250,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "type": {"type": "string",
                             "enum": ["", "target", "vuln", "service"]},
                    "limit": {"type": "integer"}}, ["tag"]), tagged_items),
+        Tool("list_test_recordings",
+             "Recordings made on this engagement's own applications: what each "
+             "one was (signup or signin), its origin, how many trace events it "
+             "holds and whether a flow derived from it has been proven by a "
+             "fresh replay yet. Metadata only; use Credentials or an authorized "
+             "private MCP session to inspect evidence.",
+             _obj({"origin": {"type": "string",
+                              "description": "only recordings on this origin"},
+                   "limit": {"type": "integer"}}),
+             list_test_recordings),
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
@@ -2627,26 +2805,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 "assigned_to": chosen_agent.name if chosen_agent
                                else "the project pool — routing will pick",
                 "note": "one task per host; results import as each reports back"}
-
-    async def ghost_task_status(task_id: int) -> dict:
-        if pid is None:
-            return {"error": "needs one engagement in view"}
-        t = await session.get(AgentTask, int(task_id))
-        if t is None or t.project_id != pid:
-            return {"error": f"no task {task_id} on this engagement"}
-        a = await session.get(Agent, t.agent_id) if t.agent_id else None
-        imp = None
-        if t.import_result:
-            try:
-                imp = json.loads(t.import_result)
-            except ValueError:
-                imp = None
-        return {"id": t.id, "kind": t.kind, "status": t.status,
-                "agent": a.name if a else None,
-                "summary": t.summary, "error": t.error,
-                "needs_decision": bool(imp and imp.get("needs_decision")),
-                "unknown_hosts": [u.get("host") for u in
-                                  (imp or {}).get("unknown_hosts", [])]}
 
     async def enroll_ghost(name: str, target_os: str = "linux",
                          connection_mode: str = "callback") -> dict:
@@ -3352,6 +3510,32 @@ def build(session: AsyncSession, project: Project | None, user: User,
         ["type", "tags"])
 
     return reads + [
+        Tool("save_test_signin_flow",
+             "Derive and save a sign-in flow from a recording's trace, then queue "
+             "a FRESH browser replay to prove it. `steps` is a list where each "
+             "entry references a trace event by its index: {\"navigation\": i}, "
+             "{\"fill\": i, \"name\": \"login.password\"} (the trace's value is "
+             "sealed as that name), {\"click\": i}, {\"human\": i} for a one-time "
+             "code, and {\"page\": i, \"selector\": \"css\"} for the page that proves "
+             "the sign-in. A one-time code can never be a fill. A signup "
+             "recording is refused. Answers task_id and validation: pending -- "
+             "until that task reports the flow is NOT known to work.",
+             _obj({"recording_id": {"type": "integer"},
+                   "label": {"type": "string"},
+                   "account_id": {"type": "integer",
+                                  "description": "link an existing signin account"},
+                   "steps": {"type": "array", "items": {"type": "object"}}},
+                  ["recording_id", "label", "steps"]),
+             save_test_signin_flow, writes=True),
+        Tool("get_test_session",
+             "Queue a Ghost to verify a recorded sign-in and renew it if needed. "
+             "Optionally visit one plain same-origin path (no queries, fragments "
+             "or credentials) using the verified session. No secret, handle or "
+             "raw page text is returned. Read ghost_task_status for the result: "
+             "document status and bounded visible form/link/control counts.",
+             _obj({"account_id": {"type": "integer"},
+                   "visit_path": {"type": "string"}, "agent_id": {"type": "integer"}},
+                  ["account_id"]), get_test_session, writes=True),
         Tool("tag_items",
              "Put free-text tags on targets, findings (vulns) or services. "
              "Targets by `hosts` or `ids`; findings and services by `ids` "
@@ -3582,7 +3766,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "all_active": {"type": "boolean"},
                    "limit": {"type": "integer"}}, []),
              cancel_ghost_tasks, writes=True),
-        Tool("retry_ghost_task", "Put a failed task back in the queue.",
+        Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, "
+             "use Renew from Credentials or record again.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True),
         Tool("set_ghost_task_priority",
@@ -3611,7 +3796,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         Tool("retry_ghost_tasks",
              "Put many failed tasks back in the queue: name them in `ids`, "
              "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "
-             "agent stopped'), or `all_failed`. At least one is required.",
+             "agent stopped'), or `all_failed`. At least one is required. "
+             "Browser tasks are skipped; use Renew from Credentials or record again.",
              _obj({"ids": {"type": "array", "items": {"type": "integer"}},
                    "kind": {"type": "string"},
                    "agent_id": {"type": "integer"},
@@ -3776,11 +3962,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                 "enum": ["critical", "high", "normal", "low"],
                                 "description": "default normal"}},
                   ["kind"]), enumerate_ghosts, writes=True),
-        Tool("ghost_task_status",
-             "How a queued Ghost task is getting on, and whether its results "
-             "are waiting on a decision about unknown hosts.",
-             _obj({"task_id": {"type": "integer"}}, ["task_id"]),
-             ghost_task_status),
         Tool("enroll_ghost",
              "Create a new Ghost agent for this engagement and return the "
              "one-time command to run on the host. Admin only.",

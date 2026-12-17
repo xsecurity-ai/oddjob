@@ -56,6 +56,7 @@ from .. import (
     agentcrypto,
     amassargs,
     audit,
+    browserkinds,
     cloudaws,
     cloudblock,
     clouds,
@@ -66,6 +67,7 @@ from .. import (
     heap,
     katanaargs,
     listeners,
+    livebrowser,
     lookuphistory,
     pocscript,
     portargs,
@@ -93,6 +95,7 @@ from ..models import (
     AgentDebugLog,
     AgentTask,
     AuditEvent,
+    BrowserJob,
     CloudAccount,
     FindingSecret,
     GhostBlock,
@@ -234,7 +237,9 @@ def cancelling(t: AgentTask) -> bool:
     return t.status in _IN_FLIGHT and t.cancel_requested_at is not None
 
 
-def expire_cancels(tasks, now: datetime | None = None) -> list[AgentTask]:
+async def expire_cancels(
+    session: AsyncSession, tasks, now: datetime | None = None,
+) -> list[AgentTask]:
     """Close out every cancel in `tasks` that has waited past the grace.
 
     Takes loaded rows rather than querying, because both callers --
@@ -249,12 +254,17 @@ def expire_cancels(tasks, now: datetime | None = None) -> list[AgentTask]:
     """
     now = now or datetime.now(UTC)
     out = []
-    for t in tasks:
+    for t in sorted(tasks, key=lambda task: task.id):
         if not cancelling(t):
             continue
         asked = _aware(t.cancel_requested_at)
         if asked is None or now - asked < CANCEL_ACK_GRACE:
             continue
+        if _staged_signin(t):
+            await session.refresh(t, with_for_update=True)
+            if not cancelling(t):
+                continue
+            await _discard_signin(session, t)
         t.status = "cancelled"
         t.finished_at = now
         t.error = CANCEL_UNREPORTED if t.cancel_acked_at else CANCEL_UNACKED
@@ -264,6 +274,29 @@ def expire_cancels(tasks, now: datetime | None = None) -> list[AgentTask]:
                     "report them stopped: %s", len(out),
                     ", ".join(str(t.id) for t in out))
     return out
+
+def _staged_signin(t: AgentTask) -> bool:
+    return t.kind == "browser_replay" and _task_args(t).get("candidate") is True
+
+
+async def _discard_signin(session: AsyncSession, t: AgentTask) -> None:
+    if _staged_signin(t):
+        from .. import credaccounts
+        await credaccounts.discard_task_candidate(session, t)
+
+
+async def _stop_abandoned_signin(session: AsyncSession, t: AgentTask, now: datetime) -> bool:
+    """A sign-in may already have been submitted; never silently try it again."""
+    if not _staged_signin(t):
+        return False
+    await session.refresh(t, with_for_update=True)
+    if t.status in _IN_FLIGHT and t.cancel_requested_at is None:
+        t.status = "failed"
+        t.finished_at = now
+        t.error = "sign-in test did not complete on its assigned Ghost; queue a new test if needed"
+        await _discard_signin(session, t)
+    return True
+
 
 #: What an agent may be asked to install. An open-ended "install this
 #: package" instruction from the server is remote code execution with
@@ -499,6 +532,15 @@ TASK_KINDS: dict[str, str | None] = {
     #: which is the same shape `replay` uses.
     "poc": None,
     "replay": None,
+    #: A recorded sign-in, replayed in a fresh browser on the ghost
+    #: (ghost/internal/tasks/browser.go). `None` because there is no scan
+    #: FILE: the verdict is `credsession.judge`'s and it is filed onto the
+    #: account by `credaccounts.record_result`. Both browser kinds are
+    #: declared once in `app/browserkinds.py`, which is also where their
+    #: ROE impact comes from -- a kind missing from IMPACT is a kind the
+    #: ceiling cannot refuse, so the two maps are kept in step there.
+    "browser_record": None,
+    "browser_replay": None,
     "install": None,
     "shell": None,
 }
@@ -1148,10 +1190,14 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
             return json.loads(v) if v else None
         except ValueError:
             return None
+    replay = t.kind == browserkinds.REPLAY
     return TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
-        args=j(t.args) or {}, status=t.status, summary=t.summary,
-        exit_code=t.exit_code, error=t.error, region=t.region,
+        args=browserkinds.task_args(t.kind, j(t.args) or {}), status=t.status,
+        summary=browserkinds.task_note(t.status, t.summary) if replay else t.summary,
+        exit_code=t.exit_code,
+        error=browserkinds.task_note(t.status, t.error) if replay else t.error,
+        region=t.region,
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
         import_result=j(t.import_result), created_at=t.created_at,
@@ -1315,7 +1361,7 @@ async def reap_lost(session: AsyncSession, project_id: int,
     # the other path, and an offline holder does not beat. A task an
     # operator asked to stop must never be "rescued" back into the queue
     # by the dead-holder logic below -- it would run again.
-    expire_cancels([t for ts in held.values() for t in ts], now)
+    await expire_cancels(session, [t for ts in held.values() for t in ts], now)
 
     # A claim with no holder at all. The two release paths are both
     # driven by a heartbeat -- this one by another agent's, the
@@ -1336,6 +1382,8 @@ async def reap_lost(session: AsyncSession, project_id: int,
             continue        # see expire_cancels above: never requeued
         since = _aware(t.claimed_at or t.started_at)
         if since is None or (now - since) < ABANDON_AFTER:
+            continue
+        if await _stop_abandoned_signin(session, t, now):
             continue
         quiet = int((now - since).total_seconds() // 60)
         t.status = "queued"
@@ -1382,6 +1430,8 @@ async def reap_lost(session: AsyncSession, project_id: int,
                 continue    # see expire_cancels above: never requeued
             since = _aware(t.started_at or t.claimed_at)
             if since is None or (now - since) < ABANDON_AFTER:
+                continue
+            if await _stop_abandoned_signin(session, t, now):
                 continue
             seen = _aware(a.last_seen)
             quiet = int((now - seen).total_seconds() // 60) if seen else 0
@@ -3383,8 +3433,10 @@ async def _kill_one(session: AsyncSession, a: Agent) -> dict:
     for t in (await session.execute(
             select(AgentTask).where(
                 AgentTask.agent_id == a.id,
-                AgentTask.status.in_(("queued", "claimed", "running"))))).scalars():
+                AgentTask.status.in_(("queued", "claimed", "running")))
+            .order_by(AgentTask.id).with_for_update())).scalars():
         was = t.status
+        await _discard_signin(session, t)
         t.status = "failed"
         t.finished_at = now
         if was == "queued":
@@ -3548,7 +3600,9 @@ async def remove_agent(agent_id: int,
     for t in (await session.execute(
             select(AgentTask).where(
                 AgentTask.agent_id == a.id,
-                AgentTask.status.in_(("queued", "claimed", "running"))))).scalars():
+                AgentTask.status.in_(("queued", "claimed", "running")))
+            .order_by(AgentTask.id).with_for_update())).scalars():
+        await _discard_signin(session, t)
         t.status = "failed"
         t.error = f"the agent {a.name} was deleted while this task was pending"
         t.finished_at = datetime.now(UTC)
@@ -3572,6 +3626,8 @@ async def create_task(agent_id: int, body: TaskIn,
     a = await session.get(Agent, agent_id)
     if a is None or a.project_id != pr.id:
         raise HTTPException(404, "no such agent")
+    if body.kind in ("browser_record", "browser_replay"):
+        raise HTTPException(422, "start browser work from the Credentials account routes")
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -3976,6 +4032,8 @@ async def create_tasks_bulk(body: BulkTaskIn,
     reverse-lookup sweep, which is a minute of waiting and a minute of
     load for work the server can do in one statement.
     """
+    if body.kind in ("browser_record", "browser_replay"):
+        raise HTTPException(422, "start browser work from the Credentials account routes")
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -4011,6 +4069,8 @@ async def create_pooled_task(body: TaskIn,
     that agent -- a scan that must run from a particular vantage point
     is a real requirement, and the policy does not override it.
     """
+    if body.kind in ("browser_record", "browser_replay"):
+        raise HTTPException(422, "start browser work from the Credentials account routes")
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -4099,6 +4159,7 @@ def _subject(kind: str, args: dict) -> str:
     # see the note at the call site in routers/web.py -- so it is
     # named here too rather than having a replay show as a bare
     # hostname in the queue.
+    args = browserkinds.task_args(kind, args)
     for key in ("domain", "url", "dest_url", "host"):
         if args.get(key):
             return str(args[key])
@@ -4389,7 +4450,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     # it, and "cancelling..." for ever is the one answer that is wrong.
     # Narrow (in flight AND asked to stop), so it reads nothing on a
     # project nobody is cancelling anything on.
-    if expire_cancels((await session.execute(
+    if await expire_cancels(session, (await session.execute(
             select(AgentTask).where(
                 AgentTask.project_id == pr.id,
                 AgentTask.status.in_(_IN_FLIGHT),
@@ -4424,7 +4485,9 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
             created_at=t.created_at, started_at=t.started_at,
-            finished_at=t.finished_at, notes=t.error,
+            finished_at=t.finished_at,
+            notes=(browserkinds.task_note(t.status, t.error)
+                   if t.kind == browserkinds.REPLAY else t.error),
             requested_by=who.get(t.requested_by),
             has_output=bool((t.output or "").strip()),
             import_as=t.import_as))
@@ -4522,12 +4585,15 @@ async def task_detail(task_id: int,
         agent_id=t.agent_id, agent_name=agent_name,
         attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
-        finished_at=t.finished_at, notes=t.error,
+        finished_at=t.finished_at,
+        notes=(browserkinds.task_note(t.status, t.error)
+               if t.kind == browserkinds.REPLAY else t.error),
         requested_by=requested_by,
         has_output=bool((t.output or "").strip()),
         import_as=t.import_as,
         priority=level_name(t.priority),
-        output=t.output or "",
+        output=(browserkinds.task_output(t.output, args)
+                if t.kind == browserkinds.REPLAY else t.output or ""),
         import_result=import_result)
 
 
@@ -4545,7 +4611,8 @@ async def retry_task(task_id: int,
     they have made a judgement the counter was standing in for.
 
     Only a failed task. One that is queued is already going to run,
-    and one in flight would then exist twice.
+    and one in flight would then exist twice. Browser work must be
+    requested from Credentials, where account and scope are rechecked.
     """
     t = await session.get(AgentTask, task_id)
     if t is None or t.project_id != pr.id:
@@ -4565,7 +4632,9 @@ async def retry_task(task_id: int,
         id=t.id, kind=t.kind,
         subject=_subject(t.kind, json.loads(t.args) if t.args else {}),
         state="awaiting", raw_status="queued", attempts=0,
-        created_at=t.created_at, notes=t.error,
+        created_at=t.created_at,
+        notes=(browserkinds.task_note(t.status, t.error)
+               if t.kind == browserkinds.REPLAY else t.error),
         priority=level_name(t.priority))
 
 
@@ -4594,9 +4663,18 @@ def _not_queued(t: AgentTask, doing: str) -> HTTPException:
              f"longer means anything.")
 
 
+_BROWSER_RETRY_REFUSAL = (
+    "Browser tasks cannot be restarted from the Ghost queue. Use Renew "
+    "from Credentials for a sign-in, or start a new recording there.")
+
+
 def _restart(t: AgentTask, user: User) -> None:
     """Back to the pool with both counters reset: whoever restarts it
     has made the judgement the counters were standing in for."""
+    # A stale replay must not bypass the account lock, single-flight check,
+    # or current scope/flow validation by being put straight back in the pool.
+    if t.kind in browserkinds.BROWSER_KINDS:
+        raise HTTPException(409, _BROWSER_RETRY_REFUSAL)
     was = t.error
     t.status = "queued"
     t.agent_id = None
@@ -4641,7 +4719,8 @@ async def retry_tasks(body: BulkRetryIn,
     an agent crash loop -- 213 tasks, one request each. Same rules as
     that route: only FAILED tasks move (a named task in any other state
     is reported, not touched), each returns to the pool, and both of
-    its counters reset.
+    its counters reset. Browser tasks are reported as skipped; a fresh
+    request from Credentials is needed for the current account and scope.
     """
     if not (body.ids or body.kind or body.agent_id is not None
             or body.error_contains or body.all_failed):
@@ -4660,17 +4739,24 @@ async def retry_tasks(body: BulkRetryIn,
     if body.error_contains:
         q = q.where(func.lower(AgentTask.error).contains(
             body.error_contains.lower(), autoescape=True))
+    browser = AgentTask.kind.in_(browserkinds.kinds())
+    # Apply the restart limit to eligible tasks: an old browser failure
+    # must not occupy the first slot on every filtered retry forever.
     rows = (await session.execute(
-        q.order_by(AgentTask.id).limit(body.limit))).scalars().all()
+        q.where(~browser).order_by(AgentTask.id).limit(body.limit))).scalars().all()
+    skip_limit = len(body.ids) if body.ids else body.limit
+    browser_ids = (await session.execute(
+        q.with_only_columns(AgentTask.id).where(browser)
+        .order_by(AgentTask.id).limit(skip_limit + 1))).scalars().all()
     for t in rows:
         _restart(t, user)
     done = [t.id for t in rows]
     # Named but not restarted, and why: a task that is already queued
     # or running is fine where it is, and one on another engagement or
     # gone is simply not there -- the caller asked about each by name.
-    skipped: dict[str, str] = {}
+    skipped = {str(i): _BROWSER_RETRY_REFUSAL for i in browser_ids[:skip_limit]}
     if body.ids:
-        rest = sorted(set(body.ids) - set(done))
+        rest = sorted(set(body.ids) - set(done) - set(browser_ids))
         if rest:
             found = {t.id: t for t in (await session.execute(
                 select(AgentTask).where(AgentTask.project_id == pr.id,
@@ -4689,8 +4775,14 @@ async def retry_tasks(body: BulkRetryIn,
                            detail=f"restarted {len(done)} failed task(s) "
                                   f"in bulk", commit=True)
         await broker.publish("agents", action="task", project=pr.code)
-    return {"restarted": len(done), "ids": done, "skipped": skipped,
-            "limited": len(rows) >= body.limit}
+    result = {"restarted": len(done), "ids": done, "skipped": skipped,
+              "limited": len(rows) >= body.limit}
+    if len(browser_ids) > skip_limit:
+        result["note"] = (
+            f"Only the first {skip_limit} skipped browser tasks are listed. "
+            f"{_BROWSER_RETRY_REFUSAL}"
+        )
+    return result
 
 
 @router.post("/tasks/{task_id}/order")
@@ -4930,9 +5022,20 @@ async def _cancel_one(session: AsyncSession, t: AgentTask,
     had a cancel against it, which is answered and not re-audited.
     Raises 409 for a task that has already finished.
     """
+    if t.kind == "browser_replay":
+        await session.refresh(t, with_for_update=True)
     args = json.loads(t.args) if t.args else {}
     out = {"task_id": t.id, "kind": t.kind,
            "subject": _subject(t.kind, args), "repeat": False}
+    if t.kind == "browser_replay" and args.get("candidate") is True:
+        from .. import credaccounts
+        if t.status == "queued" or (t.status in _IN_FLIGHT and t.agent_id is None):
+            # Preserve the recording's validation history on cancellation.
+            t.status = "cancelled"
+            t.finished_at = t.cancel_requested_at = t.cancel_acked_at = now
+            t.error = "sign-in validation cancelled by operator"
+            await credaccounts.discard_task_candidate(session, t)
+            return {**out, "was": "queued", "state": "cancelled"}
     if t.status == "queued":
         await session.delete(t)
         return {**out, "was": "queued", "state": "cancelled"}
@@ -5624,6 +5727,81 @@ async def _desired_host_shells(session: AsyncSession,
     return sorted(wanted)
 
 
+#: A recording nobody has driven for this long is over. A live browser is
+#: the heaviest thing a Ghost runs and it holds a signed-in session on a
+#: client's application, so a dialog somebody closed a tab on must not
+#: leave one running for ever. Refreshed by every frame the operator's
+#: dialog sends, so an active recording never trips it.
+BROWSER_JOB_TTL = timedelta(minutes=30)
+
+
+async def _desired_browsers(session: AsyncSession,
+                            agent_id: int) -> list[dict]:
+    """The recordings this Ghost should be driving a browser for.
+
+    -> `[{"stream": job_id, "origin": ...}]`, the whole set every beat.
+
+    The id the Ghost sends back is the JOB id rather than a stream on a
+    tunnel, and it is the server's: the Ghost announces it on a stream it
+    allocates (see `ghost/internal/shell/live.go`), so a late frame cannot
+    be filed against another recording -- the same reasoning the proxy's
+    own stream ids have, one level up.
+
+    A job past `BROWSER_JOB_TTL` is closed here, on the beat, because the
+    beat is the only thing that runs whether or not anybody is looking at
+    a browser that has been abandoned.
+    """
+    now = datetime.now(UTC)
+    rows = (await session.execute(
+        select(BrowserJob).where(
+            BrowserJob.agent_id == agent_id,
+            BrowserJob.kind == "record",
+            BrowserJob.state.in_(("starting", "running", "needs_human")),
+            BrowserJob.closed_at.is_(None)))).scalars().all()
+    out: list[dict] = []
+    expired_ids: list[int] = []
+    for j in rows:
+        seen = j.updated_at or j.created_at
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        rec = livebrowser.live.get(j.id)
+        if rec is not None:
+            expired = time.monotonic() - rec.last_activity > BROWSER_JOB_TTL.total_seconds()
+        else:
+            expired = seen is not None and (now - seen) > BROWSER_JOB_TTL
+        if expired:
+            # A recorder may have saved while this heartbeat was deciding.
+            # Re-test in the UPDATE, under the same row lock as _save's
+            # finalization, so a stale heartbeat cannot undo a saved job.
+            closed = (await session.execute(update(BrowserJob).where(
+                BrowserJob.id == j.id,
+                BrowserJob.closed_at.is_(None),
+                BrowserJob.state.in_(("starting", "running", "needs_human")),
+            ).values(state="cancelled", closed_at=now,
+                     note="the recording was abandoned; "
+                          "nothing was saved and the browser was closed")
+                .returning(BrowserJob.id)
+                .execution_options(synchronize_session=False))).scalar_one_or_none()
+            if closed is not None:
+                expired_ids.append(closed)
+            continue
+        if rec is not None:
+            # `allow_invalid_tls` rides here, not on the relay: it is the
+            # recording's own decision, frozen on the job row when the
+            # operator started it (PATCH on the account is for REPLAYS, and
+            # changing it mid-recording would make the browser's TLS state
+            # disagree with what the trace shows). A Ghost too old to read
+            # the field verifies, which is the safe direction.
+            out.append({"stream": j.id, "origin": j.origin,
+                        "nonce": j.owner_token_hash,
+                        "allow_invalid_tls": bool(j.allow_invalid_tls)})
+    if expired_ids:
+        await session.commit()
+        for job_id in expired_ids:
+            livebrowser.live.close(job_id)
+    return out
+
+
 def _jail_hostnames(host: str | None, hostnames_json: str | None) -> list[str]:
     """Every DNS name a jailed terminal should reach, the primary first.
 
@@ -5800,6 +5978,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # still wanted.
     host_shells = await _desired_host_shells(session, a.id)
     jail_shells = await _desired_jail_shells(session, a.id)
+    # The recordings this Ghost is driving a browser for. The same
+    # reconcile model as the shells: the whole set every beat, so an
+    # entry that drops off is the operator closing the dialog and the
+    # Ghost shutting that browser down.
+    browsers = await _desired_browsers(session, a.id)
 
     # Block reports: the Ghost telling us a host it was working is now
     # refusing it. Requeue that work for another ghost and cycle this
@@ -5927,7 +6110,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 return None
         return ruling.reason
 
-    def drop(task: AgentTask, why: str) -> None:
+    async def drop(task: AgentTask, why: str) -> None:
         """Fail it rather than skip it. A task silently passed over on
         every poll is one an operator watches stay 'queued' forever
         with nothing saying why.
@@ -5938,6 +6121,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         operator whose engagement had expired to go and edit the
         scope list.
         """
+        if _staged_signin(task):
+            await session.refresh(task, with_for_update=True)
+            if task.status != "queued":
+                return
+            await _discard_signin(session, task)
         task.status = "failed"
         task.error = f"refused by this engagement's rules at dispatch: {why}"
         task.finished_at = datetime.now(UTC)
@@ -5962,7 +6150,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # Then anything it has had long enough to act on and has not, closed
     # out here -- see CANCEL_ACK_GRACE. Its status leaves the in-flight
     # set, so every count below stops charging this ghost for it.
-    expire_cancels(held, beat_at)
+    await expire_cancels(session, held, beat_at)
     # What is still to be said. Every return below carries it, the
     # no-free-slot ones included: a ghost at capacity is exactly the
     # ghost an operator is most likely to be freeing a slot on.
@@ -6104,6 +6292,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 # At capacity, but will not say with what. An older
                 # agent, so the claim is left alone rather than raced.
                 continue
+            if await _stop_abandoned_signin(session, h, now):
+                continue
             h.status = "queued"
             h.agent_id = None
             h.claimed_at = h.started_at = None
@@ -6129,6 +6319,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     "proxy_enabled": bool(a.proxy_enabled),
                     "host_shells": host_shells,
                     "jail_shells": jail_shells,
+                    "browsers": browsers,
                     "cancel": cancel_ids}
         free = max(0, min(free, allowed - len(live)))
 
@@ -6163,6 +6354,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 "proxy_enabled": bool(a.proxy_enabled),
                 "host_shells": host_shells,
                 "jail_shells": jail_shells,
+                "browsers": browsers,
                 "cancel": cancel_ids}
 
     # Up to `free`, not one. Work addressed to this agent by name
@@ -6229,7 +6421,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             continue
         why = await scope_refusal(cand) or await _script_refusal(session, cand)
         if why is not None:
-            drop(cand, why)
+            await drop(cand, why)
             passed_over("refused")
             continue
         if not _has_tool(a, cand.kind):
@@ -6237,7 +6429,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # needs. Failed rather than left waiting forever: nothing
             # about this agent is going to change, and a task queued
             # against it is a task that will never run.
-            drop(cand, f"{a.name} does not have {KIND_TOOL[cand.kind]} and "
+            await drop(cand, f"{a.name} does not have {KIND_TOOL[cand.kind]} and "
                        f"could not install it. Queue this against an agent "
                        f"that has it, or to the project pool.")
             passed_over("refused")
@@ -6309,7 +6501,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             why = (await scope_refusal(cand)
                    or await _script_refusal(session, cand))
             if why is not None:
-                drop(cand, why)
+                await drop(cand, why)
                 passed_over("refused")
                 continue
             if not _has_tool(a, cand.kind):
@@ -6473,6 +6665,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             "proxy_enabled": bool(a.proxy_enabled),
             "host_shells": host_shells,
             "jail_shells": jail_shells,
+            "browsers": browsers,
             # Running tasks an operator has asked this ghost to stop.
             # Resent every beat until acked (`cancel_acked`) or the
             # task's result arrives. A build that predates this ignores
@@ -6952,6 +7145,23 @@ async def submit_result(task_id: int, body: ResultIn,
     if t is None or t.agent_id != a.id:
         raise HTTPException(404, "no such task for this agent")
 
+    staged_signin = False
+    if t.kind == "browser_replay":
+        # Serialize terminal/cancel changes with the sealed verdict. An old
+        # holder must never reopen a validation or erase a later proposal.
+        await session.refresh(t, with_for_update=True)
+        if t.agent_id != a.id:
+            raise HTTPException(404, "no such task for this agent")
+        staged_signin = _staged_signin(t)
+        if staged_signin and t.status not in _IN_FLIGHT and t.status != "cancelled":
+            return {"ok": True, "imported": None, "discarded": True}
+    can_requeue = not staged_signin and t.kind not in NO_REQUEUE_KINDS
+    if t.kind == browserkinds.REPLAY:
+        body = body.model_copy(update={
+            "output": browserkinds.task_output(body.output, _task_args(t)), "stderr": None,
+            "summary": browserkinds.task_note(body.status, body.summary),
+            "error": browserkinds.task_note(body.status, body.error),
+        })
     now = datetime.now(UTC)
     if t.status == "cancelled" and t.cancel_requested_at is not None:
         # Already closed out by the server: the ghost did not say it had
@@ -6984,11 +7194,11 @@ async def submit_result(task_id: int, body: ResultIn,
     requeued = False
     no_runner = (body.status != "done"
                  and NO_RUNNER_MARK in (body.error or "")
-                 and t.kind not in NO_REQUEUE_KINDS)
+                 and can_requeue)
     interrupted = (_interrupted(body.status, body.error)
-                   and t.kind not in NO_REQUEUE_KINDS)
+                   and can_requeue)
     oom = (body.status != "done" and bool(body.oom)
-           and t.kind not in NO_REQUEUE_KINDS)
+           and can_requeue)
     if stopped:
         t.status = "cancelled"
         t.finished_at = now
@@ -7068,7 +7278,7 @@ async def submit_result(task_id: int, body: ResultIn,
     else:
         t.attempts = (t.attempts or 0) + 1
         if (t.attempts <= MAX_RETRIES and _retryable(body.error or "")
-                and t.kind not in NO_REQUEUE_KINDS):
+                and can_requeue):
             # Back in the queue, and back in the POOL: the agent that
             # just failed is the least likely to succeed, and leaving
             # it addressed there is how a broken host retries its own
@@ -7087,6 +7297,8 @@ async def submit_result(task_id: int, body: ResultIn,
                    else f"{t.attempts} attempts")
             t.error = (f"{(body.error or body.summary or 'failed')} "
                        f"[{why}; restart it by hand to try again]")[:4000]
+    if staged_signin and t.status in ("done", "failed", "cancelled"):
+        await _discard_signin(session, t)
     # The agent authenticates by key, not as a person, so the actor is
     # the agent's own name -- which is the honest answer to "who sent
     # this" and the one worth having when a result looks wrong.
@@ -7454,7 +7666,11 @@ async def shell_tunnel(ws: WebSocket,
         return
 
     await ws.accept()
-    shellhub.hub.register(agent.id, ws.send_bytes)
+    shell_connection = shellhub.hub.register(agent.id, ws.send_bytes)
+    # The same socket carries live browsers for recordings, which are not
+    # shells and must not be filed as them -- see `app/livebrowser.py` for
+    # why the relay is apart and what it refuses to be.
+    browser_tunnel = livebrowser.live.tunnel_up(agent.id, ws.send_bytes)
     log.info("shell tunnel up for agent %d (%s)", agent.id, agent.name)
     try:
         while True:
@@ -7465,7 +7681,21 @@ async def shell_tunnel(ws: WebSocket,
                 log.warning("agent %d sent an unreadable shell frame: %s",
                             agent.id, e)
                 break
-            await shellwork.on_frame(session, agent, frame)
+            # A recording's frames are consumed by their own relay. The
+            # check is by frame KIND, so a browser's DATA cannot be
+            # mistaken for a shell's even if the stream ids collided.
+            if livebrowser.consume(browser_tunnel, frame):
+                if frame.kind == proxytunnel.BROWSER:
+                    rec = livebrowser.live.by_stream(browser_tunnel, frame.stream)
+                    if rec is None:
+                        await ws.send_bytes(proxytunnel.encode(proxytunnel.CLOSE, frame.stream))
+                    elif rec.job_id == proxytunnel.decode_browser(frame) and rec.outgoing == 0:
+                        start = json.dumps({"a": "start", "url": rec.origin}) + "\n"
+                        await livebrowser.live.write(rec.job_id, start.encode())
+                continue
+            # Stream numbers on a superseded socket do not address its replacement.
+            if shellhub.hub.tunnel(agent.id) is shell_connection:
+                await shellwork.on_frame(session, agent, frame)
     except WebSocketDisconnect:
         pass
     except Exception as e:                                   # noqa: BLE001
@@ -7475,7 +7705,12 @@ async def shell_tunnel(ws: WebSocket,
         # alive and what went is our route to it -- recording that as
         # "closed" would be a claim about the host made on the
         # strength of our own network.
-        lost = shellhub.hub.drop(agent.id)
+        lost_browsers = livebrowser.live.tunnel_down(browser_tunnel)
+        if lost_browsers:
+            log.info("shell tunnel down for agent %d: %d recording(s) lost "
+                     "their relay", agent.id, len(lost_browsers))
+        lost = (shellhub.hub.drop(agent.id)
+                if shellhub.hub.tunnel(agent.id) is shell_connection else [])
         if lost:
             await shellwork.mark_lost(session, lost)
         log.info("shell tunnel down for agent %d (%d session(s) lost)",

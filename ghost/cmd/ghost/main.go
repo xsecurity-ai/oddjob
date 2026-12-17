@@ -17,6 +17,7 @@ import (
 	"github.com/xsecurity-ai/oddjob/ghost/internal/callin"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/capacity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/config"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/desktop"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/retire"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/tools"
@@ -169,6 +170,20 @@ func cmdRun(argv []string) int {
 		// switching proxying on for it, without touching the host again.
 		log.Printf("proxy: this ghost WILL carry Oddjob's SOCKS proxy " +
 			"whenever it is switched on for it there (--proxy / GHOST_PROXY)")
+	}
+
+	// The live browser is ONE capability with several moving parts, and which of
+	// them is missing decides whether the feature works at all. Said at startup
+	// rather than when an operator opens a recording: an administrator reading a
+	// log at deploy time can install what is missing, and an operator does not
+	// wait a minute to be told.
+	if issues := desktop.SelfCheck(context.Background(), cfg.Browser,
+		cfg.DisplayPrefix); len(issues) > 0 {
+		for _, s := range issues {
+			log.Printf("live browser: %s", s)
+		}
+	} else {
+		log.Printf("live browser: dependencies and namespace probe passed (Xvfb, x11vnc, bubblewrap)")
 	}
 
 	priv, advice := tools.RawSocketCapable()
