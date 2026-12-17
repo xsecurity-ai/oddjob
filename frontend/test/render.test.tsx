@@ -45,6 +45,7 @@ import { SoftwareView } from '../src/views/SoftwareView'
 import { ExposureDetail, SoftwareExposure } from '../src/components/SoftwareExposure'
 import { SoftwarePivot } from '../src/components/SoftwarePivot'
 import { MarkdownView } from '../src/components/reportMarkdown'
+import { NewReportBar } from '../src/views/reportsWidgets'
 import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
 import softwareFixture from '../../scripts/fixtures/known-software.json'
@@ -450,6 +451,19 @@ check('the preview escapes HTML instead of rendering scripts', !reportPreview.in
   && reportPreview.includes('&lt;script&gt;'))
 check('the preview does not load remote images or navigate to relative files',
   !reportPreview.includes('<img') && !reportPreview.includes('href="companion/'))
+
+const draftQueries = new QueryClient()
+draftQueries.setQueryData(['report-packs', 'ACME'], [
+  { id: 1, name: 'Customer summary', latest_revision: 2, latest_revision_id: 42 },
+])
+const draftForm = renderToString(<QueryClientProvider client={draftQueries}>
+  <NewReportBar project="ACME" onClose={() => {}} onCreated={() => {}} />
+</QueryClientProvider>)
+check('a report can start from selected findings, pasted text, or a blank document',
+  draftForm.includes('Search project findings') && draftForm.includes('Source text (optional)')
+  && draftForm.includes('Customer summary') && draftForm.includes('Start blank'))
+check('AI drafting starts disabled until a source is supplied',
+  /<button\b[^>]*\bdisabled=""[^>]*>Draft with AI<\/button>/.test(draftForm))
 
 console.log('\n== WAF evidence ==')
 {

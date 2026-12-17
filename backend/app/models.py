@@ -3432,7 +3432,7 @@ class Report(Base, TimestampMixin):
     #: a drift that is only a disagreement about spelling.
     revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     pack_revision_id: Mapped[int | None] = mapped_column(
-        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+        ForeignKey("report_pack_revisions.id", name="fk_reports_pack_revision_id"), index=True)
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True)
     created_by: Mapped[int | None] = mapped_column(
@@ -3478,11 +3478,11 @@ class ReportRevision(Base):
     # A model that omits them makes `alembic check` call it drift.
     markdown: Mapped[str] = mapped_column(Text, default="", server_default="")
     sha256: Mapped[str] = mapped_column(String(64))
-    #: The pack revision this text was written under, pinned. SET NULL only
-    #: if the pack revision is ever deleted, which the API refuses; the
-    #: report keeps its text either way.
+    #: The pack revision this text was written under, pinned. A referenced
+    #: revision cannot be deleted, even after a report upgrades or is archived.
     pack_revision_id: Mapped[int | None] = mapped_column(
-        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+        ForeignKey("report_pack_revisions.id", name="fk_report_revisions_pack_revision_id"),
+        index=True)
     author: Mapped[str | None] = mapped_column(String(200))
     #: Where the text came from: "create" | "edit" | "restore" | "import".
     source: Mapped[str] = mapped_column(String(16), default="edit",

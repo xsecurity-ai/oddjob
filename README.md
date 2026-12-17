@@ -713,7 +713,7 @@ project" may mean "not yours".
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_actions` |
-| **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_lint` `report_save` `report_attach` `reports_guide` |
+| **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_create` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Skills** | `list_skills` `get_skill` |
 | **Working memory** | `read_facts` `record_fact` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
@@ -875,6 +875,16 @@ entries, domain candidates, the task queue, site health.
 - **Replay** any captured request after editing it. The result is stored
   as a new exchange beside the original.
 - **Reports** are versioned Markdown, with report types, attachments, and ZIP export.
+  In **Reports → New report**, choose a report type, select one or more project
+  findings, paste source text, or do both. **Draft with AI** uses the server's
+  configured model to write a draft for review; **Start blank** needs no model.
+  Agents can use `report_create` with the same finding IDs and/or text.
+  Human operators can approve the saved revision and separately mark it as
+  shared with the customer from the report's **Actions** menu. Editing the
+  report creates a new revision that needs its own approval. Marking a revision
+  shared records delivery; it does not send the report. Use **Report types** to
+  delete unused custom types.
+  Types pinned by current or historical report revisions cannot be deleted.
 - **Notify** Slack: findings as one-liners with the detail in-thread, plus
   engagement, import and membership events.
 

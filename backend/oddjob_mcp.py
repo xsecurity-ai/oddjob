@@ -718,6 +718,21 @@ async def report_lint(report_id: int) -> Any:
     return await _req("POST", f"/api/reports/{report_id}/lint")
 
 
+@tool(agent_equivalent="report_create", writes=True)
+async def report_create(project: str, pack_revision_id: int, title: str | None = None,
+                        finding_ids: list[int] | None = None,
+                        text: str | None = None) -> Any:
+    """Draft an unshared defensive report from selected findings and/or defensive notes.
+
+    Use pack_index to find a report type revision. Do not supply credentials,
+    raw evidence or operational instructions. Review the draft before sharing.
+    """
+    return await _req("POST", "/api/reports/draft", params={"project": project}, json={
+        "pack_revision_id": pack_revision_id, "title": title,
+        "finding_ids": finding_ids or [], "text": text,
+    })
+
+
 @tool(agent_equivalent="report_save", writes=True)
 async def report_save(report_id: int, expected_revision: int,
                       markdown: str | None = None, title: str | None = None,

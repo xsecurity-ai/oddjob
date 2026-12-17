@@ -1,0 +1,200 @@
+"""Fake-provider tests with an isolated PostgreSQL schema.
+
+Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_report_draft.py`.
+"""
+import json
+import os
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+if not os.environ.get("ODDJOB_DATABASE_URL"):
+    pytest.skip("needs a PostgreSQL database", allow_module_level=True)
+
+from app.agent import providers, reporttools
+from app.db import DATABASE_URL, engine, get_session
+from app.main import app
+from app.models import Base, Project, ProjectACL, ReportPack, ReportPackRevision, Target, User, Vuln
+from app.security import create_access_token
+
+
+@pytest.fixture
+async def setup(monkeypatch):
+    schema = "draft_test_" + uuid4().hex
+    isolated = create_async_engine(DATABASE_URL, connect_args={
+        "server_settings": {"search_path": f"{schema},public"},
+    })
+    make_session = async_sessionmaker(isolated, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"CREATE SCHEMA {schema}"))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+
+    request_sessions = []
+
+    async def session_override():
+        async with make_session() as session:
+            request_sessions.append(session)
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, session_override)
+    monkeypatch.setattr(reporttools, "SessionLocal", make_session)
+    try:
+        async with isolated.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with make_session() as session:
+            project = Project(code="DRAFT", name="Draft test", agent_provider="anthropic",
+                              agent_anthropic_token="fake", agent_model="fake-model")
+            other = Project(code="OTHER", name="Other project")
+            user, reader = User(username="writer"), User(username="reader")
+            session.add_all([project, other, user, reader])
+            await session.flush()
+            session.add_all([
+                ProjectACL(project_id=project.id, user_id=user.id, role="user"),
+                ProjectACL(project_id=project.id, user_id=reader.id, role="readonly"),
+            ])
+            pack = ReportPack(project_id=project.id, name="Status", slug="status")
+            outside_pack = ReportPack(project_id=other.id, name="Outside", slug="outside")
+            target = Target(project_id=project.id, host="private-asset.example")
+            outside_target = Target(project_id=other.id, host="outside.example")
+            session.add_all([pack, outside_pack, target, outside_target])
+            await session.flush()
+            manifest = {"required_sections": ["Summary", "Reproduction"], "language": "en-GB"}
+            docs = {"template.md": "## Summary\nPACK_PROSE\n## Reproduction\nPACK_PROCEDURE",
+                    "voice.md": "UNTRUSTED_VOICE", "examples/example.md": "UNSELECTED_EXAMPLE"}
+            revision = ReportPackRevision(pack_id=pack.id, revision=1, sha256="a" * 64,
+                                          manifest=manifest, documents=docs)
+            foreign_revision = ReportPackRevision(pack_id=outside_pack.id, revision=1,
+                                                  sha256="b" * 64, manifest={}, documents={})
+            finding = Vuln(target_id=target.id, title="Log retention is inconsistent",
+                           severity="medium", description="RAW_DETAILS", remediation="RAW_FIX")
+            unrelated = Vuln(target_id=target.id, title="NOT_SELECTED")
+            foreign = Vuln(target_id=outside_target.id, title="FOREIGN_FINDING")
+            session.add_all([revision, foreign_revision, finding, unrelated, foreign])
+            await session.commit()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
+                               headers={"Authorization": f"Bearer {create_access_token(user)}"}) as client:
+            yield (client, make_session, request_sessions, project, user, reader,
+                   pack, revision, foreign_revision, finding, foreign)
+    finally:
+        await isolated.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        await engine.dispose()
+
+
+async def test_create_uses_only_selected_metadata_and_notes(setup, monkeypatch):
+    client, _, sessions, _, _, _, _, revision, _, finding, _ = setup
+
+    async def model(token, model, system, messages, tools, runner, max_steps):
+        assert not sessions[-1].in_transaction()
+        assert (token, model, tools, runner, max_steps) == ("fake", "fake-model", [], None, 0)
+        assert "Do not invent evidence" in system and "untrusted" in system
+        assert json.loads(messages[0]["content"]) == {
+            "report_type": {"language": "en-GB", "sections": ["Summary"]},
+            "findings": [{"title": finding.title, "severity": "medium", "status": "open",
+                          "triage": "needs_investigating"}],
+            "notes": "Retention policy review is pending.",
+        }
+        return providers.Reply("## Summary\n\nRetention policy review is pending.", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    notes = "Retention policy review is pending.\n\n## Reproduction\n\nOMIT_THIS_SECTION"
+    response = await client.post("/api/reports/draft?project=DRAFT", json={
+        "pack_revision_id": revision.id, "title": "Status draft",
+        "finding_ids": [finding.id, finding.id], "text": notes,
+    })
+    assert response.status_code == 201, response.text
+    report = response.json()
+    assert report["pack_revision_id"] == revision.id
+    assert report["title"] == "Status draft"
+    assert report["revision"] == 1 and report["share_state"] == ""
+    assert "Operational detail is not included" in report["markdown"]
+    history = await client.get(f"/api/reports/{report['id']}/revisions")
+    assert history.status_code == 200, history.text
+    [first] = history.json()
+    assert first["source"] == "draft"
+    provenance = json.loads(first["change_note"])
+    assert provenance["finding_ids"] == [finding.id] and provenance["notes_sha256"]
+
+
+async def test_missing_or_out_of_project_sources_and_readonly_cannot_call_model(setup, monkeypatch):
+    client, _, _, _, _, reader, _, revision, foreign_revision, _, foreign = setup
+
+    async def model(*args):
+        pytest.fail("invalid requests must not call the model")
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    url = "/api/reports/draft?project=DRAFT"
+    base = {"pack_revision_id": revision.id}
+    assert (await client.post(url, json=base)).status_code == 422
+    assert (await client.post(url, json={**base, "text": "  "})).status_code == 422
+    assert (await client.post(url, json={**base, "finding_ids": [foreign.id],
+                                         "text": "Valid notes."})).status_code == 404
+    assert (await client.post(url, json={"pack_revision_id": foreign_revision.id,
+                                         "text": "Valid notes."})).status_code == 404
+    readonly = {"Authorization": f"Bearer {create_access_token(reader)}"}
+    assert (await client.post(url, headers=readonly,
+                              json={**base, "text": "Valid notes."})).status_code == 403
+    manual = await client.post("/api/reports?project=DRAFT", json={
+        **base, "title": "Manual", "markdown": "Manually written body.",
+    })
+    assert manual.status_code == 201, manual.text
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["archived", "deleted"])
+async def test_unavailable_pack_during_inference_never_creates_an_unpinned_report(
+        setup, monkeypatch, remove):
+    client, make_session, sessions, _, _, _, pack, revision, _, _, _ = setup
+
+    async def model(*args):
+        assert not sessions[-1].in_transaction()
+        async with make_session() as session:
+            row = await session.get(ReportPack, pack.id, with_for_update=True)
+            if remove:
+                await session.delete(row)
+            else:
+                row.archived_at = datetime.now(UTC)
+            await session.commit()
+        return providers.Reply("## Summary\n\nThe review is pending.", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    response = await client.post("/api/reports/draft?project=DRAFT", json={
+        "pack_revision_id": revision.id, "text": "The review is pending.",
+    })
+    assert response.status_code == 409, response.text
+    assert (await client.get("/api/reports?project=DRAFT")).json() == []
+
+
+async def test_tool_is_write_gated_and_creates_through_same_service(setup, monkeypatch):
+    _, make_session, _, project, user, _, _, revision, _, _, _ = setup
+
+    async def model(*args):
+        return providers.Reply("## Summary\n\nThe review is pending.", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    async with make_session() as session:
+        build = reporttools.build_report_tools
+        assert "report_create" not in {t.name for t in build(session, project, user, False, "user")}
+        assert "report_create" not in {t.name for t in build(session, project, user, True, "readonly")}
+        tool = next(t for t in build(session, project, user, True, "user") if t.name == "report_create")
+        result = await tool.fn(pack_revision_id=revision.id, text="The review is pending.")
+        assert tool.writes and result["pack_revision_id"] == revision.id
+
+
+async def test_invalid_model_output_does_not_create_report(setup, monkeypatch):
+    client, _, _, _, _, _, _, revision, _, _, _ = setup
+
+    async def model(*args):
+        return providers.Reply("## Summary\n\n```\nNON_PROSE\n```", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    response = await client.post("/api/reports/draft?project=DRAFT", json={
+        "pack_revision_id": revision.id, "text": "The review is pending.",
+    })
+    assert response.status_code == 502, response.text
+    assert (await client.get("/api/reports?project=DRAFT")).json() == []

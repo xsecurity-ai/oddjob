@@ -246,6 +246,10 @@ check("the private host is reported on its line", lines.get("internal-host") == 
 st, shared = call(f"/api/reports/{rid}/share", "POST",
                   {"recipient": "ACME team", "channel": "email"}, token=admin)
 check("sharing is refused while the lint has errors", st == 409, st)
+st, unshared = call(f"/api/reports/{rid}/share", "POST",
+                    {"expected_revision": bad["revision"], "shared": False}, token=admin)
+check("lint errors do not stop clearing a share flag",
+      st == 200 and not unshared["shared_with_customer"], st)
 st, z, _h = call(f"/api/reports/{rid}/download", raw=True, token=admin)
 check("downloading is refused while the lint has errors", st == 409, st)
 
@@ -297,6 +301,11 @@ st, img = call(f"/api/reports/{rid}/files", "POST",
                form={"kind": "image", "expected_revision": str(rev),
                      "caption": "the booking summary"}, token=admin)
 check("a PNG is accepted", st == 201, img)
+st, with_img = call(f"/api/reports/{rid}", token=admin)
+check("upload appends a revision without changing the previous snapshot",
+      st == 200 and with_img["revision"] == rev + 1
+      and not call(f"/api/reports/{rid}/revisions/{rev}", token=admin)[1]["files"])
+rev = with_img["revision"]
 check("...landed in images/", img["path"].startswith("images/"), img.get("path"))
 shot_path = img["path"]
 
@@ -320,6 +329,7 @@ check("the companion is downloadable as stored bytes", st == 200 and contents ==
 check("the companion is served as an attachment without sniffing",
       "attachment" in _hdr(headers, "Content-Disposition")
       and _hdr(headers, "X-Content-Type-Options") == "nosniff")
+rev += 1
 
 st, big = call(f"/api/reports/{rid}/files", "POST",
                files=("huge.png", png + b"\0" * (13 * 1024 * 1024), "image/png"),
@@ -335,7 +345,7 @@ check("the same image again is stored once and gets a distinct path",
 
 # Attachments carry to the next revision.
 st, nxt = call(f"/api/reports/{rid}", "PUT",
-               {"expected_revision": rev, "title": "Guest metadata exposure"}, token=admin)
+               {"expected_revision": rev + 1, "title": "Guest metadata exposure"}, token=admin)
 check("saving keeps the attachments", st == 200
       and {f["path"] for f in nxt["files_detail"]} >= {shot_path, companion["path"]},
       [f["path"] for f in nxt["files_detail"]])
@@ -381,6 +391,19 @@ print("\n== share state moves, and says which copy the customer has ==")
 st, fresh = call(f"/api/reports?project={P1}", token=admin)
 row = next(r for r in fresh if r["id"] == rid)
 check("before sharing it is 'never shared'", row["share_state"] == "", row["share_state"])
+check("before review the decision is pending", row["approved"] is False
+      and row["review_state"] == "pending" and row["reviewed_by"] is None)
+st, stale = call(f"/api/reports/{rid}/review", "POST",
+                 {"expected_revision": row["revision"] - 1, "approved": True}, token=admin)
+check("approval refuses a stale revision",
+      st == 409 and stale["detail"]["current_revision"] == row["revision"], stale)
+st, reviewed = call(f"/api/reports/{rid}/review", "POST",
+                    {"expected_revision": row["revision"], "approved": True}, token=admin)
+check("interactive approval records the reviewed revision and reviewer without sharing",
+      st == 200 and reviewed.get("revision") == row["revision"]
+      and reviewed.get("approved") is True and reviewed.get("review_state") == "approved"
+      and reviewed.get("reviewed_by") == "root" and reviewed.get("reviewed_at")
+      and reviewed.get("shared_with_customer") is False, reviewed)
 st, _ = call(f"/api/reports/{rid}/share", "POST",
              {"recipient": "ACME security team", "expected_revision": row["revision"] - 1},
              token=admin)
@@ -390,19 +413,55 @@ st, sh = call(f"/api/reports/{rid}/share", "POST",
                "expected_revision": row["revision"], "note": "sent with the weekly pack"},
               token=admin)
 check("sharing a clean report is recorded", st == 200, st)
-check("it now reads 'shared'", sh["share_state"] == "shared", sh.get("share_state"))
+check("it now reads 'shared' without changing the approval",
+      sh["share_state"] == "shared" and sh["shared_with_customer"] and sh["approved"], sh)
+revision = sh["revision"]
+st, detail = call(f"/api/reports/{rid}", token=admin)
+st, rows = call(f"/api/reports?project={P1}", token=admin)
+row = next(r for r in rows if r["id"] == rid)
+check("list and detail both reflect current approval and sharing",
+      all(row[k] == detail[k] == sh[k] for k in (
+          "approved", "review_state", "reviewed_by", "reviewed_at", "shared_with_customer",
+          "share_state", "last_shared_at")))
+st, revoked = call(f"/api/reports/{rid}/review", "POST",
+                   {"expected_revision": revision, "approved": False}, token=admin)
+check("revoking approval does not clear sharing",
+      st == 200 and revoked["review_state"] == "revoked" and not revoked["approved"]
+      and revoked["shared_with_customer"], revoked)
+st, stale = call(f"/api/reports/{rid}/share", "POST",
+                 {"expected_revision": revision - 1, "shared": False}, token=admin)
+check("clearing a share from a stale revision is refused", st == 409, stale)
+call(f"/api/reports/{rid}/review", "POST",
+     {"expected_revision": revision, "approved": True}, token=admin)
+st, unshared = call(f"/api/reports/{rid}/share", "POST",
+                    {"expected_revision": revision, "shared": False}, token=admin)
+check("clearing sharing does not clear approval or erase the share timestamp",
+      st == 200 and not unshared["shared_with_customer"] and unshared["share_state"] == ""
+      and unshared["approved"] and unshared["last_shared_at"] == sh["last_shared_at"], unshared)
+st, no_revision = call(f"/api/reports/{rid}/share", "POST", {"shared": False}, token=admin)
+check("a toggle without a revision is refused", st == 422, no_revision)
+st, remark = call(f"/api/reports/{rid}/share", "POST",
+                  {"expected_revision": revision}, token=admin)
+check("sharing defaults to true and needs no recipient label",
+      st == 200 and remark["shared_with_customer"], remark)
 st, edited = call(f"/api/reports/{rid}", "PUT",
                   {"expected_revision": sh["revision"],
                    "markdown": clean + "\nOne more sentence.\n"}, token=admin)
 check("editing after sharing reads 'changed since shared'",
-      edited["share_state"] == "changed", edited.get("share_state"))
+      edited["share_state"] == "changed" and not edited["shared_with_customer"], edited)
+check("editing clears the current approval and reviewer metadata",
+      not edited["approved"] and edited["review_state"] == "pending"
+      and edited["reviewed_by"] is None and edited["reviewed_at"] is None)
 st, acts = call(f"/api/reports/{rid}/activity", token=admin)
 kinds = [a["kind"] for a in acts]
 check("the activity log has the share and the edits",
       "share" in kinds and "edit" in kinds and "create" in kinds, kinds[:8])
-share = next(a for a in acts if a["kind"] == "share")
+share = next(a for a in acts if a["kind"] == "share" and a["recipient"])
 check("the share records who it went to and how",
-      share["recipient"] == "ACME security team" and share["channel"] == "email")
+       share["recipient"] == "ACME security team" and share["channel"] == "email")
+check("prior decisions survive with the actor and original revision",
+      {"approve", "revoke", "share", "unshare"} <= {a["kind"] for a in acts
+       if a["revision"] == revision and a["actor"] == "root"})
 
 print("\n== a pack pin does not move when the pack is edited ==")
 st, packs = call(f"/api/reports/packs?project={P1}", token=admin)
@@ -424,12 +483,47 @@ check("the report is still pinned to the OLD revision",
       again.get("pack_revision_id"))
 st, usage = call(f"/api/reports/packs/{acme_pack}/usage", token=admin)
 check("the pack's usage shows the report behind the newest revision",
-      any(u["report_id"] == rid and u["behind"] for u in usage), usage)
+       any(u["report_id"] == rid and u["behind"] for u in usage), usage)
+st, pack_shared = call(f"/api/reports/{rid}/share", "POST",
+                       {"expected_revision": again["revision"], "shared": True}, token=admin)
+check("a clean revision may be shared before review",
+      st == 200 and pack_shared["shared_with_customer"] and not pack_shared["approved"])
+call(f"/api/reports/{rid}/review", "POST",
+     {"expected_revision": again["revision"], "approved": True}, token=admin)
 st, upg = call(f"/api/reports/{rid}/upgrade?pack_revision_id="
                f"{newrev['latest_revision_id']}&expected_revision={again['revision']}",
                "POST", token=admin)
 check("upgrading moves the pin, appending a revision",
-      st == 200 and upg["pack_revision_id"] == newrev["latest_revision_id"], st)
+       st == 200 and upg["revision"] == again["revision"] + 1
+       and upg["pack_revision_id"] == newrev["latest_revision_id"], st)
+check("upgrading preserves attachments but clears current review and sharing",
+      {f["path"] for f in upg["files_detail"]} == {f["path"] for f in again["files_detail"]}
+      and not upg["approved"] and not upg["shared_with_customer"])
+
+print("\n== attachment changes cannot change an approved or shared snapshot ==")
+revision = upg["revision"]
+call(f"/api/reports/{rid}/review", "POST", {"expected_revision": revision, "approved": True}, token=admin)
+call(f"/api/reports/{rid}/share", "POST", {"expected_revision": revision}, token=admin)
+st, added = call(f"/api/reports/{rid}/files", "POST",
+                 files=("appendix.txt", b"A short appendix.\n", "text/plain"),
+                 form={"kind": "companion", "expected_revision": str(revision)}, token=admin)
+st, after_add = call(f"/api/reports/{rid}", token=admin)
+check("attaching clears current review and sharing without changing the prior snapshot",
+      after_add["revision"] == revision + 1 == added["revision"]
+      and not after_add["approved"] and not after_add["shared_with_customer"]
+      and added["path"] not in {f["path"] for f in call(
+          f"/api/reports/{rid}/revisions/{revision}", token=admin)[1]["files"]})
+revision = after_add["revision"]
+call(f"/api/reports/{rid}/review", "POST", {"expected_revision": revision, "approved": True}, token=admin)
+call(f"/api/reports/{rid}/share", "POST", {"expected_revision": revision}, token=admin)
+st, _ = call(f"/api/reports/{rid}/files/{added['id']}?expected_revision={revision}", "DELETE", token=admin)
+_, after_remove = call(f"/api/reports/{rid}", token=admin)
+check("detaching clears current review and sharing while retaining the historical file",
+      st == 204 and after_remove["revision"] == revision + 1
+      and not after_remove["approved"] and not after_remove["shared_with_customer"]
+      and added["path"] not in {f["path"] for f in after_remove["files_detail"]}
+      and added["path"] in {f["path"] for f in call(
+          f"/api/reports/{rid}/revisions/{revision}", token=admin)[1]["files"]})
 
 print("\n== a pack exports as a directory and imports back losslessly ==")
 st, exp, _h = call(f"/api/reports/packs/{acme_pack}/export", raw=True, token=admin)
@@ -478,8 +572,10 @@ check("...nor download it", call(f"/api/reports/{rid}/download", token=fal)[0] =
 check("...nor read one of its files",
       call(f"/api/reports/{rid}/files/{img['id']}", token=fal)[0] == 404)
 check("...nor save it",
-      call(f"/api/reports/{rid}", "PUT", {"expected_revision": 1, "markdown": "x"},
-           token=fal)[0] == 404)
+       call(f"/api/reports/{rid}", "PUT", {"expected_revision": 1, "markdown": "x"},
+            token=fal)[0] == 404)
+check("...nor sign it off", call(f"/api/reports/{rid}/review", "POST",
+      {"expected_revision": after_remove["revision"], "approved": True}, token=fal)[0] == 404)
 check("...nor clone this engagement's pack",
       call(f"/api/reports/packs/{acme_pack}/clone", "POST", {"project": P2},
            token=fal)[0] == 404)
@@ -497,7 +593,10 @@ check("a readonly member can read", call(f"/api/reports/{rid}", token=reader)[0]
 check("...and download", call(f"/api/reports/{rid}/download", token=reader)[0] == 200)
 check("...but not save",
       call(f"/api/reports/{rid}", "PUT", {"expected_revision": 1, "markdown": "x"},
-           token=reader)[0] == 403)
+            token=reader)[0] == 403)
+for endpoint, decision in (("review", {"approved": True}), ("share", {"shared": True})):
+    check(f"a readonly member cannot {endpoint}", call(f"/api/reports/{rid}/{endpoint}", "POST",
+          {"expected_revision": after_remove["revision"], **decision}, token=reader)[0] == 403)
 check("...nor create",
       call(f"/api/reports?project={P1}", "POST", {"title": "x",
            "pack_revision_id": cloned["latest_revision_id"]}, token=reader)[0] == 403)
@@ -517,6 +616,13 @@ import oddjob_mcp as _mcp  # noqa: E402
 
 _, key = call("/api/auth/keys?name=reports-test", "POST", token=admin)
 observation_text = observation.decode("utf-8")
+for endpoint, flag in (("review", "approved"), ("share", "shared")):
+    for value in (True, False):
+        st, refused = call(f"/api/reports/{rid}/{endpoint}", "POST",
+                           {"expected_revision": after_remove["revision"], flag: value},
+                           token=key["key"])
+        check(f"a site admin API key cannot set {flag}={value}",
+              st == 403 and "interactive session" in refused.get("detail", ""), refused)
 
 
 async def _report_tools():
@@ -535,7 +641,7 @@ async def _report_tools():
         attached = await _mcp.report_attach(rid, saved["revision"], "companion",
                                             "mcp-observation.txt", content_text=observation_text)
         check("MCP attaches inert text", attached.get("path") == "companion/mcp-observation.txt")
-        same_revision = saved["revision"]
+        same_revision = attached["revision"]
         choices = await _asyncio.gather(*(
             _mcp.report_save(rid, same_revision, change_note=note)
             for note in ("First review", "Second review")
