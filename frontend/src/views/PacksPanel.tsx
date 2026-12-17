@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import {
-  Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, ListItemButton,
+  Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, ListItemButton,
   Menu, MenuItem, Stack, TextField, Typography, alpha,
 } from '@mui/material'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type PackDetail, type PackDoc } from '../lib/api'
+import { api, req, type PackDetail, type PackDoc, type ReportPack } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { MarkdownView } from '../components/reportMarkdown'
 import { neon } from '../theme'
@@ -40,6 +40,10 @@ function TypeLibrary({ project }: { project: string }) {
   const [fileError, setFileError] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const [returnTo, setReturnTo] = useState<number | null>(null)
+  const [deletedName, setDeletedName] = useState<string | null>(null)
+  const focusAfterDeletion = useCallback((node: HTMLElement | null) => {
+    if (deletedName !== null) node?.focus()
+  }, [deletedName])
   const packs = useQuery({ queryKey: ['report-packs', project], queryFn: () => api.reportPacks(project) })
   const detail = useQuery({
     queryKey: ['report-pack', selected], queryFn: () => api.reportPack(selected!), enabled: selected !== null,
@@ -51,9 +55,19 @@ function TypeLibrary({ project }: { project: string }) {
     }
   }
   const added = (id: number) => {
-    setImportText(null); setCloning(false); setSearch(''); setSelected(id); refresh(id)
+    setImportText(null); setCloning(false); setSearch(''); setDeletedName(null); setSelected(id); refresh(id)
   }
   const close = () => { setReturnTo(selected); setSelected(null) }
+  const deleted = (pack: PackDetail) => {
+    setSelected(null); setReturnTo(null); setDeletedName(pack.name)
+    const lists = { queryKey: ['report-packs'] }
+    void qc.cancelQueries(lists)
+    qc.setQueriesData<ReportPack[]>(lists, rows => rows?.filter(row => row.id !== pack.id))
+    void qc.invalidateQueries(lists)
+    for (const key of ['report-pack', 'pack-history', 'pack-usage']) {
+      qc.removeQueries({ queryKey: [key, pack.id] })
+    }
+  }
   const rows = packs.data ?? []
   const query = search.trim().toLowerCase()
   const matches = rows.filter(p => [p.name, p.builtin ? 'Built-in' : p.project_code ?? 'Shared']
@@ -65,7 +79,9 @@ function TypeLibrary({ project }: { project: string }) {
       <Box sx={{ maxWidth: 820, mx: 'auto', pt: 2 }}>
         {selected === null ? <>
           <Stack direction="row" sx={{ alignItems: 'center', gap: 1, mb: 1.5 }}>
-            <Typography component="h2" sx={{ ...heading, flex: 1 }}>Choose a report type</Typography>
+            <Typography component="h2" tabIndex={deletedName === null ? undefined : -1}
+              ref={focusAfterDeletion}
+              sx={{ ...heading, flex: 1 }}>Choose a report type</Typography>
             {canAdd && <>
               <input ref={fileInput} type="file" accept=".json,application/json" hidden
                 onChange={async e => {
@@ -78,6 +94,7 @@ function TypeLibrary({ project }: { project: string }) {
               <Button size="small" sx={quiet} onClick={() => fileInput.current?.click()}>Import JSON</Button>
             </>}
           </Stack>
+          {deletedName !== null && <Typography sx={muted} role="status">Deleted {deletedName}.</Typography>}
           {fileError && <Typography role="alert">Could not read the file.</Typography>}
           {(rows.length > 8 || search) && <TextField size="small" fullWidth label="Find a report type"
             type="search" value={search} onChange={e => { setReturnTo(null); setSearch(e.target.value) }} sx={{ mb: 1.5 }} />}
@@ -88,7 +105,7 @@ function TypeLibrary({ project }: { project: string }) {
           </Typography>}
           {matches.map(p => (
             <ListItemButton key={p.id} component="button" type="button" autoFocus={returnTo === p.id}
-              onClick={() => setSelected(p.id)} sx={{ width: '100%', gap: 1, py: 1.8, px: 1,
+              onClick={() => { setDeletedName(null); setSelected(p.id) }} sx={{ width: '100%', gap: 1, py: 1.8, px: 1,
                 borderBottom: line, '&:first-of-type': { borderTop: line }, '&.Mui-focusVisible': { outline: '2px solid currentColor' } }}>
               <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
                 <Typography component="span" sx={{ ...heading, display: 'block' }}>{p.name}</Typography>
@@ -107,7 +124,7 @@ function TypeLibrary({ project }: { project: string }) {
           {pack && <PackReader pack={pack}
             canManage={!pack.builtin && (pack.project_code ? isAdmin(pack.project_code) : !!me?.user.is_site_admin)}
             onCopy={canAdd ? () => setCloning(true) : undefined} onClose={close}
-            onChanged={() => refresh(pack.id)} />}
+            onChanged={() => refresh(pack.id)} onDeleted={() => deleted(pack)} />}
         </Box>}
         {cloning && selected !== null && <CloneDialog source={selected} project={project}
           onClose={() => setCloning(false)} onCloned={added} />}
@@ -135,8 +152,9 @@ function exportJson(pack: PackDetail) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 
-function PackReader({ pack, canManage, onCopy, onChanged, onClose }: {
+function PackReader({ pack, canManage, onCopy, onChanged, onClose, onDeleted }: {
   pack: PackDetail; canManage: boolean; onCopy?: () => void; onChanged: () => void; onClose: () => void
+  onDeleted: () => void
 }) {
   const { muted, quiet, primary, heading, line } = typeStyles()
   const qc = useQueryClient()
@@ -151,6 +169,7 @@ function PackReader({ pack, canManage, onCopy, onChanged, onClose }: {
   const [section, setSection] = useState<Section>('Documents')
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [review, setReview] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [note, setNote] = useState('')
   const [addPath, setAddPath] = useState('')
   const stale = editing && base.latest_revision_id !== pack.latest_revision_id
@@ -168,6 +187,10 @@ function PackReader({ pack, canManage, onCopy, onChanged, onClose }: {
   }
   const history = useQuery({ queryKey: ['pack-history', pack.id], queryFn: () => api.packHistory(pack.id), enabled: section === 'History' })
   const archive = useMutation({ mutationFn: () => api.archivePack(pack.id), onSuccess: () => { onChanged(); onClose() } })
+  const remove = useMutation({
+    mutationFn: () => req<void>(`/api/reports/packs/${pack.id}`, { method: 'DELETE' }),
+    onSuccess: onDeleted,
+  })
   const save = useMutation({
     mutationFn: () => api.appendPackRevision(pack.id, {
       name: pack.name, manifest: (base ?? pack).manifest, documents: docs, note: note.trim() || undefined,
@@ -208,6 +231,8 @@ function PackReader({ pack, canManage, onCopy, onChanged, onClose }: {
             {canManage && <MenuItem disabled={archive.isPending} onClick={() => {
               if (window.confirm(`Archive ${pack.name}?`)) archive.mutate()
             }}>Archive</MenuItem>}
+            {canManage && <MenuItem sx={{ color: 'error.main' }} disabled={archive.isPending}
+              onClick={() => { remove.reset(); setConfirmDelete(true) }}>Delete report type…</MenuItem>}
           </Menu>
           {canManage ? <Button variant="outlined" sx={primary} onClick={edit}>Edit report type</Button>
             : onCopy && <Button variant="outlined" sx={primary} onClick={onCopy}>Make a copy</Button>}
@@ -298,6 +323,22 @@ function PackReader({ pack, canManage, onCopy, onChanged, onClose }: {
             onClick={() => save.mutate()}>
             {save.isPending ? 'Saving…' : `Save as revision ${(pack.latest_revision ?? 0) + 1}`}
           </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog open={confirmDelete} onClose={() => !remove.isPending && setConfirmDelete(false)}
+        fullWidth maxWidth="xs" aria-labelledby="delete-report-type" aria-describedby="delete-report-type-copy">
+        <DialogTitle id="delete-report-type">Delete {pack.name}?</DialogTitle>
+        <DialogContent>
+          <DialogContentText id="delete-report-type-copy">
+            This permanently deletes the report type and all its revisions. Report types used by any
+            current or historical report revision, including archived reports, cannot be deleted.
+          </DialogContentText>
+          {remove.isError && <LoadError e={remove.error} />}
+        </DialogContent>
+        <DialogActions>
+          <Button autoFocus disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>Cancel</Button>
+          <Button color="error" variant="contained" disabled={remove.isPending || !canManage}
+            onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Delete permanently'}</Button>
         </DialogActions>
       </Dialog>
     </Stack>

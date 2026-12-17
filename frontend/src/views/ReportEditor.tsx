@@ -88,6 +88,15 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
   const title = titleDraft ?? r?.title ?? ''
   const dirty = draft !== null || titleDraft !== null
 
+  const review = useMutation({
+    mutationFn: (decision: { approved: boolean; expected_revision: number }) => api.reviewReport(id, decision),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['report', id] }),
+      qc.invalidateQueries({ queryKey: ['reports'] }),
+      qc.invalidateQueries({ queryKey: ['report-events', id] }),
+    ]),
+  })
+
   // A different report open in the same pane starts clean.
   useEffect(() => {
     setDraft(null); setTitleDraft(null); setNote(''); setConflict(null)
@@ -179,7 +188,12 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
 
   const detach = useMutation({
     mutationFn: (fileId: number) => api.detachReportFile(id, fileId, r!.revision),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['report', id] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['report', id] }),
+      qc.invalidateQueries({ queryKey: ['report-revisions', id] }),
+      qc.invalidateQueries({ queryKey: ['reports'] }),
+    ]),
+    onError: (e) => setUploadError(e instanceof Error ? e.message : String(e)),
   })
 
   const lintNow = useMutation({
@@ -207,8 +221,14 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
     if (!r) return
     setUploadError(null)
     try {
-      const attachment = await api.attachReportFile(id, file, kind, r.revision)
-      await qc.invalidateQueries({ queryKey: ['report', id] })
+      const expected = baseRevision ?? r.revision
+      const attachment = await api.attachReportFile(id, file, kind, expected)
+      setBaseRevision((base) => base === expected ? attachment.revision : base)
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['report', id] }),
+        qc.invalidateQueries({ queryKey: ['report-revisions', id] }),
+        qc.invalidateQueries({ queryKey: ['reports'] }),
+      ])
       return attachment
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : String(e))
@@ -227,7 +247,7 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
     e.preventDefault()
     void upload(file, 'image').then((attachment) => {
       if (!attachment) return
-      setBaseRevision((base) => base ?? r.revision)
+      setBaseRevision((base) => base ?? attachment.revision)
       setDraft((cur) => `${cur ?? r.markdown}\n\n![](${attachment.path})\n`)
     })
   }
@@ -320,6 +340,9 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
           <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', columnGap: 1.5,
             fontSize: TYPE.label, color: neon.muted }}>
             <span>Revision {r.revision || '—'}</span>
+            <Box component="span" sx={{ color: r.approved ? neon.green : neon.muted }}>
+              {r.approved ? `Approved${r.reviewed_by ? ` by ${r.reviewed_by}` : ''}` : 'Needs review'}
+            </Box>
             <Box component="span" sx={{ color: s.color }}>{s.label}</Box>
             {!writable && <span>Read-only</span>}
             {dirty && <Box component="span" sx={{ color: neon.yellow }}>Unsaved changes</Box>}
@@ -357,7 +380,7 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
         )}
       </Stack>
 
-      {(saveError || uploadError || conflict) && (
+      {(saveError || uploadError || conflict || review.isError) && (
         <Box sx={{ px: 2 }}>
           {conflict && (
             <Alert severity="warning" variant="outlined" sx={{ fontSize: TYPE.cell, mb: 0.6 }}
@@ -386,6 +409,7 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
           )}
           {saveError && <Alert severity="error" variant="outlined" sx={{ fontSize: TYPE.cell, mb: 0.6 }}>{saveError}</Alert>}
           {uploadError && <Alert severity="error" variant="outlined" sx={{ fontSize: TYPE.cell, mb: 0.6 }}>{uploadError}</Alert>}
+          {review.isError && <LoadError e={review.error} />}
         </Box>
       )}
 
@@ -519,7 +543,7 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
                 </Stack>
               )}
               {panel === 'files' && (
-                <AttachmentsPanel report={r} canWrite={writable}
+                 <AttachmentsPanel report={r} canWrite={writable && !dirty && !detach.isPending}
                   onAttach={() => fileInput.current?.click()}
                   onDetach={(f) => { if (window.confirm(`Remove ${f.path}?`)) detach.mutate(f.id) }} />
               )}
@@ -552,9 +576,17 @@ export function ReportEditor({ id, project, initialPane, onClose }: {
           onClick={() => { setMoreAt(null); setDownloading(true) }}>
           Download{dirty && ` revision ${r.revision}`}
         </MenuItem>
-        {writable && <MenuItem disabled={blocked} sx={{ fontSize: TYPE.body }}
+        {writable && <MenuItem disabled={dirty || review.isPending || !r.revision}
+          sx={{ fontSize: TYPE.body }} onClick={() => {
+            setMoreAt(null)
+            review.mutate({ approved: !r.approved, expected_revision: r.revision })
+          }}>
+          {r.approved ? 'Revoke approval' : 'Approve this revision'}
+        </MenuItem>}
+        {writable && <MenuItem disabled={(blocked && !r.shared_with_customer) || dirty || !r.revision}
+          sx={{ fontSize: TYPE.body }}
           onClick={() => { setMoreAt(null); setSharing(true) }}>
-          Record share{dirty && ` of revision ${r.revision}`}
+          {r.shared_with_customer ? 'Clear sharing record' : 'Mark shared with customer'}
         </MenuItem>}
         <Box sx={{ px: 2, py: 1, borderTop: `1px solid ${alpha(neon.muted, 0.25)}`,
           fontSize: TYPE.label, color: neon.muted }}>

@@ -142,6 +142,7 @@ SUITES = [
     "tests/webtest.py",
     "tests/sockstest.py",
     "tests/reporttest.py",
+    "tests/reportpackdeletetest.py",
     "tests/skillsapitest.py",
     "tests/facttest.py",
     "tests/orchestratortest.py",

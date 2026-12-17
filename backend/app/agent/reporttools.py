@@ -20,9 +20,13 @@ the same rule as every other tool.
 
 from __future__ import annotations
 
+from pydantic import ValidationError
+
 from .. import reports_skill
+from ..db import SessionLocal
 from ..models import ROLE_ORDER, Report
 from ..routers import reports as api
+from ..routers import reports_draft as draftapi
 from ..routers import reports_packs as packapi
 
 
@@ -34,7 +38,7 @@ def build_report_tools(session, project, user, allow_writes, role):
             "error": "reports belong to one engagement; open a project first"}
 
     def _can_write() -> bool:
-        return bool(allow_writes and role
+        return bool(project is not None and allow_writes and role
                     and ROLE_ORDER.get(role, -1) >= ROLE_ORDER["user"])
 
     async def _pack_for(pack_id: int):
@@ -78,6 +82,31 @@ def build_report_tools(session, project, user, allow_writes, role):
             return bad
         return await _via(api.read_report, report_id=report_id, user=user,
                           session=session)
+
+    async def report_create(pack_revision_id: int, title: str | None = None,
+                            finding_ids: list[int] | None = None,
+                            text: str | None = None) -> dict:
+        if bad := _need_project():
+            return bad
+        if not _can_write():
+            return {"error": "writing is not enabled for this conversation, or "
+                             "you do not hold user on this engagement"}
+        try:
+            body = draftapi.DraftReport(pack_revision_id=pack_revision_id, title=title,
+                                        finding_ids=[] if finding_ids is None else finding_ids,
+                                        text=text)
+        except ValidationError:
+            return {"status": 422, "error": "invalid report draft inputs"}
+        # The drafting service releases its read transaction before inference.
+        # It must not roll back ORM state in the agent's shared session.
+        async with SessionLocal() as draft_session:
+            result = await _via(draftapi.create_draft, body=body, project_id=project.id,
+                                user_id=user.id, session=draft_session)
+        if "error" not in result:
+            return {key: result[key] for key in (
+                "id", "title", "revision", "pack_revision_id", "lint_errors", "lint_warnings",
+            )}
+        return result
 
     async def report_save(report_id: int, expected_revision: int,
                           markdown: str | None = None, title: str | None = None,
@@ -222,6 +251,15 @@ def build_report_tools(session, project, user, allow_writes, role):
         return reads
 
     writes = [
+        Tool("report_create", "Create an unshared defensive draft from explicitly selected "
+             "findings in this engagement and/or defensive notes. Use pack_index for "
+             "latest_revision_id, or pass an explicitly selected available revision. "
+             "Do not supply commands, test steps, credentials, raw evidence or unselected "
+             "context. Drafting uses a separate model without tools. Review before sharing.",
+             _obj({"pack_revision_id": {"type": "integer"},
+                   "title": {"type": "string"},
+                   "finding_ids": {"type": "array", "items": {"type": "integer"}},
+                   "text": {"type": "string"}}, ["pack_revision_id"]), report_create, writes=True),
         Tool("report_save", "Append a new revision. `expected_revision` MUST be the "
              "revision you last read or wrote; a stale one is refused with 409 and "
              "that refusal is protecting somebody else's edit -- re-read and redo, "

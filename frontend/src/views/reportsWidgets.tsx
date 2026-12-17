@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, IconButton, Menu, MenuItem, Stack,
+  Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, Divider, Menu, MenuItem, Stack,
   TextField, Typography, alpha,
 } from '@mui/material'
 import LockIcon from '@mui/icons-material/LockOutlined'
 import ArchiveIcon from '@mui/icons-material/ArchiveOutlined'
-import CloseIcon from '@mui/icons-material/CloseOutlined'
 import DownloadIcon from '@mui/icons-material/DownloadOutlined'
 import HistoryIcon from '@mui/icons-material/HistoryOutlined'
 import OpenIcon from '@mui/icons-material/OpenInNewOutlined'
@@ -16,7 +15,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, type Report, type ReportEvent, type ReportPack,
+  api, type Report, type ReportEvent, type Vuln,
 } from '../lib/api'
 import { neon } from '../theme'
 import { iconSx, TYPE } from './reportStyles'
@@ -28,9 +27,7 @@ import { SHARE } from './ReportsView'
  * and the Archive tab.
  *
  * Kept out of the views so a view stays a table with tabs rather than a
- * form with a table in it. The one thing that is NOT here is starting a
- * report: that is two fields and a button on the toolbar, and a dialog
- * for it was a page of ceremony around a title.
+ * form with a table in it.
  */
 
 /** Paper for the dialogs that remain. A dialog is a document surface:
@@ -124,7 +121,7 @@ export function ReportRowMenu({ target, tab, canWrite, isAdmin,
         disabled={!r || !canWrite}
         sx={item}>
         <ShareIcon sx={{ ...iconSx('control'), mr: 1, color: neon.muted }} />
-        Record share
+        {r?.shared_with_customer ? 'Clear sharing record' : 'Mark shared with customer'}
         {!canWrite && (
           <Typography component="span" sx={{ fontSize: TYPE.micro, color: neon.muted, ml: 1 }}>
             read-only
@@ -159,15 +156,7 @@ export function ReportRowMenu({ target, tab, canWrite, isAdmin,
   )
 }
 
-/** Start a report, in the toolbar: a title, a report type, Go.
- *
- *  This was a dialog. Two fields do not need one, and a dialog for them
- *  put a page of ceremony in front of the smallest action in the view.
- *  The strip stays open after a create so starting a second report does
- *  not mean finding the button again.
- *
- *  The report type choice is by REVISION id, not the type's id: a report
- *  pins a revision, and that is the thing being chosen. */
+/** Start manually or ask the server to draft from selected project sources. */
 export function NewReportBar({ project, onCreated, onClose }: {
   project: string
   onCreated: (id: number) => void
@@ -175,7 +164,11 @@ export function NewReportBar({ project, onCreated, onClose }: {
 }) {
   const [title, setTitle] = useState('')
   const [packRev, setPackRev] = useState<number | ''>('')
-  const [err, setErr] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Vuln[]>([])
+  const [text, setText] = useState('')
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const qc = useQueryClient()
   const input = useRef<HTMLInputElement>(null)
   const packs = useQuery({
     queryKey: ['report-packs', project],
@@ -183,54 +176,78 @@ export function NewReportBar({ project, onCreated, onClose }: {
   })
   const usable = useMemo(
     () => (packs.data ?? []).filter((p) => p.latest_revision_id), [packs.data])
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
+  const findings = useQuery({
+    queryKey: ['vulns', project, 'report-source', query],
+    queryFn: () => api.vulnPage({ project, q: query || undefined, limit: 30 }),
+  })
 
   // With one usable report type there is nothing to choose, so it is
   // chosen: a one-option dropdown is a question with one answer.
-  useEffect(() => {
-    if (packRev === '' && usable.length === 1) setPackRev(usable[0].latest_revision_id!)
-  }, [usable, packRev])
+  const revision = usable.find((p) => p.latest_revision_id === packRev)?.latest_revision_id
+    ?? (usable.length === 1 ? usable[0].latest_revision_id : null)
   useEffect(() => { input.current?.focus() }, [])
 
   const go = useMutation({
-    mutationFn: () => api.createReport(project, {
-      title: title.trim(),
-      pack_revision_id: packRev === '' ? undefined : packRev,
-    }),
-    onSuccess: (r) => { setTitle(''); setErr(null); onCreated(r.id) },
-    onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
+    mutationFn: (draft: boolean) => {
+      if (revision == null) throw new Error('Choose a report type')
+      return draft ? api.draftReport(project, {
+        title: title.trim() || undefined, pack_revision_id: revision,
+        finding_ids: selected.map((f) => f.id), text: text.trim() || undefined,
+      }) : api.createReport(project, {
+        title: title.trim() || 'Untitled report', pack_revision_id: revision,
+      })
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['reports'] })
+      void qc.invalidateQueries({ queryKey: ['pack-usage'] })
+    },
   })
+  const create = (draft: boolean) => go.mutate(draft, { onSuccess: (r) => onCreated(r.id) })
 
   return (
     <Box sx={{ px: 2, pb: 0.8 }}>
       {packs.isError && <LoadError e={packs.error} />}
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <TextField inputRef={input} size="small" placeholder="Title of the new report"
-          value={title} onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && title.trim() && packRev !== '') go.mutate()
-          }}
-          sx={{ flex: 1, minWidth: 260, maxWidth: 520,
-                '& .MuiInputBase-input': { fontSize: TYPE.body, py: 0.7 } }} />
-        {usable.length > 1 && (
-          <TextField select size="small" label="Report type" value={packRev}
-            onChange={(e) => setPackRev(Number(e.target.value))}
-            sx={{ minWidth: 230, '& .MuiInputBase-input': { fontSize: TYPE.body } }}>
-            {usable.map((p: ReportPack) => (
-              <MenuItem key={p.id} value={p.latest_revision_id!} sx={{ fontSize: TYPE.body }}>
+      <Stack spacing={1} sx={{ maxWidth: 850 }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField select size="small" label="Report type" value={revision ?? ''}
+            disabled={!usable.length || go.isPending}
+            onChange={(e) => setPackRev(Number(e.target.value))} sx={{ minWidth: 230 }}>
+            {usable.map((p) => (
+              <MenuItem key={p.id} value={p.latest_revision_id!}>
                 {p.name}{p.builtin ? ' · starter' : ''} · r{p.latest_revision}
               </MenuItem>
             ))}
           </TextField>
-        )}
-        <Button size="small" variant="outlined" disabled={!title.trim() || packRev === '' || go.isPending}
-          onClick={() => go.mutate()}
-          sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
-          {go.isPending ? 'Creating…' : 'Create'}
-        </Button>
-        <IconButton size="small" onClick={onClose} sx={{ color: neon.muted }}
-          aria-label="Close">
-          <CloseIcon sx={iconSx('control')} />
-        </IconButton>
+          <TextField inputRef={input} size="small" label="Title (optional)" fullWidth
+            value={title} disabled={go.isPending} onChange={(e) => setTitle(e.target.value)} />
+        </Stack>
+        <Autocomplete multiple size="small" value={selected} disabled={go.isPending}
+          options={findings.data?.items ?? []} filterOptions={(options) => options}
+          filterSelectedOptions loading={findings.isFetching}
+          isOptionEqualToValue={(a, b) => a.id === b.id}
+          getOptionKey={(f) => f.id} getOptionLabel={(f) => `#${f.id} ${f.title}`}
+          onChange={(_, value) => setSelected(value)}
+          onInputChange={(_, value) => setSearch(value)}
+          noOptionsText={findings.isError ? 'Could not load findings' : 'No matching findings'}
+          renderInput={(params) => <TextField {...params} label="Findings"
+            placeholder="Search project findings" />} />
+        <TextField size="small" multiline minRows={2} maxRows={6} label="Source text (optional)"
+          placeholder="Paste notes, documentation, or additional context"
+          helperText="Drafting sends the selected sources to the server’s configured AI provider. Don’t paste secrets."
+          value={text} disabled={go.isPending} onChange={(e) => setText(e.target.value)} />
+        <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+          <Button size="small" onClick={onClose} disabled={go.isPending}>Cancel</Button>
+          <Button size="small" disabled={revision == null || go.isPending}
+            onClick={() => create(false)}>Start blank</Button>
+          <Button size="small" variant="contained" disabled={revision == null || go.isPending
+            || (!selected.length && !text.trim())} onClick={() => create(true)}>
+            {go.isPending ? (go.variables ? 'Drafting…' : 'Creating…') : 'Draft with AI'}
+          </Button>
+        </Stack>
       </Stack>
       {usable.length === 0 && packs.isSuccess && (
         <Typography sx={{ fontSize: TYPE.label, color: alpha(neon.muted, 0.9), mt: 0.6 }}>
@@ -238,7 +255,7 @@ export function NewReportBar({ project, onCreated, onClose }: {
           starter in Report types — a report pins the rules it was written to.
         </Typography>
       )}
-      {err && <Alert severity="error" variant="outlined" sx={{ fontSize: TYPE.cell, mt: 0.8 }}>{err}</Alert>}
+      {go.isError && <LoadError e={go.error} />}
     </Box>
   )
 }
@@ -248,13 +265,16 @@ export function ShareDialog({ report, onClose, onDone }: {
   report: Report; onClose: () => void; onDone: () => void
 }) {
   const [recipient, setRecipient] = useState('')
-  const [revision] = useState(report.revision)
-  const [channel, setChannel] = useState('email')
+  const [{ revision, clear }] = useState(() => ({
+    revision: report.revision, clear: report.shared_with_customer,
+  }))
+  const [channel, setChannel] = useState('')
   const [note, setNote] = useState('')
   const [err, setErr] = useState<{ msg: string; lint?: unknown } | null>(null)
   const share = useMutation({
     mutationFn: () => api.shareReport(report.id, {
-      recipient: recipient.trim(), channel, note: note.trim() || undefined,
+      shared: !clear, recipient: clear ? undefined : recipient.trim() || undefined,
+      channel: clear ? undefined : channel || undefined, note: note.trim() || undefined,
       expected_revision: revision,
     }),
     onSuccess: onDone,
@@ -263,16 +283,14 @@ export function ShareDialog({ report, onClose, onDone }: {
     },
   })
   return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth
+    <Dialog open onClose={share.isPending ? undefined : onClose} maxWidth="sm" fullWidth
       slotProps={{ paper: { sx: dialogPaper } }}>
-      <DialogTitle sx={titleSx}>Record share · {report.title}</DialogTitle>
+      <DialogTitle sx={titleSx}>{clear ? 'Clear sharing record' : 'Mark shared with customer'} · {report.title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1.5 }}>
           <Typography sx={{ fontSize: TYPE.body, color: neon.muted }}>
-            This records that revision <b>r{revision}</b> went to
-            someone. It does not send anything. When the report is edited
-            again the table will say <i>changed since shared</i>, because the
-            customer then holds an older copy.
+            {clear ? <>This corrects the sharing record for <b>r{revision}</b>. It does not retract a delivered copy.</>
+              : <>This records that <b>r{revision}</b> went to the customer. It does not send anything.</>}
           </Typography>
           {err && (
             <Alert severity="error" variant="outlined" sx={{ fontSize: TYPE.cell }}>
@@ -281,24 +299,27 @@ export function ShareDialog({ report, onClose, onDone }: {
                 : err.msg}
             </Alert>
           )}
-          <TextField size="small" fullWidth label="Recipient (a label)"
-            value={recipient} onChange={(e) => setRecipient(e.target.value)}
-            placeholder="ACME security team" />
-          <TextField size="small" fullWidth label="Channel"
-            select value={channel} onChange={(e) => setChannel(e.target.value)}>
-            {['email', 'portal', 'meeting', 'chat', 'other'].map((c) => (
-              <MenuItem key={c} value={c} sx={{ fontSize: TYPE.body }}>{c}</MenuItem>))}
-          </TextField>
+          {!clear && <>
+            <TextField size="small" fullWidth label="Recipient (optional)"
+              value={recipient} onChange={(e) => setRecipient(e.target.value)}
+              placeholder="Customer security team" />
+            <TextField size="small" fullWidth label="Channel (optional)"
+              select value={channel} onChange={(e) => setChannel(e.target.value)}>
+              <MenuItem value="" sx={{ fontSize: TYPE.body }}>Not specified</MenuItem>
+              {['email', 'portal', 'meeting', 'chat', 'other'].map((c) => (
+                <MenuItem key={c} value={c} sx={{ fontSize: TYPE.body }}>{c}</MenuItem>))}
+            </TextField>
+          </>}
           <TextField size="small" fullWidth label="Note (optional)" multiline
             minRows={2} value={note} onChange={(e) => setNote(e.target.value)} />
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={onClose} sx={{ color: neon.muted }}>Cancel</Button>
-        <Button variant="outlined" disabled={!recipient.trim() || share.isPending}
+        <Button onClick={onClose} disabled={share.isPending} sx={{ color: neon.muted }}>Cancel</Button>
+        <Button variant="outlined" disabled={share.isPending}
           onClick={() => share.mutate()}
           sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
-          {share.isPending ? 'Recording…' : 'Record share'}
+          {share.isPending ? 'Saving…' : clear ? 'Clear sharing record' : 'Mark shared'}
         </Button>
       </DialogActions>
     </Dialog>

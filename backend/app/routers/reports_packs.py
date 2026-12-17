@@ -1,4 +1,4 @@
-"""Report packs over HTTP: list, clone, edit, validate, history, import/export.
+"""Report packs over HTTP: list, clone, edit, delete, history, import/export.
 
 Mounted under `/api/reports/packs` by the reports router, so every path here
 is relative and every role check goes through the pack's OWN scope -- a
@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit
@@ -30,10 +31,11 @@ from ..models import (
     Report,
     ReportPack,
     ReportPackRevision,
+    ReportRevision,
     User,
 )
 from ..reports import lint, packs
-from ..security import effective_role, get_current_user, is_site_admin_member
+from ..security import effective_role, get_current_user, is_site_admin_member, visible_project_ids
 
 router = APIRouter(prefix="/packs", tags=["reports"])
 
@@ -89,8 +91,8 @@ class PackDetail(PackOut):
 
 
 # ------------------------------------------------------- scope and access
-async def _pack(session: AsyncSession, pack_id: int) -> ReportPack:
-    row = await session.get(ReportPack, pack_id)
+async def _pack(session: AsyncSession, pack_id: int, *, lock: bool = False) -> ReportPack:
+    row = await session.get(ReportPack, pack_id, with_for_update=lock, populate_existing=lock)
     if row is None:
         raise HTTPException(404, "no such report type")
     return row
@@ -107,14 +109,17 @@ async def _latest(session: AsyncSession, pack_id: int) -> ReportPackRevision | N
         .order_by(ReportPackRevision.revision.desc()).limit(1))).scalar_one_or_none()
 
 
+def _pins(model: type[Report] | type[ReportRevision], pack_id: int):
+    return (select(model.id).select_from(model)
+            .join(ReportPackRevision, ReportPackRevision.id == model.pack_revision_id)
+            .where(ReportPackRevision.pack_id == pack_id))
+
+
 async def _pack_out(session: AsyncSession, pack: ReportPack,
                     project_code: str | None) -> PackOut:
     rev = await _latest(session, pack.id)
     usage = int((await session.execute(
-        select(func.count()).select_from(
-            select(Report.pack_revision_id)
-            .join(ReportPackRevision, ReportPackRevision.id == Report.pack_revision_id)
-            .where(ReportPackRevision.pack_id == pack.id).subquery()))).scalar_one())
+        select(func.count()).select_from(_pins(Report, pack.id).subquery()))).scalar_one())
     return PackOut(
         id=pack.id, slug=pack.slug, name=pack.name, builtin=pack.builtin,
         project_code=project_code, archived_at=pack.archived_at,
@@ -166,7 +171,7 @@ def _manifest_and_docs(body: PackBody) -> tuple[packs.PackManifest, list[packs.P
 async def _append_revision(session: AsyncSession, pack: ReportPack,
                            manifest: packs.PackManifest, docs: list[packs.PackDoc],
                            user: User, note: str | None) -> ReportPackRevision:
-    await session.refresh(pack, with_for_update=True)
+    pack = await _pack(session, pack.id, lock=True)
     if pack.archived_at is not None:
         raise HTTPException(409, "this report type is archived")
     latest = await _latest(session, pack.id)
@@ -366,11 +371,14 @@ async def pack_usage(pack_id: int,
     pack = await _pack(session, pack_id)
     if not await _may_use(session, user, pack):
         raise HTTPException(404, "no such report type")
-    rows = (await session.execute(
-        select(Report, ReportPackRevision.revision)
-        .join(ReportPackRevision, ReportPackRevision.id == Report.pack_revision_id)
-        .where(ReportPackRevision.pack_id == pack.id)
-        .order_by(Report.updated_at.desc()))).all()
+    stmt = (select(Report, ReportPackRevision.revision)
+            .join(ReportPackRevision, ReportPackRevision.id == Report.pack_revision_id)
+            .where(ReportPackRevision.pack_id == pack.id)
+            .order_by(Report.updated_at.desc()))
+    visible = await visible_project_ids(session, user)
+    if visible is not None:
+        stmt = stmt.where(Report.project_id.in_(visible))
+    rows = (await session.execute(stmt)).all()
     latest = await _latest(session, pack.id)
     return [{"report_id": r.id, "title": r.title, "project_id": r.project_id,
              "pack_revision": rev_no, "latest": latest.revision if latest else None,
@@ -418,12 +426,12 @@ async def archive_pack(pack_id: int,
     pack = await _pack(session, pack_id)
     if not await _may_manage(session, user, pack):
         raise HTTPException(403, "this report type is read-only for you")
-    await session.refresh(pack, with_for_update=True)
-    usage = await pack_usage(pack.id, user=user, session=session)
+    pack = await _pack(session, pack.id, lock=True)
+    usage = await session.scalar(select(func.count()).select_from(_pins(Report, pack.id).subquery()))
     if usage:
         raise HTTPException(
             409, {"error": "reports are still pinned to this report type",
-                  "pinned": len(usage),
+                  "pinned": usage,
                   "hint": "upgrade them to another report type first, or "
                           "leave this one in place — it is not in the way"})
     pack.archived_at = datetime.now(UTC)
@@ -431,6 +439,49 @@ async def archive_pack(pack_id: int,
     await session.commit()
     await session.refresh(pack)
     return await _pack_out(session, pack, None)
+
+
+_DELETE_PINNED = (
+    "This report type cannot be deleted: a current or historical report revision "
+    "still uses it. Archived reports count too."
+)
+
+
+@router.delete("/{pack_id}", status_code=204, response_class=Response)
+async def delete_pack(pack_id: int,
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Permanently delete an unused, non-built-in pack and all its revisions."""
+    pack = await _pack(session, pack_id)
+    if not await _may_use(session, user, pack):
+        raise HTTPException(404, "no such report type")
+    if pack.builtin or not await _may_manage(session, user, pack):
+        raise HTTPException(403, "this report type is read-only for you")
+
+    # Creation, upgrades, and pack revisions take the same parent lock.
+    # Check both kinds of pins only after acquiring it, including archives.
+    pack = await _pack(session, pack_id, lock=True)
+    if await session.scalar(select(_pins(Report, pack.id).exists()
+                                   | _pins(ReportRevision, pack.id).exists())):
+        raise HTTPException(409, _DELETE_PINNED)
+
+    project = await session.get(Project, pack.project_id) if pack.project_id is not None else None
+    project_code = project.code if project else None
+    await session.delete(pack)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # The database also protects pins from writers outside the HTTP
+        # routes, including any that arrived after the existence check.
+        if getattr(exc.orig, "sqlstate", None) != "23503":  # foreign_key_violation
+            raise
+        await session.rollback()
+        raise HTTPException(409, _DELETE_PINNED) from exc
+    await audit.record(session, "reports", "pack.delete", user=user,
+                       project_code=project_code, detail=f"{pack.name!r} (pack {pack.id})")
+    await session.commit()
+    await broker.publish("reports", action="pack-delete", project=project_code)
+    return Response(status_code=204)
 
 
 # ------------------------------------------------------------ import/export

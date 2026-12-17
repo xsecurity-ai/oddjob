@@ -1363,6 +1363,9 @@ export interface ReportFile {
 export interface Report {
   id: number; project_code: string; title: string; revision: number
   share_state: '' | 'shared' | 'changed'
+  approved: boolean; reviewed_by: string | null; reviewed_at: string | null
+  review_state: 'pending' | 'approved' | 'revoked'
+  shared_with_customer: boolean
   pack_revision_id: number | null; pack_name: string | null
   author: string | null; created_by: string | null
   created_at: string; updated_at: string; archived_at: string | null
@@ -2978,6 +2981,10 @@ export const api = {
                                       markdown?: string }) =>
     req<ReportDetail>('/api/reports' + qs({ project }),
       { method: 'POST', body: JSON.stringify(b) }),
+  draftReport: (project: string, b: { pack_revision_id: number; title?: string;
+                                     finding_ids?: number[]; text?: string }) =>
+    req<ReportDetail>('/api/reports/draft' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(b) }),
   report: (id: number) => req<ReportDetail>(`/api/reports/${id}`),
   saveReport: (id: number, b: { expected_revision: number; title?: string;
                                 markdown?: string; change_note?: string }) =>
@@ -3015,15 +3022,17 @@ export const api = {
       try { const b = await res.json(); if (b?.detail) msg = String(b.detail) } catch { /* keep */ }
       throw new ApiError(res.status, msg)
     }
-    return res.json() as Promise<ReportFile>
+    return res.json() as Promise<ReportFile & { revision: number }>
   },
   detachReportFile: (id: number, fileId: number, expected: number) =>
     req<void>(`/api/reports/${id}/files/${fileId}` + qs({ expected_revision: expected }),
       { method: 'DELETE' }),
   lintReport: (id: number) =>
     req<LintResult>(`/api/reports/${id}/lint`, { method: 'POST' }),
-  shareReport: (id: number, b: { recipient: string; channel: string; note?: string;
-                                expected_revision: number }) =>
+  reviewReport: (id: number, b: { approved: boolean; expected_revision: number }) =>
+    req<Report>(`/api/reports/${id}/review`, { method: 'POST', body: JSON.stringify(b) }),
+  shareReport: (id: number, b: { recipient?: string; channel?: string; note?: string;
+                                shared?: boolean; expected_revision: number }) =>
     req<Report>(`/api/reports/${id}/share`, { method: 'POST', body: JSON.stringify(b) }),
   reportEvents: (id: number) => req<ReportEvent[]>(`/api/reports/${id}/activity`),
   archiveReport: (id: number) =>

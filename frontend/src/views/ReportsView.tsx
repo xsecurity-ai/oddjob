@@ -59,7 +59,7 @@ type Tab = (typeof TABS)[number]
  *  DIFFERENT FACTS and the third is not "shared with changes" rounded
  *  down to "shared": the customer holds an out-of-date copy. */
 export const SHARE: Record<string, { label: string; color: string }> = {
-  '': { label: 'Never shared', color: neon.muted },
+  '': { label: 'Not marked shared', color: neon.muted },
   shared: { label: 'Shared', color: neon.green },
   changed: { label: 'Changed since shared', color: neon.yellow },
 }
@@ -165,6 +165,13 @@ export function ReportsView({ project }: { project: string | null }) {
       renderCell: (p) => <Box sx={{ color: neon.muted }}>{p.value || '—'}</Box>,
     },
     {
+      field: 'approved', headerName: 'Review', width: 122,
+      renderCell: ({ row }) => <Box sx={{ color: row.approved ? neon.green : neon.muted }}
+        title={row.approved ? `Approved by ${row.reviewed_by ?? 'an operator'}` : undefined}>
+        {row.approved ? 'Approved' : 'Needs review'}
+      </Box>,
+    },
+    {
       field: 'share_state', headerName: 'Sharing', width: 172,
       renderCell: (p) => {
         const s = SHARE[p.value] ?? SHARE['']
@@ -233,7 +240,7 @@ export function ReportsView({ project }: { project: string | null }) {
       <Box sx={{ px: 2, pt: 1 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
           {tabs}
-          {tab === 'reports' && !creating && (
+          {tab === 'reports' && !creating && canWrite(project) && (
             <Button size="small" startIcon={<AddIcon />}
               onClick={() => setCreating(true)}
               sx={{ color: neon.muted, textTransform: 'none', fontSize: TYPE.ui,
@@ -250,12 +257,11 @@ export function ReportsView({ project }: { project: string | null }) {
         )}
       </Box>
 
-      {tab === 'reports' && creating && (
-        <NewReportBar project={project}
+      {tab === 'reports' && creating && canWrite(project) && (
+        <NewReportBar key={project} project={project}
           onClose={() => setCreating(false)}
           onCreated={(id) => {
             setCreating(false)
-            afterMutation()
             setOpenId(id)
           }} />
       )}

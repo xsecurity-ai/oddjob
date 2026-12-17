@@ -10,9 +10,26 @@ import { useQuery } from '@tanstack/react-query'
 import {
   api, type ReportDetail, type ReportEvent, type ReportFile, type ReportRevision,
 } from '../lib/api'
+import { build } from '../lib/route'
 import { neon } from '../theme'
 import { ICON, TYPE } from './reportStyles'
 import { LoadError, Loading } from './reportsWidgets'
+
+function RevisionOrigin({ revision, project }: { revision: ReportRevision; project: string }) {
+  if (revision.source !== 'draft') return revision.change_note || revision.source
+  let ids: number[] = []
+  let hasNotes = false
+  try {
+    const data = JSON.parse(revision.change_note ?? '{}')
+    if (Array.isArray(data?.finding_ids)) ids = data.finding_ids.filter(Number.isSafeInteger)
+    hasNotes = typeof data?.notes_sha256 === 'string'
+  } catch { /* Drafts without recognized provenance still have an origin label. */ }
+  return <>AI draft{ids.length > 0 && <> · {ids.map((id, i) => (
+    <span key={id}>{i > 0 && ', '}<Box component="a"
+      href={build({ view: 'vulns', project, finding: id })}
+      sx={{ color: neon.cyan }}>#{id}</Box></span>
+  ))}</>}{hasNotes && ' · Pasted text'}</>
+}
 
 /** The right-hand panels of the report editor: attachments, history,
  *  activity. Kept apart from the editor so the editor file is the editor
@@ -174,7 +191,7 @@ export function HistoryPanel({ report, canWrite, onRestore }: {
                 <Typography sx={{ fontSize: TYPE.body, color: neon.text, flex: 1,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                   title={r.change_note || r.source}>
-                  {r.change_note || r.source}
+                  <RevisionOrigin revision={r} project={report.project_code} />
                 </Typography>
                 {current && (
                   <Typography sx={{ fontSize: TYPE.micro, color: neon.muted }}>
