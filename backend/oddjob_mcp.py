@@ -1440,6 +1440,19 @@ async def plan_campaign(limit: int = 10, kind: str = "all",
                       params={"project": project, "limit": limit, "kind": kind})
 
 
+@tool(agent_equivalent="run_campaign")
+async def run_campaign(limit: int = 10, kind: str = "all", confirm: bool = False,
+                       project: str | None = None) -> Any:
+    """Run the campaign plan. confirm=false (default) queues nothing and
+    returns the plan; confirm=true queues the auto-eligible (recon-tier,
+    in-scope) tasks and ONLY those — confirm/operator tasks are held, refused
+    never run. Each queue routes through the Ghost-task chokepoint (scope + RoE
+    enforced once) and is recorded to the fact-graph."""
+    return await _req("POST", "/api/campaign/run",
+                      params={"project": project, "limit": limit, "kind": kind,
+                              "confirm": confirm})
+
+
 @tool(agent_equivalent="read_facts")
 async def read_facts(subject: str = "", kind: str = "",
                      project: str | None = None) -> Any:

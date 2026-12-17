@@ -9,13 +9,23 @@ top ones, work out the campaign step the pieces already shipped imply:
     plan-confirm, or draft for a human              (roe.skill_gate, Phase 4.1)
   * whether scope / the RoE ceiling refuses a task at all (roe.refusal)
 
-This is the DRY-RUN planner. It reads and decides, and queues NOTHING. The
-plan it returns -- hosts, tasks, and the scope/RoE refusals, each named -- is
-the same contract `task_ghost` honours: nothing runs against a client until a
-person confirms. Executing the plan (queuing the `queue` tasks once a human
-says go) is a separate step; the planner is what makes that safe to build, and
-it is also what lets a worker survive a context limit -- the plan is state, and
-3.1's fact-graph is where it can be kept.
+`plan()` is the DRY-RUN planner. It reads and decides, and queues NOTHING.
+
+`execute()` is the other half, and it is gated: with `confirm=False` (the
+default) it is `plan()` and queues nothing; with `confirm=True` it queues the
+`queue`-marked tasks and ONLY those -- the recon-tier, in-scope ones the plan
+already judged auto-eligible. `confirm` tasks are held for a person, `operator`
+tasks are drafted, `refused` tasks never run. Every queue routes through
+`create_pooled_task`, the one chokepoint the Ghost page and `task_ghost` use,
+so the scope gate and the rules of engagement are applied in exactly one place
+and the orchestrator cannot queue anything an operator could not. Each queue it
+makes is written to 3.1's fact-graph as a `campaign:<host>` intent, so the run
+is a record and can survive a context limit.
+
+Validation and the finding write themselves are NOT this function's job: a
+queued Ghost task reports back through the existing import + verification
+pipeline, which is where the result becomes a finding. `execute()` is the
+decision to run; the rest of the stack carries it out.
 
 The decision per task:
 
@@ -29,7 +39,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import ranking, roe, skillindex, skills
+from . import factgraph, ranking, roe, skillindex, skills
 from .models import Project, Service, Target, WebAddress
 from .targetshare import in_project
 
@@ -118,3 +128,73 @@ async def plan(session: AsyncSession, project: Project, *,
                      "auto-eligible (recon-tier, in scope); `confirm` tasks "
                      "need the plan-confirm; `operator` tasks are drafted for a "
                      "person; `refused` are out of scope/RoE and will not run.")}
+
+
+async def execute(session: AsyncSession, project: Project, user, *,
+                  limit: int = DEFAULT_LIMIT, kind: str = "all",
+                  confirm: bool = False) -> dict:
+    """Run the campaign plan — the gated half. With `confirm=False` this is
+    `plan()` and queues NOTHING; with `confirm=True` it queues the
+    `queue`-marked tasks and only those.
+
+    Every queue routes through `create_pooled_task` (the same chokepoint
+    `task_ghost` and the Ghost page use), so the scope gate and the RoE are
+    enforced there, once; a task that gate refuses lands in `errors`, not on a
+    client. Each queue is recorded to the fact-graph as a `campaign:<host>`
+    intent. Validation and the finding are left to the existing import pipeline
+    the queued task reports into.
+    """
+    p = await plan(session, project, limit=limit, kind=kind)
+    if not confirm:
+        return {**p, "executed": False,
+                "note": (f"dry run — pass confirm to queue the "
+                         f"{p['totals']['queue']} auto-eligible task(s). "
+                         f"Nothing was queued.")}
+
+    from fastapi import HTTPException
+
+    from .routers.agents import (
+        PRIORITY_INTERACTIVE,
+        TaskIn,
+        create_pooled_task,
+    )
+
+    queued: list[dict] = []
+    held: list[dict] = []
+    errors: list[dict] = []
+    for tgt in p["targets"]:
+        host = tgt["host"]
+        for skill in tgt["skills"]:
+            for t in skill["tasks"]:
+                if t["decision"] != "queue":
+                    held.append({"host": host, "skill": skill["slug"],
+                                 "kind": t["kind"], "decision": t["decision"]})
+                    continue
+                try:
+                    body = TaskIn(kind=t["kind"], args={"targets": [host]},
+                                  priority=PRIORITY_INTERACTIVE)
+                    out = await create_pooled_task(body, pr=project, user=user,
+                                                   session=session)
+                except (HTTPException, ValueError) as e:
+                    await session.rollback()
+                    errors.append({"host": host, "skill": skill["slug"],
+                                   "kind": t["kind"],
+                                   "error": str(getattr(e, "detail", e))})
+                    continue
+                queued.append({"host": host, "skill": skill["slug"],
+                               "kind": t["kind"], "task_id": out.id})
+                await factgraph.record(
+                    session, project.id, "intent", f"campaign:{host}",
+                    f"queued {t['kind']} via skill {skill['slug']} "
+                    f"(task {out.id})", source="orchestrator")
+                await session.commit()
+
+    return {"project": project.code, "executed": True,
+            "queued": len(queued), "tasks": queued, "held": held,
+            "errors": errors, "considered": p["considered"],
+            "note": (f"queued {len(queued)} auto-eligible (recon-tier, "
+                     f"in-scope) task(s); held {len(held)} for confirm/operator "
+                     f"or as refused. Results import through the usual "
+                     f"pipeline. {len(errors)} were refused at dispatch."
+                     if queued or held else
+                     "nothing was auto-eligible to queue.")}
