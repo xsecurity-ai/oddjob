@@ -128,20 +128,29 @@ split the datastore's "reported" findings from "validated" ones with an evidence
 
 ### 2.1 Multi-modal proof selection
 
-- `agent/pocworker.py` — given a finding, pick the lightest sufficient proof: nuclei
-  template | `pocscript` (bash/python, already a Ghost task) | `replay_request` | `testssl`
-  (already a Ghost task) | a skill procedure. Keep one-at-a-time / worst-first / bounded.
-- This closes a concrete gap: a weak-TLS/POODLE finding should auto-queue a Ghost `testssl`
-  task rather than wait for a hand-run retest.
-- Test: a TLS finding routes to `testssl`; a web-param finding routes to nuclei/replay; a
-  credential finding keeps the existing EXPOSURE path.
+- `app/proofselect.py` — pure `choose(...)` picks the lightest sufficient proof from a
+  finding's own fields: nuclei template | `replay` | `testssl` (a Ghost task) | `exposure`
+  (the credential path). `agent/pocworker.py` consults it in `build_one`, keeping
+  one-at-a-time / worst-first / bounded.
+- **Shipped (this PR):** the selector + its pure test, and the concrete gap it closes — a
+  weak-TLS/POODLE finding now auto-queues a Ghost `testssl` task against its own `host:port`
+  (recorded as a `testssl` Poc stub bound to the finding) instead of a nuclei template that
+  only ever reports "could not test".
+- **Deferred:** actually wiring the `replay` and `pocscript` branches, and a `skill`-procedure
+  proof, into the worker — the selector already names them; only `testssl` queues a task today.
+- Test: `tests/proofselecttest.py` — a TLS finding routes to `testssl`; a web-param finding
+  routes to nuclei/replay; a credential finding keeps the EXPOSURE path.
 
-### 2.2 Evidence-gated promotion
+### 2.2 Evidence-gated promotion — ALREADY BUILT (`app/verification.py`)
 
-- Add a `verification_status` transition (`reported → validated`) that only the validation
-  worker sets, with the proof artifact (Poc id / task id) as evidence. Surface the split in
-  the Vulns rollup.
-- Test: a finding cannot reach `validated` without a linked passing proof.
+This predates the roadmap and is *stronger* than first described. `Vuln.verification_status`
+(`unverified → verified`, plus `verified_at` and a `poe_level` proof-strength: none /
+theoretical / observed / reproduced) already gates on **bound evidence**: a finding is
+`verified` only when a bound proof (`Poc.vuln_id`) or captured response exists AND every
+operator evidence-quote appears verbatim in it (gzip/deflate decoded first). It is surfaced
+in the Vulns rollup, the REST serialization, and the Slack digest. No rebuild needed; the
+`verification.evaluate(..., persist=True)` path is the gate. A future pass could auto-promote
+when 2.1's queued proof passes, but the gate itself is done.
 
 ---
 
