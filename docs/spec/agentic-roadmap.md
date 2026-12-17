@@ -243,10 +243,21 @@ results to `budget.py`.
 
 ### 4.2 Trap / decoy awareness (P2)
 
-- Honeypots and shadow-routing now target LLM attackers specifically. Before a worker trusts
-  a "success," add a liveness/decoy heuristic and record a decoy-likelihood on the target;
-  a suspected trap downgrades a "success" to "could-not-determine" rather than a finding.
-- Test: a target flagged decoy-likely cannot auto-promote a finding to `validated`.
+- **Shipped:** `app/traps.py`. A conservative heuristic over a host's own signals (improbable
+  port count, one banner faked across many ports, a service that names itself a honeypot)
+  scores trap-likelihood; `reconcile` flags the target with a withdrawable `trap:likely` tag
+  (like `skillhints`), run in the fingerprint sweep so a signal that goes away withdraws the
+  flag. The verification gate (`routers/findings.py::_set_verification`) reads it: a finding
+  whose evidence is *supported* on a trap-likely host is recorded `cannot_confirm`
+  (could-not-determine), **never** auto-promoted to `verified` — a trap's "success" is the
+  thing to distrust. It only ever downgrades; it never invents a finding.
+  - *(Named `trap`, not `decoy`: `app/decoy.py` already means OUR Ghost's takeover-proof
+    page. This is about THEIR honeypot catching us.)*
+- **Deferred:** active liveness probing and shadow-routing detection (sending a crafted
+  request and reading the response for trap tells), beyond the passive signal heuristic.
+- Test: `tests/trapstest.py` — the same supported finding verifies on a normal host but is
+  held at `cannot_confirm` on a trap-flagged one (the roadmap's "cannot auto-promote to
+  validated"), plus the score heuristic and the tag reconcile/withdraw.
 
 ### 4.3 Eval harness (P2)
 
