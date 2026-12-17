@@ -359,8 +359,10 @@ export default function App() {
     { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
     // The graph behind the coverage summary: the goal -> intent -> fact ->
     // finding steps and their typed links, per host. Beside Coverage, which
-    // is its roll-up.
-    { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
+    // is its roll-up. The route key stays 'lineage' so existing URLs and
+    // bookmarks keep working; only the label the operator reads is "AI
+    // Investigator" -- it is the agent's own reasoning trail, made walkable.
+    { key: 'lineage', label: 'AI Investigator', icon: <LineageIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // Its own entry, directly below Reports rather than nested inside
