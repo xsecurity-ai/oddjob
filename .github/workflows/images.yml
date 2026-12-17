@@ -449,13 +449,13 @@ jobs:
           DEPLOY_DIR: ${{ secrets.ODDJOB_DEPLOY_DIR }}
         run: |
           set -euo pipefail
-          # The Compose directory is operational config, not a secret, so it
-          # defaults to the standard install path when ODDJOB_DEPLOY_DIR is
-          # unset -- which is why this step never ran. HOST and KEY stay
-          # required below, and setting the secret still overrides this.
-          DEPLOY_DIR="${DEPLOY_DIR:-/opt/oddjob}"
+          # All three are host-specific config and live in secrets so the box
+          # can move without a workflow edit (and the deploy host path stays
+          # out of this public repo). The step is a no-op until ODDJOB_DEPLOY_DIR
+          # is set to the deploy host's absolute Compose directory -- which it
+          # was not, which is why this step had never actually deployed.
           if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_KEY" || "$DEPLOY_DIR" != /* ]]; then
-            echo "::error::Set the deployment host and SSH key (ODDJOB_DEPLOY_HOST / ODDJOB_DEPLOY_SSH_KEY)"
+            echo "::error::Set ODDJOB_DEPLOY_HOST, ODDJOB_DEPLOY_SSH_KEY, and ODDJOB_DEPLOY_DIR (an absolute Compose dir)"
             exit 1
           fi
           # Quote one argument for the remote POSIX shell, including apostrophes.
