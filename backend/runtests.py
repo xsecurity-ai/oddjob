@@ -189,6 +189,7 @@ SUITES = [
     "tests/c2test.py",
     "tests/softwaretest.py",
     "tests/fingerprinttest.py",
+    "tests/skillhintstest.py",
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.
     "tests/cloudtest.py",

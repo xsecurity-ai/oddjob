@@ -44,7 +44,7 @@ import time
 
 from sqlalchemy import bindparam, or_, select, update
 
-from . import fingerprints, trafficcrypto
+from . import fingerprints, skillhints, trafficcrypto
 from .db import SessionLocal
 from .events import broker
 from .loginforms import looks_like_login
@@ -161,6 +161,10 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     """
     evaluated = matched = changed = 0
     report: list[dict] = []
+    #: Targets whose labels changed this sweep — the skill-hint reconcile
+    #: in `refresh` fires only on these, so a fingerprint appearing OR
+    #: disappearing re-evaluates its host's `skill:` tags (app/skillhints.py).
+    touched: set[int] = set()
     last_id = 0
 
     def rows_after(n: int):
@@ -170,7 +174,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
                     # is fingerprinted too (`app/trafficcrypto.py`). All NULL
                     # with no key set -- same data, same work, as before.
                     WebAddress.response_enc, WebAddress.enc_alg,
-                    WebAddress.enc_key_id)
+                    WebAddress.enc_key_id, WebAddress.target_id)
              .join(Target, Target.id == WebAddress.target_id)
              .where(in_project(project_id), WebAddress.id > last_id)
              .order_by(WebAddress.id).limit(n))
@@ -182,7 +186,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         now = utcnow()
         writes = []
         for (wid, url, title, response, tech, extra, seen,
-             response_enc, enc_alg, enc_key_id) in rows:
+             response_enc, enc_alg, enc_key_id, tgt_id) in rows:
             last_id = wid
             evaluated += 1
             try:
@@ -203,6 +207,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
             new_tech, new_extra = plan(tech, extra, found)
             if new_tech != tech or new_extra != extra:
                 changed += 1
+                touched.add(tgt_id)
             # Re-derive the login-form flag from the same response, so
             # this one sweep keeps the "Login Forms" view current over
             # every stored exchange — katana, httpx, imports and agent
@@ -224,6 +229,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     return {"rules_revision": fingerprints.REVISION, "dry_run": dry_run,
             "evaluated": evaluated, "matched_exchanges": matched,
             "labels_changed": changed, "more": more,
+            "touched_targets": sorted(touched),
             "matches": report, "matches_truncated": len(report) >= REPORT_CAP}
 
 
@@ -242,6 +248,15 @@ async def refresh(project_id: int) -> dict | None:
                                         limit=BATCH * BATCHES_PER_REFRESH)
             if fp["labels_changed"]:
                 await broker.publish("web", action="fingerprint", project=code)
+            # Auto-trigger: a host whose fingerprint changed re-evaluates its
+            # `skill:` hint tags, so a technique that now applies surfaces and
+            # one that no longer does is withdrawn (app/skillhints.py).
+            for tid in fp.get("touched_targets", ()):
+                t = await s.get(Target, tid)
+                if t is not None:
+                    await skillhints.reconcile(s, t)
+            if fp["touched_targets"]:
+                await s.commit()
             inv = None
             for attempt in (1, 2):
                 try:
