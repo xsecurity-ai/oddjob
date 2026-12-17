@@ -186,18 +186,41 @@ results to `budget.py`.
   needs the plan-confirm), `operator` (operator-go/untiered, draft for a person) or
   `refused` (scope/RoE ceiling forbids it — `roe.refusal`). It queues NOTHING. Exposed as
   `GET /api/campaign/plan`, agent tool `plan_campaign`, and the MCP wrapper.
-- **Deferred:** the *executing* worker — `pocworker`'s loop shape, queuing the `queue` tasks
-  (and the `confirm` ones once a human confirms), driving the validation worker, writing the
-  finding, with the campaign state kept in 3.1's fact-graph. The planner is the safe half;
-  it decides, the executor acts.
-- Test: `tests/orchestratortest.py` — a dry-run names the hosts, the skills, and each task's
-  decision (queue/confirm/refused), names the scope-refusal, and creates no `AgentTask`.
+- **Shipped (executor):** `app/orchestrator.py` `execute()` — the gated other half.
+  `confirm=False` is `plan()` (queues nothing); `confirm=True` queues the `queue`-marked
+  tasks and ONLY those (recon-tier, in-scope), routing each through `create_pooled_task` —
+  the one chokepoint `task_ghost` and the Ghost page use — so scope and the RoE are enforced
+  in one place and the orchestrator cannot queue what an operator could not. `confirm` tasks
+  are held, `operator` drafted, `refused` never run. Each queue is written to 3.1's
+  fact-graph as a `campaign:<host>` intent, so the run is a record. Exposed as
+  `POST /api/campaign/run`, agent WRITE tool `run_campaign`, and the MCP wrapper.
+- **Deferred:** confirming the `confirm`-tier tasks individually (a per-task human go), and a
+  standing worker that re-plans as results land. Validation + the finding write stay with the
+  existing import/verification pipeline the queued task reports into — not re-implemented here.
+- Test: `tests/orchestratortest.py` — the dry-run names hosts/skills/decisions and the
+  scope-refusal and creates no `AgentTask`; `run confirm=false` queues nothing; `run
+  confirm=true` queues exactly the one recon-tier task, holds the active/refused ones, creates
+  the `AgentTask`, and records the `campaign:<host>` fact-graph intent.
 
 ### 3.3 Sub-agent fan-out (P2)
 
-- Specialized disjoint-scope workers (recon / web / validate / report) coordinated through
-  the fact-graph, bounded by `agent/budget.py` and disjoint host sets. Cap concurrency the
-  way the human workflow already does (few agents, shared connection budget).
+- **Shipped:** `app/orchestrator.py` `fanout()` + `app/concurrency.py`. The plan's
+  rank-ordered targets are dealt round-robin into **disjoint** host shards — no host in two
+  shards, every planned host in one — so parallel sub-agents never double-work. The worker
+  count and each shard's slice of a **shared** connection budget come from `concurrency.py`
+  (`MAX_WORKERS=5`, `CONNECTION_BUDGET=64`, divided not multiplied), which is the human
+  workflow's "few agents, one budget" rule in code. Exposed as `GET /api/campaign/fanout`,
+  agent tool `fanout_campaign`, and the MCP wrapper. Queues nothing — it is the division of
+  labour; each shard is then driven by `run_campaign`.
+  - *(Named `concurrency.py`, not `agent/budget.py` as first sketched: that path is taken —
+    `app/agent/budget.py` already means fitting a conversation to the context window.)*
+- **Deferred:** specialised worker *roles* (recon / web / validate / report) rather than
+  host partitions, and actually spawning the sub-agents; the partition + budget is the safe,
+  deterministic core they would build on, coordinated through 3.1's fact-graph.
+- Test: `tests/concurrencytest.py` (the budget, pure — the cap holds at the edges, the
+  budget divides) and `tests/orchestratortest.py` (fan-out is disjoint and complete, capped
+  at `MAX_WORKERS`, the per-worker budget is `64/workers`, and a `workers` request can only
+  ask for fewer).
 
 ---
 
