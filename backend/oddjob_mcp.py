@@ -1574,6 +1574,22 @@ async def run_campaign(limit: int = 10, kind: str = "all", confirm: bool = False
                               "confirm": confirm})
 
 
+@tool(agent_equivalent="confirm_campaign")
+async def confirm_campaign(approvals: list | None = None, limit: int = 10,
+                           kind: str = "all",
+                           project: str | None = None) -> Any:
+    """The per-task human go: queue the active-tier (confirm) campaign tasks you
+    approve INDIVIDUALLY. run_campaign holds the confirm tasks; this releases
+    the specific ones you reviewed. `approvals` is a list of {host, skill, kind}
+    triples from plan_campaign; only those queue, and only while still
+    confirm-tier — a triple now queue/operator/refused is rejected, never run.
+    No approvals lists what is available to approve. Each queue routes through
+    the Ghost-task chokepoint (scope + RoE enforced once) and is recorded."""
+    return await _req("POST", "/api/campaign/confirm",
+                      params={"project": project, "limit": limit, "kind": kind},
+                      json={"approvals": approvals or []})
+
+
 @tool(agent_equivalent="read_facts")
 async def read_facts(subject: str = "", kind: str = "",
                      project: str | None = None) -> Any:

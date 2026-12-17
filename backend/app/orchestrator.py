@@ -22,6 +22,12 @@ and the orchestrator cannot queue anything an operator could not. Each queue it
 makes is written to 3.1's fact-graph as a `campaign:<host>` intent, so the run
 is a record and can survive a context limit.
 
+`confirm_tasks()` is the per-task human go: `execute()` holds every `confirm`
+task for a person, and this queues the specific ones an operator approves by
+`(host, skill, kind)` — and only those, and only while they are still
+`confirm`-tier in a fresh plan, so the confirm can release an active-tier task
+a person looked at but never escalate an operator or refused one.
+
 Validation and the finding write themselves are NOT this function's job: a
 queued Ghost task reports back through the existing import + verification
 pipeline, which is where the result becomes a finding. `execute()` is the
@@ -202,6 +208,106 @@ async def execute(session: AsyncSession, project: Project, user, *,
                      f"pipeline. {len(errors)} were refused at dispatch."
                      if queued or held else
                      "nothing was auto-eligible to queue.")}
+
+
+async def confirm_tasks(session: AsyncSession, project: Project, user, *,
+                        approvals, limit: int = DEFAULT_LIMIT,
+                        kind: str = "all") -> dict:
+    """Queue the `confirm`-tier tasks an operator has approved INDIVIDUALLY —
+    the per-task human go `execute()` deliberately does not make on its own.
+
+    `execute(confirm=True)` queues the auto-eligible `queue` tasks and holds
+    everything else. This is the next step for the held `confirm`-tier ones: a
+    person reviews `plan()` and approves specific tasks by their
+    `(host, skill, kind)` triple; this queues those, and ONLY those.
+
+    The approval is a *request*, never the authority. The decision is re-derived
+    from a fresh `plan()` each call — the client says which task it approves,
+    the orchestrator says whether that task is still `confirm`-tier right now. A
+    triple that resolves to a `queue`, `operator` or `refused` task is REJECTED,
+    not queued: a per-task confirm may not auto-run a recon task behind the
+    plan-confirm's back, escalate an operator-go task, or override a scope/RoE
+    refusal. The confirm tier can only release an active-tier task a person has
+    looked at; it can never widen what scope and `max_impact` allow.
+
+    Each approved queue still routes through `create_pooled_task` — the same
+    chokepoint `execute()` and `task_ghost` use — so scope and the RoE are
+    enforced there once more, and each is written to the fact-graph as a
+    `campaign:<host>` intent noting the human confirm. With no approvals it
+    queues nothing and returns the `confirm`-tier tasks available to approve.
+    """
+    p = await plan(session, project, limit=limit, kind=kind)
+    wanted = {(a.get("host"), a.get("skill"), a.get("kind")) for a in approvals}
+
+    from fastapi import HTTPException
+
+    from .routers.agents import (
+        PRIORITY_INTERACTIVE,
+        TaskIn,
+        create_pooled_task,
+    )
+
+    available: list[dict] = []   # confirm-tier tasks a person could approve
+    queued: list[dict] = []
+    rejected: list[dict] = []    # approvals for non-confirm tasks — refused here
+    errors: list[dict] = []
+    seen: set = set()
+    for tgt in p["targets"]:
+        host = tgt["host"]
+        for skill in tgt["skills"]:
+            for t in skill["tasks"]:
+                triple = (host, skill["slug"], t["kind"])
+                if t["decision"] != "confirm":
+                    # A per-task confirm releases ONLY confirm-tier tasks. An
+                    # approval aimed at anything else is refused, loudly.
+                    if triple in wanted:
+                        seen.add(triple)
+                        rejected.append(
+                            {"host": host, "skill": skill["slug"],
+                             "kind": t["kind"], "decision": t["decision"],
+                             "reason": (f"a per-task confirm only queues "
+                                        f"confirm-tier tasks; this is "
+                                        f"{t['decision']} — {t.get('reason', '')}")})
+                    continue
+                available.append({"host": host, "skill": skill["slug"],
+                                  "kind": t["kind"], "reason": t.get("reason")})
+                if triple not in wanted:
+                    continue
+                seen.add(triple)
+                try:
+                    body = TaskIn(kind=t["kind"], args={"targets": [host]},
+                                  priority=PRIORITY_INTERACTIVE)
+                    out = await create_pooled_task(body, pr=project, user=user,
+                                                   session=session)
+                except (HTTPException, ValueError) as e:
+                    await session.rollback()
+                    errors.append({"host": host, "skill": skill["slug"],
+                                   "kind": t["kind"],
+                                   "error": str(getattr(e, "detail", e))})
+                    continue
+                queued.append({"host": host, "skill": skill["slug"],
+                               "kind": t["kind"], "task_id": out.id})
+                await factgraph.record(
+                    session, project.id, "intent", f"campaign:{host}",
+                    f"confirmed + queued {t['kind']} via skill {skill['slug']} "
+                    f"(task {out.id}) — per-task human go", source="orchestrator")
+                await session.commit()
+
+    unmatched = [{"host": h, "skill": s, "kind": k}
+                 for (h, s, k) in wanted if (h, s, k) not in seen]
+
+    return {"project": project.code, "confirmed": True,
+            "queued": len(queued), "tasks": queued, "available": available,
+            "rejected": rejected, "unmatched": unmatched, "errors": errors,
+            "considered": p["considered"],
+            "note": (f"queued {len(queued)} operator-approved confirm-tier "
+                     f"task(s) through the usual chokepoint; {len(rejected)} "
+                     f"approval(s) refused (not confirm-tier), "
+                     f"{len(unmatched)} matched no current task, "
+                     f"{len(errors)} refused at dispatch."
+                     if approvals else
+                     f"no approvals — {len(available)} confirm-tier task(s) "
+                     f"are available to approve. Queues nothing.")}
 
 
 async def fanout(session: AsyncSession, project: Project, *,

@@ -194,13 +194,24 @@ results to `budget.py`.
   are held, `operator` drafted, `refused` never run. Each queue is written to 3.1's
   fact-graph as a `campaign:<host>` intent, so the run is a record. Exposed as
   `POST /api/campaign/run`, agent WRITE tool `run_campaign`, and the MCP wrapper.
-- **Deferred:** confirming the `confirm`-tier tasks individually (a per-task human go), and a
-  standing worker that re-plans as results land. Validation + the finding write stay with the
-  existing import/verification pipeline the queued task reports into — not re-implemented here.
+- **Shipped (per-task confirm):** `app/orchestrator.py` `confirm_tasks()` — the per-task human
+  go for the `confirm`-tier tasks `execute()` holds. A person approves specific tasks by their
+  `(host, skill, kind)` triple and only those queue, and only while they are still `confirm`-tier
+  in a fresh `plan()` — a triple that now resolves to `queue`, `operator` or `refused` is
+  rejected, never run, so the confirm can release an active-tier task a person looked at but
+  never escalate an operator or override a scope/RoE refusal. Each approved queue still routes
+  through `create_pooled_task` and is recorded to the fact-graph. Exposed as
+  `POST /api/campaign/confirm`, agent WRITE tool `confirm_campaign`, and the MCP wrapper.
+- **Deferred:** a standing worker that re-plans as results land. Validation + the finding write
+  stay with the existing import/verification pipeline the queued task reports into — not
+  re-implemented here.
 - Test: `tests/orchestratortest.py` — the dry-run names hosts/skills/decisions and the
   scope-refusal and creates no `AgentTask`; `run confirm=false` queues nothing; `run
   confirm=true` queues exactly the one recon-tier task, holds the active/refused ones, creates
-  the `AgentTask`, and records the `campaign:<host>` fact-graph intent.
+  the `AgentTask`, and records the `campaign:<host>` fact-graph intent; `confirm` with no
+  approvals lists the confirm-tier tasks and queues nothing, approving the active-tier `httpx`
+  queues exactly it, and an approval for a `refused`/`queue`/unknown task is rejected or
+  unmatched and queues nothing.
 
 ### 3.3 Sub-agent fan-out (P2)
 
