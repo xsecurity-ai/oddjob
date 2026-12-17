@@ -45,6 +45,7 @@ import { SoftwareView } from '../src/views/SoftwareView'
 import { ExposureDetail, SoftwareExposure } from '../src/components/SoftwareExposure'
 import { SoftwarePivot } from '../src/components/SoftwarePivot'
 import { MarkdownView } from '../src/components/reportMarkdown'
+import { IntelLines, IntelText } from '../src/components/IntelText'
 import { NewReportBar } from '../src/views/reportsWidgets'
 import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
@@ -64,6 +65,11 @@ const check = (label: string, cond: boolean, extra = '') => {
   if (cond) { pass++; console.log(`  PASS  ${label} ${extra}`) }
   else { fail++; console.log(`  FAIL  ${label} ${extra}`) }
 }
+
+const hostileIntel = '<img src="https://acme.example/remote"> ![remote](https://acme.example/remote) [unsafe](javascript:alert(1))'
+const intelMarkup = renderToString(<><IntelText text={hostileIntel} /><IntelLines lines={[[17, hostileIntel]]} /></>)
+check('Intel text and matches never create links or request images',
+  intelMarkup.includes('&lt;img') && intelMarkup.includes('javascript:alert') && !/<(?:img|a|link)\b/.test(intelMarkup))
 // `<div role="row"`, not `role="row"`: the row and cell rules live in one
 // stylesheet on the container, so the bare attribute selector also
 // appears in the CSS that Emotion emits alongside the markup.

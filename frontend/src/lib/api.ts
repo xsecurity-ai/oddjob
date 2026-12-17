@@ -878,6 +878,7 @@ export interface TargetOrigin {
 
 export interface TargetDetail {
   target: Target; services: Service[]; vulns: Vuln[]; pocs: Poc[]
+  intel?: { has_intel: boolean; file_count: number; path: string; readme_preview: string }
   implants: Implant[]
   /** Where this target came from. Empty means nothing recorded it —
    *  see `TargetOrigin`. */

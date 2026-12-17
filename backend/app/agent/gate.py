@@ -68,6 +68,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ..models import Approval, ApprovalRule
+from .inteltools import LOCAL_INTEL_TOOLS
 
 #: Shell metacharacters that make a command NOT a single simple command.
 #: Their mere presence -- even inside quotes -- disqualifies the string
@@ -292,8 +293,22 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
     from ..models import utcnow
 
     rendered, commands = call_subjects(tool_name, args)
-    command = command_for_record(commands)
     key = subject_key(ctx.session_id, tool_name, rendered)
+    lookup = [Approval.subject_key == key]
+    # Keep exact-call binding and matching on the unredacted call. The
+    # approval panel is not the conversation: do not put document edits,
+    # search text, or other arbitrary strings into a durable approval row.
+    if tool_name in LOCAL_INTEL_TOOLS:
+        # Slack has no AgentSession; a standing approval for the exact
+        # text in one engagement must not approve it in another.
+        lookup.append(Approval.project_id == ctx.project_id)
+        target_id = (args or {}).get("target_id")
+        target = f" target_id={target_id}" if type(target_id) is int else ""
+        subject = f"{tool_name}{target} [intel arguments withheld]"
+        command = None
+    else:
+        subject = rendered
+        command = command_for_record(commands)
 
     async with SessionLocal() as s:
         rules = (await s.execute(
@@ -311,13 +326,12 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
             # a model looping on a denied action must not write a row a
             # call. Deny ALWAYS wins; turbo never reaches here.
             existing = (await s.execute(
-                select(Approval).where(Approval.subject_key == key,
-                                       Approval.status == "denied")
+                select(Approval).where(*lookup, Approval.status == "denied")
                 .limit(1))).scalars().first()
             if existing is None:
                 s.add(Approval(
                     project_id=ctx.project_id, session_id=ctx.session_id,
-                    tool_name=tool_name, subject=rendered, command=command,
+                    tool_name=tool_name, subject=subject, command=command,
                     subject_key=key, rule_id=deny.id, status="denied",
                     decided_by="rule", decided_at=utcnow()))
                 await s.commit()
@@ -338,8 +352,7 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         # through -- this is how "approve in the panel, then the model
         # retries" resolves without re-prompting.
         approved = (await s.execute(
-            select(Approval).where(Approval.subject_key == key,
-                                   Approval.status == "approved")
+            select(Approval).where(*lookup, Approval.status == "approved")
             .order_by(Approval.id.desc()).limit(1))).scalars().first()
         if approved is not None:
             return GateDecision(allow=True, approval_id=approved.id,
@@ -348,7 +361,7 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         if ctx.turbo:
             row = Approval(
                 project_id=ctx.project_id, session_id=ctx.session_id,
-                tool_name=tool_name, subject=rendered, command=command,
+                tool_name=tool_name, subject=subject, command=command,
                 subject_key=key, rule_id=need.id, status="approved",
                 decided_by="turbo", decided_at=utcnow())
             s.add(row)
@@ -358,13 +371,12 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
 
         # Held. One pending row per distinct call; a retry finds it.
         pending = (await s.execute(
-            select(Approval).where(Approval.subject_key == key,
-                                   Approval.status == "pending")
+            select(Approval).where(*lookup, Approval.status == "pending")
             .limit(1))).scalars().first()
         if pending is None:
             pending = Approval(
                 project_id=ctx.project_id, session_id=ctx.session_id,
-                tool_name=tool_name, subject=rendered, command=command,
+                tool_name=tool_name, subject=subject, command=command,
                 subject_key=key, rule_id=need.id, status="pending")
             s.add(pending)
             await s.commit()

@@ -23,11 +23,13 @@ import { ShareTargetDialog } from './ShareTargetDialog'
 import { WafEvidence } from './WafEvidence'
 import { useStoredFlag } from '../lib/useStoredFlag'
 import { useAuth } from '../lib/auth'
-import { parse, push } from '../lib/route'
+import { parse, push, replace, useRouteParam } from '../lib/route'
+import { openTargetIntel } from '../lib/intel'
 import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
 
 const TargetAgentPane = lazy(() => import('./TargetAgentPane').then((m) => ({ default: m.TargetAgentPane })))
+const TargetIntel = lazy(() => import('./TargetIntel').then((m) => ({ default: m.TargetIntel })))
 
 /* --------------------------------------------------------------------------
    A single modal instance lives at the app root; any grid cell opens it via
@@ -597,6 +599,28 @@ function Body({ project, host, wafFirst, onVuln }: {
     queryKey: ['target-detail', project, host],
     queryFn: () => api.targetDetail(project, host),
   })
+  const intelTarget = useRouteParam('intelTarget')
+  const intelFile = useRouteParam('intelFile')
+  const intelLine = useRouteParam('intelLine')
+
+  // Repository and cloud identifiers can contain slashes; the legacy
+  // host-detail URL uses a path segment. Intel itself accepts the stable
+  // target ID and rechecks the addressed project's access on every read.
+  if (intelTarget && (data?.target.id === Number(intelTarget) || (error && host.includes('/')))) {
+    const t = data?.target ?? { id: Number(intelTarget), host, notes: null }
+    return <Stack spacing={1.5} sx={{ py: 1 }}>
+      <Box><Button size="small" onClick={() => replace({ ...parse(window.location.pathname, window.location.search),
+        intelTarget: undefined, intelFile: undefined, intelLine: undefined })}>Back to target details</Button></Box>
+      <Typography variant="h6">Target Intel · {t.host}</Typography>
+      <ViewBoundary>
+        <Suspense fallback={<Typography role="status">Opening Target Intel…</Typography>}>
+          <TargetIntel key={`${project}:${intelTarget}:${intelFile ?? ''}:${intelLine ?? ''}`} target={t}
+            project={project} findings={data?.vulns ?? []} initialFile={intelFile ? Number(intelFile) : undefined}
+            initialLine={intelLine ? Number(intelLine) : undefined} />
+        </Suspense>
+      </ViewBoundary>
+    </Stack>
+  }
 
   if (isLoading) {
     return <Box sx={{ display: 'grid', placeItems: 'center', py: 8 }}>
@@ -755,8 +779,16 @@ function Body({ project, host, wafFirst, onVuln }: {
 
       {!wafFirst && waf}
 
-      {/* ---- notes ---- */}
-      <Section title="Notes" count={t.notes ? 1 : 0}>
+      <Section title="Target Intel">
+        {intelTarget && <Alert severity="warning">This Intel link names a different target. Its file was not opened.</Alert>}
+        <Typography variant="body2" color="text.secondary">The target’s current picture, supporting references, and open questions.</Typography>
+        {data.intel?.has_intel && <Typography variant="caption" color="text.secondary">{data.intel.file_count} {data.intel.file_count === 1 ? 'file' : 'files'}</Typography>}
+        {data.intel?.readme_preview && <Box sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', mt: 0.5 }}>{data.intel.readme_preview}</Box>}
+        <Button size="small" variant="outlined" sx={{ mt: 1 }} onClick={() => openTargetIntel(project, { target_id: t.id, host: t.host })}>Browse Intel</Button>
+      </Section>
+
+      {/* Legacy data stays visible, but Intel is where maintained synthesis belongs. */}
+      <Section title="Legacy Notes" count={t.notes ? 1 : 0}>
         <Box sx={{
           whiteSpace: 'pre-wrap', fontSize: 12.5, color: neon.text, lineHeight: 1.6,
           p: 1.5, borderRadius: 1, background: alpha(neon.bgDeep, 0.45),
@@ -1001,7 +1033,8 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
       // The row's agent icon: open the host WITH its session showing.
       if (opts?.agent) setAgentOn(true)
       wafOpening.current = opts?.waf ? { project, host } : null
-      push({ ...parse(window.location.pathname, window.location.search), project, host })
+      push({ ...parse(window.location.pathname, window.location.search), project, host,
+        intelTarget: undefined, intelFile: undefined, intelLine: undefined })
     },
     show: (project, host) => {
       const requested = wafOpening.current
