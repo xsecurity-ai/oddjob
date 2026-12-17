@@ -2780,9 +2780,14 @@ class WebAssetRef(Base):
     cannot say which page is the one still on the old version.
     """
     __tablename__ = "web_asset_refs"
+    # The uniqueness and the index are carried by a sha256 of page_url, NOT
+    # the URL itself. page_url is unbounded Text, and a Postgres btree entry
+    # caps near 2.7 KB -- a crawled page URL can blow past that (a login
+    # redirect carrying a multi-kilobyte JWT stateToken is a real one), so a
+    # btree on the raw URL makes the INSERT fail, not the query. Same fix as
+    # web_addresses.url_hash (migration 7e1d79f1be45 / c4f954018e23).
     __table_args__ = (
-        UniqueConstraint("asset_id", "page_url", name="uq_asset_ref_page"),
-        Index("ix_web_asset_refs_page", "page_url"),
+        UniqueConstraint("asset_id", "page_url_hash", name="uq_asset_ref_page"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -2794,6 +2799,11 @@ class WebAssetRef(Base):
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
     page_url: Mapped[str] = mapped_column(Text)
+    #: sha256 of page_url, which is what the uniqueness and the index are
+    #: keyed on -- the URL itself is unbounded and cannot sit in a btree.
+    #: Computed with weburl.url_key, the same digest web_addresses.url_hash
+    #: uses, so the two never disagree about what a URL hashes to.
+    page_url_hash: Mapped[str] = mapped_column(String(64), index=True)
 
     asset: Mapped[WebAsset] = relationship()
 

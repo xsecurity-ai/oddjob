@@ -138,6 +138,7 @@ from app.models import (  # noqa: E402
 )
 from app.routers.web import DEFAULT_UA  # noqa: E402
 from app.version import VERSION  # noqa: E402
+from app.weburl import url_key  # noqa: E402
 
 # The fallback User-Agent -- what an asset fetch sends when the project
 # set none -- names THIS build's version, not a frozen "1.0", so a
@@ -1507,7 +1508,8 @@ async def _cloud_file(s, pr_id):
         # by many pages, and "what site did this come from" has that
         # many answers.
         s.add(WebAssetRef(asset_id=a.id, target_id=None,
-                          page_url=CLOUD_PAGE_2))
+                          page_url=CLOUD_PAGE_2,
+                          page_url_hash=url_key(CLOUD_PAGE_2)))
     f = (await s.execute(select(WebAssetFile).where(
         WebAssetFile.asset_id == a.id))).scalars().first()
     if f is None:
@@ -1637,6 +1639,43 @@ st, r = call(
     token=admin)
 check("...while the bucket's detail carries the bundle it came from",
       st == 200 and len((r or {}).get("origins") or []) == 1, st)
+
+print("\n== a page URL too long for a btree still imports (the fix) ==")
+# A crawled page URL carrying a multi-kilobyte token -- a login redirect
+# with a JWT stateToken is the real one that surfaced this -- runs well
+# past the ~2.7 KB Postgres btree limit. Before page_url_hash carried the
+# index and the uniqueness, inserting the ref blew the btree index and the
+# whole crawl-result import for that page was lost (the exception, not the
+# query, failed), and under a busy crawl the repeated rollback pinned the
+# worker. The ref must now persist, keyed on the sha256.
+_LONG_PAGE = "https://login.acme.example/step-up?stateToken=" + "A" * 6000
+
+
+async def _long_ref():
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "ASSET"))).scalar_one()
+        a = WebAsset(project_id=pr.id, target_id=None,
+                     url=f"{ORIGIN}/static/long.bundle.js", host="127.0.0.1",
+                     kind="script", first_page=CLOUD_PAGE, seen_on=1,
+                     fetched_at=_aw.assetfetch.now(),
+                     scanned_at=_aw.assetfetch.now())
+        s.add(a)
+        await s.flush()
+        s.add(WebAssetRef(asset_id=a.id, target_id=None, page_url=_LONG_PAGE,
+                          page_url_hash=url_key(_LONG_PAGE)))
+        await s.commit()  # the INSERT the old btree-on-page_url index rejected
+        return (await s.execute(select(WebAssetRef).where(
+            WebAssetRef.asset_id == a.id))).scalars().all()
+
+
+_long = asyncio.run(_long_ref())
+check("a web asset ref whose page URL exceeds the btree limit now persists",
+      len(_long) == 1 and len(_long[0].page_url) > 2704,
+      _long and (len(_long[0].page_url) if _long else None))
+check("...with the uniqueness keyed on the sha256, not the raw URL",
+      bool(_long) and _long[0].page_url_hash == url_key(_LONG_PAGE),
+      _long and _long[0].page_url_hash)
 
 print("\n== a bot filter's refusal is not the application's answer ==")
 # The same cases as TestBlockedNeedsAProductAndAStatus in
