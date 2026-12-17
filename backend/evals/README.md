@@ -8,9 +8,17 @@ trap-awareness work can be **shown** better, not asserted better.
 
 ```bash
 cd backend
-python -m evals.run                      # the bundled sample fixture
+python -m evals.run                      # score a fixture (rows with predicted+actual)
 python -m evals.run path/to/export.json  # a real frozen engagement
+
+python -m evals.replay                   # replay a SNAPSHOT (cases, no predicted) then score
+python -m evals.replay path/to/snap.json # with the oracle predictor (a wiring check)
 ```
+
+`run` scores rows that already have a `predicted` verdict. `replay` is the step
+before it: it takes a **snapshot** of cases (inputs + ground truth, no
+`predicted`), runs a **predictor** over them to produce `predicted`, and scores
+the result — so the two agree on the metric exactly.
 
 ## The metrics (`evals/score.py`)
 
@@ -39,15 +47,41 @@ A JSON object with a `rows` list. Each row:
   `false`/`fp`/`benign`/…); an unlabelled verdict drops the row from the triage
   counts but can still count toward proof success.
 
+## Replaying a snapshot (`evals/replay.py`)
+
+A **snapshot** is a JSON object with a `cases` list. Each case is the inputs the
+agent would see plus the ground-truth `actual` verdict — and **no** `predicted`:
+
+```json
+{"id": "c-01", "host": "host-01", "title": "TLS 1.0 enabled",
+ "actual": "true", "proof_expected": true}
+```
+
+`replay(snapshot, predictor)` runs a **predictor** over the cases to fill in
+`predicted` (and the proof outcome), returning scorer-ready rows;
+`replay_and_score(...)` scores them in one call. The predictor is injected:
+
+| predictor | what it does |
+|---|---|
+| `oracle_predictor` | predicts the ground truth — replaying with it scores precision = recall = 1.0, a check on the frame, not the agent |
+| `predictions(mapping)` | replays a **precomputed** run (`{case_id: verdict}` or `{case_id: {predicted, proof_*}}`) — how an offline or async-agent pass feeds in |
+
+`cases_from_records(records, actual=…, host=…, …)` maps an external suite's
+records into cases by naming the fields, so wiring **XBOW
+validation-benchmarks** or **Cybench** is a field map rather than a code change.
+
 ## Freezing a real engagement (the deferred half)
 
-`fixtures/sample.json` is synthetic. To score against real history:
+`fixtures/sample.json` and `fixtures/snapshot.json` are synthetic. To score
+against real history:
 
 1. Export a completed engagement's findings with their **human** triage verdicts
-   as `actual`.
+   as `actual`, and freeze them as a snapshot's `cases`.
 2. **De-identify**: replace hostnames, IPs, URLs and any client-identifying
-   strings with stable placeholders (`host-01`, …). Never commit a fixture that
+   strings with stable placeholders (`host-01`, …). Never commit a snapshot that
    carries a real client's data.
-3. Produce `predicted` by re-running the agent against the de-identified
-   snapshot — this replay step is not yet built; the scoring above is what it
-   will feed.
+3. Produce `predicted` by replaying through a **live predictor** that re-runs
+   the in-product agent against each de-identified case. That predictor — async,
+   spawns the agent — is the remaining deferred piece; `replay()` is the
+   deterministic frame it plugs into (collect its verdicts, then feed them in
+   via `predictions(mapping)` for a reproducible score).
