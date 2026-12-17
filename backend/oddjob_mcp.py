@@ -1440,6 +1440,19 @@ async def plan_campaign(limit: int = 10, kind: str = "all",
                       params={"project": project, "limit": limit, "kind": kind})
 
 
+@tool(agent_equivalent="fanout_campaign")
+async def fanout_campaign(limit: int = 10, kind: str = "all", workers: int = 0,
+                          project: str | None = None) -> Any:
+    """Split the campaign plan into DISJOINT host shards for parallel
+    sub-agents (no host in two shards), each with a slice of the shared
+    connection budget. Queues nothing — it is the division of labour.
+    `workers` caps the sub-agent count (0 = the default cap)."""
+    params: dict[str, Any] = {"project": project, "limit": limit, "kind": kind}
+    if workers:
+        params["workers"] = workers
+    return await _req("GET", "/api/campaign/fanout", params=params)
+
+
 @tool(agent_equivalent="run_campaign")
 async def run_campaign(limit: int = 10, kind: str = "all", confirm: bool = False,
                        project: str | None = None) -> Any:

@@ -772,6 +772,24 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
         return await orchestrator.plan(session, project, limit=limit, kind=k)
 
+    async def fanout_campaign(limit: int = 10, kind: str = "all",
+                              workers: int = 0) -> dict:
+        """Split the campaign plan into DISJOINT host shards for parallel
+        sub-agents — no host in two shards — each with a slice of the shared
+        connection budget (a few agents, one budget divided, so parallel work
+        never becomes a DoS). Queues nothing: it is the division of labour.
+        `workers` caps how many sub-agents (0 = the default cap)."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.fanout(session, project,
+                                         workers=workers or None,
+                                         limit=limit, kind=k)
+
     async def run_campaign(limit: int = 10, kind: str = "all",
                            confirm: bool = False) -> dict:
         """Run `plan_campaign`'s plan. With confirm=false (the default) it
@@ -1976,6 +1994,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
              plan_campaign),
+        Tool("fanout_campaign",
+             "Split the campaign plan into DISJOINT host shards for parallel "
+             "sub-agents (no host in two shards), each with a slice of the "
+             "shared connection budget — a few agents, one budget divided, so "
+             "parallel work never becomes a DoS. Queues nothing; it is the "
+             "division of labour. `workers` caps the sub-agent count.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]},
+                   "workers": {"type": "integer"}}),
+             fanout_campaign),
         Tool("find_by_technology",
              "Hosts running a given technology — php, wordpress, nginx, "
              "jboss. Matches service product, version and banner, and "

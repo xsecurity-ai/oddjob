@@ -45,3 +45,19 @@ async def campaign_run(limit: int = 10, kind: str = "all", confirm: bool = False
         k = "all"
     return await orchestrator.execute(session, pr, user, limit=limit, kind=k,
                                       confirm=confirm)
+
+
+@router.get("/fanout")
+async def campaign_fanout(limit: int = 10, kind: str = "all",
+                          workers: int | None = None,
+                          pr: Project = Depends(require_project("readonly")),
+                          _: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    """Split the campaign plan into disjoint host shards for parallel
+    sub-agents, each with a slice of the shared connection budget. Queues
+    nothing — it is the division of labour."""
+    k = (kind or "all").strip().lower()
+    if k not in ranking.KINDS:
+        k = "all"
+    return await orchestrator.fanout(session, pr, workers=workers, limit=limit,
+                                     kind=k)
