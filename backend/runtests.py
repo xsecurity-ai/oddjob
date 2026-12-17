@@ -103,6 +103,8 @@ SUITES = [
     "tests/proofselecttest.py",
     # No server and no database: the per-skill RoE tier gate, pure.
     "tests/roeskilltest.py",
+    # No server and no database: the fan-out concurrency budget, pure.
+    "tests/concurrencytest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",

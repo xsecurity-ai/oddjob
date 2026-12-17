@@ -39,7 +39,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import factgraph, ranking, roe, skillindex, skills
+from . import concurrency, factgraph, ranking, roe, skillindex, skills
 from .models import Project, Service, Target, WebAddress
 from .targetshare import in_project
 
@@ -198,3 +198,45 @@ async def execute(session: AsyncSession, project: Project, user, *,
                      f"pipeline. {len(errors)} were refused at dispatch."
                      if queued or held else
                      "nothing was auto-eligible to queue.")}
+
+
+async def fanout(session: AsyncSession, project: Project, *,
+                 workers: int | None = None, limit: int = DEFAULT_LIMIT,
+                 kind: str = "all") -> dict:
+    """Split the campaign plan into DISJOINT host shards for parallel
+    sub-agents. Queues nothing — it is the division of labour, not the work.
+
+    The plan's targets are already ranked, so a round-robin deal spreads the
+    high- and low-value hosts evenly across the workers without a bin-packing
+    solve. No host lands in two shards and every planned host lands in one, so
+    the agents never double-work. The worker count and each shard's slice of
+    the shared connection budget come from `app/concurrency.py`; coordinate the
+    run through the fact-graph (3.1).
+    """
+    p = await plan(session, project, limit=limit, kind=kind)
+    targets = p["targets"]
+    nw = concurrency.workers_for(len(targets), workers)
+    per_conn = concurrency.connections_per_worker(nw)
+
+    buckets: list[list[dict]] = [[] for _ in range(nw)]
+    for i, tgt in enumerate(targets):          # round-robin by rank
+        buckets[i % nw].append(tgt)
+
+    shards = []
+    for i, bucket in enumerate(buckets):
+        tasks = sum(len(sk["tasks"]) for t in bucket for sk in t["skills"])
+        shards.append({"worker": i + 1,
+                       "hosts": [t["host"] for t in bucket],
+                       "targets": len(bucket), "tasks": tasks,
+                       "connection_budget": per_conn})
+
+    return {"project": project.code, "workers": nw,
+            "connection_budget_total": concurrency.CONNECTION_BUDGET,
+            "connections_per_worker": per_conn,
+            "max_workers": concurrency.MAX_WORKERS,
+            "considered": p["considered"], "planned_targets": len(targets),
+            "shards": shards,
+            "note": ("disjoint host sets for ≤N parallel sub-agents; each keeps "
+                     "to its own connection budget so the total in flight stays "
+                     "under the shared ceiling. No host appears in two shards; "
+                     "coordinate through the fact-graph.")}

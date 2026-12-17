@@ -204,9 +204,23 @@ results to `budget.py`.
 
 ### 3.3 Sub-agent fan-out (P2)
 
-- Specialized disjoint-scope workers (recon / web / validate / report) coordinated through
-  the fact-graph, bounded by `agent/budget.py` and disjoint host sets. Cap concurrency the
-  way the human workflow already does (few agents, shared connection budget).
+- **Shipped:** `app/orchestrator.py` `fanout()` + `app/concurrency.py`. The plan's
+  rank-ordered targets are dealt round-robin into **disjoint** host shards — no host in two
+  shards, every planned host in one — so parallel sub-agents never double-work. The worker
+  count and each shard's slice of a **shared** connection budget come from `concurrency.py`
+  (`MAX_WORKERS=5`, `CONNECTION_BUDGET=64`, divided not multiplied), which is the human
+  workflow's "few agents, one budget" rule in code. Exposed as `GET /api/campaign/fanout`,
+  agent tool `fanout_campaign`, and the MCP wrapper. Queues nothing — it is the division of
+  labour; each shard is then driven by `run_campaign`.
+  - *(Named `concurrency.py`, not `agent/budget.py` as first sketched: that path is taken —
+    `app/agent/budget.py` already means fitting a conversation to the context window.)*
+- **Deferred:** specialised worker *roles* (recon / web / validate / report) rather than
+  host partitions, and actually spawning the sub-agents; the partition + budget is the safe,
+  deterministic core they would build on, coordinated through 3.1's fact-graph.
+- Test: `tests/concurrencytest.py` (the budget, pure — the cap holds at the edges, the
+  budget divides) and `tests/orchestratortest.py` (fan-out is disjoint and complete, capped
+  at `MAX_WORKERS`, the per-worker budget is `64/workers`, and a `workers` request can only
+  ask for fewer).
 
 ---
 

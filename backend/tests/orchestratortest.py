@@ -75,6 +75,27 @@ async def agent_task_count(project_id):
                                 .where(AgentTask.project_id == project_id))).scalar()
 
 
+async def add_more_targets(n):
+    """More in-scope HTTPS hosts, so fan-out has something to partition."""
+    from app import scope
+    from app.db import SessionLocal
+    from app.models import Project, ProjectScope, Service, Target
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(Project.code == code))).scalar_one()
+        for i in range(2, 2 + n):
+            host = f"box{i}.acme.example"
+            t = Target(project_id=pr.id, host=host, kind="host")
+            s.add(t)
+            await s.flush()
+            s.add(Service(target_id=t.id, port=443, name="https",
+                          protocol="tcp", state="open"))
+            e = scope.classify(host)
+            s.add(ProjectScope(project_id=pr.id, kind=e.kind, value=e.value,
+                               included=e.included,
+                               include_subdomains=e.include_subdomains))
+        await s.commit()
+
+
 async def campaign_fact_count(project_id):
     from app.db import SessionLocal
     from app.models import Fact
@@ -158,11 +179,42 @@ check("the active/refused tasks were held, not queued",
 check("the queue was recorded to the fact-graph",
       asyncio.run(campaign_fact_count(pid)) >= 1)
 
+print("\n== fan-out splits the plan into DISJOINT host shards ==")
+asyncio.run(add_more_targets(6))        # 7 HTTPS hosts in scope now
+r = call(f"/api/campaign/fanout?project={code}", token=admin)
+check("fanout returned", r.status_code == 200, (r.status_code, r.text[:200]))
+fo = r.json()
+check("capped at MAX_WORKERS (7 hosts -> 5 workers)", fo.get("workers") == 5,
+      fo.get("workers"))
+check("one shard per worker", len(fo.get("shards", [])) == 5,
+      len(fo.get("shards", [])))
+allhosts = [h for sh in fo["shards"] for h in sh["hosts"]]
+check("every planned host is placed", len(allhosts) == 7, len(allhosts))
+check("no host appears in two shards", len(allhosts) == len(set(allhosts)),
+      sorted(allhosts))
+check("the connection budget is DIVIDED (64/5 = 12)",
+      fo.get("connections_per_worker") == 12, fo.get("connections_per_worker"))
+check("each shard carries that per-worker budget",
+      all(sh["connection_budget"] == 12 for sh in fo["shards"]))
+check("the total in flight stays under the ceiling",
+      fo["connections_per_worker"] * fo["workers"] <= 64)
+
+print("\n== a worker request can only ask for fewer ==")
+r = call(f"/api/campaign/fanout?project={code}&workers=2", token=admin)
+fo2 = r.json()
+check("requesting 2 workers yields 2 shards", fo2.get("workers") == 2,
+      fo2.get("workers"))
+allhosts2 = [h for sh in fo2["shards"] for h in sh["hosts"]]
+check("still disjoint and complete at 2 workers",
+      len(allhosts2) == 7 and len(set(allhosts2)) == 7, sorted(allhosts2))
+
 print("\n== scope + access ==")
 check("anonymous is refused (plan)",
       call(f"/api/campaign/plan?project={code}").status_code == 401)
 check("anonymous is refused (run)",
       call(f"/api/campaign/run?project={code}&confirm=true", "POST").status_code == 401)
+check("anonymous is refused (fanout)",
+      call(f"/api/campaign/fanout?project={code}").status_code == 401)
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
