@@ -566,6 +566,20 @@ class Project(Base, TimestampMixin):
     autonomy_max_cycles: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0", default=0)
 
+    #: feat-06 slice 2: whether a planner cycle may FIRE a real reconnaissance
+    #: probe (queue a ghost task) to conclude an open intent, or only record
+    #: intents. The second, separate switch, and it is the one that puts
+    #: packets on the client's estate -- so recording an intent (which costs
+    #: no packets) and dispatching a probe (which does) are two deliberate
+    #: decisions, not one. OFF by default: `autonomy_max_cycles > 0` alone
+    #: keeps the slice-1 behaviour (record intents only). With BOTH on, a
+    #: cycle advances the oldest open intent by queuing one conservative,
+    #: read-only probe -- still through the approval gate, the ROE ceiling,
+    #: the budget and the noise profile. server_default "false" so every
+    #: existing engagement stays record-only until someone flips it.
+    autonomy_fire_probes: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False)
+
     targets: Mapped[list[Target]] = relationship(
         back_populates="project", cascade="all, delete-orphan", passive_deletes=True
     )

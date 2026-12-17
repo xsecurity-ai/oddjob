@@ -1270,7 +1270,8 @@ async def update_project(project: str, body: ProjectUpdate,
             continue
         # A null is "not sent", not "forbid": the column is NOT NULL
         # and an authorisation is changed by saying which way.
-        if k in ("validate_secrets", "nmap_aggressive") and v is None:
+        if k in ("validate_secrets", "nmap_aggressive",
+                 "autonomy_fire_probes") and v is None:
             continue
         setattr(pr, k, v)
     # A change to what the tool is PERMITTED to do, recorded

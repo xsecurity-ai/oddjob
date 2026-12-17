@@ -122,6 +122,23 @@ check("an empty frontier has no actionable move",
           project="E", generated_at="x", open_intents=[], untested_assets=[],
           stale_facts=[], counts={}))) is None)
 
+# fire_probes (slice 2) raises an open intent from proposed to actionable,
+# and it is then the TOP move (advance before probe). It changes nothing
+# else: a probe/recheck move is unaffected.
+steps_fire = rank(fro, fire_probes=True)
+_adv = next(s for s in steps_fire if s.kind == ADVANCE)
+check("with fire_probes on, the open intent becomes actionable",
+      _adv.actionable is True, _adv)
+check("...carrying the intent node id and the host to fire against",
+      _adv.intent_node_id == 1 and _adv.host == "busy.acme.example", _adv)
+check("with fire_probes on, the top actionable move is the open intent",
+      first_actionable(steps_fire).kind == ADVANCE, first_actionable(steps_fire))
+check("fire_probes off leaves the advance move proposed-only",
+      next(s for s in rank(fro, fire_probes=False)
+           if s.kind == ADVANCE).actionable is False)
+check("fire_probes does not change what a dark-host probe move is",
+      {s.host: s.actionable for s in steps_fire}["dark.acme.example"] is True)
+
 
 # ====================================================================
 # Part 2: the engine over HTTP.
@@ -238,6 +255,83 @@ check("a denied cycle recorded no intent (host still dark)",
       "e1.acme.example" in {a["host"] for a in fr["untested_assets"]}
       and not any(i["host"] == "e1.acme.example" for i in fr["open_intents"]),
       fr.get("open_intents"))
+
+print("\n== fire a probe: advance an open intent (feat-06 slice 2) ==")
+project("PLANP", autonomy=3)
+add("PLANP", "p1.acme.example")
+# cycle 1 records the intent -- fire_probes still off, so NO packets.
+st, c1 = call("/api/planner/step" + qs(project="PLANP"), "POST", token=admin)
+check("cycle 1 records the probe intent and fires nothing",
+      c1["executed"] and c1["step"]["kind"] == PROBE
+      and c1.get("task_id") is None, c1)
+# the host now carries an open intent; with fire_probes OFF it is NOT actionable.
+st, c2 = call("/api/planner/step" + qs(project="PLANP"), "POST", token=admin)
+check("with fire_probes off, the open intent is not actionable (no_frontier)",
+      c2["executed"] is False and c2["blocked"] == "no_frontier", c2)
+# turn the second switch on.
+st, prp = call("/api/projects/PLANP", "PATCH",
+               {"autonomy_fire_probes": True}, token=admin)
+check("set up: autonomy_fire_probes saved",
+      st == 200 and prp.get("autonomy_fire_probes") is True, f"{st} {prp}")
+st, plan = call("/api/planner/plan" + qs(project="PLANP"), token=admin)
+check("the plan now reports fire_probes on and the advance move actionable",
+      plan.get("fire_probes") is True
+      and any(s["kind"] == ADVANCE and s["actionable"] for s in plan["steps"]),
+      plan)
+# the fired cycle queues a real portscan and marks the intent concluded.
+st, c3 = call("/api/planner/step" + qs(project="PLANP"), "POST", token=admin)
+check("a fired cycle queues a portscan and advances the open intent",
+      c3["executed"] and c3["step"]["kind"] == ADVANCE
+      and c3.get("task_id") and c3.get("probe_kind") == "portscan", c3)
+check("firing drops the intent off the open-intents frontier",
+      c3["frontier_after"]["open_intents"] < c3["frontier_before"]["open_intents"],
+      f"{c3.get('frontier_before')} -> {c3.get('frontier_after')}")
+# the queued task is real, pooled, and a portscan against the host.
+st, tasks = call("/api/ghosts/tasks" + qs(project="PLANP"), token=admin)
+fired = [t for t in (tasks or []) if t.get("id") == c3["task_id"]]
+check("the fired cycle created a real queued portscan task",
+      len(fired) == 1 and fired[0].get("kind") == "portscan", tasks)
+# no double-fire: the concluded intent is gone, nothing else is actionable.
+st, c4 = call("/api/planner/step" + qs(project="PLANP"), "POST", token=admin)
+check("the planner never fires twice at the same intent (no_frontier)",
+      c4["executed"] is False and c4["blocked"] == "no_frontier", c4)
+
+print("\n== fire path: the gate stops a probe and leaves the intent open ==")
+project("PLANG", autonomy=3)
+add("PLANG", "g1.acme.example")
+call("/api/planner/plan" + qs(project="PLANG"), "POST", token=admin)  # record intent
+call("/api/projects/PLANG", "PATCH", {"autonomy_fire_probes": True}, token=admin)
+st, _ = call("/api/approval-rules" + qs(project="PLANG"), "POST",
+             {"name": "hold probes", "pattern_type": "string",
+              "pattern": "task_ghost", "effect": "deny"}, token=admin)
+check("a deny rule on task_ghost is written", st == 200, f"{st} {_}")
+st, cg = call("/api/planner/step" + qs(project="PLANG"), "POST", token=admin)
+check("the gate stops the fired probe (blocked=gate), not worked around",
+      cg["executed"] is False and cg["blocked"] == "gate"
+      and cg.get("gate_reason"), cg)
+# the intent is still open and NO portscan was queued.
+st, fr = call("/api/exploration/frontier" + qs(project="PLANG"), token=admin)
+check("a gated probe left the intent open",
+      any(i["host"] == "g1.acme.example" for i in fr["open_intents"]),
+      fr.get("open_intents"))
+st, tasks = call("/api/ghosts/tasks" + qs(project="PLANG"), token=admin)
+check("...and queued no portscan",
+      not any(t.get("kind") == "portscan" for t in (tasks or [])), tasks)
+
+print("\n== fire path: a closed engagement window refuses (roe) ==")
+project("PLANW", autonomy=3)
+add("PLANW", "w1.acme.example")
+call("/api/planner/plan" + qs(project="PLANW"), "POST", token=admin)  # record intent
+call("/api/projects/PLANW", "PATCH", {"autonomy_fire_probes": True}, token=admin)
+st, _ = call("/api/projects/PLANW", "PATCH",
+             {"engagement_ends_at": "2020-01-01T00:00:00+00:00"}, token=admin)
+check("set up: the engagement window is closed", st == 200, f"{st} {_}")
+st, cw = call("/api/planner/step" + qs(project="PLANW"), "POST", token=admin)
+check("a closed window refuses the probe (blocked=roe)",
+      cw["executed"] is False and cw["blocked"] == "roe", cw)
+st, tasks = call("/api/ghosts/tasks" + qs(project="PLANW"), token=admin)
+check("...and queued no portscan",
+      not any(t.get("kind") == "portscan" for t in (tasks or [])), tasks)
 
 print("\n== missing half: the budget cannot cover a cycle ==")
 # Site-wide: a task budget smaller than one run's cap means a run can
