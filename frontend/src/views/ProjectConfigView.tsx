@@ -247,7 +247,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     <TableRow key={e.id} hover>
       <TableCell sx={{ py: 0.4 }}><KindChip kind={e.kind} /></TableCell>
       <TableCell sx={{ py: 0.4, fontFamily: `'Share Tech Mono', monospace`,
-                       fontSize: 12.5 }}>
+                       fontSize: 12.5, wordBreak: 'break-all' }}>
         {e.kind === 'country' ? e.value.toUpperCase() : e.value}
         {/* Written into the value, not only shown as the switch below.
             A row covering a whole zone has to read as one at a glance,
@@ -263,7 +263,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           subdomains and a range has none, so the control is absent
           rather than present-and-inert: a switch that does nothing on
           a security list is one somebody will read as a guarantee. */}
-      <TableCell sx={{ py: 0.4, width: 96 }}>
+      <TableCell sx={{ py: 0.4, width: 86 }}>
         {e.kind !== 'fqdn' ? (
           <Box component="span" sx={{ color: alpha(neon.muted, 0.5) }}>—</Box>
         ) : (
@@ -280,7 +280,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           </Tooltip>
         )}
       </TableCell>
-      <TableCell sx={{ py: 0.4, width: 120 }}>
+      <TableCell sx={{ py: 0.4, width: 72 }}>
         {e.kind === 'country' ? (
           <Box component="span" sx={{ color: alpha(neon.muted, 0.5) }}>—</Box>
         ) : (
@@ -298,7 +298,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
             }} />
         )}
       </TableCell>
-      <TableCell sx={{ py: 0.4, width: 90 }}>
+      <TableCell sx={{ py: 0.4, width: 52 }}>
         <Tooltip title={e.included
           ? 'Move to the out-of-scope list'
           : 'Move to the in-scope list'}>
@@ -309,7 +309,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
                                           { included: !e.included }))} />
         </Tooltip>
       </TableCell>
-      <TableCell sx={{ py: 0.4, width: 48 }}>
+      <TableCell sx={{ py: 0.4, width: 44 }}>
         <IconButton size="small" disabled={busy}
           onClick={() => run(`Removed ${e.value}.`,
                              () => api.deleteProjectScope(project, e.id))}
@@ -338,15 +338,21 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         ? <Typography sx={{ p: 1.6, fontSize: 12, color: alpha(neon.muted, 0.8) }}>
             Empty.
           </Typography>
-        : <Table size="small">
+        : <Table size="small" sx={{ tableLayout: 'fixed', width: '100%' }}>
+            {/* table-layout: fixed so the long monospace domain in Value
+                WRAPS instead of forcing the table wider than its column
+                and clipping Country/In (or, in the narrower column,
+                overlapping the delete button). Under fixed layout the
+                header row sets the column widths, so the explicit widths
+                live here; Value is left unset to take the remainder. */}
             <TableHead>
               <TableRow>
-                <TableCell sx={{ fontSize: 10.5 }}>Kind</TableCell>
+                <TableCell sx={{ fontSize: 10.5, width: 58 }}>Kind</TableCell>
                 <TableCell sx={{ fontSize: 10.5 }}>Value</TableCell>
-                <TableCell sx={{ fontSize: 10.5 }}>Subdomains</TableCell>
-                <TableCell sx={{ fontSize: 10.5 }}>Country</TableCell>
-                <TableCell sx={{ fontSize: 10.5 }}>In</TableCell>
-                <TableCell />
+                <TableCell sx={{ fontSize: 10.5, width: 86 }}>Subdomains</TableCell>
+                <TableCell sx={{ fontSize: 10.5, width: 72 }}>Country</TableCell>
+                <TableCell sx={{ fontSize: 10.5, width: 52 }}>In</TableCell>
+                <TableCell sx={{ width: 44 }} />
               </TableRow>
             </TableHead>
             <TableBody>{rows.map(entryRow)}</TableBody>
