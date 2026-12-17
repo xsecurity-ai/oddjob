@@ -225,11 +225,15 @@ async def _ask(session: AsyncSession, project: Project, vuln: Vuln,
                mode: str | None = None) -> str:
     """Put one finding to the model and return the raw reply."""
     from ..routers.agent import _resolve
+    from . import modelroute
     from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
-    provider, token, model, _src, base_url, _cfg = await _resolve(
+    provider, token, model, _src, base_url, cfg = await _resolve(
         session, project)
+    # Drafting a PoC template is cheap work; route it to the model an operator
+    # configured for it, falling back to the resolved default (Phase 0.2).
+    model = modelroute.route(cfg, modelroute.POC, model)
     body = "\n".join(x for x in [
         f"Title: {vuln.title}",
         f"Severity: {vuln.severity}",

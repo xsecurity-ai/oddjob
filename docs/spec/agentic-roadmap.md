@@ -61,12 +61,19 @@ the single largest avoidable cost, and the reason `budget.py` has to exist.
 
 ### 0.2 Parametrize `max_tokens` and add model routing
 
-- `agent/providers.py` — lift the hardcoded `max_tokens=4096` into a parameter (planning and
-  report-writing need more); default stays 4096 for chat.
-- Add a thin `agent/modelroute.py`: a task → model map (cheap model for triage/remediation
-  drafting, strong model for planning/validation), read from Site Config with a safe
-  default. No benchmarking engine — just a lookup the workers pass through.
-- Test: routing lookup falls back to the configured default when a task kind is unknown.
+- **Shipped:** `agent/providers.py` — `max_tokens` is now a parameter on both `anthropic_chat`
+  and `openai_chat`, default 4096 (so chat is unchanged; planning / report-writing can pass
+  more). `agent/modelroute.py` — a thin `route(cfg, task, default)` lookup: a per-task model
+  override lives in Site Config at `agent.model.<task>` (triage / remediation / poc / planning /
+  validation), and `route()` returns it when set, falling back to the resolved default for an
+  unknown task, an unset override, or a blank one — so routing only ever redirects a task an
+  operator deliberately pointed elsewhere, and a deployment that configures nothing behaves
+  exactly as before. No benchmarking engine, no provider switch; just a model-name lookup.
+  `pocworker` (poc) and `remediate` (remediation) pass their resolved model through it; the five
+  override keys are in `settings_spec`.
+- Test: `tests/modelroutetest.py` (pure) — an override wins, an unknown/unset/blank task falls
+  back to the default, the override is trimmed and the task name case-folded, and the
+  settings_spec carries one override key per task.
 
 ---
 
@@ -168,9 +175,14 @@ results to `budget.py`.
   `b2f7a4c91d6e`). Project-scoped routes `GET`/`POST /api/facts` (`require_project`
   readonly/user), agent tools `read_facts` / `record_fact`, and their MCP wrappers. Reads
   filter hard on `project_id`, so one engagement's memory is invisible to another.
-- **Deferred:** `budget.py` — when tool results are dropped, prefer regenerating from the
-  fact-graph over a blind re-call; the placeholder points at the fact subject. (The
-  substrate is in place; wiring it into the drop path is a follow-up.)
+- **Shipped (recall pointer):** `budget.py` `fit()` takes a `recall_tool`; when a project is in
+  view the caller (`routers/agent.py`, `slackchat.py`) passes `read_facts`, and a dropped
+  result's placeholder points the model at recalling a distilled fact from the fact-graph before
+  re-running the whole tool — cheaper than regenerating 200 rows. With no project (the
+  all-engagements scope) there is no fact-graph, so the plain placeholder stands.
+- **Deferred:** INLINE regeneration — the drop path reading the fact-graph itself and
+  substituting the distilled fact's text (and naming the exact subject), rather than pointing
+  the model at `read_facts`. That needs the DB in the (currently pure) trim path.
 - Cross-engagement technique KB (P2 follow-up): index past logbook/findings so FP signatures
   (challenge-token keys, non-canonical token formats, distro backports, advertised≠accepted)
   are recalled, not rediscovered.
@@ -264,8 +276,14 @@ results to `budget.py`.
   thing to distrust. It only ever downgrades; it never invents a finding.
   - *(Named `trap`, not `decoy`: `app/decoy.py` already means OUR Ghost's takeover-proof
     page. This is about THEIR honeypot catching us.)*
-- **Deferred:** active liveness probing and shadow-routing detection (sending a crafted
-  request and reading the response for trap tells), beyond the passive signal heuristic.
+- **Shipped (active analysis):** `traps.probe_tells(probes)` — the analysis half of active
+  liveness / shadow-routing detection. Given the responses to a set of crafted probes (a random
+  path that should 404, two different requests that should differ) it reads the tells a honeypot
+  or shadow route leaves: answering everything (a 2xx to an `expect_absent` probe), one canned
+  response wearing many URLs (byte-identical replies to distinct requests, retry-safe), a
+  honeypot signature in the reply. Pure, additive with `score()`, downgrade-only.
+- **Deferred:** SENDING the crafted probes — a live act (a Ghost task / an operator) whose
+  responses `probe_tells` then scores — and wiring its result into `reconcile`/the gate.
 - Test: `tests/trapstest.py` — the same supported finding verifies on a normal host but is
   held at `cannot_confirm` on a trap-flagged one (the roadmap's "cannot auto-promote to
   validated"), plus the score heuristic and the tag reconcile/withdraw.
