@@ -31,16 +31,23 @@ from types import SimpleNamespace  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from mcp import ClientSession  # noqa: E402
-from mcp.client.streamable_http import (  # noqa: E402
-    create_mcp_http_client, streamable_http_client)
-
-from app import agentcrypto, credseal, livedrive, livebrowser, proxytunnel  # noqa: E402
-from app.agent.tools import build  # noqa: E402
-from app.agent.untrusted import unframe  # noqa: E402
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
+from app import agentcrypto, credseal, livebrowser, livedrive, proxytunnel  # noqa: E402
+from app.agent.tools import build  # noqa: E402
+from app.agent.untrusted import unframe  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, AgentTask, AuditEvent, BrowserJob, Project, TestAccount, TestAccountSecret, User  # noqa: E402
+from app.models import (  # noqa: E402
+    Agent,
+    AgentTask,
+    AuditEvent,
+    BrowserJob,
+    Project,
+    TestAccount,
+    TestAccountSecret,
+    User,
+)
 from app.routers.accounts import browser_session, replay_plan  # noqa: E402
 from app.routers.agents import ResultIn, submit_result  # noqa: E402
 
@@ -623,7 +630,7 @@ async def main():
     ]
     async with SessionLocal() as s:
         tasks = []
-        for state, facts, reason in cases:
+        for state, facts, _reason in cases:
             task = AgentTask(
                 project_id=project_id, agent_id=ghost_id, kind="browser_replay", status="done",
                 args=json.dumps({"url": ORIGIN}), output=json.dumps({
@@ -637,7 +644,7 @@ async def main():
         reader = next(tool for tool in build(s, await s.get(Project, project_id),
                                              await s.get(User, u_row.id), False, role="user")
                       if tool.name == "ghost_task_status")
-        for task, (state, facts, reason) in zip(tasks, cases):
+        for task, (state, facts, reason) in zip(tasks, cases, strict=True):
             hosted, err = await _call(key, "ghost_task_status", {"project": "DESK", "task_id": task.id})
             projected = hosted.get("browser_result", {})
             direct = await reader.fn(task_id=task.id)

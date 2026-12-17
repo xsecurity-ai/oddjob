@@ -113,6 +113,7 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 		f.mu.Lock()
 		f.sessions[v] = who
 		f.mu.Unlock()
+		//nolint:gosec // G124: The synthetic session cookie must transfer on plain HTTP loopback.
 		http.SetCookie(w, &http.Cookie{
 			Name: "sid", Value: v, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		})
@@ -124,14 +125,14 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 			return
 		}
 		if who, ok := signedIn(r); ok {
-			fmt.Fprint(w, strings.Replace(homeHTML, "></p>", ">"+who+"</p>", 1))
+			_, _ = fmt.Fprint(w, strings.Replace(homeHTML, "></p>", ">"+who+"</p>", 1))
 			return
 		}
 		http.Redirect(w, r, "/login", http.StatusFound)
 	})
 	mux.HandleFunc("/signup", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			w.Write([]byte(signupHTML))
+			_, _ = w.Write([]byte(signupHTML))
 			return
 		}
 		email, pw := r.FormValue("email"), r.FormValue("password")
@@ -144,7 +145,7 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 	})
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			w.Write([]byte(loginHTML))
+			_, _ = w.Write([]byte(loginHTML))
 			return
 		}
 		email, pw := r.FormValue("email"), r.FormValue("password")
@@ -155,12 +156,12 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 			// A failed sign-in is a 401 with the form again: the shape
 			// `judge` has to call not-authenticated rather than unknown.
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(loginHTML))
+			_, _ = w.Write([]byte(loginHTML))
 			return
 		}
 		if requireMFA {
 			// One step we deliberately cannot automate: a human code.
-			w.Write([]byte(mfaHTML))
+			_, _ = w.Write([]byte(mfaHTML))
 			return
 		}
 		f.mu.Lock()
@@ -181,14 +182,14 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 		f.mu.Lock()
 		f.sessions = map[string]string{}
 		f.mu.Unlock()
-		w.Write([]byte("all sessions expired"))
+		_, _ = w.Write([]byte("all sessions expired"))
 	})
 	mux.HandleFunc("/private/files", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := signedIn(r); !ok {
 			http.Error(w, "private", http.StatusForbidden)
 			return
 		}
-		fmt.Fprint(w, `<h1>private</h1><a href="/">home</a><form><input type="file"><button>upload</button></form><input type="hidden" value="must-not-leave">`)
+		_, _ = fmt.Fprint(w, `<h1>private</h1><a href="/">home</a><form><input type="file"><button>upload</button></form><input type="hidden" value="must-not-leave">`)
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -196,8 +197,12 @@ func newFixture(t *testing.T, requireMFA bool) *fixture {
 		t.Fatalf("listen: %v", err)
 	}
 	f.addr = ln.Addr().String()
-	f.srv = &http.Server{Handler: mux}
-	go f.srv.Serve(ln)
+	f.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := f.srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			t.Errorf("serve sign-in fixture: %v", err)
+		}
+	}()
 	t.Cleanup(func() { _ = f.srv.Close() })
 	return f
 }
@@ -293,7 +298,7 @@ func TestRecordSignupThenReplay(t *testing.T) {
 	// Nothing recorded carries a value. This is the rule the whole
 	// design is shaped around, and it is asserted on the recorded steps
 	// rather than on a log after the fact.
-	whole, err := json.Marshal(steps)
+	whole, err := json.Marshal(steps) //nolint:gosec // G117: Assert fixture passwords are absent from wire steps.
 	if err != nil {
 		t.Fatalf("the steps do not serialise: %v", err)
 	}
@@ -425,7 +430,7 @@ func TestReplayAfterExpiryGetsAFreshSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expire: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// A fresh browser, so this is a real renewal rather than a cache.
 	second := replay()
@@ -566,7 +571,7 @@ func seedAccount(t *testing.T, f *fixture) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 }
 
 func cookieOf(cs []map[string]any) string {

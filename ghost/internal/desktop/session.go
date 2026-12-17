@@ -103,7 +103,7 @@ func Start(parent context.Context, o Options, origin string) (s *Session, err er
 		return nil, err
 	}
 	// 0700 from the start: the cookie and the profile live here.
-	if err := os.Chmod(mark, 0o700); err != nil {
+	if err := os.Chmod(mark, 0o700); err != nil { //nolint:gosec // G302: a private directory needs owner execute permission to be traversable.
 		_ = os.RemoveAll(mark)
 		cancel()
 		return nil, err
@@ -130,7 +130,7 @@ func Start(parent context.Context, o Options, origin string) (s *Session, err er
 		s.Close()
 		return nil, err
 	}
-	proxy, done, err := scopedProxyFor(key)
+	proxy, done, err := scopedProxyFor(ctx, key)
 	if err != nil {
 		s.Close()
 		return nil, err

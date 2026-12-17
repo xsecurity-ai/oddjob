@@ -22,7 +22,7 @@ import (
 // environment and nothing inherited from the Ghost's own session.
 func startWrapped(ctx context.Context, prefix []string, prog string, args, env []string) (*exec.Cmd, error) {
 	argv := append(append([]string{}, prefix...), prog)
-	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...) //nolint:gosec // G204: local administrator's prefix and the resolved Xvfb binary with generated display arguments.
 	// PATH is passed because the prefix (aa-exec, a launcher) and Xvfb have
 	// to be found; DISPLAY and HOME are not inherited -- an inherited HOME is
 	// whatever directory this Ghost was started from, and an inherited
@@ -89,8 +89,8 @@ func socketpair() (pair, error) {
 	// Close-on-exec on OUR end: the browser and every helper it forks is
 	// execed from this process, and an inherited RFB descriptor in the
 	// browser would be a second way to read the screen.
-	mine := os.NewFile(uintptr(fds[0]), "rfb-local")   //nolint:gosec // fd from Socketpair
-	theirs := os.NewFile(uintptr(fds[1]), "rfb-child") //nolint:gosec // fd from Socketpair
+	mine := os.NewFile(uintptr(fds[0]), "rfb-local")
+	theirs := os.NewFile(uintptr(fds[1]), "rfb-child")
 	c, err := net.FileConn(mine)
 	_ = mine.Close()
 	if err != nil {
@@ -116,11 +116,11 @@ func randomHex(n int) string {
 // session directory under the name the jail expects, and the host copy stays
 // where the X server and x11vnc read it.
 func copyFile(from, to string) error {
-	b, err := os.ReadFile(from)
+	b, err := os.ReadFile(from) //nolint:gosec // G304: source is the Xauthority file created by xauth in the private session directory.
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(to, b, 0o600)
+	return os.WriteFile(to, b, 0o600) //nolint:gosec // G703: destination is the fixed Xauthority path in that directory, before Chromium starts.
 }
 
 // tailWriter keeps the last n bytes written to it.

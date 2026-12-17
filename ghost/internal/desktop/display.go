@@ -77,19 +77,19 @@ func startDisplay(ctx context.Context, o Options, mark string) (*display, error)
 	// The cookie is written with xauth rather than by hand: the format is not
 	// ours to keep, and a hand-built one that a new libXau reads differently
 	// is a display answering "no protocol specified" with no clue why.
-	cookie := exec.CommandContext(ctx, xauth, "-q", "-f", d.Xauth, "source", "-")
+	cookie := exec.CommandContext(ctx, xauth, "-q", "-f", d.Xauth, "source", "-") //nolint:gosec // G204: resolved local xauth and the session-owned cookie path.
 	cookie.Env = []string{"HOME=" + d.Home, "PATH=" + os.Getenv("PATH")}
 	secret := randomHex(16)
 	cookie.Stdin = strings.NewReader(fmt.Sprintf("add :%d MIT-MAGIC-COOKIE-1 %s\n", num, secret))
 	if out, err := cookie.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("could not write the X cookie: %v (%s)", err, firstLine(out))
+		return nil, fmt.Errorf("could not write the X cookie: %w (%s)", err, firstLine(out))
 	}
 	args := []string{fmt.Sprintf(":%d", num), "-screen", "0",
 		fmt.Sprintf("%dx%dx24", o.w(), o.h()), "-nolisten", "tcp", "-auth", d.Xauth}
 	cmd, err := startWrapped(ctx, o.Prefix, xvfb, args,
 		[]string{"XAUTHORITY=" + d.Xauth, "HOME=" + d.Home})
 	if err != nil {
-		return nil, fmt.Errorf("Xvfb would not start: %v", err)
+		return nil, fmt.Errorf("could not start Xvfb: %w", err)
 	}
 	d.cmd = cmd
 	// Wait for the lock FILE the server writes, not for a duration: on a
@@ -99,7 +99,7 @@ func startDisplay(ctx context.Context, o Options, mark string) (*display, error)
 	lock := filepath.Join("/tmp", fmt.Sprintf(".X%d-lock", num))
 	if !waitForDisplay(ctx, lock, cmd.Process.Pid, d.Number) {
 		stopGroup(cmd, 2)
-		return nil, fmt.Errorf("Xvfb did not come up on :%d", num)
+		return nil, fmt.Errorf("display :%d did not come up in Xvfb", num)
 	}
 	d.stopFocus, err = startDisplayFocus(ctx, fmt.Sprintf("/tmp/.X11-unix/X%d", num), secret)
 	if err != nil {
@@ -138,7 +138,7 @@ func startVNC(ctx context.Context, d *display) (*vnc, error) {
 	}
 	pair, err := socketpair()
 	if err != nil {
-		return nil, fmt.Errorf("could not make an RFB socketpair: %v", err)
+		return nil, fmt.Errorf("could not make an RFB socketpair: %w", err)
 	}
 	// `-display` with the screen number this session started, and `-auth`
 	// with the cookie it made: NEVER `-display WAIT:` / `-find` / `-auth
@@ -146,7 +146,7 @@ func startVNC(ctx context.Context, d *display) (*vnc, error) {
 	// operator's X server on a box with two.
 	args := append(x11vncStdioArgs(),
 		"-display", ":"+strconv.Itoa(d.Number), "-auth", d.Xauth)
-	cmd := exec.CommandContext(ctx, x11vnc, args...)
+	cmd := exec.CommandContext(ctx, x11vnc, args...) //nolint:gosec // G204: resolved local x11vnc receives fixed switches and the session's display credentials.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "XAUTHORITY=" + d.Xauth, "HOME=" + d.Home, "LC_ALL=C"}
 	cmd.Stdin = pair.child
 	cmd.Stdout = pair.child
@@ -162,7 +162,7 @@ func startVNC(ctx context.Context, d *display) (*vnc, error) {
 	cmd.SysProcAttr = groupAttr()
 	if err := cmd.Start(); err != nil {
 		pair.close()
-		return nil, fmt.Errorf("x11vnc would not start: %v", err)
+		return nil, fmt.Errorf("x11vnc would not start: %w", err)
 	}
 	// The child's copy belongs to the child: keeping ours open would hold
 	// the socket alive past its death, and the reader would never see EOF.
@@ -241,7 +241,7 @@ func waitForDisplay(ctx context.Context, lock string, pid, number int) bool {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if owner, err := os.ReadFile(lock); err == nil {
+		if owner, err := os.ReadFile(lock); err == nil { //nolint:gosec // G304: generated Xvfb lock path for the allocated display, checked against the child PID.
 			if strings.TrimSpace(string(owner)) != strconv.Itoa(pid) {
 				return false
 			}

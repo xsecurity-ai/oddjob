@@ -141,7 +141,7 @@ func TestTheJailCannotReadTheHost(t *testing.T) {
 	args := append(JailArgs(j, mark), "--", "/bin/sh", "-c",
 		`test -r /opt/chrome/`+filepath.Base(j.Binary)+` && test ! -e "$1" && test ! -e /etc/ssl/private`, "sh", secret)
 	argv := Wrap(testPrefix, bwrap, args)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: test invokes the local sandbox wrapper and a fixed confinement probe.
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("namespace containment check failed: %v (%s)", err, out)

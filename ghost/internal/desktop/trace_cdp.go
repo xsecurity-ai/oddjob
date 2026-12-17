@@ -51,7 +51,7 @@ func (s *Session) attachTrace(ctx context.Context, port string) error {
 	); err != nil {
 		cancelTab()
 		cancelAlloc()
-		return fmt.Errorf("the browser's DevTools endpoint did not answer: %v", err)
+		return fmt.Errorf("the browser's DevTools endpoint did not answer: %w", err)
 	}
 	// The observer and the binding it calls, BEFORE navigation: the
 	// application's first document is then observed like every later one.
@@ -66,14 +66,14 @@ func (s *Session) attachTrace(ctx context.Context, port string) error {
 	})); err != nil {
 		cancelTab()
 		cancelAlloc()
-		return fmt.Errorf("the browser would not install the event observer: %v", err)
+		return fmt.Errorf("the browser would not install the event observer: %w", err)
 	}
 	// The same-origin gate the replay uses, so a page that redirects off the
 	// application is stopped before the cross-origin document commits.
 	if err := livedriver.GateRequests(tabCtx, s.origin); err != nil {
 		cancelTab()
 		cancelAlloc()
-		return fmt.Errorf("the browser origin could not be enforced: %v", err)
+		return fmt.Errorf("the browser origin could not be enforced: %w", err)
 	}
 	s.cancelTrace = func() { cancelTab(); cancelAlloc() }
 	return nil
@@ -99,7 +99,7 @@ func firstPageTarget(ctx context.Context, port string) (target.ID, error) {
 			if last != nil {
 				return "", fmt.Errorf("could not list Chromium tabs: %w", last)
 			}
-			return "", fmt.Errorf("Chromium opened no visible startup tab")
+			return "", fmt.Errorf("no visible startup tab opened in Chromium")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

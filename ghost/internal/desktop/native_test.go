@@ -28,6 +28,7 @@ package desktop
 
 import (
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 
@@ -89,6 +90,7 @@ func newUIApp(t *testing.T) *uiApp {
 		a.posted = r.PostForm.Encode()
 		a.hits["login"]++
 		a.mu.Unlock()
+		//nolint:gosec // G124: The synthetic session cookie must transfer on plain HTTP loopback.
 		http.SetCookie(w, &http.Cookie{Name: "session", Value: "s1", Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, "/home", http.StatusSeeOther)
@@ -215,10 +217,21 @@ func fieldRect(s *Session, selector string) (x, y uint16, ok bool) {
 		X int `json:"x"`
 		Y int `json:"y"`
 	}
-	if json.Unmarshal([]byte(raw), &pt) != nil || pt.X <= 0 || pt.Y <= 0 {
+	if json.Unmarshal([]byte(raw), &pt) != nil || pt.X <= 0 || pt.Y <= 0 || pt.X > math.MaxUint16 || pt.Y > math.MaxUint16 {
 		return 0, 0, false
 	}
 	return uint16(pt.X), uint16(pt.Y), true
+}
+
+func clickDisplay(t *testing.T, v *viewer, x, y int) {
+	t.Helper()
+	if x < 0 || x > math.MaxUint16 || y < 0 || y > math.MaxUint16 {
+		t.Fatalf("click outside RFB coordinate range: (%d, %d)", x, y)
+		return
+	}
+	if err := v.click(uint16(x), uint16(y)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
@@ -242,9 +255,7 @@ func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
 		if !ok {
 			t.Fatalf("no position for %s", item.selector)
 		}
-		if err := v.click(uint16(int(x)+left), uint16(int(y)+top)); err != nil {
-			t.Fatal(err)
-		}
+		clickDisplay(t, v, int(x)+left, int(y)+top)
 		if err := v.typeString(item.value); err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +356,11 @@ func TestNativeClickAndTypeAreRecordedInOrder(t *testing.T) {
 	if n, ok := facts["cookie_count"].(float64); !ok || n < 1 {
 		t.Fatalf("the session's own cookie was not counted: %v", facts)
 	}
-	if jar, ok := end["cookies"].([]any); !ok || len(jar) != 1 || jar[0].(map[string]any)["name"] != "session" {
+	jar, ok := end["cookies"].([]any)
+	if !ok || len(jar) != 1 {
+		t.Fatal("missing bounded origin cookie jar")
+	}
+	if cookie, ok := jar[0].(map[string]any); !ok || cookie["name"] != "session" {
 		t.Fatal("missing bounded origin cookie jar")
 	}
 	// The location of the session is in the facts, and it is the
@@ -623,7 +638,7 @@ func openTestViewer(t *testing.T, ctx context.Context, s *Session) (*viewer, <-c
 	if _, err = io.ReadFull(viewerSide, msg[:]); err != nil || msg[0] != 0 {
 		t.Fatalf("no framebuffer update: type=%d err=%v", msg[0], err)
 	}
-	go io.Copy(io.Discard, viewerSide)
+	go func() { _, _ = io.Copy(io.Discard, viewerSide) }()
 	return v, lines
 }
 
@@ -728,9 +743,7 @@ func TestNativeFilePicker(t *testing.T) {
 			open := func() {
 				t.Helper()
 				// Click the Choose File button rather than the filename label.
-				if err := v.click(uint16(left+35), uint16(top+int(y))); err != nil {
-					t.Fatal(err)
-				}
+				clickDisplay(t, v, left+35, top+int(y))
 				deadline := time.Now().Add(4 * time.Second)
 				for time.Now().Before(deadline) {
 					if len(windowGeometry(t, ctx, s, "Open File")) != 0 {

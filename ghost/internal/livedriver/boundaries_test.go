@@ -24,7 +24,8 @@ func TestTrustedBrowserEventsNotCommandInference(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rec.Close()
-	go io.Copy(io.Discard, conn)
+	// Drain screencast events until the recorder closes the pipe.
+	go func() { _, _ = io.Copy(io.Discard, conn) }()
 	waitTitle(t, rec, "Sign in")
 	ctx, ok := rec.browserContext()
 	if !ok {
@@ -79,7 +80,9 @@ func TestCookiePathsAndRealCrossOriginRequests(t *testing.T) {
 			http.Redirect(w, r, other.URL+"/redirect", http.StatusFound)
 		case "/private/check":
 			w.Header().Set("Content-Type", "text/html")
-			fmt.Fprintf(w, `<p id="who">account</p><iframe src="/child"></iframe><img src="/private/probe"><img src="/other/probe"><img src="%s/image"><script>fetch(%q).catch(()=>{})</script>`, other.URL, other.URL+"/fetch")
+			if _, err := fmt.Fprintf(w, `<p id="who">account</p><iframe src="/child"></iframe><img src="/private/probe"><img src="/other/probe"><img src="%s/image"><script>fetch(%q).catch(()=>{})</script>`, other.URL, other.URL+"/fetch"); err != nil {
+				t.Errorf("write private check fixture: %v", err)
+			}
 		case "/child":
 			http.Error(w, "iframe refused", http.StatusForbidden)
 		default:
@@ -117,8 +120,11 @@ func TestCookiePathsAndRealCrossOriginRequests(t *testing.T) {
 func TestStorageOnlyLoginIsNotACookieSession(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		http.SetCookie(w, &http.Cookie{Name: "analytics", Value: "synthetic-analytics", Path: "/"})
-		fmt.Fprint(w, `<button id="login" onclick="localStorage.setItem('logged','yes');location.reload()">login</button><script>if(localStorage.getItem('logged')==='yes')document.write('<p id="who">account</p>')</script>`)
+		//nolint:gosec // G124: This synthetic cookie must transfer on the plain HTTP loopback fixture.
+		http.SetCookie(w, &http.Cookie{Name: "analytics", Value: "synthetic-analytics", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		if _, err := fmt.Fprint(w, `<button id="login" onclick="localStorage.setItem('logged','yes');location.reload()">login</button><script>if(localStorage.getItem('logged')==='yes')document.write('<p id="who">account</p>')</script>`); err != nil {
+			t.Errorf("write storage-only login fixture: %v", err)
+		}
 	}))
 	defer srv.Close()
 	opt := Options{Browser: browserOrSkip(t)}
@@ -190,7 +196,10 @@ func TestHumanCompletesMFAInLiveRecorder(t *testing.T) {
 	writeCmd(conn, Command{A: "mark", X: p.X, Y: p.Y})
 	waitFor(t, "session after live MFA", filed.Load)
 	steps := rec.Steps()
-	whole, _ := json.Marshal(steps)
+	whole, err := json.Marshal(steps) //nolint:gosec // G117: Assert synthetic OTP is absent from the wire steps.
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !contains(stepKinds(steps), "human") || strings.Contains(string(whole), "135790") {
 		t.Fatal("MFA was not recorded as an opaque human step")
 	}

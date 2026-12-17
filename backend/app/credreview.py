@@ -1,4 +1,5 @@
 """One-shot review of a saved test-account sign-in recording."""
+
 from __future__ import annotations
 
 import json
@@ -8,7 +9,6 @@ from fastapi import HTTPException
 
 from . import credsession, deriveflow, recordertrace
 from .agent import providers
-
 
 _SYSTEM = """Select a repeatable sign-in sequence from the recorded event metadata.
 Return only a JSON object {"steps": [...]} with no prose. Copy only objects
@@ -25,8 +25,16 @@ return {"steps": []}. A proposal still requires a fresh replay to validate it.""
 _METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 _RESOURCES = ("Document", "Fetch", "XHR")
 _CHECKS = ("check", "page")
-_UNFINISHED = ("length", "max_tokens", "max_steps", "tool_calls", "tool_use",
-               "content_filter", "refusal", "model_context_window_exceeded")
+_UNFINISHED = (
+    "length",
+    "max_tokens",
+    "max_steps",
+    "tool_calls",
+    "tool_use",
+    "content_filter",
+    "refusal",
+    "model_context_window_exceeded",
+)
 
 
 def _input_role(event: dict, selector: str) -> str:
@@ -98,17 +106,22 @@ def _metadata(events: list[dict], origin: str) -> list[dict]:
                 refs.append({"navigation": index})
             elif kind == "page":
                 candidates = deriveflow._marker_candidates(event)
-                password_field = row["password_field"] = (
-                    event.get("password_field") is True
-                    or any(deriveflow._PASSWORD_SELECTOR.search(c) for c in candidates)
+                password_field = row["password_field"] = event.get("password_field") is True or any(
+                    deriveflow._PASSWORD_SELECTOR.search(c) for c in candidates
                 )
                 markers = row["markers"] = []
                 for ordinal, marker in enumerate(candidates):
                     role = _marker_role(marker)
                     new = marker not in earlier_markers
-                    markers.append({"marker_index": ordinal, "marker_role": role, "new_marker": new})
-                    if (new and role != "credential-form"
-                            and not password_field and event.get("mfa") is not True):
+                    markers.append(
+                        {"marker_index": ordinal, "marker_role": role, "new_marker": new}
+                    )
+                    if (
+                        new
+                        and role != "credential-form"
+                        and not password_field
+                        and event.get("mfa") is not True
+                    ):
                         refs.extend({check: index, "marker_index": ordinal} for check in _CHECKS)
                 earlier_markers.update(candidates)
             elif kind in ("click", "submit", "keydown") and not deriveflow._other_action(selector):
@@ -138,8 +151,11 @@ def _steps(text: str, metadata: list[dict]) -> list[dict]:
     proposed = answer["steps"]
     if not isinstance(proposed, list) or len(proposed) > deriveflow.MAX_STEPS:
         raise ValueError("invalid review steps")
-    offered = {(*deriveflow._ref(ref), ref.get("marker_index")): ref
-               for row in metadata for ref in row.get("refs", [])}
+    offered = {
+        (*deriveflow._ref(ref), ref.get("marker_index")): ref
+        for row in metadata
+        for ref in row.get("refs", [])
+    }
     accepted = []
     last = -1
     names: set[str] = set()
@@ -159,8 +175,10 @@ def _steps(text: str, metadata: list[dict]) -> list[dict]:
             names.add(name)
         accepted.append(ref)
         last = index
-    if accepted and (not any(kind in accepted[-1] for kind in _CHECKS)
-                     or not any(step.keys() & {"click", "submit", "human"} for step in accepted[:-1])):
+    if accepted and (
+        not any(kind in accepted[-1] for kind in _CHECKS)
+        or not any(step.keys() & {"click", "submit", "human"} for step in accepted[:-1])
+    ):
         raise ValueError("missing sign-in evidence")
     return accepted
 
@@ -172,26 +190,36 @@ async def _no_tools(_tool, _args):
 async def review(session, pr, job, *, user_id: int | None = None) -> dict:
     """Suggest trace references for an authorized recording selected by the caller."""
     if job.state != "done" or job.recording_kind == "signup":
-        raise HTTPException(409, "Review requires a saved sign-in recording; signup cannot be replayed.")
+        raise HTTPException(
+            409, "Review requires a saved sign-in recording; signup cannot be replayed."
+        )
     try:
         doc = recordertrace.open_document(job)
     except (recordertrace.TraceError, ValueError):
         raise HTTPException(404, "The saved recording trace could not be opened.") from None
     if doc.get("kind") != "signin":
-        raise HTTPException(409, "Review requires a saved sign-in recording; signup cannot be replayed.")
+        raise HTTPException(
+            409, "Review requires a saved sign-in recording; signup cannot be replayed."
+        )
     events = doc.get("events")
-    if (doc.get("origin") != job.origin or not isinstance(events, list) or not events
-            or not all(isinstance(event, dict) for event in events)):
+    if (
+        doc.get("origin") != job.origin
+        or not isinstance(events, list)
+        or not events
+        or not all(isinstance(event, dict) for event in events)
+    ):
         raise HTTPException(422, "The recording has no usable sign-in trace.")
 
-    from .routers.agent import _resolve_with_failover
     from .agent.accounting import llm_call_from_reply, usage_totals
     from .agent.taskbudget import Budget
+    from .routers.agent import _resolve_with_failover
 
     try:
         chain = await _resolve_with_failover(session, pr)
     except Exception:
-        raise HTTPException(503, "The agent provider settings could not be loaded for recording review.") from None
+        raise HTTPException(
+            503, "The agent provider settings could not be loaded for recording review."
+        ) from None
     chain = [entry for entry in chain if (entry[4] if entry[0] == "local" else entry[1])]
     if not chain:
         raise HTTPException(503, "No agent provider is configured for recording review.")
@@ -205,7 +233,11 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
     payload = {"events": metadata, "incomplete": bool(doc.get("dropped"))}
     content = json.dumps(payload, separators=(",", ":"))
     if len(content) > 160_000:
-        raise HTTPException(422, "This recording has too much evidence for one review. Try automatic preparation or inspect the trace privately.")
+        raise HTTPException(
+            422,
+            "This recording has too much evidence for one review. "
+            "Try automatic preparation or inspect the trace privately.",
+        )
     messages = [{"role": "user", "content": content}]
     reply = None
     started = datetime.now(UTC)
@@ -223,9 +255,18 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
     if reply is None:
         raise HTTPException(503, "The agent provider could not complete recording review.")
     if pr is not None:
-        session.add(llm_call_from_reply(reply, provider=provider, model=model,
-            project_id=pr.id, user_id=user_id, started_at=started,
-            finished_at=datetime.now(UTC), kind="signin_review"))
+        session.add(
+            llm_call_from_reply(
+                reply,
+                provider=provider,
+                model=model,
+                project_id=pr.id,
+                user_id=user_id,
+                started_at=started,
+                finished_at=datetime.now(UTC),
+                kind="signin_review",
+            )
+        )
         await session.commit()
 
     try:
@@ -236,7 +277,9 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
             flow, _ = deriveflow.flow_from_trace(doc, steps, origin=job.origin)
             credsession.Flow.from_dict(flow).validate()
     except (ValueError, RecursionError):
-        raise HTTPException(502, "The agent provider did not return a valid sign-in proposal.") from None
+        raise HTTPException(
+            502, "The agent provider did not return a valid sign-in proposal."
+        ) from None
     if not steps:
         raise HTTPException(422, "Review could not identify a sign-in sequence from this trace.")
     selected = ", ".join(f"{kind} {index}" for kind, index in map(deriveflow._ref, steps))

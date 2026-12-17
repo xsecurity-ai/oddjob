@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -254,13 +253,6 @@ func (s *Session) observe(t *tracer, payload string) {
 		}
 		t.fire(ev)
 	}
-}
-
-// isInputSelector guards a value that arrives for something that is not a
-// field. Kept as a function so the rule is in one place if it is needed again.
-func isInputSelector(sel string) bool {
-	return strings.HasPrefix(sel, "input[") || strings.HasPrefix(sel, "textarea[") ||
-		strings.Contains(sel, "#") || strings.Contains(sel, "[name=")
 }
 
 // snapshotNow is `tracer.snapshot` from outside the dispatch goroutine.

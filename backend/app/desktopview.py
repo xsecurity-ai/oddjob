@@ -31,6 +31,7 @@ buffers whatever the viewer sends until the Ghost is streaming, so neither
 side can lose the first bytes of the handshake -- which is the one loss
 that makes noVNC fail with a protocol error and no explanation.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -84,8 +85,9 @@ class DesktopView:
 
 async def _serve(ws: WebSocket, scope) -> None:
     await ws.accept()
-    qs = {k: v[0] for k, v in parse_qs(
-        (scope.get("query_string") or b"").decode("latin-1")).items()}
+    qs = {
+        k: v[0] for k, v in parse_qs((scope.get("query_string") or b"").decode("latin-1")).items()
+    }
     project_code = unquote(qs.get("project", "")).strip().upper()
     # `viewer` names the KIND of viewer, which today is only `desktop`. It
     # is checked rather than ignored so a future kind cannot be selected by
@@ -109,15 +111,19 @@ async def _serve(ws: WebSocket, scope) -> None:
         if user is None:
             await _close(ws, "not signed in", 1008)
             return
-        pr = (await session.execute(
-            select(Project).where(Project.code == project_code))).scalar_one_or_none()
+        pr = (
+            await session.execute(select(Project).where(Project.code == project_code))
+        ).scalar_one_or_none()
         if pr is None:
             await _close(ws, f"no project {project_code!r}", 1008)
             return
         role = await effective_role(session, user, pr.id)
         if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            await _close(ws, f"watching a recording needs `user` on "
-                             f"{pr.code}; you have {role or 'no access'}", 1008)
+            await _close(
+                ws,
+                f"watching a recording needs `user` on {pr.code}; you have {role or 'no access'}",
+                1008,
+            )
             return
         job = await session.get(BrowserJob, job_id)
         if job is None or job.project_id != pr.id or job.closed_at is not None:
@@ -131,12 +137,21 @@ async def _serve(ws: WebSocket, scope) -> None:
             return
         if job.account_id is not None:
             account = await session.get(TestAccount, job.account_id)
-            if (account is None or account.project_id != pr.id
-                    or account.origin != job.origin or account.retired_at is not None):
+            if (
+                account is None
+                or account.project_id != pr.id
+                or account.origin != job.origin
+                or account.retired_at is not None
+            ):
                 await _close(ws, "this recording has no active account on this origin", 1008)
                 return
         ghost = await session.get(Agent, job.agent_id) if job.agent_id else None
-        if ghost is None or ghost.project_id != pr.id or ghost.status == "disabled" or not ghost.kex_public_key:
+        if (
+            ghost is None
+            or ghost.project_id != pr.id
+            or ghost.status == "disabled"
+            or not ghost.kex_public_key
+        ):
             await _close(ws, "the assigned Ghost has no sealed project channel", 1008)
             return
 
@@ -155,21 +170,24 @@ async def _serve(ws: WebSocket, scope) -> None:
         # resume the first one's framebuffer, and replaying pixels to it
         # would show a desktop with no working mouse. Refused honestly --
         # reopen the recording instead.
-        await _close(ws, "this recording's desktop has already been opened; "
-                         "RFB cannot be resumed by a second viewer. Stop this "
-                         "recording and open a new one.", 1008)
+        await _close(
+            ws,
+            "this recording's desktop has already been opened; "
+            "RFB cannot be resumed by a second viewer. Stop this "
+            "recording and open a new one.",
+            1008,
+        )
         return
     rec.viewer = user.id
     rec.viewer_attached = True
     try:
-        await ws.send_text(_frame("ready", job=job.id, origin=job.origin,
-                                  viewer="desktop"))
+        await ws.send_text(_frame("ready", job=job.id, origin=job.origin, viewer="desktop"))
         if not await _open(ws, rec):
             return
         await _pump(ws, rec)
     except WebSocketDisconnect:
         pass
-    except Exception as e:                            # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
         log.warning("desktop viewer %d ended: %s", job.id, type(e).__name__)
     finally:
         if rec.viewer == user.id:
@@ -191,13 +209,17 @@ async def _open(ws: WebSocket, rec) -> bool:
     while not rec.stream and loop.time() < deadline:
         await asyncio.sleep(0.2)
     if not rec.stream:
-        await _fail(ws, rec, 1011,
-                    "no browser has attached to this recording yet, so there "
-                    "is no desktop to show")
+        await _fail(
+            ws,
+            rec,
+            1011,
+            "no browser has attached to this recording yet, so there is no desktop to show",
+        )
         return False
     if not await live.open_desktop(rec.job_id):
-        await _fail(ws, rec, 1011, "the browser's stream is not reachable; "
-                                   "the desktop was not opened")
+        await _fail(
+            ws, rec, 1011, "the browser's stream is not reachable; the desktop was not opened"
+        )
         return False
     return True
 
@@ -207,7 +229,7 @@ async def _fail(ws: WebSocket, rec, code: int, why: str) -> None:
     rec.note = why
     try:
         await ws.close(code=code, reason=why[:120])
-    except Exception:                                 # noqa: BLE001
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -222,7 +244,8 @@ async def _pump(ws: WebSocket, rec) -> None:
     from_viewer = asyncio.create_task(_from_viewer(ws, rec))
     try:
         done, pending = await asyncio.wait(
-            {from_ghost, from_viewer}, return_when=asyncio.FIRST_COMPLETED)
+            {from_ghost, from_viewer}, return_when=asyncio.FIRST_COMPLETED
+        )
         for t in pending:
             t.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -261,8 +284,7 @@ async def _from_viewer(ws: WebSocket, rec) -> None:
             # client mistake; it is NOT echoed back as JSON (that would be
             # RFB garbage to the other end) and it must not reach the RFB
             # server as bytes. Ignored, logged.
-            log.info("desktop viewer %d: ignored a text frame after ready",
-                     rec.job_id)
+            log.info("desktop viewer %d: ignored a text frame after ready", rec.job_id)
 
 
 async def _close(ws: WebSocket, why: str, code: int) -> None:
@@ -271,7 +293,7 @@ async def _close(ws: WebSocket, why: str, code: int) -> None:
     try:
         await ws.send_text(_frame("error", detail=why))
         await ws.close(code=code)
-    except Exception:                                 # noqa: BLE001
+    except Exception:  # noqa: BLE001
         pass
 
 

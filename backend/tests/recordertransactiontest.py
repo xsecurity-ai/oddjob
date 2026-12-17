@@ -14,8 +14,19 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import livedrive
 from app.db import SessionLocal
-from app.models import (Agent, AuditEvent, BrowserJob, Event, Project, Target,
-                        TargetShare, TestAccount, TestAccountSecret, TestSession, User)
+from app.models import (
+    Agent,
+    AuditEvent,
+    BrowserJob,
+    Event,
+    Project,
+    Target,
+    TargetShare,
+    TestAccount,
+    TestAccountSecret,
+    TestSession,
+    User,
+)
 from app.routers.accounts import start_recording
 from app.routers.agents import _desired_browsers
 

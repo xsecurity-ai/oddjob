@@ -48,6 +48,7 @@ A recording that is never saved leaves nothing: the browser is closed by
 the Ghost when the job leaves its heartbeat set, this process drops what it
 held, and a typed value that was never saved is gone with it.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -122,8 +123,9 @@ async def _serve(ws: WebSocket, scope) -> None:
     log is what somebody reads tomorrow.
     """
     await ws.accept()
-    qs = {k: v[0] for k, v in parse_qs(
-        (scope.get("query_string") or b"").decode("latin-1")).items()}
+    qs = {
+        k: v[0] for k, v in parse_qs((scope.get("query_string") or b"").decode("latin-1")).items()
+    }
     project_code = unquote(qs.get("project", "")).strip().upper()
     try:
         opening = await asyncio.wait_for(ws.receive_json(), timeout=10)
@@ -147,29 +149,36 @@ async def _serve(ws: WebSocket, scope) -> None:
             return
         role = await effective_role(session, user, pr.id)
         if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            await _close(ws, f"recording a test account needs `user` on "
-                             f"{pr.code}; you have {role or 'no access'}",
-                         1008)
+            await _close(
+                ws,
+                f"recording a test account needs `user` on "
+                f"{pr.code}; you have {role or 'no access'}",
+                1008,
+            )
             return
         job = await session.get(BrowserJob, job_id)
         if job is None or job.project_id != pr.id or job.closed_at is not None:
             await _close(ws, "no such recording job", 1008)
             return
         if job.requested_by != user.id:
-            await _close(ws, "this recording belongs to another operator",
-                         1008)
+            await _close(ws, "this recording belongs to another operator", 1008)
             return
         if not token or job.owner_token_hash != _hash(token):
             await _close(ws, "wrong owner token for this recording", 1008)
             return
         if job.account_id is not None:
             account = await session.get(TestAccount, job.account_id)
-            if (account is None or account.project_id != pr.id or
-                    account.origin != job.origin or account.retired_at is not None):
+            if (
+                account is None
+                or account.project_id != pr.id
+                or account.origin != job.origin
+                or account.retired_at is not None
+            ):
                 await _close(ws, "this recording has no active account on this origin", 1008)
                 return
 
         from .routers.agents import sealed_key
+
         ghost = await session.get(Agent, job.agent_id)
         key = await sealed_key(session, ghost) if ghost is not None else None
         if key is None or ghost.project_id != pr.id or ghost.status == "disabled":
@@ -179,16 +188,22 @@ async def _serve(ws: WebSocket, scope) -> None:
             await _close(ws, "this recording is already being driven", 1008)
             return
         await session.commit()  # Release authentication reads before waiting on the Ghost.
-        live.open(job.id, ghost.id, pr.id, key=key, nonce=job.owner_token_hash,
-                  origin=job.origin)
+        live.open(job.id, ghost.id, pr.id, key=key, nonce=job.owner_token_hash, origin=job.origin)
         state = _State(job=job, project=pr, user=user, session=session)
         try:
-            await ws.send_text(_frame("hello", job=job.id, origin=job.origin,
-                                      project=pr.code, kind=job.recording_kind or "signup"))
+            await ws.send_text(
+                _frame(
+                    "hello",
+                    job=job.id,
+                    origin=job.origin,
+                    project=pr.code,
+                    kind=job.recording_kind or "signup",
+                )
+            )
             await _loop(ws, state)
         except WebSocketDisconnect:
             pass
-        except Exception as e:                            # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             log.warning("recording %d ended: %s", state.job_id, type(e).__name__)
         finally:
             await _finish(state)
@@ -196,8 +211,8 @@ async def _serve(ws: WebSocket, scope) -> None:
 
 class _State:
     """One socket’s recording, held in memory until an explicit save."""
-    def __init__(self, *, job: BrowserJob, project: Project, user: User,
-                 session):
+
+    def __init__(self, *, job: BrowserJob, project: Project, user: User, session):
         self.job = job
         #: Kept here, not read off `job`, once the save drops the lock.
         self.job_id = job.id
@@ -264,7 +279,9 @@ async def _loop(ws: WebSocket, st: _State) -> None:
             except ValueError:
                 m = None
             if not isinstance(m, dict):
-                await ws.send_text(_frame("error", detail="frame must be a JSON object", status=422))
+                await ws.send_text(
+                    _frame("error", detail="frame must be a JSON object", status=422)
+                )
             elif m.get("t") == "stop":
                 if saving is not None:
                     saving.cancel()
@@ -289,8 +306,7 @@ async def _loop(ws: WebSocket, st: _State) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _watch_attach(ws: WebSocket, st: _State,
-                        pump: asyncio.Task) -> None:
+async def _watch_attach(ws: WebSocket, st: _State, pump: asyncio.Task) -> None:
     """Tell the dialog when the Ghost's browser is actually up.
 
     The job row is created by the dialog's POST and the browser by the
@@ -315,11 +331,17 @@ async def _watch_attach(ws: WebSocket, st: _State,
             # beat will open it. Telling the dialog this is an error would
             # end a recording that was about to start -- which is what
             # happened the first time a job was retargeted.
-            await ws.send_text(_frame(
-                "slow", detail=("no ghost has opened this browser yet. The "
-                                "recording is still waiting: a ghost has to "
-                                "be online with its shell tunnel connected. "
-                                "Close this dialog to cancel.")))
+            await ws.send_text(
+                _frame(
+                    "slow",
+                    detail=(
+                        "no ghost has opened this browser yet. The "
+                        "recording is still waiting: a ghost has to "
+                        "be online with its shell tunnel connected. "
+                        "Close this dialog to cancel."
+                    ),
+                )
+            )
             return
         await asyncio.sleep(0.5)
 
@@ -393,30 +415,40 @@ async def _on_browser(ws: WebSocket, st: _State, msg: dict) -> bool:
         return True
     if t == "trace_end":
         await _collect_trace(st, msg)
-        await ws.send_text(_frame("trace_end", events=len(st.trace),
-                                  dropped=st.trace_dropped))
+        await ws.send_text(_frame("trace_end", events=len(st.trace), dropped=st.trace_dropped))
         return True
     if t == "error":
         # The Ghost refusing or failing something. Rendered to the operator
         # as the sentence it is, and NOT kept: it is a diagnosis, not a
         # step, and a flow built from it would be a flow with a made-up
         # step in it.
-        await ws.send_text(_frame("error", detail=msg.get("detail") or
-                                  "the browser reported an error"))
+        await ws.send_text(
+            _frame("error", detail=msg.get("detail") or "the browser reported an error")
+        )
         return True
     if st.desktop_ready:
         return False
     if t == "page":
-        await ws.send_text(_frame("page", url=msg.get("url"),
-                                  title=msg.get("title"),
-                                  status=msg.get("status"),
-                                  screenshot=msg.get("screenshot")))
+        await ws.send_text(
+            _frame(
+                "page",
+                url=msg.get("url"),
+                title=msg.get("title"),
+                status=msg.get("status"),
+                screenshot=msg.get("screenshot"),
+            )
+        )
         return True
     if t == "session":
         facts = credsession.AuthFacts.from_dict(msg.get("facts"))
         state, _ = credsession.judge(facts)
         cookies = msg.get("cookies")
-        if facts.origin == st.job.origin and state == credsession.STATE_AUTHENTICATED and isinstance(cookies, list) and 0 < len(cookies) <= 100:
+        if (
+            facts.origin == st.job.origin
+            and state == credsession.STATE_AUTHENTICATED
+            and isinstance(cookies, list)
+            and 0 < len(cookies) <= 100
+        ):
             st.session_facts, st.cookies = msg["facts"], cookies
         return True
     if t == "step":
@@ -428,11 +460,11 @@ async def _on_browser(ws: WebSocket, st: _State, msg: dict) -> bool:
         st.job.state = "needs_human"
         note = {
             "mfa": "The application is asking for a one-time code. Type it "
-                   "below: it goes straight into the page and is never "
-                   "shown to the model.",
+            "below: it goes straight into the page and is never "
+            "shown to the model.",
             "failed": "The flow did not reach a signed-in page. You can "
-                      "drive the page yourself and carry on, or stop and "
-                      "record again.",
+            "drive the page yourself and carry on, or stop and "
+            "record again.",
         }.get(why, "The browser needs you.")
         st.job.note = note
         await st.session.commit()
@@ -442,9 +474,9 @@ async def _on_browser(ws: WebSocket, st: _State, msg: dict) -> bool:
         # An interaction the recorder would not name. The operator is
         # told WHICH one, because a silently unrecorded click is a
         # click their replay will not make.
-        await ws.send_text(_frame(
-            "dropped", detail=msg.get("detail") or "an interaction could "
-                            "not be recorded"))
+        await ws.send_text(
+            _frame("dropped", detail=msg.get("detail") or "an interaction could not be recorded")
+        )
         return True
     if t == "bye":
         st.done = True
@@ -455,6 +487,7 @@ async def _on_browser(ws: WebSocket, st: _State, msg: dict) -> bool:
 
 async def _collect_trace(st: _State, msg: dict) -> None:
     from . import recordertrace
+
     if st.trace_ended:
         return
     if msg.get("t") == "trace":
@@ -462,8 +495,10 @@ async def _collect_trace(st: _State, msg: dict) -> None:
         if event is None:
             return
         size = recordertrace.size(event) + 1
-        if (len(st.trace) >= recordertrace.MAX_EVENTS
-                or st.trace_bytes + size > recordertrace.MAX_BYTES // 2):
+        if (
+            len(st.trace) >= recordertrace.MAX_EVENTS
+            or st.trace_bytes + size > recordertrace.MAX_BYTES // 2
+        ):
             st.trace_dropped += 1
             return
         st.trace.append(event)
@@ -471,8 +506,11 @@ async def _collect_trace(st: _State, msg: dict) -> None:
         return
     st.trace_facts = recordertrace.facts(msg.get("facts"))
     cookies = msg.get("cookies")
-    if (isinstance(cookies, list) and len(cookies) <= 100
-            and recordertrace.size({"cookies": cookies}) <= recordertrace.MAX_BYTES // 4):
+    if (
+        isinstance(cookies, list)
+        and len(cookies) <= 100
+        and recordertrace.size({"cookies": cookies}) <= recordertrace.MAX_BYTES // 4
+    ):
         st.trace_cookies = cookies
     st.trace_ended = True
     st._trace_event.set()
@@ -500,9 +538,12 @@ def _append_step(st: _State, step: dict) -> None:
 async def _draft(st: _State) -> dict:
     # Drafts and page contents remain in memory until an explicit save.
     need = [n for n in _needed(st.steps) if not st.values.get(n, {}).get("value")]
-    return {"steps": list(st.steps), "origins": list(st.origins),
-            "need": need, "have": sorted(k for k, v in st.values.items()
-                                         if v.get("value"))}
+    return {
+        "steps": list(st.steps),
+        "origins": list(st.origins),
+        "need": need,
+        "have": sorted(k for k, v in st.values.items() if v.get("value")),
+    }
 
 
 def _needed(steps: list[dict]) -> list[str]:
@@ -527,7 +568,9 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
             st.finishing = True
             if not await live.write(st.job_id, b'{"a":"finish"}\n') and not st.trace_ended:
                 st.finishing = False
-                await ws.send_text(_frame("error", detail="the browser is not connected", status=409))
+                await ws.send_text(
+                    _frame("error", detail="the browser is not connected", status=409)
+                )
                 return
         await ws.send_text(_frame("finish_ack"))
         return
@@ -535,7 +578,9 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
         await _save(ws, st, m)
         return
     if st.desktop_ready:
-        await ws.send_text(_frame("error", detail="use the desktop to drive this browser", status=422))
+        await ws.send_text(
+            _frame("error", detail="use the desktop to drive this browser", status=422)
+        )
         return
     if t in ("mint", "held"):
         name = str(m.get("name") or "")
@@ -546,19 +591,38 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
             spec = {"value": credsession.mint(), "origin": credsession.ORIGIN_MINTED}
         else:
             if st.account_id is None:
-                await ws.send_text(_frame("error", detail="this recording has no existing account", status=409))
+                await ws.send_text(
+                    _frame("error", detail="this recording has no existing account", status=409)
+                )
                 return
             # Retiring an account after the socket opens must revoke future
             # fills too. Hold its row lock until the Ghost is sent the value.
-            account = await st.session.get(TestAccount, st.account_id, with_for_update=True,
-                                           populate_existing=True)
-            if (account is None or account.project_id != st.project.id or
-                    account.origin != st.job.origin or account.retired_at is not None):
+            account = await st.session.get(
+                TestAccount, st.account_id, with_for_update=True, populate_existing=True
+            )
+            if (
+                account is None
+                or account.project_id != st.project.id
+                or account.origin != st.job.origin
+                or account.retired_at is not None
+            ):
                 await st.session.commit()
-                await ws.send_text(_frame("error", detail="this recording has no active account on this origin", status=409))
+                await ws.send_text(
+                    _frame(
+                        "error",
+                        detail="this recording has no active account on this origin",
+                        status=409,
+                    )
+                )
                 return
-            row = (await st.session.execute(select(TestAccountSecret).where(
-                TestAccountSecret.account_id == st.account_id, TestAccountSecret.name == name))).scalar_one_or_none()
+            row = (
+                await st.session.execute(
+                    select(TestAccountSecret).where(
+                        TestAccountSecret.account_id == st.account_id,
+                        TestAccountSecret.name == name,
+                    )
+                )
+            ).scalar_one_or_none()
             if row is None:
                 await st.session.commit()
                 await ws.send_text(_frame("error", detail="no held value by that name", status=404))
@@ -570,7 +634,7 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
                 await ws.send_text(_frame("error", detail=str(e), status=409))
                 return
         st.values[name] = spec
-        action = {"a":"human", "text":spec["value"], "name":name}
+        action = {"a": "human", "text": spec["value"], "name": name}
         sent = await live.write(st.job_id, (json.dumps(action) + "\n").encode())
         if t == "held":
             await st.session.commit()
@@ -579,15 +643,24 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
         return
     action: dict = {}
     if t in ("act", "mark"):
-        action = {"a": t, "action": m.get("action"), "x": m.get("x"),
-                  "y": m.get("y")}
+        action = {"a": t, "action": m.get("action"), "x": m.get("x"), "y": m.get("y")}
     elif t == "key":
         action = {"a": "key", "keys": m.get("keys")}
     elif t == "nav":
         from urllib.parse import urlsplit
+
         url = str(m.get("url") or "")
-        if credsession.origin_of(url) != st.job.origin or urlsplit(url).query or urlsplit(url).fragment:
-            await ws.send_text(_frame("error", detail="navigation must stay on the account origin and omit query or fragment"))
+        if (
+            credsession.origin_of(url) != st.job.origin
+            or urlsplit(url).query
+            or urlsplit(url).fragment
+        ):
+            await ws.send_text(
+                _frame(
+                    "error",
+                    detail="navigation must stay on the account origin and omit query or fragment",
+                )
+            )
             return
         action = {"a": "nav", "url": url}
     elif t == "human":
@@ -597,17 +670,20 @@ async def _on_frame(ws: WebSocket, st: _State, m: dict) -> None:
         if not isinstance(m.get("text"), str):
             return
         if m.get("name") and credsession.name_ok(str(m["name"])):
-            st.values[str(m["name"])] = {
-                "value": m["text"], "origin": credsession.ORIGIN_SUPPLIED}
+            st.values[str(m["name"])] = {"value": m["text"], "origin": credsession.ORIGIN_SUPPLIED}
         action = {"a": "human", "text": m["text"], "name": m.get("name") or ""}
     else:
         await ws.send_text(_frame("error", detail=f"unknown frame {t!r}"))
         return
     if not await live.write(st.job.id, (json.dumps(action) + "\n").encode()):
-        await ws.send_text(_frame(
-            "error", status=409,
-            detail="the browser is not connected -- the ghost's tunnel may "
-                   "have dropped. Nothing was sent."))
+        await ws.send_text(
+            _frame(
+                "error",
+                status=409,
+                detail="the browser is not connected -- the ghost's tunnel may "
+                "have dropped. Nothing was sent.",
+            )
+        )
 
 
 async def _save(ws: WebSocket, st: _State, m: dict) -> None:
@@ -625,8 +701,9 @@ async def _save(ws: WebSocket, st: _State, m: dict) -> None:
 
 async def _persist(ws: WebSocket, st: _State, m: dict, *, native: bool) -> None:
     try:
-        job = await st.session.get(BrowserJob, st.job_id, with_for_update=True,
-                                   populate_existing=True)
+        job = await st.session.get(
+            BrowserJob, st.job_id, with_for_update=True, populate_existing=True
+        )
         if job is None or job.closed_at is not None or job.state == "done":
             raise credaccounts.Refused(409, "this recording has already been saved or ended")
         st.job = job
@@ -634,33 +711,64 @@ async def _persist(ws: WebSocket, st: _State, m: dict, *, native: bool) -> None:
         st.user = await st.session.get(User, job.requested_by, populate_existing=True)
         account_id = job.account_id
         if account_id != st.account_id:
-            raise credaccounts.Refused(409, "the account selected for this recording is no longer available")
-        if "account_id" in m and credaccounts.recording_id(m["account_id"], "account_id") != account_id:
+            raise credaccounts.Refused(
+                409, "the account selected for this recording is no longer available"
+            )
+        if (
+            "account_id" in m
+            and credaccounts.recording_id(m["account_id"], "account_id") != account_id
+        ):
             raise credaccounts.Refused(409, "the recording account was selected when it opened")
         kind = job.recording_kind or m.get("kind", "signup")
         if job.recording_kind and m.get("kind", kind) != kind:
             raise credaccounts.Refused(409, "the recording kind was selected when it opened")
-        args = dict(label=m.get("label", "") or job.note or "", origin=job.origin,
-                    kind=kind, target_id=m.get("target_id"), account_id=account_id,
-                    allow_invalid_tls=bool(job.allow_invalid_tls))
+        args = {
+            "label": m.get("label", "") or job.note or "",
+            "origin": job.origin,
+            "kind": kind,
+            "target_id": m.get("target_id"),
+            "account_id": account_id,
+            "allow_invalid_tls": bool(job.allow_invalid_tls),
+        }
         if native:
             if not st.trace_ended:
-                raise credaccounts.Refused(409, "the browser has not sent its trace end; the incomplete recording was not saved")
+                raise credaccounts.Refused(
+                    409,
+                    "the browser has not sent its trace end; "
+                    "the incomplete recording was not saved",
+                )
             if not st.trace:
                 raise credaccounts.Refused(422, "the trace is empty; the recording was not saved")
-            account = await credaccounts.save_native_recording(st.session, st.project, st.user, **args)
-            await credaccounts.save_trace(st.session, job, events=st.trace,
-                                          facts=st.trace_facts, cookies=st.trace_cookies,
-                                          dropped=st.trace_dropped)
+            account = await credaccounts.save_native_recording(
+                st.session, st.project, st.user, **args
+            )
+            await credaccounts.save_trace(
+                st.session,
+                job,
+                events=st.trace,
+                facts=st.trace_facts,
+                cookies=st.trace_cookies,
+                dropped=st.trace_dropped,
+            )
         else:
-            flow = {"steps": st.steps, "origins": st.origins,
-                    "recorded_by": credsession.RECORDED_LIVE}
+            flow = {
+                "steps": st.steps,
+                "origins": st.origins,
+                "recorded_by": credsession.RECORDED_LIVE,
+            }
             account = await credaccounts.save_recording(
-                st.session, st.project, st.user, flow=flow, values=st.values, **args)
+                st.session, st.project, st.user, flow=flow, values=st.values, **args
+            )
             if st.session_facts and st.cookies:
                 state, detail = credsession.judge(credsession.AuthFacts.from_dict(st.session_facts))
-                await credaccounts.record_result(st.session, account, state=state, detail=detail,
-                                                 agent_id=job.agent_id, cookies=st.cookies)
+                await credaccounts.record_result(
+                    st.session,
+                    account,
+                    state=state,
+                    detail=detail,
+                    agent_id=job.agent_id,
+                    cookies=st.cookies,
+                )
         job.account_id = account.id
         job.recording_kind = kind
         job.state = "done"
@@ -684,10 +792,19 @@ async def _persist(ws: WebSocket, st: _State, m: dict, *, native: bool) -> None:
     st.done = True
     if native:
         await live.write(st.job_id, b'{"a":"stop"}\n')
-    await ws.send_text(_frame("saved", recording_id=st.job_id, account_id=account.id,
-                              label=account.label, kind=account.kind,
-                              recording_kind=job.recording_kind, has_trace=bool(job.trace_sealed),
-                              trace_events=job.trace_events or 0, trace_dropped=job.trace_dropped or 0))
+    await ws.send_text(
+        _frame(
+            "saved",
+            recording_id=st.job_id,
+            account_id=account.id,
+            label=account.label,
+            kind=account.kind,
+            recording_kind=job.recording_kind,
+            has_trace=bool(job.trace_sealed),
+            trace_events=job.trace_events or 0,
+            trace_dropped=job.trace_dropped or 0,
+        )
+    )
 
 
 async def _finish(st: _State) -> None:
@@ -712,13 +829,14 @@ async def _finish(st: _State) -> None:
         return
     try:
         await st.session.rollback()
-        job = await st.session.get(BrowserJob, st.job_id, with_for_update=True,
-                                   populate_existing=True)
+        job = await st.session.get(
+            BrowserJob, st.job_id, with_for_update=True, populate_existing=True
+        )
         if job is not None and job.closed_at is None:
             job.closed_at = _now()
             job.state = "cancelled"
         await st.session.commit()
-    except Exception:                                   # noqa: BLE001
+    except Exception:  # noqa: BLE001
         log.info("recording %d: could not close the job row", st.job_id)
 
 
@@ -745,5 +863,4 @@ async def _user(ws: WebSocket, session) -> User | None:
 async def _project(session, code: str) -> Project | None:
     if not code:
         return None
-    return (await session.execute(
-        select(Project).where(Project.code == code))).scalar_one_or_none()
+    return (await session.execute(select(Project).where(Project.code == code))).scalar_one_or_none()

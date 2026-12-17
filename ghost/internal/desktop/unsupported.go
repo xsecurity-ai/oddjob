@@ -1,5 +1,6 @@
 //go:build !linux
 
+// Package desktop provides the native browser recording interface, which requires Linux.
 package desktop
 
 import (

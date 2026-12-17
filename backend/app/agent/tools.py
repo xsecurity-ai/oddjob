@@ -1465,7 +1465,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": "test accounts are per engagement; pick a "
                              "project first", "status": 404}
         if rank < ROLE_ORDER["user"]:
-            return {"error": "renewal and visiting require user access on this project", "status": 403}
+            return {
+                "error": "renewal and visiting require user access on this project", "status": 403,
+            }
         if not allow_writes:
             return {"error": "requesting a renewal queues Ghost work; enable writes", "status": 403}
         try:
@@ -1482,7 +1484,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if focus is not None:
             from ..scopegate import task_hosts
             if any(not focus.allows(host) for host in task_hosts({"url": account.origin})):
-                return {"error": "the account origin is outside this target-bound session", "status": 403}
+                return {
+                    "error": "the account origin is outside this target-bound session",
+                    "status": 403,
+                }
         return await _via(renew_session, account_id=account.id, agent_id=agent_id,
                           visit_path=visit_path, user=user, pr=project, session=session)
 
@@ -1507,7 +1512,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                             if all(focus.allows(h)
                                    for h in task_hosts({"url": r.get("origin") or ""}))]
         return {"recordings": got["items"], "returned": len(got["items"]),
-                "note": ("metadata only; use Credentials review or an authorized private MCP client for the evidence. "
+                "note": ("metadata only; use Credentials review or an authorized "
+                         "private MCP client for the evidence. "
                          "A recording whose validation is "
                          "`pending` has a derived flow that has not been "
                          "proven yet.")}
@@ -1525,8 +1531,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": "saving a sign-in flow writes an account and "
                              "queues a Ghost replay; enable writes", "status": 403}
         if focus is not None:
-            from ..scopegate import task_hosts
             from ..models import BrowserJob
+            from ..scopegate import task_hosts
             job = await session.get(BrowserJob, int(recording_id))
             if job is None or job.project_id != project.id:
                 return {"error": f"no recording {recording_id} on this engagement",
@@ -1564,7 +1570,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
             from ..browserkinds import agent_result, task_note
             from ..scopegate import task_hosts
             if focus is not None and any(not focus.allows(h) for h in task_hosts(_as_args(t.args))):
-                return {"error": "this browser task is outside this target-bound session", "status": 403}
+                return {
+                    "error": "this browser task is outside this target-bound session",
+                    "status": 403,
+                }
             out["browser_result"] = agent_result(t.output)
             out["summary"] = task_note(t.status, t.summary)
             out["error"] = task_note(t.status, t.error)
@@ -2161,6 +2170,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "type": {"type": "string",
                             "enum": ["", "target", "vuln", "service"]},
                    "limit": {"type": "integer"}}, ["tag"]), tagged_items),
+        Tool("list_test_recordings",
+             "Recordings made on this engagement's own applications: what each "
+             "one was (signup or signin), its origin, how many trace events it "
+             "holds and whether a flow derived from it has been proven by a "
+             "fresh replay yet. Metadata only; use Credentials or an authorized "
+             "private MCP session to inspect evidence.",
+             _obj({"origin": {"type": "string",
+                              "description": "only recordings on this origin"},
+                   "limit": {"type": "integer"}}),
+             list_test_recordings),
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
@@ -3411,16 +3430,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
         ["type", "tags"])
 
     return reads + [
-        Tool("list_test_recordings",
-             "Recordings made on this engagement's own applications: what each "
-             "one was (signup or signin), its origin, how many trace events it "
-             "holds and whether a flow derived from it has been proven by a "
-             "fresh replay yet. Metadata only; use Credentials or an authorized "
-             "private MCP session to inspect evidence.",
-             _obj({"origin": {"type": "string",
-                              "description": "only recordings on this origin"},
-                   "limit": {"type": "integer"}}),
-             list_test_recordings),
         Tool("save_test_signin_flow",
              "Derive and save a sign-in flow from a recording's trace, then queue "
              "a FRESH browser replay to prove it. `steps` is a list where each "
@@ -3677,7 +3686,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "all_active": {"type": "boolean"},
                    "limit": {"type": "integer"}}, []),
              cancel_ghost_tasks, writes=True),
-        Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, use Renew from Credentials or record again.",
+        Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, "
+             "use Renew from Credentials or record again.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True),
         Tool("set_ghost_task_priority",

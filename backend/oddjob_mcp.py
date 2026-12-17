@@ -828,6 +828,10 @@ _PROXY_MCP_ONLY = (
 #: to stop. "Same product, two front doors, different answers
 #: depending which one you came in by" is what the suite is guarding.
 MCP_ONLY: dict[str, str] = {
+    "get_test_recording":
+        "The full trace can contain application traffic and recorded credentials. "
+        "It is available only to an authorized private MCP client; the in-product "
+        "assistant can list recording metadata with `list_test_recordings`.",
     "create_poc":
         "A PoC record is a claim that somebody DEMONSTRATED a thing -- "
         "not that a scanner reported it. An MCP caller is the "

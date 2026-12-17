@@ -6,7 +6,6 @@ package desktop
 // session cookie, and a signed-in page. Loopback only.
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -57,7 +56,8 @@ func newTestApp(t *testing.T) *testApp {
 		seen := r.PostForm.Encode()
 		a.mu.Unlock()
 		_ = seen
-		http.SetCookie(w, &http.Cookie{Name: "session", Value: "s1", Path: "/", HttpOnly: true})
+		//nolint:gosec // G124: The synthetic session cookie must transfer on plain HTTP loopback.
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "s1", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, "/home", http.StatusSeeOther)
 	})
 	a.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5e9}
@@ -65,5 +65,3 @@ func newTestApp(t *testing.T) *testApp {
 	t.Cleanup(func() { _ = a.srv.Close() })
 	return a
 }
-
-func (a *testApp) home() string { return fmt.Sprintf("%s/home", a.url()) }

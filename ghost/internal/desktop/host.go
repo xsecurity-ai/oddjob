@@ -16,8 +16,8 @@ import (
 // scopedProxyFor is the origin rule from `livedriver`, SHARED rather than
 // copied: one implementation of "this browser may reach this origin" for the
 // recording and for the replay, so the two cannot disagree.
-func scopedProxyFor(origin string) (string, func(), error) {
-	return livedriver.ScopedProxy(origin)
+func scopedProxyFor(ctx context.Context, origin string) (string, func(), error) {
+	return livedriver.ScopedProxy(ctx, origin)
 }
 
 // defaultPrefixIfAvailable is Ubuntu's own answer to its AppArmor rule on

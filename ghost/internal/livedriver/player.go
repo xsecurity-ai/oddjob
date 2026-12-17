@@ -220,7 +220,7 @@ func Play(parent context.Context, opt Options, origin string,
 		// evaluate its marker. Preserve a challenge or an explicit document
 		// denial produced by the preceding interaction before that visit
 		// replaces it with another page.
-		if attempted && i == len(steps)-2 && step.Kind == "goto" &&
+		if attempted && i+1 < len(steps) && i == len(steps)-2 && step.Kind == "goto" &&
 			steps[i+1].Kind == "check" && step.URL == steps[i+1].URL && OriginKey(step.URL) == want {
 			// A same-URL SPA updates the current document after submission.
 			// Reloading now can cancel the very request we need to verify.
@@ -700,9 +700,8 @@ func verifyAndVisit(parent context.Context, opt Options, origin string, check St
 	return res
 }
 
-// A marker visible in a fresh browser without the held jar does not prove
-// authentication, even when the page sets a cookie. A missing/failed
-// anonymous observation is unknown, not a successful negative control.
+// AnonymousDenied checks that a fresh browser without the held jar cannot
+// see the marker. A missing or failed observation cannot prove denial.
 func AnonymousDenied(ctx context.Context, opt Options, origin string, check Step) bool {
 	anon := Verify(ctx, opt, origin, check, nil)
 	return anon.Facts.Error == "" && anon.Facts.Status >= 200 && anon.Facts.Status < 500 && !anon.Facts.Positive && OriginKey(anon.Facts.FinalURL) == OriginKey(origin)

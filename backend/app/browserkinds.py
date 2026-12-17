@@ -12,6 +12,7 @@ note in `scopegate`. So the browser kinds are declared here, once, with
 the key their URL travels under, and the test asserts that each one is in
 each map and that the map reads that key.
 """
+
 from __future__ import annotations
 
 import json
@@ -55,9 +56,9 @@ def impact(kind: str) -> str:
 # even the origin interpolated into those sentences.
 _NAVIGATION_REASONS = {
     "certificate": (
-        '{origin} presented a certificate Chromium would not accept, so no page was '
-        'loaded. If this application\'s certificate is expected and the '
-        'engagement authorises it, turn on the account\'s '
+        "{origin} presented a certificate Chromium would not accept, so no page was "
+        "loaded. If this application's certificate is expected and the "
+        "engagement authorises it, turn on the account's "
         '"accept an invalid TLS certificate" option and replay',
         "Chromium rejected the application's TLS certificate; no page loaded.",
     ),
@@ -96,16 +97,25 @@ def _replay_error(facts: dict, steps_ran: int | None) -> tuple[str, str]:
     if error == "could not verify that the signed-in marker was private":
         return "marker_unverified", "Could not verify that the signed-in marker was private."
     if steps_ran is not None:
-        if error == (f"step {steps_ran + 1} (human): this recorded step needs a person at the "
-                     "browser, so the replay stopped there"):
+        if error == (
+            f"step {steps_ran + 1} (human): this recorded step needs a person at the "
+            "browser, so the replay stopped there"
+        ):
             return "human_required", "The replay stopped at a step that needs a person."
-        if error == (f"step {steps_ran + 1} (fill): the recorded value could not be fetched over "
-                     "the sealed channel, so nothing was typed; the replay stopped"):
-            return "value_unavailable", "The replay could not fetch the recorded value; nothing was typed at that step."
+        if error == (
+            f"step {steps_ran + 1} (fill): the recorded value could not be fetched over "
+            "the sealed channel, so nothing was typed; the replay stopped"
+        ):
+            return (
+                "value_unavailable",
+                "The replay could not fetch the recorded value; nothing was typed at that step.",
+            )
     safe_errors = {
         "marker_unverified": "Could not verify that the signed-in marker was private.",
         "human_required": "The replay stopped at a step that needs a person.",
-        "value_unavailable": "The replay could not fetch the recorded value; nothing was typed at that step.",
+        "value_unavailable": (
+            "The replay could not fetch the recorded value; nothing was typed at that step."
+        ),
         **{k: message for k, (_, message) in _NAVIGATION_REASONS.items()},
     }
     for reason, message in safe_errors.items():
@@ -130,16 +140,22 @@ def agent_result(raw: str | None) -> dict | None:
     state = value.get("state")
     if state not in ("authenticated", "not_authenticated", "unknown"):
         return None
-    out = {"state": state, "reused": value.get("reused") is True,
-           "fresh": value.get("fresh") is True}
+    out = {
+        "state": state,
+        "reused": value.get("reused") is True,
+        "fresh": value.get("fresh") is True,
+    }
     for k in ("steps_ran", "steps_of", "session_id", "account_id"):
         v = value.get(k)
         if type(v) is int and 0 <= v < 2**53:
             out[k] = v
     facts = value.get("facts")
     if isinstance(facts, dict):
-        safe = {k: facts[k] for k in ("mfa", "positive", "password_field", "session_cookie")
-                if type(facts.get(k)) is bool}
+        safe = {
+            k: facts[k]
+            for k in ("mfa", "positive", "password_field", "session_cookie")
+            if type(facts.get(k)) is bool
+        }
         status = facts.get("status")
         if type(status) is int and 100 <= status <= 599:
             safe["status"] = status
@@ -153,7 +169,16 @@ def agent_result(raw: str | None) -> dict | None:
     visit = value.get("visit")
     if isinstance(visit, dict):
         safe = {k: visit.get(k) is True for k in ("observed", "exact_path")}
-        for k in ("status", "headings", "links", "forms", "inputs", "password_inputs", "file_inputs", "buttons"):
+        for k in (
+            "status",
+            "headings",
+            "links",
+            "forms",
+            "inputs",
+            "password_inputs",
+            "file_inputs",
+            "buttons",
+        ):
             v = visit.get(k)
             if type(v) is int and 0 <= v <= 1000:
                 safe[k] = v
@@ -166,8 +191,12 @@ def task_args(kind: str, args: dict) -> dict:
     if kind != REPLAY:
         return args
     from .credsession import origin_of
-    safe = {k: args[k] for k in ("account_id", "step_count", "force_fresh", "recording_id", "candidate")
-            if type(args.get(k)) in (int, bool)}
+
+    safe = {
+        k: args[k]
+        for k in ("account_id", "step_count", "force_fresh", "recording_id", "candidate")
+        if type(args.get(k)) in (int, bool)
+    }
     if origin := origin_of(str(args.get("url") or "")):
         safe["url"] = origin
     return safe
@@ -186,6 +215,8 @@ def task_output(raw: str | None, args: dict) -> str:
 def task_note(status: str, detail: str | None) -> str | None:
     if not detail:
         return None
-    return {"failed": "The Ghost did not complete the browser replay.",
-            "cancelled": "The browser replay was cancelled.",
-            "done": "The Ghost reported a browser replay result."}.get(status)
+    return {
+        "failed": "The Ghost did not complete the browser replay.",
+        "cancelled": "The browser replay was cancelled.",
+        "done": "The Ghost reported a browser replay result.",
+    }.get(status)

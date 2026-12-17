@@ -94,8 +94,8 @@ from ..models import (
     Agent,
     AgentDebugLog,
     AgentTask,
-    BrowserJob,
     AuditEvent,
+    BrowserJob,
     CloudAccount,
     FindingSecret,
     GhostBlock,
@@ -237,7 +237,9 @@ def cancelling(t: AgentTask) -> bool:
     return t.status in _IN_FLIGHT and t.cancel_requested_at is not None
 
 
-async def expire_cancels(session: AsyncSession, tasks, now: datetime | None = None) -> list[AgentTask]:
+async def expire_cancels(
+    session: AsyncSession, tasks, now: datetime | None = None,
+) -> list[AgentTask]:
     """Close out every cancel in `tasks` that has waited past the grace.
 
     Takes loaded rows rather than querying, because both callers --
@@ -1193,7 +1195,8 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=browserkinds.task_args(t.kind, j(t.args) or {}), status=t.status,
         summary=browserkinds.task_note(t.status, t.summary) if replay else t.summary,
-        exit_code=t.exit_code, error=browserkinds.task_note(t.status, t.error) if replay else t.error,
+        exit_code=t.exit_code,
+        error=browserkinds.task_note(t.status, t.error) if replay else t.error,
         region=t.region,
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
@@ -4482,7 +4485,9 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
             created_at=t.created_at, started_at=t.started_at,
-            finished_at=t.finished_at, notes=browserkinds.task_note(t.status, t.error) if t.kind == browserkinds.REPLAY else t.error,
+            finished_at=t.finished_at,
+            notes=(browserkinds.task_note(t.status, t.error)
+                   if t.kind == browserkinds.REPLAY else t.error),
             requested_by=who.get(t.requested_by),
             has_output=bool((t.output or "").strip()),
             import_as=t.import_as))
@@ -4580,12 +4585,15 @@ async def task_detail(task_id: int,
         agent_id=t.agent_id, agent_name=agent_name,
         attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
-        finished_at=t.finished_at, notes=browserkinds.task_note(t.status, t.error) if t.kind == browserkinds.REPLAY else t.error,
+        finished_at=t.finished_at,
+        notes=(browserkinds.task_note(t.status, t.error)
+               if t.kind == browserkinds.REPLAY else t.error),
         requested_by=requested_by,
         has_output=bool((t.output or "").strip()),
         import_as=t.import_as,
         priority=level_name(t.priority),
-        output=browserkinds.task_output(t.output, args) if t.kind == browserkinds.REPLAY else t.output or "",
+        output=(browserkinds.task_output(t.output, args)
+                if t.kind == browserkinds.REPLAY else t.output or ""),
         import_result=import_result)
 
 
@@ -4624,7 +4632,9 @@ async def retry_task(task_id: int,
         id=t.id, kind=t.kind,
         subject=_subject(t.kind, json.loads(t.args) if t.args else {}),
         state="awaiting", raw_status="queued", attempts=0,
-        created_at=t.created_at, notes=browserkinds.task_note(t.status, t.error) if t.kind == browserkinds.REPLAY else t.error,
+        created_at=t.created_at,
+        notes=(browserkinds.task_note(t.status, t.error)
+               if t.kind == browserkinds.REPLAY else t.error),
         priority=level_name(t.priority))
 
 
@@ -4768,7 +4778,10 @@ async def retry_tasks(body: BulkRetryIn,
     result = {"restarted": len(done), "ids": done, "skipped": skipped,
               "limited": len(rows) >= body.limit}
     if len(browser_ids) > skip_limit:
-        result["note"] = f"Only the first {skip_limit} skipped browser tasks are listed. {_BROWSER_RETRY_REFUSAL}"
+        result["note"] = (
+            f"Only the first {skip_limit} skipped browser tasks are listed. "
+            f"{_BROWSER_RETRY_REFUSAL}"
+        )
     return result
 
 
@@ -5765,7 +5778,8 @@ async def _desired_browsers(session: AsyncSession,
                 BrowserJob.closed_at.is_(None),
                 BrowserJob.state.in_(("starting", "running", "needs_human")),
             ).values(state="cancelled", closed_at=now,
-                     note="the recording was abandoned; nothing was saved and the browser was closed")
+                     note="the recording was abandoned; "
+                          "nothing was saved and the browser was closed")
                 .returning(BrowserJob.id)
                 .execution_options(synchronize_session=False))).scalar_one_or_none()
             if closed is not None:

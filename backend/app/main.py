@@ -16,8 +16,10 @@ from .agentseal import AgentSeal
 from .db import init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
 from .routers import (
-    actions,
     accounts as accountroutes,
+)
+from .routers import (
+    actions,
     agent,
     agents,
     approvals,
@@ -614,9 +616,9 @@ app = FastAPI(
 )
 
 from . import headers as _headers  # noqa: E402
+from .audit import AuditTrail  # noqa: E402
 from .desktopview import DesktopView  # noqa: E402
 from .livedrive import LiveDrive  # noqa: E402
-from .audit import AuditTrail  # noqa: E402
 from .tracing import setup_tracing  # noqa: E402
 
 # ORDER. `add_middleware` prepends, so the LAST one added is the

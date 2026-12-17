@@ -166,7 +166,7 @@ func (v *viewer) keyState(keysym uint32, down bool) error {
 // typeString sends a string a character at a time.
 func (v *viewer) typeString(s string) error {
 	for _, r := range s {
-		if err := v.key(uint32(r)); err != nil {
+		if err := v.key(uint32(r)); err != nil { //nolint:gosec // G115: range over a string produces only non-negative Unicode code points.
 			return err
 		}
 	}

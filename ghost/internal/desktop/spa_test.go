@@ -80,7 +80,8 @@ func TestNativeAndFreshReplaySignInOnSameSPAURL(t *testing.T) {
 		case "needs-otp":
 			w.WriteHeader(202)
 		case "fixture-pass":
-			http.SetCookie(w, &http.Cookie{Name: "fixture_session", Value: "authenticated", Path: "/", HttpOnly: true})
+			//nolint:gosec // G124: The synthetic session cookie must transfer on plain HTTP loopback.
+			http.SetCookie(w, &http.Cookie{Name: "fixture_session", Value: "authenticated", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			w.WriteHeader(204)
 		default:
 			w.WriteHeader(401)
@@ -125,9 +126,7 @@ func TestNativeAndFreshReplaySignInOnSameSPAURL(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing field %s", field.selector)
 		}
-		if err := v.click(uint16(int(x)+left), uint16(int(y)+top)); err != nil {
-			t.Fatal(err)
-		}
+		clickDisplay(t, v, int(x)+left, int(y)+top)
 		if err := v.typeString(field.value); err != nil {
 			t.Fatal(err)
 		}

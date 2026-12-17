@@ -52,7 +52,6 @@ import (
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
@@ -138,14 +137,8 @@ func (o Options) h() int {
 	return 800
 }
 
-// allocatorOptions is the complete Chrome switch list for one browser, as a
-// function so the TLS decision can be asserted rather than assumed: the
-// flag lives in exactly one place, `AllowInvalidTLS`, and nothing else in
-// this list may enable or disable certificate checks.
-func allocatorOptions(exe string, o Options) []chromedp.ExecAllocatorOption {
-	return allocatorOptionsCapturing(exe, o, nil)
-}
-
+// allocatorOptionsCapturing builds the Chrome switches so the TLS decision
+// can be asserted in tests. Only AllowInvalidTLS may disable verification.
 func allocatorOptionsCapturing(exe string, o Options, capture func([]string)) []chromedp.ExecAllocatorOption {
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(exe),
@@ -213,7 +206,7 @@ func startWithCapture(parent context.Context, o Options, capture func(args []str
 	}
 	closeProxy := func() {}
 	if o.Origin != "" {
-		proxy, done, err := scopedProxy(o.Origin)
+		proxy, done, err := scopedProxy(parent, o.Origin)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -423,6 +416,8 @@ type pageFacts struct {
 // entry point. The same signals `app/loginforms.py` uses, because the two
 // disagreeing about "is this a login page" would be two answers to one
 // question.
+//
+//nolint:gosec // G101: JavaScript for detecting a password field, not a credential.
 const jsPasswordField = `() => {
   const pw = document.querySelector('input[type="password"]');
   if (pw) {
@@ -790,54 +785,6 @@ func networkOn() chromedp.Action { return network.Enable() }
 // delivered -- so the dialog showed a URL and a title and no picture, and
 // nothing anywhere said why. The test asserts a frame arrives.
 func pageOn() chromedp.Action { return page.Enable() }
-
-// value, or nil when the page said nothing.
-//
-// The function source is a literal in this package and the argument is
-// passed through `encoding/json`, so a selector can never be spliced into
-// code: the quoting is the JSON encoder's, not string concatenation's.
-func evalFunc(ctx context.Context, fn, arg string) (json.RawMessage, error) {
-	quoted, err := json.Marshal(arg)
-	if err != nil {
-		return nil, err
-	}
-	raw, exc, err := runtime.Evaluate("(" + fn + ")(" + string(quoted) + ")").
-		WithReturnByValue(true).Do(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if exc != nil {
-		return nil, errors.New(exc.Text)
-	}
-	if raw == nil {
-		return nil, nil
-	}
-	return raw.Value, nil
-}
-
-func evalValue(ctx context.Context, fn, arg string) (json.RawMessage, error, error) {
-	v, err := evalFunc(ctx, fn, arg)
-	return v, nil, err
-}
-
-func evalBool(ctx context.Context, fn, arg string) (bool, error) {
-	raw, err := evalFunc(ctx, fn, arg)
-	if err != nil {
-		return false, err
-	}
-	var b bool
-	if raw == nil {
-		return false, nil
-	}
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return false, nil
-	}
-	return b, nil
-}
-
-func decodeInto(raw json.RawMessage, v any) error {
-	return json.Unmarshal(raw, v)
-}
 
 // Map browser locations to secret-free navigable URLs. Query/fragment and
 // userinfo cannot be recorded in a flow or copied into task output.

@@ -105,19 +105,19 @@ func tlsFixture(t *testing.T, cert tls.Certificate) string {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		w.Write([]byte(tlsHomeHTML))
+		_, _ = w.Write([]byte(tlsHomeHTML))
 	})
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			w.Write([]byte(tlsLoginHTML))
+			_, _ = w.Write([]byte(tlsLoginHTML))
 			return
 		}
 		if r.FormValue("email") != "tester@acme.example" || r.FormValue("password") != "correct-horse-battery" {
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(tlsLoginHTML))
+			_, _ = w.Write([]byte(tlsLoginHTML))
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-" + r.FormValue("email"), Path: "/", HttpOnly: true})
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-" + r.FormValue("email"), Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, "/", http.StatusFound)
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -125,10 +125,15 @@ func tlsFixture(t *testing.T, cert tls.Certificate) string {
 		t.Fatalf("listen: %v", err)
 	}
 	srv := &http.Server{
-		Handler:   mux,
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	}
-	go srv.ServeTLS(ln, "", "")
+	go func() {
+		if err := srv.ServeTLS(ln, "", ""); err != nil && err != http.ErrServerClosed {
+			t.Errorf("serve TLS fixture: %v", err)
+		}
+	}()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "https://" + ln.Addr().String()
 }

@@ -51,6 +51,7 @@ says. A 401 is not signed in. A cookie plus no credential field plus a
 `unknown` is not a session. An agent asking for one gets the reason the
 replay did not settle, and no material.
 """
+
 from __future__ import annotations
 
 import json
@@ -92,7 +93,7 @@ ORIGIN_MINTED = "minted"
 #: as "the application rejected it", which is a wrong answer to the
 #: operator's question. 24 characters of this alphabet is well over 100
 #: bits.
-_MINT_ALPHABET = (string.ascii_letters + string.digits + "!@#%^*-_=+.")
+_MINT_ALPHABET = string.ascii_letters + string.digits + "!@#%^*-_=+."
 MINT_LENGTH = 24
 
 #: Names a flow may refer to. A dotted path, so `login.password` and
@@ -119,8 +120,16 @@ def name_ok(name: str) -> bool:
 #: Words that mean "a value the application accepts once". Anywhere in a
 #: fill's value NAME or its selector (id/name/autocomplete attribute), they
 #: are the OTP rule: a checkpoint, never a stored fill.
-_ONE_TIME_WORDS = ("otp", "one-time", "onetime", "one_time", "totp",
-                   "verification-code", "verification_code", "2fa-code")
+_ONE_TIME_WORDS = (
+    "otp",
+    "one-time",
+    "onetime",
+    "one_time",
+    "totp",
+    "verification-code",
+    "verification_code",
+    "2fa-code",
+)
 
 
 def one_time_field(name: str, selector: str) -> bool:
@@ -173,13 +182,15 @@ def placeholders(step: dict) -> list[str]:
         for m in _PLACEHOLDER_RE.finditer(v):
             if m.group(1) not in out:
                 out.append(m.group(1))
-    if isinstance(step.get("secret"), str) and step["secret"] not in out:
-        # The declared binding, even when the value itself appears
-        # elsewhere. `secret` IS the name in the recorded shape.
-        if name_ok(step["secret"]):
-            out.insert(0, step["secret"])
+    # The declared binding, even when the value itself appears
+    # elsewhere. `secret` IS the name in the recorded shape.
+    if (
+        isinstance(step.get("secret"), str)
+        and step["secret"] not in out
+        and name_ok(step["secret"])
+    ):
+        out.insert(0, step["secret"])
     return out
-
 
 
 def validate_step(step: dict, i: int) -> None:
@@ -193,15 +204,14 @@ def validate_step(step: dict, i: int) -> None:
     """
     kind = step.get("kind")
     if kind not in STEP_KINDS:
-        raise FlowError(
-            f"step {i}: {kind!r} is not a recorded action "
-            f"({', '.join(STEP_KINDS)})")
+        raise FlowError(f"step {i}: {kind!r} is not a recorded action ({', '.join(STEP_KINDS)})")
     if kind == "check":
         if step.get("expect") not in CHECK_KINDS:
             raise FlowError(
                 f"step {i}: a check may only expect "
                 f"{', '.join(CHECK_KINDS)}; anything else is a "
-                f"claim about the page nobody verified")
+                f"claim about the page nobody verified"
+            )
         return
     if kind == "goto":
         if origin_of(str(step.get("url") or "")) is None:
@@ -213,33 +223,35 @@ def validate_step(step: dict, i: int) -> None:
         return
     # Everything left acts on an element.
     if not str(step.get("selector") or "").strip():
-        raise FlowError(f"step {i}: {kind} needs the selector the "
-                        f"recorder saw")
+        raise FlowError(f"step {i}: {kind} needs the selector the recorder saw")
     if kind == "capture":
         if not name_ok(str(step.get("name") or "")):
             raise FlowError(f"step {i}: capture needs a name")
         if step.get("from") not in (ORIGIN_SUPPLIED, ORIGIN_MINTED):
-            raise FlowError(f"step {i}: capture is either "
-                            f"{ORIGIN_SUPPLIED} or {ORIGIN_MINTED}")
-    if kind == "fill" and one_time_field(str(step.get("secret") or ""),
-                                         str(step.get("selector") or "")):
+            raise FlowError(f"step {i}: capture is either {ORIGIN_SUPPLIED} or {ORIGIN_MINTED}")
+    if kind == "fill" and one_time_field(
+        str(step.get("secret") or ""), str(step.get("selector") or "")
+    ):
         # The OTP rule, where EVERY stored flow passes: a fill whose value
         # name or selector says "one-time code" is a dead code stored as a
         # credential. `deriveflow` refuses it when it converts a trace;
         # this refuses it when anything else builds the step.
-        raise FlowError(f"step {i}: `{step.get('secret')}` looks like a "
-                        f"one-time code. A code cannot be replayed; make the "
-                        f"step a `human` checkpoint")
+        raise FlowError(
+            f"step {i}: `{step.get('secret')}` looks like a "
+            f"one-time code. A code cannot be replayed; make the "
+            f"step a `human` checkpoint"
+        )
     if kind == "human" and step.get("value") is not None:
         # A checkpoint is where a replay STOPS for a person. A value beside
         # it would be one more thing a stored flow could type -- and the
         # code that made somebody type this once is exactly what must not
         # become a recurring fill.
-        raise FlowError(f"step {i}: a human checkpoint carries no value; a "
-                        f"one-time code is answered by a person at the time")
+        raise FlowError(
+            f"step {i}: a human checkpoint carries no value; a "
+            f"one-time code is answered by a person at the time"
+        )
     if "secret" in step and not name_ok(str(step["secret"])):
-        raise FlowError(f"step {i}: a secret is referred to by name, "
-                        f"not by value")
+        raise FlowError(f"step {i}: a secret is referred to by name, not by value")
 
 
 @dataclass
@@ -251,6 +263,7 @@ class Flow:
     a recorded sign-in that can be redirected to another host is a
     recorded sign-in that can be redirected to somebody else's.
     """
+
     steps: list[dict] = field(default_factory=list)
     origins: list[str] = field(default_factory=list)
     recorded_by: str = RECORDED_LIVE
@@ -265,19 +278,26 @@ class Flow:
             raise FlowError(
                 "a flow may only be stored as a recording when a browser "
                 "produced it; a hand-written one would claim to have "
-                "observed steps nobody visited")
+                "observed steps nobody visited"
+            )
         if not self.steps:
             raise FlowError("a flow needs at least one step")
         if len(self.steps) > 200:
-            raise FlowError("a flow of more than 200 steps is not a sign-in; "
-                            "split it up or record the part that matters")
+            raise FlowError(
+                "a flow of more than 200 steps is not a sign-in; "
+                "split it up or record the part that matters"
+            )
         checks = 0
         for i, s in enumerate(self.steps, 1):
             validate_step(s, i)
             if s.get("kind") == "check":
                 checks += 1
         for i, step in enumerate(self.steps, 1):
-            if require_secrets and step.get("kind") == "fill" and not name_ok(str(step.get("secret") or "")):
+            if (
+                require_secrets
+                and step.get("kind") == "fill"
+                and not name_ok(str(step.get("secret") or ""))
+            ):
                 raise FlowError(f"step {i}: a recorded fill needs a selected value name")
             if step.get("kind") == "check" and not step.get("selector"):
                 raise FlowError(f"step {i}: select a positive signed-in element")
@@ -287,7 +307,8 @@ class Flow:
             raise FlowError(
                 "a flow with no `check expect=authenticated` step can never "
                 "be verified, so it can never produce a session an agent may "
-                "use -- record one")
+                "use -- record one"
+            )
 
     def secret_names(self) -> list[str]:
         """Every name this flow needs a value for, in first-use order."""
@@ -299,20 +320,27 @@ class Flow:
         return out
 
     def as_dict(self) -> dict:
-        return {"steps": self.steps, "origins": self.origins,
-                "recorded_by": self.recorded_by, "start_url": self.start_url}
+        return {
+            "steps": self.steps,
+            "origins": self.origins,
+            "recorded_by": self.recorded_by,
+            "start_url": self.start_url,
+        }
 
     @classmethod
-    def from_dict(cls, raw: dict | str | None) -> "Flow":
+    def from_dict(cls, raw: dict | str | None) -> Flow:
         if isinstance(raw, str):
             raw = json.loads(raw or "{}")
         raw = raw or {}
         steps = raw.get("steps") or []
         if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
             raise FlowError("a flow's steps are a list of objects")
-        return cls(steps=list(steps), origins=list(raw.get("origins") or []),
-                   recorded_by=str(raw.get("recorded_by") or RECORDED_LIVE),
-                   start_url=raw.get("start_url"))
+        return cls(
+            steps=list(steps),
+            origins=list(raw.get("origins") or []),
+            recorded_by=str(raw.get("recorded_by") or RECORDED_LIVE),
+            start_url=raw.get("start_url"),
+        )
 
 
 def refusal_for_origin(flow: Flow, url: str) -> str | None:
@@ -326,12 +354,14 @@ def refusal_for_origin(flow: Flow, url: str) -> str | None:
     if o is None:
         return f"{url!r} is not an http(s) URL"
     if o not in set(flow.origins):
-        return (f"{o} was not visited when this flow was recorded "
-                f"(it may only use {', '.join(flow.origins) or 'nothing'})")
+        return (
+            f"{o} was not visited when this flow was recorded "
+            f"(it may only use {', '.join(flow.origins) or 'nothing'})"
+        )
     return None
 
 
-def judge(af: "AuthFacts") -> tuple[str, str]:
+def judge(af: AuthFacts) -> tuple[str, str]:
     """The page as the replay found it. -> (state, why).
 
     The three facts are taken together deliberately. Any one of them
@@ -350,36 +380,46 @@ def judge(af: "AuthFacts") -> tuple[str, str]:
     way that "login failed" is not.
     """
     if af.mfa:
-        return STATE_UNKNOWN, "the application requires a one-time code; a person must complete the sign-in in the recorder"
+        return (
+            STATE_UNKNOWN,
+            "the application requires a one-time code; "
+            "a person must complete the sign-in in the recorder",
+        )
     if af.error:
         return STATE_UNKNOWN, f"the browser reported {af.error}"
     if af.status in (401, 403):
         return STATE_NOT_AUTHENTICATED, (
             f"the page answered {af.status}, so the application refused "
-            f"the request{_tail(af.final_url)}")
+            f"the request{_tail(af.final_url)}"
+        )
     if af.password_field:
         return STATE_NOT_AUTHENTICATED, (
             "the page still presents a credential field, so it is the "
-            "sign-in page rather than what is behind it" + _tail(af.final_url))
+            "sign-in page rather than what is behind it" + _tail(af.final_url)
+        )
     if af.status is None:
         return STATE_UNKNOWN, (
             "the browser never reported a response for the page, so it may "
-            "be a cached document or a failed navigation" + _tail(af.final_url))
+            "be a cached document or a failed navigation" + _tail(af.final_url)
+        )
     if af.status < 200 or af.status >= 400:
         return STATE_UNKNOWN, (
             f"the page answered {af.status}, which is the application "
-            f"failing rather than an answer about the account")
+            f"failing rather than an answer about the account"
+        )
     if not af.authenticated_cookie:
         return STATE_UNKNOWN, (
             "the page rendered without a credential field, but the browser "
             "holds no cookie for this origin -- so either the session lives "
             "somewhere we cannot see (an Authorization header, storage) or "
-            "the page we landed on is public" + _tail(af.final_url))
+            "the page we landed on is public" + _tail(af.final_url)
+        )
     if not af.positive or origin_of(af.final_url or "") != af.origin:
         return STATE_UNKNOWN, "the recorded signed-in element was not observed on its origin"
     return STATE_AUTHENTICATED, (
         f"the page answered {af.status} with no credential field and the "
-        f"browser holds a session cookie for {af.origin}" + _tail(af.final_url))
+        f"browser holds a session cookie for {af.origin}" + _tail(af.final_url)
+    )
 
 
 def _tail(url: str | None) -> str:
@@ -393,6 +433,7 @@ class AuthFacts:
     Filled by the Ghost (`livedriver`), carried home in the task result.
     Contains no secret: a status, a flag per fact, a URL.
     """
+
     origin: str = ""
     status: int | None = None
     final_url: str | None = None
@@ -403,7 +444,7 @@ class AuthFacts:
     error: str | None = None
 
     @classmethod
-    def from_dict(cls, d: dict | None) -> "AuthFacts":
+    def from_dict(cls, d: dict | None) -> AuthFacts:
         d = d or {}
         status = d.get("status")
         return cls(

@@ -25,14 +25,16 @@ import (
 // package and must use the SAME rule rather than a second copy of it: a
 // recording and a replay that scoped the origin differently would disagree
 // about what "inside the application" means.
-func ScopedProxy(origin string) (string, func(), error) { return scopedProxy(origin) }
+func ScopedProxy(ctx context.Context, origin string) (string, func(), error) {
+	return scopedProxy(ctx, origin)
+}
 
 // GateRequests is `gateRequests` for the native display: the same-origin
 // Fetch gate, shared so the headed session is confined by the same rule the
 // replay is.
 func GateRequests(ctx context.Context, origin string) error { return gateRequests(ctx, origin) }
 
-func scopedProxy(origin string) (string, func(), error) {
+func scopedProxy(ctx context.Context, origin string) (string, func(), error) {
 	u, err := url.Parse(OriginKey(origin))
 	if err != nil || u.Host == "" {
 		return "", nil, fmt.Errorf("invalid browser origin")
@@ -46,7 +48,7 @@ func scopedProxy(origin string) (string, func(), error) {
 		}
 	}
 	target := net.JoinHostPort(u.Hostname(), port)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
 	}
@@ -59,23 +61,29 @@ func scopedProxy(origin string) (string, func(), error) {
 				http.Error(w, "outside browser origin", http.StatusForbidden)
 				return
 			}
-			upstream, err := net.DialTimeout("tcp", target, 10*time.Second)
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "proxy tunnel unavailable", http.StatusInternalServerError)
+				return
+			}
+			upstream, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(r.Context(), "tcp", target)
 			if err != nil {
 				http.Error(w, "origin unavailable", http.StatusBadGateway)
 				return
 			}
-			down, buf, err := w.(http.Hijacker).Hijack()
+			// Teardown is best-effort; after hijack there is no HTTP response
+			// to report copy or close failures to.
+			defer func() { _ = upstream.Close() }()
+			down, buf, err := hijacker.Hijack()
 			if err != nil {
-				upstream.Close()
 				return
 			}
-			defer down.Close()
-			defer upstream.Close()
+			defer func() { _ = down.Close() }()
 			_, _ = buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 			if buf.Flush() != nil {
 				return
 			}
-			go func() { _, _ = io.Copy(upstream, buf); upstream.Close() }()
+			go func() { _, _ = io.Copy(upstream, buf); _ = upstream.Close() }()
 			_, _ = io.Copy(down, upstream)
 			return
 		}
@@ -93,7 +101,7 @@ func scopedProxy(origin string) (string, func(), error) {
 			http.Error(w, "origin unavailable", http.StatusBadGateway)
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		for k, values := range resp.Header {
 			for _, v := range values {
 				w.Header().Add(k, v)

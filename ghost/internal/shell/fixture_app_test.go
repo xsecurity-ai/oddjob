@@ -1,3 +1,5 @@
+//go:build linux
+
 package shell
 
 // A minimal application for the relay tests: one page, loopback only.

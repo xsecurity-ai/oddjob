@@ -35,10 +35,6 @@
 // loopback.
 package desktop
 
-import (
-	"strings"
-)
-
 // Options is one session's display, jail and browser.
 type Options struct {
 	// Browser is the Chromium binary. Required: this is a NATIVE browser with
@@ -69,22 +65,3 @@ func (o Options) h() int {
 	}
 	return 900
 }
-
-// nodeDescription is the element lookup `resolveNodes` fills.
-type nodeDescription struct {
-	NodeName   string
-	Attributes []string
-}
-
-// attr returns one attribute of a described node.
-func (n nodeDescription) attr(name string) string {
-	for i := 0; i+1 < len(n.Attributes); i += 2 {
-		if n.Attributes[i] == name {
-			return n.Attributes[i+1]
-		}
-	}
-	return ""
-}
-
-// tag is the element's lower-case name.
-func (n nodeDescription) tag() string { return strings.ToLower(n.NodeName) }

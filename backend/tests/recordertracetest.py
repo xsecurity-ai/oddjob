@@ -27,15 +27,46 @@ os.environ["ODDJOB_REPORT_KEY"] = "6b" * 32         # 32 bytes of test key
 from fastapi import HTTPException, Response  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
-from app import agentcrypto, credaccounts, credseal, credsession, livedrive, livebrowser, proxytunnel  # noqa: E402
+from app import (  # noqa: E402
+    agentcrypto,
+    credaccounts,
+    credseal,
+    credsession,
+    livebrowser,
+    livedrive,
+    proxytunnel,
+)
 from app.db import SessionLocal  # noqa: E402
-from app.models import (Agent, AgentTask, AuditEvent, BrowserJob, Project,  # noqa: E402
-                        TestAccount, TestAccountSecret, TestSession, User)
-from app.routers.accounts import (browser_session, delete_account, get_recording,  # noqa: E402
-                                  renew_session, replay_plan, replay_step, save_signin_flow,
-                                  start_recording)
-from app.routers.agents import (CANCEL_ACK_GRACE, ResultIn, _desired_browsers,  # noqa: E402
-                                cancel_task_post, kill_agent, list_project_tasks, submit_result)
+from app.models import (  # noqa: E402
+    Agent,
+    AgentTask,
+    AuditEvent,
+    BrowserJob,
+    Project,
+    TestAccount,
+    TestAccountSecret,
+    TestSession,
+    User,
+)
+from app.routers.accounts import (  # noqa: E402
+    browser_session,
+    delete_account,
+    get_recording,
+    renew_session,
+    replay_plan,
+    replay_step,
+    save_signin_flow,
+    start_recording,
+)
+from app.routers.agents import (  # noqa: E402
+    CANCEL_ACK_GRACE,
+    ResultIn,
+    _desired_browsers,
+    cancel_task_post,
+    kill_agent,
+    list_project_tasks,
+    submit_result,
+)
 
 ORIGIN = "https://app.acme.example"
 PRIVATE_LOGIN = f"{ORIGIN}/synthetic-private-login?ticket=synthetic-query-value"
@@ -560,7 +591,6 @@ async def main():
         check("two lines in one chunk go to the two channels",
               b'"click"' in frame.inbox.get_nowait()
               and frame.rfb_in.get_nowait() == b"RFB 003.008\n")
-        before = len(frame.inbox._queue)
         frame._route(b"RFB 003.008\n")            # a raw banner, not JSON
         check("a raw RFB banner with no JSON envelope ends the stream",
               frame.inbox.get_nowait() is None)
@@ -763,7 +793,7 @@ async def main():
         check("a stopped recording stores no trace", cj.trace_sealed is None,
               cj.trace_sealed)
         check("...nothing else remembered it either",
-              not [j for j in livebrowser.live._by_job] or cj.id not in livebrowser.live._by_job)
+              not livebrowser.live._by_job or cj.id not in livebrowser.live._by_job)
         check("...and is cancelled, not saved",
               cj.state == "cancelled" and cj.account_id is None, cj.state)
 
@@ -827,7 +857,7 @@ async def main():
         try:
             _j, _d = await credaccounts.get_recording(session, project, job_id, actor="x")
         except credaccounts.Refused as e:
-            raise AssertionError(f"a user could not read its own trace: {e.detail}")
+            raise AssertionError(f"a user could not read its own trace: {e.detail}") from e
         try:
             await credaccounts.get_recording(session, project, 999999, actor="x")
         except credaccounts.Refused as e:

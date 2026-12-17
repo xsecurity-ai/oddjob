@@ -178,8 +178,6 @@ async def _renewal(s):
     queues: the kind, the four arguments, and that none of them is a
     password or a cookie -- `args` is rendered in full by the tasks list.
     """
-    from app.browserkinds import REPLAY
-    from app.models import AgentTask, TestAccount, TestAccountSecret
 
     # A replay opens the sealed values, so an install with no blob key is
     # refused -- correctly. The key is read at call time from the
@@ -264,10 +262,12 @@ async def _renewal_body(s):
           and '"cookies"' not in json.dumps(out).lower(), out)
     duplicate = await t["get_test_session"].fn(account_id=acct.id)
     check("another renewal cannot race a queued sign-in", duplicate.get("status")==409)
-    from app import credaccounts as ca, credsession
+    from datetime import timedelta
+
+    from app import credaccounts as ca
+    from app import credsession
     from app.agent.tools import Focus
     from app.models import Agent, TestSessionHandle
-    from datetime import timedelta
 
     first = Agent(project_id=pr.id, name="FALCON", callback_key_hash="synthetic-one")
     second = Agent(project_id=pr.id, name="FALCON2", callback_key_hash="synthetic-two")

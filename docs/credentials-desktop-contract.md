@@ -158,9 +158,9 @@ complete HTTP archive.
   `oddjob-recording-trace:<job id>`. The job stores its size, event and omission
   counts, timestamp, and seal metadata. The final facts (including the stored
   `facts.judged` field) and cookies are evidence only: they do not authenticate
-  the account or create a usable session. A native save leaves `flow = NULL`
-  and the account `unrecorded`.
-  Re-recording an existing account does not change its active flow or session.
+  the account or create a usable session. A native save for a new account
+  leaves `flow = NULL` and the account `unrecorded`. Re-recording an existing
+  account does not change its active flow or session.
   Legacy step saves follow a different path.
 
 | API under `/api/credentials/accounts` | Project role | Result |
@@ -180,9 +180,9 @@ application writes. Draft actions are references into the saved evidence.
 
 ## Derive and validate a sign-in
 
-A derive request contains `steps` (or `{ "auto": true }`) and an optional
-`label` and `account_id` when the recording already links an account,
-where steps reference indexed events from a **sign-in** trace. A signup trace is refused
+A derive request contains `steps` referencing indexed events from a **sign-in**
+trace, or `{ "auto": true }` to derive the steps automatically. A recording
+already linked to an account uses that account and its label by default. A signup trace is refused
 for derivation and never replayed. An account originally created by signup can
 receive a runnable flow derived from a **different sign-in recording**. A saved
 sign-in already linked to an active same-origin sign-in account uses that

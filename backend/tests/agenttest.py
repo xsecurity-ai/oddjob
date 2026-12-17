@@ -998,9 +998,11 @@ check("browser-only retry by filter skips the failed replay with guidance",
       and "Renew from Credentials" in br.get("skipped", {}).get(str(_br_old), ""), br)
 for _id in (_br_old, _br_record):
     st, detail = call(f"/api/ghosts/tasks/{_id}?project=BRRETRY", token=admin)
-    check("browser failure history remains unchanged",
-          st == 200 and detail.get("raw_status") == "failed" and detail.get("attempts") == 2
-          and detail.get("output") == "prior result", detail)
+    check("browser failure history keeps its status and attempt count",
+          st == 200 and detail.get("raw_status") == "failed" and detail.get("attempts") == 2, detail)
+    check("legacy replay details withhold unstructured output and keep only the origin",
+          (detail.get("output") == "" and detail.get("subject") == "https://login.acme.example")
+          if _id == _br_old else detail.get("output") == "prior result", detail)
 st, rows = call("/api/ghosts/tasks?project=BRRETRY", token=admin)
 check("the fresh renewal is still the only active browser replay",
       st == 200 and [r["id"] for r in rows if r["kind"] == "browser_replay"

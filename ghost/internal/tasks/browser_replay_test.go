@@ -30,55 +30,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/livedriver"
 )
-
-// recorder captures the plan and step source the runner used, and answers
-// with a fixed page.
-type replaySpy struct {
-	plans   []*livedriver.ReplayPlanWire
-	steps   []livedriver.SessionValue
-	facts   map[string]any
-	filed   map[string]any
-	renewed bool
-}
-
-func (s *replaySpy) install(t *testing.T, plan *livedriver.ReplayPlanWire) {
-	t.Helper()
-	oldPlan, oldStep, oldSession := ReplayPlan, ReplayStep, BrowserSession
-	t.Cleanup(func() { ReplayPlan, ReplayStep, BrowserSession = oldPlan, oldStep, oldSession })
-	s.plans = append(s.plans, plan)
-	ReplayPlan = func(context.Context, int64) (*livedriver.ReplayPlanWire, error) { return plan, nil }
-	ReplayStep = func(context.Context, int64, int) (*livedriver.SessionValue, error) {
-		if len(s.steps) == 0 {
-			return &livedriver.SessionValue{}, nil
-		}
-		v := s.steps[0]
-		return &v, nil
-	}
-	BrowserSession = func(_ context.Context, _ int64, body any, out any) error {
-		m, _ := body.(map[string]any)
-		if m["action"] == "file" {
-			s.filed = m
-			raw, _ := json.Marshal(m["facts"])
-			var got map[string]any
-			_ = json.Unmarshal(raw, &got)
-			s.facts = got
-		}
-		if m["action"] == "redeem" {
-			s.renewed = true
-		}
-		// `file` answers with a state; anything else with an empty object.
-		if b, ok := out.(*struct {
-			State     string `json:"state"`
-			SessionID int    `json:"session_id"`
-		}); ok {
-			b.State = "unauthenticated"
-		}
-		return nil
-	}
-}
 
 func browserReplayArgs(taskID int) map[string]any {
 	return map[string]any{TaskIDKey: float64(taskID)}
@@ -177,15 +132,16 @@ func smallSigninApp(t *testing.T) string {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" {
 			if r.Method == http.MethodGet {
-				w.Write([]byte(loginFormHTML))
+				_, _ = w.Write([]byte(loginFormHTML))
 				return
 			}
 			if r.FormValue("email") != "tester@acme.example" || r.FormValue("password") != "correct-horse-battery" {
 				w.WriteHeader(http.StatusUnauthorized)
-				w.Write([]byte(loginFormHTML))
+				_, _ = w.Write([]byte(loginFormHTML))
 				return
 			}
-			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-1", Path: "/", HttpOnly: true})
+			//nolint:gosec // G124: The synthetic session cookie must transfer on plain HTTP loopback.
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-1", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
@@ -197,14 +153,18 @@ func smallSigninApp(t *testing.T) string {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		w.Write([]byte(`<title>Dashboard</title><h1>Signed in</h1><p id="who">tester@acme.example</p>`))
+		_, _ = w.Write([]byte(`<title>Dashboard</title><h1>Signed in</h1><p id="who">tester@acme.example</p>`))
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: mux}
-	go srv.Serve(ln)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			t.Errorf("serve browser replay fixture: %v", err)
+		}
+	}()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "http://" + ln.Addr().String()
 }

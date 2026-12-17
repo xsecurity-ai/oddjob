@@ -20,6 +20,7 @@ and it is in one worker; a recording driven from a request served by a
 different worker cannot be relayed. Same constraint as the shell and proxy
 hubs, same answer: it is true where its socket is.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -81,6 +82,7 @@ class Recording:
     anybody was looking must not have its Desktop stream dropped, so the
     bytes wait in `rfb_in` (bounded) until the viewer reads them.
     """
+
     job_id: int
     agent_id: int
     project_id: int
@@ -94,11 +96,9 @@ class Recording:
     stream: int = 0
     tunnel: BrowserTunnel | None = None
     #: Browser JSON lines waiting for the control socket.
-    inbox: asyncio.Queue[bytes | None] = field(
-        default_factory=lambda: asyncio.Queue(QUEUE_DEPTH))
+    inbox: asyncio.Queue[bytes | None] = field(default_factory=lambda: asyncio.Queue(QUEUE_DEPTH))
     #: Raw RFB from the Ghost waiting for the viewer.
-    rfb_in: asyncio.Queue[bytes | None] = field(
-        default_factory=lambda: asyncio.Queue(RFB_DEPTH))
+    rfb_in: asyncio.Queue[bytes | None] = field(default_factory=lambda: asyncio.Queue(RFB_DEPTH))
     #: 0 until a viewer has authenticated on the desktop socket.
     viewer: int = 0
     desktop_ready: bool = False
@@ -112,12 +112,14 @@ class Recording:
     ended: bool = False
 
     def binding(self, direction: str, sequence: int) -> bytes:
-        return agentcrypto.channel_binding(direction, self.agent_id, "BROWSER",
-            f"/record/{self.job_id}", str(sequence), self.nonce)
+        return agentcrypto.channel_binding(
+            direction, self.agent_id, "BROWSER", f"/record/{self.job_id}", str(sequence), self.nonce
+        )
 
     def browser_said(self, line: bytes) -> None:
-        plain = agentcrypto.unseal(self.key, line.decode("ascii", "replace"),
-                                   self.binding("res", self.incoming))
+        plain = agentcrypto.unseal(
+            self.key, line.decode("ascii", "replace"), self.binding("res", self.incoming)
+        )
         if plain is None:
             self.finished()
             return
@@ -139,7 +141,7 @@ class Recording:
             nl = self._carry.find(b"\n")
             if nl < 0:
                 return
-            line, self._carry = self._carry[:nl + 1], self._carry[nl + 1:]
+            line, self._carry = self._carry[: nl + 1], self._carry[nl + 1 :]
             self._line(line)
 
     def _line(self, line: bytes) -> None:
@@ -228,13 +230,26 @@ class LiveBrowsers:
             self.close(job_id)
         return gone
 
-    def open(self, job_id: int, agent_id: int, project_id: int, *, key: bytes,
-             nonce: str, origin: str = "") -> Recording:
+    def open(
+        self,
+        job_id: int,
+        agent_id: int,
+        project_id: int,
+        *,
+        key: bytes,
+        nonce: str,
+        origin: str = "",
+    ) -> Recording:
         """A recording has started. Any earlier relay for this job ends."""
         self.close(job_id)
-        rec = Recording(job_id=job_id, agent_id=agent_id,
-                        project_id=project_id, key=key, nonce=nonce,
-                        origin=origin)
+        rec = Recording(
+            job_id=job_id,
+            agent_id=agent_id,
+            project_id=project_id,
+            key=key,
+            nonce=nonce,
+            origin=origin,
+        )
         self._by_job[job_id] = rec
         return rec
 
@@ -249,7 +264,11 @@ class LiveBrowsers:
         rec = self._by_job.get(job_id)
         if rec is None or self._tunnels.get(tunnel.agent_id) is not tunnel:
             return None
-        if rec.agent_id != tunnel.agent_id or rec.tunnel is not None or (tunnel, stream) in self._streams:
+        if (
+            rec.agent_id != tunnel.agent_id
+            or rec.tunnel is not None
+            or (tunnel, stream) in self._streams
+        ):
             # A second Ghost claiming a recording that another one has
             # already opened. Refused, not swapped: two browsers on one
             # recording would interleave their pages into one flow.
@@ -297,22 +316,27 @@ class LiveBrowsers:
             async with self._write_lock:
                 if rec.ended:
                     return False
-                envelope = agentcrypto.seal(rec.key, data,
-                                            rec.binding("req", rec.outgoing))
+                envelope = agentcrypto.seal(rec.key, data, rec.binding("req", rec.outgoing))
                 rec.outgoing += 1
-                await rec.tunnel.send(proxytunnel.encode(proxytunnel.DATA, rec.stream,
-                                                         envelope.encode("ascii")))
+                await rec.tunnel.send(
+                    proxytunnel.encode(proxytunnel.DATA, rec.stream, envelope.encode("ascii"))
+                )
             rec.last_activity = time.monotonic()
             return True
-        except Exception:                        # noqa: BLE001
+        except Exception:  # noqa: BLE001
             log.info("recording %d: could not write to the ghost", job_id)
             return False
 
     async def rfb_write(self, job_id: int, data: bytes) -> bool:
         """The viewer's raw desktop bytes down to the Ghost."""
         import json
-        line = (json.dumps({"a": "rfb", "data": base64.b64encode(data).decode("ascii")},
-                           separators=(",", ":")) + "\n").encode()
+
+        line = (
+            json.dumps(
+                {"a": "rfb", "data": base64.b64encode(data).decode("ascii")}, separators=(",", ":")
+            )
+            + "\n"
+        ).encode()
         return await self.write(job_id, line)
 
     async def open_desktop(self, job_id: int) -> bool:
@@ -321,7 +345,6 @@ class LiveBrowsers:
         Recorded on the relay so a reconnecting viewer, or a Ghost asked
         twice by a slow loop, does not get a second `rfb_open`.
         """
-        import json
         rec = self._by_job.get(job_id)
         if rec is None or rec.rfb_opened or not rec.viewer:
             return False

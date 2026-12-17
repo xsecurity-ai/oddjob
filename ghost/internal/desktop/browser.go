@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -111,7 +110,7 @@ func startBrowser(ctx context.Context, o Options, j Jail, d *display, mark, prox
 	// shows nothing, and reports no error.
 	argv := Wrap(o.Prefix, bwrap, JailArgs(j, mark),
 		append([]string{j.Binary}, cmdline...)...)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: trusted local binaries/prefix and fixed jail, proxy and Chromium switches; no shell.
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, "LC_ALL=C")
 	cmd.SysProcAttr = groupAttr()
 	// The browser's own last words, kept bounded: a sandbox that refuses a
@@ -119,7 +118,7 @@ func startBrowser(ctx context.Context, o Options, j Jail, d *display, mark, prox
 	tail := newTailWriter(8 << 10)
 	cmd.Stdout, cmd.Stderr = tail, tail
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("the sandboxed browser would not start: %v", err)
+		return nil, fmt.Errorf("the sandboxed browser would not start: %w", err)
 	}
 	b := &browser{cmd: cmd, done: make(chan struct{})}
 	go func() { _ = cmd.Wait(); close(b.done) }()
@@ -161,7 +160,14 @@ func (b *browser) stop() {
 // devToolsPort reads the port Chromium chose from its own file: the first line
 // is the port, the second the browser websocket path.
 func devToolsPort(mark string) (port, path string) {
-	b, err := os.ReadFile(filepath.Join(mark, "home", "profile", "DevToolsActivePort"))
+	// The browser writes this file; a symlink in the profile must not
+	// redirect the host-side read out of the session directory.
+	root, err := os.OpenRoot(mark)
+	if err != nil {
+		return "", ""
+	}
+	defer func() { _ = root.Close() }()
+	b, err := root.ReadFile("home/profile/DevToolsActivePort")
 	if err != nil {
 		return "", ""
 	}

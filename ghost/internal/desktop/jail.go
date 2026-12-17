@@ -46,7 +46,7 @@ func NewJail(browser string) (Jail, error) {
 	}
 	resolved, err := exec.LookPath(browser)
 	if err != nil {
-		return Jail{}, fmt.Errorf("Chromium binary %q is unavailable: %w", browser, err)
+		return Jail{}, fmt.Errorf("could not find Chromium binary %q: %w", browser, err)
 	}
 	full, err := filepath.Abs(resolved)
 	if err != nil {
@@ -210,7 +210,7 @@ func Wrap(prefix []string, bwrap string, jailArgs []string, cmd ...string) []str
 // runCombined runs argv and returns its combined output.
 func runCombined(ctx context.Context, prefix []string, prog string, args []string) ([]byte, error) {
 	argv := append(append([]string{}, prefix...), prog)
-	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...)
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], args...)...) //nolint:gosec // G204: local administrator's prefix and bubblewrap's fixed sandbox-probe arguments; no shell.
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	return cmd.CombinedOutput()
 }
