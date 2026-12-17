@@ -18,6 +18,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,7 +60,17 @@ func TestRealDesktopSessionTracesAPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start the live session: %v", err)
 	}
-	defer s.Close()
+	t.Cleanup(func() {
+		s.Close()
+		for _, path := range []string{
+			fmt.Sprintf("/tmp/.X%d-lock", s.d.Number),
+			fmt.Sprintf("/tmp/.X11-unix/X%d", s.d.Number),
+		} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Errorf("closing the recording did not release the private X display: %s (%v)", path, err)
+			}
+		}
+	})
 
 	// The trace: a navigation to the app, and a page snapshot with selectors.
 	deadline := time.After(60 * time.Second)

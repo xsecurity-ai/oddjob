@@ -29,6 +29,16 @@ func startWrapped(ctx context.Context, prefix []string, prog string, args, env [
 	// DISPLAY is somebody's real desktop.
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, env...)
 	cmd.SysProcAttr = groupAttr()
+	// CommandContext defaults to SIGKILL. Give Xvfb a chance to unlink its
+	// own display lock and socket, even when the parent cancels first.
+	// stopGroup still bounds shutdown and can kill an unresponsive server.
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

@@ -212,15 +212,17 @@ func (v *vnc) stop() {
 }
 
 // freeDisplay finds a display number nothing is using, by lock file AND by
-// socket: a stale lock is common after a crash, and the socket is the thing
-// that actually has to be free.
+// socket. Never unlink somebody else's files to make a display available:
+// a host can accumulate stale Xvfb paths after crashes or past versions.
 func freeDisplay(prefix string) (int, error) {
-	offset, err := rand.Int(rand.Reader, big.NewInt(301))
+	const first, last = 99, 4095
+	const count = last - first + 1
+	offset, err := rand.Int(rand.Reader, big.NewInt(count))
 	if err != nil {
 		return 0, err
 	}
-	for i := 0; i < 301; i++ {
-		n := 99 + (i+int(offset.Int64()))%301
+	for i := 0; i < count; i++ {
+		n := first + (i+int(offset.Int64()))%count
 		if _, err := os.Stat(filepath.Join("/tmp", fmt.Sprintf(".X%d-lock", n))); err == nil {
 			continue
 		}
@@ -232,7 +234,7 @@ func freeDisplay(prefix string) (int, error) {
 		}
 		return n, nil
 	}
-	return 0, fmt.Errorf("no free X display number between :99 and :399")
+	return 0, fmt.Errorf("no free X display number between :%d and :%d", first, last)
 }
 
 func waitForDisplay(ctx context.Context, lock string, pid, number int) bool {
