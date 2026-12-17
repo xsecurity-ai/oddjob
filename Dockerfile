@@ -146,7 +146,15 @@ COPY backend/pyproject.toml backend/uv.lock ./
 # `data`: distroless has no shell, so `RUN mkdir` is not available down
 # there, and copying this directory is how the final image gets an empty
 # one with the right owner.
+# `--extra tracing` so the image CARRIES the OpenTelemetry SDK, exporters
+# and instrumentation. They are a `pip install` opt-in for a developer who
+# never wants them, but the deployed image is one artifact every operator
+# shares: leave them out and NO deployment could turn telemetry on, because
+# the distroless runtime has no way to add a package later. They stay inert
+# unless OTEL_EXPORTER_OTLP_ENDPOINT is set -- the code is gated, so the cost
+# of carrying them unused is a few megabytes, not a running exporter.
 RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python \
+      --extra tracing \
  && mkdir -p /empty
 
 
