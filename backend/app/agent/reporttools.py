@@ -38,7 +38,7 @@ def build_report_tools(session, project, user, allow_writes, role):
             "error": "reports belong to one engagement; open a project first"}
 
     def _can_write() -> bool:
-        return bool(project is not None and allow_writes and role
+        return bool(allow_writes and role
                     and ROLE_ORDER.get(role, -1) >= ROLE_ORDER["user"])
 
     async def _pack_for(pack_id: int):
