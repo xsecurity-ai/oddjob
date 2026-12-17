@@ -751,7 +751,17 @@ func TestNativeFilePicker(t *testing.T) {
 					}
 					select {
 					case <-s.Done():
-						t.Fatal("desktop ended before opening GTK file chooser")
+						// Classify the browser's private diagnostics without emitting
+						// raw browser output, paths, or fixture data into CI logs.
+						last := strings.ToLower(s.b.stderr.String())
+						switch {
+						case strings.Contains(last, "gdk-pixbuf"), strings.Contains(last, "icon theme"):
+							t.Fatal("desktop ended while GTK loaded file-picker icon or MIME resources")
+						case strings.Contains(last, "gtk:error"), strings.Contains(last, "gtk-error"):
+							t.Fatal("desktop ended with a GTK error before opening the chooser")
+						default:
+							t.Fatal("desktop ended before opening GTK file chooser")
+						}
 					case <-time.After(50 * time.Millisecond):
 					}
 				}

@@ -20,8 +20,9 @@ import (
 
 // browser is the sandboxed Chromium.
 type browser struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd    *exec.Cmd
+	done   chan struct{}
+	stderr *tailWriter
 }
 
 // browserArgs is Chromium's argv.
@@ -92,10 +93,6 @@ func proxyArgs(proxy string) []string {
 // and not a stdout banner: neither exists reliably once debugging is attached,
 // and a number picked here is wrong on a loaded Ghost in the direction that
 // matters (it fails a browser that is merely slow).
-//
-// `sess` is only for `noteBrowserError`: what the browser wrote to stderr is
-// often the only account of why it exited, and a session that fails without it
-// leaves the operator with "it did not start".
 func startBrowser(ctx context.Context, o Options, j Jail, d *display, mark, proxy string,
 	allowInvalidTLS bool) (*browser, error) {
 
@@ -120,7 +117,7 @@ func startBrowser(ctx context.Context, o Options, j Jail, d *display, mark, prox
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("the sandboxed browser would not start: %w", err)
 	}
-	b := &browser{cmd: cmd, done: make(chan struct{})}
+	b := &browser{cmd: cmd, done: make(chan struct{}), stderr: tail}
 	go func() { _ = cmd.Wait(); close(b.done) }()
 	launch, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()

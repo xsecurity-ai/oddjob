@@ -106,7 +106,9 @@ ends with the task.
 ## Host requirements and limits
 
 Use the [normal Ghost binary installation on a Linux host](../ghost/README.md#binary) with
-Chromium, Xvfb, x11vnc, xauth, and bubblewrap available to the Ghost. The host
+Chromium, Xvfb, x11vnc, xauth, and bubblewrap available to the Ghost. For the
+native file chooser the host also needs GTK's icon themes and MIME database.
+The host
 must permit bubblewrap's user namespaces under the Ghost's launch context. On
 hosts that already provide a suitable `chrome` AppArmor profile, the display
 launcher can use `GHOST_DISPLAY_PREFIX="aa-exec -p chrome --"`; the recorder
