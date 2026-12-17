@@ -206,6 +206,36 @@ check("derived from the codename when there is one",
 check("a typed name is normalised", slack.normalise_channel("#Acme Falcon!!") == "acme-falcon")
 
 
+# -------------------------------------------- model answer -> Slack mrkdwn
+# The agent writes GitHub-flavored Markdown; Slack renders mrkdwn. These
+# assert the conversion the question/mention paths run on every answer.
+check("bold ** becomes a single asterisk",
+      slack.to_mrkdwn("a **big** one") == "a *big* one")
+check("bold __ becomes a single asterisk",
+      slack.to_mrkdwn("a __big__ one") == "a *big* one")
+check("a markdown link becomes <url|text>",
+      slack.to_mrkdwn("see [the finding](https://o.example/x?f=1)")
+      == "see <https://o.example/x?f=1|the finding>")
+check("a heading becomes a bold line",
+      slack.to_mrkdwn("## Secrets") == "*Secrets*")
+check("a list marker becomes a bullet",
+      slack.to_mrkdwn("- one\n  - two") == "• one\n  • two")
+check("strikethrough ~~ becomes a single tilde",
+      slack.to_mrkdwn("~~gone~~") == "~gone~")
+check("single-underscore italic is left alone (already Slack italic)",
+      slack.to_mrkdwn("an _italic_ word") == "an _italic_ word")
+check("a code span is never rewritten inside",
+      slack.to_mrkdwn("run `a ** b` and `[x](y)`")
+      == "run `a ** b` and `[x](y)`")
+check("a fenced block is never rewritten inside",
+      slack.to_mrkdwn("```\n**kept** [a](b)\n```")
+      == "```\n**kept** [a](b)\n```")
+check("already-mrkdwn text is unchanged (idempotent)",
+      slack.to_mrkdwn("a *bold* and <https://u|t>")
+      == "a *bold* and <https://u|t>")
+check("empty stays empty", slack.to_mrkdwn("") == "")
+
+
 # ------------------------------------------------- the events are wired
 print("\n== events actually reach slack ==")
 import time

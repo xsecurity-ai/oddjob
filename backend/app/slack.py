@@ -396,6 +396,54 @@ async def invite_to_channel(token: str, channel: str,
     return Posted(ok=False, error=err[:300])
 
 
+#: One model answer, two renderers. The agent writes ordinary
+#: (GitHub-flavored) Markdown; Slack renders mrkdwn, a different dialect, so
+#: `**bold**`, `# headings` and `[text](url)` arrive as literal punctuation and
+#: the answer reads as noise. Convert the handful the model actually emits.
+#: House-authored lines (finding_line, the subcommand tables) are already
+#: mrkdwn and never pass through here -- only the free-text agent answer does.
+_MD_CODE = re.compile(r"```.*?```|`[^`]*`", re.S)
+_MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_MD_BOLD_STAR = re.compile(r"\*\*([^\n*]+?)\*\*")
+_MD_BOLD_US = re.compile(r"__([^\n_]+?)__")
+_MD_HEADING = re.compile(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_MD_STRIKE = re.compile(r"~~([^\n~]+?)~~")
+_MD_BULLET = re.compile(r"(?m)^([ \t]*)[-*+][ \t]+")
+
+
+def to_mrkdwn(text: str) -> str:
+    """Normalise a model's Markdown answer into Slack mrkdwn.
+
+    Code spans and fenced blocks are pulled out first so nothing inside
+    them is rewritten -- Slack renders ``` and `code` natively and a
+    URL or an asterisk in a sample must survive verbatim. Then, on what
+    is left: links become `<url|text>`, `**x**`/`__x__` become `*x*`
+    (Slack bold is a single asterisk), `#` headings become a bold line,
+    `~~x~~` becomes `~x~`, and list markers become real bullets.
+
+    Deliberately narrow. Single-`*` and single-`_` are left alone:
+    `_italic_` is already Slack italic, and a lone `*` is too ambiguous
+    to touch without eating a real one. Idempotent on text that is
+    already mrkdwn, because none of these patterns match it.
+    """
+    if not text:
+        return text
+    stash: list[str] = []
+
+    def _hide(m: re.Match) -> str:
+        stash.append(m.group(0))
+        return f"\x00{len(stash) - 1}\x00"
+
+    out = _MD_CODE.sub(_hide, text)
+    out = _MD_LINK.sub(r"<\2|\1>", out)
+    out = _MD_BOLD_STAR.sub(r"*\1*", out)
+    out = _MD_BOLD_US.sub(r"*\1*", out)
+    out = _MD_HEADING.sub(r"*\1*", out)
+    out = _MD_STRIKE.sub(r"~\1~", out)
+    out = _MD_BULLET.sub(r"\1• ", out)
+    return re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], out)
+
+
 def finding_line(severity: str, host: str, title: str) -> str:
     """`$severity on $host: $title` — the channel message."""
     sev = (severity or "info").lower()
