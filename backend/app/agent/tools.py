@@ -668,6 +668,52 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 "caveat": "Found in what has been RECORDED. A host running "
                           "this and never scanned does not appear."}
 
+    async def list_skills(query: str = "", host: str = "") -> dict:
+        """The technique catalogue, or — with a host — the techniques its
+        recorded fingerprint ranks up. Bodies are not included; the model
+        pulls one with get_skill once it commits (progressive disclosure)."""
+        from .. import skillindex
+        from .. import skills as skilllib
+        catalogue = skilllib.load_all()
+        if host:
+            t = await _target(host)
+            if t is None:
+                return {"error": f"no target {host!r} in scope", "status": 404}
+            svcs = (await session.execute(
+                select(Service).where(Service.target_id == t.id))).scalars().all()
+            webs = (await session.execute(
+                select(WebAddress).where(WebAddress.target_id == t.id))).scalars().all()
+            exp, blob = skillindex.host_signals(
+                [{"port": s.port, "name": s.name, "product": s.product,
+                  "version": s.version, "banner": s.banner} for s in svcs],
+                [{"url": w.url, "title": w.title, "webserver": w.webserver}
+                 for w in webs])
+            rows = skillindex.rank(skillindex.index(catalogue), exp, blob)
+            return {"host": t.host, "items": rows, "matched": len(rows),
+                    "note": "ranked by fingerprint match; get_skill(slug) for the "
+                            "method" if rows else
+                            "nothing recorded for this host matched a technique "
+                            "trigger — scan it, or list without a host to browse"}
+        rows = skillindex.index(catalogue)
+        term = (query or "").strip().lower()
+        if term:
+            rows = [r for r in rows if term in r["slug"].lower()
+                    or term in r["name"].lower() or term in r["description"].lower()
+                    or any(term in tr.lower() for tr in r["triggers"])]
+        return {"items": rows, "total": len(rows),
+                "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
+
+    async def get_skill(slug: str) -> dict:
+        """One skill's full methodology body, by slug."""
+        from .. import skillindex
+        from .. import skills as skilllib
+        s = skillindex.pick(skilllib.load_all(), (slug or "").strip())
+        if s is None:
+            return {"error": f"no skill {slug!r}", "status": 404}
+        return {"slug": s.slug, "name": s.name, "roe_tier": s.roe_tier,
+                "triggers": s.triggers, "ghost_tasks": s.ghost_tasks,
+                "instructions": s.body}
+
     async def exploit_leads(host: str = "", product: str = "",
                             version: str = "", limit: int = 15) -> dict:
         """Public exploits and CVEs that might apply.
@@ -1845,6 +1891,22 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                   "description": "e.g. php, wordpress, nginx"},
                    "limit": {"type": "integer"}}, ["technology"]),
              find_by_technology),
+        Tool("list_skills",
+             "Attack-technique playbooks the operator ships: identify → "
+             "exploit → verify → report for a class of target. Pass a host to "
+             "rank them by what that host is fingerprinted to run (best "
+             "first); or a query to search; or neither to browse. Rows are "
+             "one-liners — call get_skill(slug) for the method once you pick.",
+             _obj({"query": {"type": "string",
+                             "description": "search slug/name/description/triggers"},
+                   "host": {"type": "string",
+                            "description": "rank for this target's fingerprint"}}),
+             list_skills),
+        Tool("get_skill",
+             "One technique playbook in full, by slug (from list_skills). "
+             "Read it before working a target of that class; it carries the "
+             "payloads, the verify step and the RoE tier.",
+             _obj({"slug": {"type": "string"}}, ["slug"]), get_skill),
         Tool("exploit_leads",
              "Public exploits and CVEs that might apply to a host's "
              "services, or to a product and version. Matched against a "

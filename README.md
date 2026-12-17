@@ -712,6 +712,7 @@ project" may mean "not yours".
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_lint` `report_save` `report_attach` `reports_guide` |
+| **Skills** | `list_skills` `get_skill` |
 | **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
