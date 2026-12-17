@@ -705,12 +705,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def get_skill(slug: str) -> dict:
         """One skill's full methodology body, by slug."""
-        from .. import skillindex
+        from .. import roe, skillindex
         from .. import skills as skilllib
         s = skillindex.pick(skilllib.load_all(), (slug or "").strip())
         if s is None:
             return {"error": f"no skill {slug!r}", "status": 404}
+        gate = roe.skill_gate(s.roe_tier)
         return {"slug": s.slug, "name": s.name, "roe_tier": s.roe_tier,
+                # How this skill's Ghost tasks may be driven, per its tier:
+                # auto (recon), confirm (active), operator (operator-go /
+                # unset). `operator` means YOU draft it for a human to run —
+                # do not queue its tasks yourself.
+                "gate": gate,
                 "triggers": s.triggers, "ghost_tasks": s.ghost_tasks,
                 "instructions": s.body}
 
