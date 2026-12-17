@@ -96,9 +96,13 @@ async def plan(session: AsyncSession, project: Project, *,
     targets_out: list[dict] = []
     totals = {"queue": 0, "confirm": 0, "operator": 0, "refused": 0}
     for row in res["targets"][:considered]:
-        t = (await session.execute(
-            select(Target).where(Target.project_id == project.id,
-                                 Target.host == row["host"]))).scalars().first()
+        members = (await session.execute(
+            select(Target).where(in_project(project.id),
+                                 Target.host == row["host"]))).scalars()
+        # Target shares grant membership. Retain the planner's existing
+        # holding-project restriction; using the membership helper must not
+        # make a shared-in target newly eligible for planning.
+        t = next((member for member in members if member.project_id == project.id), None)
         if t is None:
             continue
         exp, blob = await _signals(session, t.id)

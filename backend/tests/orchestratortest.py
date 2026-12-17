@@ -41,6 +41,8 @@ admin = call("/api/auth/setup", "POST",
              {"username": "root", "password": PW}).json()["access_token"]
 code = call("/api/projects", "POST", {"name": "Campaign", "code": "CAMP"},
             admin).json()["project"]["code"]
+shared_code = call("/api/projects", "POST", {"name": "Shared view", "code": "SHARED"},
+                   admin).json()["project"]["code"]
 
 
 async def setup():
@@ -49,15 +51,17 @@ async def setup():
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from app import scope
     from app.db import SessionLocal
-    from app.models import Project, ProjectScope, Service, Target
+    from app.models import Project, ProjectScope, Service, Target, TargetShare
     async with SessionLocal() as s:
         pr = (await s.execute(select(Project).where(Project.code == code))).scalar_one()
+        shared = (await s.execute(select(Project).where(Project.code == shared_code))).scalar_one()
         pr.max_impact = "read_only"
         t = Target(project_id=pr.id, host="box.acme.example", kind="host")
         s.add(t)
         await s.flush()
         s.add(Service(target_id=t.id, port=443, name="https",
                       protocol="tcp", state="open"))
+        s.add(TargetShare(target_id=t.id, project_id=shared.id))
         # In scope, so create_pooled_task accepts a queue at dispatch.
         e = scope.classify("box.acme.example")
         s.add(ProjectScope(project_id=pr.id, kind=e.kind, value=e.value,
@@ -211,6 +215,10 @@ check("still disjoint and complete at 2 workers",
 print("\n== scope + access ==")
 check("anonymous is refused (plan)",
       call(f"/api/campaign/plan?project={code}").status_code == 401)
+shared_plan = call(f"/api/campaign/plan?project={shared_code}", token=admin)
+check("a shared target is ranked but does not expand the plan's holding-project scope",
+      shared_plan.status_code == 200 and shared_plan.json().get("considered") == 1
+      and shared_plan.json().get("targets") == [] and shared_plan.json().get("queued") == 0)
 check("anonymous is refused (run)",
       call(f"/api/campaign/run?project={code}&confirm=true", "POST").status_code == 401)
 check("anonymous is refused (fanout)",
