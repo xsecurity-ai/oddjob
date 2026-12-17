@@ -181,6 +181,7 @@ SUITES = [
     "tests/vulnfeedtest.py",
     "tests/nsetest.py",
     "tests/roetest.py",
+    "tests/browsersessiontest.py",
     "tests/lifecycletest.py",
     "tests/mcptest.py",
     "tests/mcphttptest.py",

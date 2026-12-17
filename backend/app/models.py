@@ -2338,6 +2338,87 @@ class AgentTurn(Base, TimestampMixin):
     session: Mapped[AgentSession] = relationship(back_populates="turns")
 
 
+class BrowserSession(Base, TimestampMixin):
+    """One operator-driven browser session held against an in-scope host.
+
+    The lifecycle object for feat-11 (operator live-browser take-over for
+    2FA/CAPTCHA/login). A live session is stateful across requests -- it
+    outlives the one request that a `replay` is -- so unlike the agent
+    chat's analyzer siblings it needs a row to hang that state on.
+
+    **This table is deliberately thin, and holds NO secrets.** The live
+    secret state of a session -- the cookie jar, the CDP handle, the
+    browser profile directory -- stays on the GHOST that hosts the
+    browser, exactly as the replay route keeps the request bytes on the
+    ghost and the proxy keeps the TLS opaque. What lands here is lifecycle
+    and labels: which project, which host, which ghost, who opened it, who
+    holds the operator lock, and what state it is in. There is no cookie
+    column, no token column, no credential column, and no CDP endpoint
+    column, by design -- a dump of this table reveals who did what, never a
+    live session anyone can resume.
+
+    **Scoped to the project, shared by it** -- like `AgentSession`. Every
+    role-bearing operator on the engagement can see the session; switching
+    project does not carry one across, because a browser session authent-
+    icated to one client's host has no business appearing in another's.
+
+    This slice is INERT: a session is registered against a host the project
+    already has, parked in `requested`, and torn down. The live browser, the
+    recording proxy, the screencast relay, the operator lock enforcement and
+    the agent verb API are later slices, gated on feat-03 and feat-10. The
+    `agent_id`, `lock_holder_id` and `lock_expires_at` columns exist now so
+    those slices need no second migration, but nothing writes them yet.
+    """
+
+    __tablename__ = "browser_sessions"
+    __table_args__ = (
+        # The common read is "this project's sessions, newest activity first".
+        Index("ix_browser_sessions_project_seen", "project_id", "last_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The in-scope host this session is against. Resolved to an existing
+    #: target at register time and never created from one -- adding a host
+    #: is a scope decision, not a side effect of opening a browser. CASCADE
+    #: because a session about a host that is no longer a target is a
+    #: session about nothing.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    #: The ghost that will host the browser. Null in this inert slice (no
+    #: browser is attached yet); SET NULL so retiring a ghost does not take
+    #: the session's lifecycle record with it.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"))
+    #: The capture label. Feeds feat-05's `sources = "capture:<identity>"`,
+    #: so a session under `alice` and one under `bob` become the A/B the
+    #: identity-diff analyzer groups on. Operator-named; `anon` when none.
+    identity: Mapped[str] = mapped_column(String(64), nullable=False,
+                                          server_default="anon", default="anon")
+    #: requested (registered, no browser) | live | operator (lock held) |
+    #: idle | closed | failed. Only requested/closed/failed occur in this
+    #: inert slice; the rest arrive with the live-session slice.
+    state: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default="requested",
+                                       default="requested")
+    #: Who opened it, and their name denormalised so a listing reads without
+    #: a join and survives the user being deleted (SET NULL on the fk).
+    opened_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+    opened_by_name: Mapped[str | None] = mapped_column(String(100))
+    #: The operator currently holding the exclusive drive-lock, and when
+    #: that lock lapses to the idle timeout. Both null until a hand-off
+    #: grants one -- which is a later slice; nothing sets them here.
+    lock_holder_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+    lock_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Last activity, for the idle timer and for sorting a listing. Distinct
+    #: from `updated_at`, which a label correction also moves.
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class LlmCall(Base, TimestampMixin):
     """One model call the in-product agent made, and what it cost.
 
