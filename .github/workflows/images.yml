@@ -150,6 +150,10 @@ jobs:
           odd_tree=$(
             { git rev-parse "HEAD:backend" "HEAD:frontend" "HEAD:docker" "HEAD:ghost"
               git rev-parse "HEAD:Dockerfile"
+              # The comment stripper runs in the Dockerfile and rewrites the
+              # backend that ships, so it is part of the image's identity: a
+              # change to it must rebuild, even when no source tree moved.
+              git rev-parse "HEAD:scripts/strip_comments.py"
               printf 'version=%s\n' "$version"
             } | sha256sum | cut -c1-16)
           echo "version=$version" >> "$GITHUB_OUTPUT"

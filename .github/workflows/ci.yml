@@ -301,6 +301,37 @@ jobs:
   # Each work job carries `if: needs.changes.outputs.ghost == 'true'` at the
   # JOB level now, not on every step — a change that does not touch the
   # agent skips them outright, and the gate still reports (see its comment).
+  # The image strips comments out of the backend before baking it in (Dockerfile
+  # `backend-src` stage), so no comment — internal reasoning, or worse a client
+  # identifier — reaches the PUBLIC image. That strip only runs on a push/dispatch
+  # image build, never on a PR, so a change that makes the stripper choke (or
+  # silently alter code) would pass review here and only break the deploy. Run it
+  # on a throwaway copy, with the interpreter the image uses, so a regression
+  # fails the PR instead.
+  strip-check:
+    name: image source strips cleanly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Strip a copy of the backend; it must drop comments and still parse
+        run: |
+          set -euo pipefail
+          cp -r backend /tmp/stripped
+          # Same interpreter the runtime image uses, so a 3.14-only syntax parses
+          # the same way here as it will when the image is built.
+          uv run --no-project --python 3.14 python scripts/strip_comments.py /tmp/stripped
+          uv run --no-project --python 3.14 python -m compileall -q /tmp/stripped
+          # The script already aborts if any file's AST changed; here we also
+          # prove it actually removed comments. A '#' inside a docstring or a
+          # string literal legitimately survives, so this is "fewer", not "zero".
+          before=$(grep -rc '#' backend --include='*.py' | awk -F: '{s+=$2} END{print s+0}')
+          after=$(grep -rc '#' /tmp/stripped --include='*.py' | awk -F: '{s+=$2} END{print s+0}')
+          echo "lines containing '#': $before -> $after"
+          test "$after" -lt "$before"
+
   ghost-check:
     name: ghost — vet, test, version mechanics
     runs-on: ubuntu-latest

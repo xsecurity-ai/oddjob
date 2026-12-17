@@ -261,6 +261,36 @@ RUN set -eux; \
 # only `latest` and `latest-dev`, which are mutable — the same reason
 # ci.yml pins its actions to SHAs. Dependabot raises a PR when the
 # digest moves; merging it is how CVE fixes arrive.
+# Strip code comments out of the backend before it is baked into the image.
+#
+# The backend is the ONE source tree that reaches the published image AS SOURCE:
+# the Go agent is a compiled binary — no `//` survives a `go build` — and the
+# frontend ships as a vite-minified bundle the minifier has already stripped. So
+# a comment here, and only here, can carry text into `cr0n1cx/oddjob`, and that
+# image is PUBLIC: anyone can `docker pull` it and read `/app/backend`. This
+# codebase comments densely, and those comments explain internal reasoning that
+# does not need to ship — and must never be the thing that leaks a client's name
+# or address into a public artifact.
+#
+# The script removes ONLY comment tokens and verifies each file's AST is
+# unchanged (docstrings and annotations are kept, line numbers preserved), so a
+# bug in it fails THIS build rather than shipping broken code. See
+# scripts/strip_comments.py. The Go and frontend trees are deliberately left
+# alone — a `//` in Go can be a build constraint, and the frontend source does
+# not ship at all.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS backend-src
+# Root so the stripper can rewrite the files in place: the chainguard base runs
+# as nonroot by default and COPY lands root-owned files, which a nonroot process
+# cannot overwrite. This stage ships nothing — only its /src/backend is COPYd on
+# — so running it as root costs the runtime image nothing. DL3002/DL3066 are a
+# claim about the final image, which ends on the runtime stage's USER 10001.
+# hadolint ignore=DL3002,DL3066
+USER root
+WORKDIR /src
+COPY backend/ backend/
+COPY scripts/strip_comments.py strip_comments.py
+RUN python strip_comments.py backend
+
 FROM cgr.dev/chainguard/python:latest@sha256:8c6e0d0a587455e8a8d145e20234d5ef5a531a1c052a7b9d76b155ccc7fcded2 AS runtime
 
 # No apt layer at all now. libpq came out because `psycopg[binary]`
@@ -300,7 +330,8 @@ COPY --from=deps --chown=10001:10001 /opt/venv /opt/venv
 #     binaries, from the same build context, so the server and the
 #     agents it hands out cannot disagree.
 COPY --chown=10001:10001 VERSION /app/VERSION
-COPY --chown=10001:10001 backend/ /app/backend/
+# From the strip stage, not the context: the comments are gone by here.
+COPY --from=backend-src --chown=10001:10001 /src/backend/ /app/backend/
 COPY --from=ui --chown=10001:10001 /build/frontend/dist /app/frontend/dist
 COPY --from=ghost --chown=10001:10001 /build/ghost/dist /app/ghost-dist
 COPY --chown=10001:10001 docker/entrypoint.py /usr/local/bin/entrypoint.py
