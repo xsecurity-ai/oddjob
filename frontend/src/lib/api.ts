@@ -2622,7 +2622,7 @@ export const api = {
     cloud?: boolean
     limit?: number; offset?: number
     filters?: string; logic?: 'and' | 'or'
-  } = {}) => req<Page<Target>>('/api/targets' + qs({ limit: 100, ...o })),
+  } = {}, signal?: AbortSignal) => req<Page<Target>>('/api/targets' + qs({ limit: 100, ...o }), { signal }),
   /** How many targets have an address and no name, and vice versa.
    *
    *  Two integers the Enumerate menu is built on. The browser used to
