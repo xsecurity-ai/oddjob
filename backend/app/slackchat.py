@@ -439,7 +439,11 @@ You are answering a message sent in this engagement's Slack channel.
   square brackets, like `[1]`, on its own line or at the start of the
   answer. If you cannot answer one, still label it and say why.
 - Keep it short enough to read in a chat window. Hostnames, ports and
-  counts, not paragraphs."""
+  counts, not paragraphs.
+- Write for Slack, not GitHub. Bold is a single `*asterisk*`, italic a
+  single `_underscore_`, and a link is `<https://url|text>`. Do not use
+  `**`, `#` headings, or `[text](url)` — Slack renders those as literal
+  punctuation. Backticks and ``` fenced blocks render as-is."""
 
 
 def compose_prompt(transcript: str, asks: list[str], *, actor: str,
@@ -1037,7 +1041,7 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
     model — can be driven in a test with a plain `Incoming`.
     """
     from .routers.agent import GHOST_ON, SYSTEM, WRITES_OFF, WRITES_ON, _today
-    from .slack import workspace_key
+    from .slack import to_mrkdwn, workspace_key
 
     asks = split_asks(inc.text)
     if not asks:
@@ -1083,7 +1087,11 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
         prompt = compose_prompt(transcript, asks,
                                 actor=authz.user.username,
                                 project_code=pr.code, nonce=nonce)
-        return await answer_asks(chat, asks, prompt, nonce)
+        # The model writes ordinary Markdown; Slack renders mrkdwn. Both the
+        # mention path and `/oddjob question` post whatever `handle` returns,
+        # so normalising here fixes the `**bold**`/`[text](url)` rendering on
+        # both without touching the house-authored subcommand replies.
+        return to_mrkdwn(await answer_asks(chat, asks, prompt, nonce))
 
 
 async def _known_names(session, wk: str) -> dict[str, str]:
