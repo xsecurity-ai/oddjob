@@ -305,3 +305,12 @@ lands on bytes somebody has actually run.
   rate limiter turned away.
 - **No backups.** `pgdata` is a Docker volume. Losing it loses the
   engagement.
+
+## Observability (optional)
+
+Oddjob can export OpenTelemetry traces and metrics over OTLP — request
+latency, DB-query and upstream spans, RED metrics, process CPU/memory/IO,
+and an event-loop-lag gauge that names the single-worker stalls latency
+alone hides. It is **off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set** and
+ships nothing until you point it at Grafana Cloud or any OTLP backend. See
+[`docs/observability.md`](../docs/observability.md).
