@@ -141,6 +141,18 @@ IMPACT: dict[str, str] = {
     #: to, and a client who wrote "no intrusive testing" did not mean
     #: "except by hand".
     "replay": "state_changing",
+    #: An operator-driven browser session held against an in-scope host
+    #: (feat-11). The interactive, stateful sibling of `replay`: where
+    #: replay sends one operator-crafted request, this holds a live,
+    #: cookie-bearing browser and RENDERS pages -- so it executes the
+    #: page's JavaScript (the `screenshot` reasoning) and a human or the
+    #: agent can submit a form through it (the `replay` reasoning). Both of
+    #: those are state_changing, and neither is destructive on its own: a
+    #: genuinely destructive intent (a DELETE, a bulk action) is a per-
+    #: intent act the feat-03 gate stops, not a property of holding the
+    #: session. Classified here so that merely REGISTERING a session is
+    #: gated by the engagement's technique ceiling, not just its live use.
+    "browser": "state_changing",
     #: A proof of concept: one nuclei template, written for one
     #: finding, run at one host to answer "does this still
     #: reproduce".

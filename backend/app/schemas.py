@@ -2243,6 +2243,34 @@ class CategoryOut(BaseModel):
     project_count: int = 0
 
 
+class BrowserSessionIn(BaseModel):
+    """Register an operator browser session against a host the project has.
+
+    `host` must already be a target in the project -- this never creates
+    one, for the same reason `replay` does not: adding a host is a scope
+    decision, not a side effect of opening a browser.
+    """
+    host: str = Field(min_length=1, max_length=255)
+    #: The capture label the identity-diff analyzer groups on. "anon" when
+    #: the operator names none.
+    identity: str = Field(default="anon", min_length=1, max_length=64)
+
+
+class BrowserSessionOut(BaseModel):
+    """A browser session's lifecycle state -- never any of its secrets."""
+    id: int
+    project_code: str
+    host: str | None = None
+    identity: str
+    state: str
+    opened_by: str | None = None
+    agent_id: int | None = None
+    lock_holder_id: int | None = None
+    lock_expires_at: datetime | None = None
+    last_at: datetime | None = None
+    created_at: datetime | None = None
+
+
 class ProjectCreated(BaseModel):
     project: ProjectOut
     scope: list[ScopeEntryOut]
