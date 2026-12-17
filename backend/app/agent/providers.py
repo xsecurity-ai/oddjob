@@ -126,7 +126,8 @@ def _anthropic_system(system: str):
 
 
 async def anthropic_chat(token: str, model: str, system: str,
-                         messages: list, tools, runner, max_steps: int) -> Reply:
+                         messages: list, tools, runner, max_steps: int,
+                         max_tokens: int = 4096) -> Reply:
     headers, _kind = anthropic_auth(token)
     spec = _anthropic_tools(tools)
     sys_field = _anthropic_system(system)
@@ -138,8 +139,8 @@ async def anthropic_chat(token: str, model: str, system: str,
 
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for _ in range(max_steps + 1):
-            body = {"model": model, "max_tokens": 4096, "system": sys_field,
-                    "messages": convo}
+            body = {"model": model, "max_tokens": max_tokens,
+                    "system": sys_field, "messages": convo}
             if spec:
                 body["tools"] = spec
             r = await client.post(ANTHROPIC_URL, headers=headers, json=body)
@@ -190,7 +191,8 @@ def _openai_tools(tools) -> list[dict]:
 
 async def openai_chat(token: str, model: str, system: str,
                       messages: list, tools, runner, max_steps: int,
-                      base_url: str | None = None) -> Reply:
+                      base_url: str | None = None,
+                      max_tokens: int = 4096) -> Reply:
     """OpenAI, and anything that speaks its chat-completions API.
 
     Ollama, LM Studio, llama.cpp's server, vLLM and LocalAI all expose this
@@ -214,7 +216,8 @@ async def openai_chat(token: str, model: str, system: str,
 
     async with httpx.AsyncClient(timeout=LOCAL_TIMEOUT if local else TIMEOUT) as client:
         for _ in range(max_steps + 1):
-            body: dict[str, Any] = {"model": model, "messages": convo}
+            body: dict[str, Any] = {"model": model, "messages": convo,
+                                    "max_tokens": max_tokens}
             if spec:
                 body["tools"] = spec
             try:

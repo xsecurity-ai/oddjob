@@ -129,6 +129,8 @@ SUITES = [
     "tests/evalscoretest.py",
     # No server and no database: the eval-harness snapshot replay, pure.
     "tests/evalreplaytest.py",
+    # No server and no database: per-task model routing, pure.
+    "tests/modelroutetest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",

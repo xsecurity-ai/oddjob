@@ -372,6 +372,32 @@ SPEC = [
      "show_if": {"agent.provider": "local"},
      "help": "Most local servers need none. Set it if yours is behind a "
              "proxy that wants a bearer token."},
+    # ---- per-task model routing (feat-0.2) ------------------------------
+    # Which model runs which task. Empty = use the provider's model above.
+    # Drafting (triage/remediation/poc) suits a cheap model; deciding
+    # (planning/validation) wants the strongest. A blank routes to the
+    # default, so a deployment that configures nothing behaves as before.
+    # See app/agent/modelroute.py.
+    {"key": "agent.model.triage", "group": "Agent",
+     "label": "Triage model (optional)", "type": "text", "default": "",
+     "help": "Model for triage/classification drafting. Empty uses the "
+             "provider model above. A cheap model is usually enough here."},
+    {"key": "agent.model.remediation", "group": "Agent",
+     "label": "Remediation model (optional)", "type": "text", "default": "",
+     "help": "Model for remediation-text drafting. Empty uses the provider "
+             "model above."},
+    {"key": "agent.model.poc", "group": "Agent",
+     "label": "PoC model (optional)", "type": "text", "default": "",
+     "help": "Model for PoC-template drafting. Empty uses the provider model "
+             "above."},
+    {"key": "agent.model.planning", "group": "Agent",
+     "label": "Planning model (optional)", "type": "text", "default": "",
+     "help": "Model for campaign planning. Empty uses the provider model "
+             "above. The strongest model you have is worth it here."},
+    {"key": "agent.model.validation", "group": "Agent",
+     "label": "Validation model (optional)", "type": "text", "default": "",
+     "help": "Model for proof / evidence judgement. Empty uses the provider "
+             "model above. The strongest model you have is worth it here."},
     {"key": "agent.max_steps", "group": "Agent",
      "label": "Maximum tool calls per message", "type": "number", "default": 12,
      "help": "A hard stop on the agent's tool loop. Without one a confused "

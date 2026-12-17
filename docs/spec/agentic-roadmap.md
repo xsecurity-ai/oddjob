@@ -61,12 +61,19 @@ the single largest avoidable cost, and the reason `budget.py` has to exist.
 
 ### 0.2 Parametrize `max_tokens` and add model routing
 
-- `agent/providers.py` — lift the hardcoded `max_tokens=4096` into a parameter (planning and
-  report-writing need more); default stays 4096 for chat.
-- Add a thin `agent/modelroute.py`: a task → model map (cheap model for triage/remediation
-  drafting, strong model for planning/validation), read from Site Config with a safe
-  default. No benchmarking engine — just a lookup the workers pass through.
-- Test: routing lookup falls back to the configured default when a task kind is unknown.
+- **Shipped:** `agent/providers.py` — `max_tokens` is now a parameter on both `anthropic_chat`
+  and `openai_chat`, default 4096 (so chat is unchanged; planning / report-writing can pass
+  more). `agent/modelroute.py` — a thin `route(cfg, task, default)` lookup: a per-task model
+  override lives in Site Config at `agent.model.<task>` (triage / remediation / poc / planning /
+  validation), and `route()` returns it when set, falling back to the resolved default for an
+  unknown task, an unset override, or a blank one — so routing only ever redirects a task an
+  operator deliberately pointed elsewhere, and a deployment that configures nothing behaves
+  exactly as before. No benchmarking engine, no provider switch; just a model-name lookup.
+  `pocworker` (poc) and `remediate` (remediation) pass their resolved model through it; the five
+  override keys are in `settings_spec`.
+- Test: `tests/modelroutetest.py` (pure) — an override wins, an unknown/unset/blank task falls
+  back to the default, the override is trimmed and the task name case-folded, and the
+  settings_spec carries one override key per task.
 
 ---
 
