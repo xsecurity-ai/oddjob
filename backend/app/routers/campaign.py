@@ -29,3 +29,19 @@ async def campaign_plan(limit: int = 10, kind: str = "all",
     if k not in ranking.KINDS:
         k = "all"
     return await orchestrator.plan(session, pr, limit=limit, kind=k)
+
+
+@router.post("/run")
+async def campaign_run(limit: int = 10, kind: str = "all", confirm: bool = False,
+                       pr: Project = Depends(require_project("user")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Run the campaign plan. `confirm=false` (default) queues nothing and
+    returns the plan; `confirm=true` queues the auto-eligible (recon-tier,
+    in-scope) tasks and only those, routing each through the Ghost task
+    chokepoint so scope/RoE are enforced once. Needs `user` role — it writes."""
+    k = (kind or "all").strip().lower()
+    if k not in ranking.KINDS:
+        k = "all"
+    return await orchestrator.execute(session, pr, user, limit=limit, kind=k,
+                                      confirm=confirm)

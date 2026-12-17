@@ -47,8 +47,9 @@ async def setup():
     """A host with an HTTPS service, and a read-only ceiling, via the ORM."""
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from app import scope
     from app.db import SessionLocal
-    from app.models import Project, Service, Target
+    from app.models import Project, ProjectScope, Service, Target
     async with SessionLocal() as s:
         pr = (await s.execute(select(Project).where(Project.code == code))).scalar_one()
         pr.max_impact = "read_only"
@@ -57,6 +58,11 @@ async def setup():
         await s.flush()
         s.add(Service(target_id=t.id, port=443, name="https",
                       protocol="tcp", state="open"))
+        # In scope, so create_pooled_task accepts a queue at dispatch.
+        e = scope.classify("box.acme.example")
+        s.add(ProjectScope(project_id=pr.id, kind=e.kind, value=e.value,
+                           included=e.included,
+                           include_subdomains=e.include_subdomains))
         await s.commit()
         return pr.id
 
@@ -67,6 +73,17 @@ async def agent_task_count(project_id):
     async with SessionLocal() as s:
         return (await s.execute(select(func.count()).select_from(AgentTask)
                                 .where(AgentTask.project_id == project_id))).scalar()
+
+
+async def campaign_fact_count(project_id):
+    from app.db import SessionLocal
+    from app.models import Fact
+    async with SessionLocal() as s:
+        return (await s.execute(
+            select(func.count()).select_from(Fact)
+            .where(Fact.project_id == project_id,
+                   Fact.kind == "intent",
+                   Fact.subject.like("campaign:%")))).scalar()
 
 
 pid = asyncio.run(setup())
@@ -115,9 +132,37 @@ print("\n== it QUEUED NOTHING ==")
 after = asyncio.run(agent_task_count(pid))
 check("no AgentTask was created", after == before, (before, after))
 
+print("\n== execute without confirm queues nothing ==")
+before_run = asyncio.run(agent_task_count(pid))
+r = call(f"/api/campaign/run?project={code}&confirm=false", "POST", token=admin)
+check("run returned", r.status_code == 200, (r.status_code, r.text[:200]))
+run = r.json()
+check("not executed without confirm", run.get("executed") is False, run.get("executed"))
+check("confirm=false queued nothing",
+      asyncio.run(agent_task_count(pid)) == before_run)
+
+print("\n== execute WITH confirm queues only the auto-eligible task ==")
+r = call(f"/api/campaign/run?project={code}&confirm=true", "POST", token=admin)
+check("confirmed run returned", r.status_code == 200, (r.status_code, r.text[:300]))
+run = r.json()
+check("executed", run.get("executed") is True, run)
+check("queued exactly the one recon-tier task", run.get("queued") == 1,
+      (run.get("queued"), run.get("errors")))
+qk = [t["kind"] for t in run.get("tasks", [])]
+check("the queued task is testssl (weak-tls, recon)", qk == ["testssl"], qk)
+check("an AgentTask row was actually created",
+      asyncio.run(agent_task_count(pid)) == before_run + 1)
+held = {t["kind"] for t in run.get("held", [])}
+check("the active/refused tasks were held, not queued",
+      {"httpx", "screenshot"} <= held, held)
+check("the queue was recorded to the fact-graph",
+      asyncio.run(campaign_fact_count(pid)) >= 1)
+
 print("\n== scope + access ==")
-check("anonymous is refused",
+check("anonymous is refused (plan)",
       call(f"/api/campaign/plan?project={code}").status_code == 401)
+check("anonymous is refused (run)",
+      call(f"/api/campaign/run?project={code}&confirm=true", "POST").status_code == 401)
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
