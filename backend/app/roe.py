@@ -184,6 +184,13 @@ IMPACT: dict[str, str] = {
     #: injection technique by definition, so it is state_changing and an
     #: engagement capped at read_only never runs one.
     "nuclei_dast": "state_changing",
+    #: A recorded browser flow: a signup CREATES an account on the
+    #: application, and a replay SUBMITS a credential -- something at the
+    #: far end moves either way. Declared with its sibling in
+    #: `app/browserkinds.py`, which the test asserts covers every browser
+    #: kind, and which `routers/agents.SCOPED_KINDS` reads off TASK_KINDS.
+    "browser_record": "state_changing",
+    "browser_replay": "state_changing",
 
     #: Source code analysis: reads source files, writes nothing to the
     #: target. The repo is cloned locally and analysed in-process; no

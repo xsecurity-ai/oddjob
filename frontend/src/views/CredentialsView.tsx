@@ -8,6 +8,7 @@ import { api, type Credential } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { useHostModal } from '../components/HostModal'
+import { TestAccountsView } from './TestAccountsView'
 import { neon, glow } from '../theme'
 
 const VALID_COLOR: Record<string, string> = {
@@ -108,6 +109,7 @@ export function CredentialsView({ project }: { project: string | null }) {
   ], [open, shown])
 
   return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0 }}>
     <DataTable
       rows={data?.items ?? []}
       columns={columns as ColumnDef[]}
@@ -120,5 +122,21 @@ export function CredentialsView({ project }: { project: string | null }) {
       canWrite={canWrite(project)}
       note={canWrite(project) ? undefined : 'read-only'}
     />
+    {/* The provisioned accounts, UNDER the captured credentials rather than
+        beside them: the captured list answers "what did we find" and is
+        what most visits are here for. An account with a lifecycle needs
+        its own header and its own row actions, so it is its own table —
+        and a tab of its own would hide the thing this tab has always been
+        for. See TestAccountsView for why the two are not one table. */}
+    <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <Box sx={{
+        color: neon.pink, fontSize: 11, letterSpacing: '0.1em', mb: 0.5,
+        textShadow: glow(neon.pink, 0.3),
+      }}>
+        PROVISIONED TEST ACCOUNTS
+      </Box>
+      <TestAccountsView key={project ?? ''} project={project} />
+    </Box>
+    </Box>
   )
 }

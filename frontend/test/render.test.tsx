@@ -22,6 +22,13 @@
  * adding one to answer these would cost more than it returns. Nothing
  * here clicks anything — the pure half of that lives in logic.test.ts.
  *
+ * It builds with `--splitting`, unlike `logic.test.ts`, because the
+ * recorder imports noVNC lazily and noVNC uses top-level await: bundled
+ * into one file that await is a hard esbuild error, and split out it is
+ * the separate chunk the real Vite build produces anyway. The banner only
+ * restores `require` for React's CJS internals under an ESM bundle. See
+ * `test:logic` in package.json.
+ *
  * The body is virtualised, and a server render attaches no refs, so the
  * grid never sees a scroll element here. Its `initialRect` is what makes
  * the first window of rows appear anyway — these row sets are a handful,
@@ -44,7 +51,11 @@ import { AuthProvider } from '../src/lib/auth'
 import type { AgentSession, AgentSessionBrief } from '../src/lib/api'
 import type { ColumnDef, FilterModel } from '../src/lib/columns'
 import { WafEvidence } from '../src/components/WafEvidence'
-import type { Target, WafObservation } from '../src/lib/api'
+import { TestAccountsView } from '../src/views/TestAccountsView'
+import { RecorderDialog } from '../src/components/RecorderDialog'
+import { DesktopPlaceholder } from '../src/components/DesktopPlaceholder'
+import { TLS_WARNING } from '../src/lib/recorder'
+import type { Target, WafObservation, TestAccount } from '../src/lib/api'
 
 let pass = 0, fail = 0
 const check = (label: string, cond: boolean, extra = '') => {
@@ -520,6 +531,142 @@ console.log('\n== WAF evidence ==')
   })], false)
   check('a reader gets no way to adopt a suggestion either',
         !suggested.includes('Add observation'))
+}
+
+
+// ------------------------------------------------------------- recorder
+//
+// The recorder is the one dialog in the product that drives a live browser
+// on a client's host, and its mistakes are expensive: a warning chip that
+// appears on an account that verifies normally teaches people to ignore
+// it, and a "Save as" field in the dialog is what the operator asked to
+// have removed. These are textual checks on the markup — the state
+// machine itself is tested in logic.test.ts — because the things worth
+// pinning here are what the operator is SHOWN.
+console.log('\n== the recorder and the TLS state it shows ==')
+{
+  const account = (o: Partial<TestAccount>): TestAccount => ({
+    id: 1, label: 'ACME test user', origin: 'https://app.acme.example',
+    kind: 'signin', state: 'unrecorded', state_detail: null, checked_at: null,
+    retired_at: null, target_id: null, recorded: false, repeatable: true,
+    secrets: [], session: null, created_at: '2026-01-01T00:00:00Z', ...o,
+  } as TestAccount)
+
+  // The view reads `canWrite`/`isAdmin` from AuthProvider. Seeded, not
+  // fetched: `setup-required` is answered first (the provider asks it
+  // before `me`), so the whole tree resolves from the cache.
+  const mountAccounts = (accounts: TestAccount[]) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['setup-required', 0], { setup_required: false })
+    qc.setQueryData(['me', 0], {
+      user: { id: 1, username: 'tester', is_site_admin: false },
+      projects: { ACME: 'admin' },
+    })
+    qc.setQueryData(['test-accounts', 'ACME'], accounts)
+    return renderToString(<QueryClientProvider client={qc}>
+      <AuthProvider>
+        <TestAccountsView project="ACME" />
+      </AuthProvider>
+    </QueryClientProvider>)
+  }
+
+  const normal = mountAccounts([account({ id: 1 })])
+  check('an existing account has a Recordings control even without a native trace', normal.includes('>Recordings</button>'))
+  const traceOnly = mountAccounts([account({ has_trace: true, recorded: true, repeatable: false,
+    readiness: 'trace_only', validation: 'none', can_renew: false })])
+  const legacyFlow = mountAccounts([account({ recorded: true, repeatable: true })])
+  const renewButton = (html: string) => html.match(/<button[^>]*>Renew<\/button>/)?.[0] ?? ''
+  check('a native trace alone does not make the account renewable',
+    traceOnly.includes('Trace only') && / disabled(?:=|\s)/.test(renewButton(traceOnly)))
+  check('a legacy reusable sign-in still has Renew without a native trace',
+    !!renewButton(legacyFlow) && !/ disabled(?:=|\s)/.test(renewButton(legacyFlow)))
+  check('an account without the field is shown as verifying normally',
+        normal.includes('normal verification'))
+  check('and gets no TLS warning at all',
+        !normal.includes('TLS checks off'))
+
+  const off = mountAccounts([account({
+    id: 2, allow_invalid_tls: true, label: 'ACME staging admin' })])
+  check('an account that accepts any certificate says so on its row',
+        off.includes('TLS checks off'))
+  check('the switch is there to turn it back off',
+        off.includes('MuiSwitch'))
+  check('one account’s setting does not spread to the list header',
+        (off.match(/TLS checks off/g) ?? []).length === 1)
+
+  const retired = mountAccounts([account({
+    id: 3, allow_invalid_tls: true, retired_at: '2026-02-01T00:00:00Z' })])
+  check('a retired account still REPORTS its setting, it just cannot change it',
+        retired.includes('TLS checks off') && retired.includes('Mui-disabled'))
+  // Scoped to the switch itself: the table has other disabled controls
+  // (toolbar buttons on a short list), so a bare search for `Mui-disabled`
+  // over the whole table answers a question nobody asked.
+  // The element, not the class list: MUI puts `disabled` on the input it
+  // renders inside the switch, and the stylesheet also contains class names
+  // beginning `MuiSwitch-root`.
+  const switchDisabled = (html: string) =>
+    (html.match(/<input[^>]*MuiSwitch-input[^>]*>/g) ?? []).some((m) => /\sdisabled(=|\s|>)/.test(m))
+  check('a normal account’s switch is live', !switchDisabled(normal))
+  check('a retired account’s switch is not', switchDisabled(retired))
+
+
+  // The dialog's first step, as rendered: origin, purpose, a name, and the
+  // TLS opt-in OFF with the warning available but not shouted.
+  //
+  // Without a DOM, MUI's Dialog renders only its stylesheet: the content
+  // goes through a portal that needs `document`. `disablePortal` is a
+  // Modal prop and reaches it through Dialog's root slot, so the dialog's
+  // own content is rendered in place -- same component, same props, only
+  // the portal removed.
+  const dialog = (props: Partial<Parameters<typeof RecorderDialog>[0]>) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return renderToString(<QueryClientProvider client={qc}>
+      {/* `{...props}` comes FIRST: a spread after a literal prop sets it
+          to `undefined` when the caller omits it, and an undefined
+          `disablePortal` puts the portal back and renders a stylesheet
+          with no dialog in it. */}
+      <RecorderDialog {...props} project="ACME" open onClose={() => {}}
+        onSaved={() => {}}
+        slotProps={{ root: { disablePortal: true, disableEnforceFocus: true,
+                             disableAutoFocus: true } }} />
+    </QueryClientProvider>)
+  }
+  const form = dialog({})
+  check('step one asks for the application, not for a screenshot',
+        form.includes('Application origin'))
+  check('the purpose is a choice between signing up and signing in',
+        form.includes('Sign up') && form.includes('Sign in'))
+  check('a name for the account is asked for up front',
+        form.includes('Account name'))
+  check('the TLS opt-in is there, off, with the specific warning beside it',
+        form.includes('Accept an invalid TLS certificate')
+        && form.includes('Leave it off')
+        && !form.includes(TLS_WARNING))
+  check('and there is no "Save as", "Mark" or manual typing anywhere',
+        !form.includes('Save as') && !form.includes('Mark authenticated')
+        && !form.includes('Type into the page') && !form.includes('Mint and fill'))
+  check('the browser is opened by one button',
+        form.includes('Open browser'))
+
+  const forAccount = dialog({ account: account({ id: 9, allow_invalid_tls: true }) })
+  check('recording a sign-in for an account fixes its origin',
+        forAccount.includes('https://app.acme.example'))
+  check('and shows that account’s TLS setting as a statement, not a choice',
+        forAccount.includes('TLS checks off')
+        && forAccount.includes('change it from its row below'))
+  check('an account that verifies normally shows no TLS chip here either',
+        !dialog({ account: account({ id: 10 }) }).includes('TLS checks off'))
+
+  // The panel before a viewer exists says why, and names a missing
+  // desktop socket as the contract gap rather than showing a picture that
+  // is not there.
+  const placeholder = renderToString(
+    <DesktopPlaceholder button={{ label: 'Open desktop', onClick: () => {} }}>
+      The desktop is opened in its own window of the dialog.
+    </DesktopPlaceholder>)
+  check('the placeholder offers the desktop and says what it is for',
+        placeholder.includes('Open desktop')
+        && placeholder.includes('its own window of the dialog'))
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

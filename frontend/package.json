@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
-    "test:logic": "node test/hooks.check.mjs && node test/table.scroll.check.mjs && node test/theme.contrast.check.mjs && esbuild test/logic.test.ts --bundle --platform=node --format=esm --outfile=/tmp/ms-logic.mjs --log-level=error && node /tmp/ms-logic.mjs && esbuild test/render.test.tsx --bundle --platform=node --format=cjs --jsx=automatic --external:util --external:stream --external:async_hooks --outfile=/tmp/ms-render.cjs --log-level=error && node /tmp/ms-render.cjs"
+    "test:logic": "node test/hooks.check.mjs && node test/table.scroll.check.mjs && node test/theme.contrast.check.mjs && esbuild test/logic.test.ts --bundle --platform=node --format=esm --outfile=/tmp/ms-logic.mjs --log-level=error && node /tmp/ms-logic.mjs && esbuild test/render.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-render --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=error && node /tmp/ms-render/render.test.js && esbuild test/recorder.behaviour.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-recorder --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --alias:@novnc/novnc=./test/rfb-stub.ts --log-level=error && node /tmp/ms-recorder/recorder.behaviour.test.js"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -18,6 +18,7 @@
     "@fontsource/share-tech-mono": "^5.3.1",
     "@mui/icons-material": "^9.6.0",
     "@mui/material": "^9.6.0",
+    "@novnc/novnc": "1.7.0",
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-table": "^8.21.3",
     "@tanstack/react-virtual": "^3.14.32",
@@ -31,6 +32,7 @@
     "@babel/eslint-parser": "^8.1.5",
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
+    "@types/novnc__novnc": "1.7.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

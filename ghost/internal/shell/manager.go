@@ -70,11 +70,20 @@ type Manager struct {
 	// them apart is what lets the idle check below keep the tunnel up
 	// for a shell with no listener behind it.
 	hostShells map[int]uint32
+	// browsers maps a RECORDING's job id (the server's) to the browser
+	// driving it. Separate from `held` and `hostShells` for the reason
+	// the others are apart: a recording binds no port and holds no PTY,
+	// and nothing that reconciles listeners should ever end one.
+	browsers map[int]*liveBrowser
+	// Attempted job IDs are retained for this Ghost process, so a relay or
+	// heartbeat gap cannot repeat the initial application request.
+	browserAttempts map[int]struct{}
 }
 
 func NewManager(dial func(context.Context) (Transport, error)) *Manager {
 	return &Manager{dial: dial, held: map[string]*held{},
-		status: map[int]Status{}, hostShells: map[int]uint32{}}
+		status: map[int]Status{}, hostShells: map[int]uint32{},
+		browsers: map[int]*liveBrowser{}, browserAttempts: map[int]struct{}{}}
 }
 
 // Report is what to tell Oddjob on the next beat.
@@ -149,7 +158,8 @@ func (m *Manager) Reconcile(ctx context.Context, want []Spec) {
 	// closing the mux from under it would drop their shell. Without the
 	// `live()` check this closed the one thing a host shell needs the
 	// instant the last listener went.
-	idle := len(m.held) == 0 && m.mux != nil && m.mux.live() == 0
+	idle := len(m.held) == 0 && len(m.browsers) == 0 &&
+		m.mux != nil && m.mux.live() == 0
 	stop := m.closer
 	m.mu.Unlock()
 	if idle && stop != nil {
@@ -469,6 +479,7 @@ func (m *Manager) note(id int, bound bool, why string) {
 
 // Close releases every listener and the tunnel.
 func (m *Manager) Close() {
+	m.ReconcileBrowser(context.Background(), nil)
 	m.releaseAll()
 	m.mu.Lock()
 	stop := m.closer

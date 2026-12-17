@@ -64,6 +64,18 @@ const (
 	// the ghost refused it (host shells off, or the PTY would not
 	// spawn) so the operator is told rather than left waiting.
 	HOSTSHELL = 0x07
+	// BROWSER is a third agent->server announcement, and its payload is
+	// the server's JOB/FILE descriptor encoded by the server -- the
+	// agent does not invent it. See `app/livedrive.py`: a recorder's
+	// stream id is allocated by the SERVER (the other way round from a
+	// host shell), because the thing on this end is a browser the
+	// server asked for rather than a process that arrived on its own.
+	//
+	// Carrying it as its own frame type rather than reusing HOSTSHELL
+	// keeps the two decodings apart: a make-up-the-id mixup between a
+	// PTY and a browser would put one operator's keystrokes into
+	// another operator's page.
+	BROWSER = 0x08
 )
 
 // MaxPayload caps one frame's payload. Not a protocol limit -- it
@@ -86,7 +98,7 @@ type Frame struct {
 
 func known(kind byte) bool {
 	switch kind {
-	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL:
+	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER:
 		return true
 	}
 	return false
@@ -198,4 +210,27 @@ func DecodeOpen(f Frame) (string, int, error) {
 		return "", 0, fmt.Errorf("%w: port out of range", ErrFrame)
 	}
 	return host, port, nil
+}
+
+// BrowserPayload is a BROWSER frame's body: the JOB/FILE descriptor the
+// server allocated, as a string it understands, followed by nothing.
+//
+// Kept as an opaque payload rather than a typed struct here on purpose:
+// the vocabulary is the server's (see `app/livedrive.py`), this end only
+// needs to not lose it.
+func BrowserPayload(ref int) []byte {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, uint32(ref)) //nolint:gosec // server-issued small positive id
+	return b
+}
+
+// DecodeBrowser reads the job/file id out of a BROWSER frame.
+func DecodeBrowser(f Frame) (int, error) {
+	if f.Kind != BROWSER {
+		return 0, fmt.Errorf("%w: not a BROWSER", ErrFrame)
+	}
+	if len(f.Payload) < 4 {
+		return 0, fmt.Errorf("%w: BROWSER truncated", ErrFrame)
+	}
+	return int(binary.BigEndian.Uint32(f.Payload[:4])), nil
 }

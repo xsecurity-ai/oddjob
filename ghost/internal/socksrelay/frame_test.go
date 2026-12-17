@@ -46,6 +46,10 @@ var vectors = []struct {
 	{"host shell refused", HOSTSHELL, 0,
 		append([]byte{0x00, 0x00, 0x00, 0x09}, []byte("off")...),
 		"0700000000" + "00000009" + "6f6666"},
+	// A live browser for recording job 11, announced on stream 9.
+	{"a recording's browser opened", BROWSER, 9,
+		[]byte{0x00, 0x00, 0x00, 0x0b},
+		"0800000009" + "0000000b"},
 }
 
 func TestVectorsMatchThePythonHalf(t *testing.T) {

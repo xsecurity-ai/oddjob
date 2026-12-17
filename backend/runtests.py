@@ -61,6 +61,9 @@ PG_IMAGE = os.environ.get("ODDJOB_TEST_PG_IMAGE", "postgres:18-alpine")
 # that belong to a different database entirely.
 SUITES = [
     "tests/apitest.py",
+    # A real server and MCP: the desktop recorder over HTTP and the three
+    # recording tools, including finish+save as the dialog sends them.
+    "tests/desktoprecorderhttp.py",
     "tests/authtest.py",
     "tests/featuretest.py",
     "tests/settingstest.py",
@@ -72,6 +75,23 @@ SUITES = [
     # Also no server: the credential-to-arguments folding, asserted
     # against the function itself.
     "tests/credauthtest.py",
+    # Also no server: what a recorded browser flow is and what it may do
+    # (`app.credsession`), and that a sealed value opens only where it
+    # was sealed (`app.credseal`).
+    "tests/credsessiontest.py",
+    # Also no server: the agent's two test-account tools, enumerated from
+    # `build` and called for the empty and unknown-account answers.
+    "tests/accounttoolstest.py",
+    "tests/recordertransactiontest.py",
+    # Also no server: the trace the desktop recorder's browser observed --
+    # bounded, sealed, and derived into a flow only under the rules
+    # (`app/recordertrace`, `app/deriveflow`), plus the RFB relay and the
+    # per-origin TLS setting against a real database.
+    "tests/recordertracetest.py",
+    "tests/credreviewtest.py",
+    # No server either, but it needs Go: the server's derived flow is run
+    # through the player's own predicates (`ghost/internal/livedriver`).
+    "tests/deriveflowwirtest.py",
     # Also no server: katana's task defaults and argument refusals.
     "tests/katanaargstest.py",
     # Also no server: a port scan's `ports`, merged and checked.
@@ -207,6 +227,10 @@ SUITE_ENV = {
     # One second of quiet, so the suite can watch an import reach Known
     # Software on its own without waiting out the production default.
     "tests/fingerprinttest.py": {"ODDJOB_SOFTWARE_REFRESH": "1"},
+    # A recording refuses to start without the report blob key, which is
+    # correct: a value that cannot be sealed is not stored in the clear.
+    # 32 bytes of a fixed key, for this suite's throwaway database only.
+    "tests/desktoprecorderhttp.py": {"ODDJOB_REPORT_KEY": "6b" * 32},
 }
 
 

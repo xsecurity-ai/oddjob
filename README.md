@@ -710,6 +710,8 @@ project" may mean "not yours".
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
+| **Provisioned accounts** | `list_test_accounts` `get_test_session` |
+| **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `run_poc_template` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `reports_list` `report_read` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Skills** | `list_skills` `get_skill` |
@@ -783,6 +785,14 @@ reveal button and a human clicking it is the point; a model's context is
 shipped to a third party and may be logged there, and a captured
 password is still live on the client's estate after the engagement ends.
 `secret_captured` says whether there is one to go and look at.
+
+`list_test_accounts` is the separate, project-scoped provisioned-account
+catalogue. `get_test_session` queues a Ghost to verify/renew a recorded
+sign-in and optionally visit one plain same-origin path. Read
+`ghost_task_status` for `browser_result`: authentication state and bounded
+document/visible-control observations, not cookies, headers, page text or
+saved values. This is a write: it may submit a sign-in or trigger a GET
+side effect. See [the recorder guide](docs/credentials-recorder.md).
 
 The proxy tools let a model route its own HTTP out of a Ghost:
 `set_ghost_proxy` (the per-Ghost switch), `create_proxy_grant` (a

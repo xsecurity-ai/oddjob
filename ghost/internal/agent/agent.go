@@ -199,6 +199,13 @@ func New(cfg *config.Config) *Agent {
 	// Wired the same way and for the same reason -- and nil is the
 	// safe answer, which `runPoc` reads as "could not test".
 	tasks.TaskSecret = a.cli.TaskSecret
+	// And a recorded sign-in, whose steps are fetched the same way for
+	// the same reason: its values must not sit in `agent_tasks.args`,
+	// which the tasks list renders in full. Each reply is bound to the
+	// nonce of the request that asked for it, so one fetch is one spend.
+	tasks.ReplayPlan = a.cli.ReplayPlanFor
+	tasks.ReplayStep = a.cli.FetchSessionStep
+	tasks.BrowserSession = a.cli.BrowserSession
 	return a
 }
 
@@ -932,6 +939,7 @@ func (a *Agent) onHeartbeat(ctx context.Context, resp *client.HeartbeatResp) {
 	a.adoptListeners(ctx, resp.Listeners)
 	a.adoptHostShells(ctx, resp.HostShells)
 	a.adoptJailShells(ctx, resp.JailShells)
+	a.adoptBrowsers(ctx, resp.Browsers)
 	a.adoptProxy(ctx, resp.ProxyEnabled)
 	a.adoptOutboundIP(resp.OutboundIP)
 }
@@ -1120,6 +1128,57 @@ func (a *Agent) adoptHostShells(ctx context.Context, want []int) {
 		a.mu.Unlock()
 	}
 	m.ReconcileHostShells(ctx, want)
+}
+
+// adoptBrowsers opens (and closes) the browsers a recording has asked
+// this Ghost for.
+//
+// A browser is not a shell and is not a listener: it binds no port and
+// holds no PTY, so the host-shell switch does not govern it. What governs
+// it is the server's request, which is only made after an operator with
+// `user` on the project created a recording job -- and the browser is
+// confined to that job's origin by the driver itself.
+//
+// The manager is shared with the shells because the TUNNEL is: a browser
+// is another stream home, and the tunnel is dialled when this is the first
+// thing wanted, exactly as for a host shell.
+func (a *Agent) adoptBrowsers(ctx context.Context, want []client.BrowserSpec) {
+	a.mu.Lock()
+	m := a.shells
+	anyShells := m != nil
+	a.mu.Unlock()
+	if !anyShells && len(want) == 0 {
+		// Nothing asked for and no tunnel: do not dial one to close
+		// nothing.
+		return
+	}
+	if !anyShells {
+		m = shell.NewManager(func(dctx context.Context) (shell.Transport, error) {
+			return socksrelay.DialPath(dctx, a.cfg.Server,
+				socksrelay.ShellPath, a.id, a.cfg.Insecure)
+		})
+		a.mu.Lock()
+		a.shells = m
+		a.mu.Unlock()
+	}
+	specs := make([]shell.BrowserSpec, 0, len(want))
+	if a.id != nil && a.id.CanSeal() {
+		key, err := a.id.SealKey()
+		if err == nil {
+			for _, w := range want {
+				// The binary, the wrapper and the engine are THIS Ghost's
+				// settings, copied in here and never taken from the
+				// heartbeat: a server that could name a binary could name
+				// one outside the sandbox.
+				specs = append(specs, shell.BrowserSpec{Stream: w.Stream, Origin: w.Origin,
+					Nonce: w.Nonce, AgentID: a.id.AgentID, Key: key,
+					AllowInvalidTLS: w.AllowInvalidTLS,
+					Browser:         a.cfg.Browser,
+					Prefix:          a.cfg.DisplayPrefix})
+			}
+		}
+	}
+	m.ReconcileBrowser(ctx, specs)
 }
 
 // adoptJailShells opens the JAILED terminals Oddjob has asked this Ghost to

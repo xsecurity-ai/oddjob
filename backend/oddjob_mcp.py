@@ -298,6 +298,110 @@ AGENT_ONLY: dict[str, str] = {
 }
 
 
+@tool(agent_equivalent="list_test_accounts")
+async def list_test_accounts(project: str, search: str = "", limit: int = 100,
+                             origin: str = "") -> Any:
+    """List project provisioned-account metadata, never saved values or cookies.
+
+    Use get_test_session to queue verification, renewal or a scoped page visit.
+    """
+    rows = await _req("GET", "/api/credentials/accounts",
+                      params={"project": project, "q": search or None})
+    if _failed(rows):
+        return rows
+    if origin:
+        want = origin.strip().lower().rstrip("/")
+        rows = [row for row in rows if (row.get("origin") or "").lower().rstrip("/") == want]
+    return _bare(rows, None, max(1, min(int(limit), 200)))
+
+
+@tool(agent_equivalent="list_test_recordings")
+async def list_test_recordings(project: str, origin: str = "", limit: int = 50) -> Any:
+    """List recordings on this engagement: origin, signup/signin, trace size, validation.
+
+    Metadata only -- no trace, value or cookie. Read ONE with
+    get_test_recording (project `user`; it holds application traffic).
+    """
+    got = await _req("GET", "/api/credentials/accounts/recordings",
+                     params={"project": project,
+                             "q": origin or None,
+                             "limit": max(1, min(int(limit), 200))})
+    if _failed(got):
+        return got
+    rows = (got or {}).get("items") if isinstance(got, dict) else None
+    pages = _bare(rows, None, max(1, min(int(limit), 200)))
+    # `_bare` counts what the API returned, not everything; the API already
+    # capped at `limit`, so a full page may be truncation. Said plainly.
+    if isinstance(pages, dict) and pages.get("truncated"):
+        pages["truncated"] = False
+        pages["note"] = ("the API returned its limit; there may be older "
+                         "recordings not shown. Narrow with `origin`.")
+    return pages
+
+
+@tool()
+async def get_test_recording(project: str, recording_id: int) -> Any:
+    """Read one recording's traffic trace over HTTP.
+
+    SENSITIVE: the trace carries form values, request/response bodies and
+    page text from the client's application. Project `user` access is
+    required and every read is audited server-side. Do not copy values into
+    findings, notes or other tools. Build a sign-in with
+    save_test_signin_flow using the trace's `i` indices.
+    """
+    got = await _req("GET", f"/api/credentials/accounts/recordings/{int(recording_id)}",
+                     params={"project": project})
+    if _failed(got) or not isinstance(got, dict):
+        return got
+    # The route answers metadata plus `trace`; a trace reader wants the
+    # trace, with the recording's own state beside it. Flattened here so
+    # the caller does not have to know the envelope.
+    trace = got.pop("trace", None) or {}
+    from app.recordertrace import one_time
+    events = [{"i": i, **e, **({"one_time": True} if one_time(e) else {})}
+              for i, e in enumerate(trace.get("events") or [])]
+    return {**got,
+            "events": events,
+            "dropped": trace.get("dropped") or 0,
+            "facts": trace.get("facts") or {},
+            "note": ("steps reference these `i` indices; use "
+                     "save_test_signin_flow. An event with one_time true may "
+                     "only be a human checkpoint.")}
+
+
+@tool(agent_equivalent="save_test_signin_flow", writes=True)
+async def save_test_signin_flow(project: str, recording_id: int, label: str,
+                                steps: list[dict[str, Any]],
+                                account_id: int | None = None) -> Any:
+    """Derive and save a sign-in from a trace, then queue a fresh replay to prove it.
+
+    `steps` entries reference a trace event by its `i` index:
+    {"navigation": i}, {"fill": i, "name": "login.password"}, {"click": i},
+    {"human": i} for a one-time code (never a fill), and
+    {"page": i, "selector": "css"} for the signed-in page. Returns task_id and
+    validation "pending": the flow is not known to work until that replay
+    reports -- read ghost_task_status. A signup recording is refused.
+    """
+    return await _req("POST",
+                      f"/api/credentials/accounts/recordings/{int(recording_id)}/signin",
+                      params={"project": project},
+                      json={"label": label, "steps": steps, "account_id": account_id})
+
+
+@tool(agent_equivalent="get_test_session", writes=True)
+async def get_test_session(project: str, account_id: int, visit_path: str | None = None,
+                           agent_id: int | None = None) -> Any:
+    """Queue Ghost verification/renewal and optionally visit one same-origin path.
+
+    No user grant, cookie, headers or saved fill values are returned. The visit
+    reports document status and bounded visible form/link/control counts, not
+    page text or attributes. Read ghost_task_status with the returned task_id.
+    This can replay a sign-in and can cause GET side effects on the application.
+    """
+    return await _req("POST", f"/api/credentials/accounts/{int(account_id)}/renew",
+                      params={"project": project, "visit_path": visit_path, "agent_id": agent_id})
+
+
 # ============================================================= known software
 @tool(agent_equivalent="software_guide")
 async def software_guide() -> Any:
@@ -2490,10 +2594,10 @@ async def list_ghost_tasks(project: str, limit: int = 100) -> Any:
 async def ghost_task_status(project: str, task_id: int) -> Any:
     """How one Ghost task is getting on, and whether its results need a decision.
 
-    Two calls, because the API has no route for a single task: the
-    engagement-wide list carries the state and the failure reason, and
-    the per-ghost list is the only thing that carries `args` and
-    `import_result`. A pooled task that no ghost ever claimed has no
+    The engagement-wide list carries the state and failure reason, and the
+    per-ghost list supplies `args` and `import_result`. Browser tasks also
+    read the project-scoped detail for the bounded `browser_result`.
+    A pooled task that no ghost ever claimed has no
     per-ghost row at all, so the richer half is simply absent and says
     so rather than reporting an empty import.
 
@@ -2547,6 +2651,11 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
         "unknown_hosts": [u.get("host") for u in imp.get("unknown_hosts", [])],
         "import_result": imp or None,
     })
+    if row.get("kind") == "browser_replay":
+        from app.browserkinds import agent_result
+        detail = await _req("GET", f"/api/ghosts/tasks/{int(task_id)}", params={"project": project})
+        if not _failed(detail):
+            out["browser_result"] = agent_result(detail.get("output"))
     return out
 
 
@@ -2901,7 +3010,8 @@ async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
 async def retry_ghost_task(project: str, task_id: int) -> Any:
     """Put a FAILED Ghost task back in the queue.
 
-    Only a failed task can be restarted; anything else answers 409. The
+    Only a failed task can be restarted; anything else answers 409. Browser
+    tasks also answer 409: use Renew from Credentials or record again. The
     task returns to the POOL even if it was addressed to one ghost, so
     routing picks again — which is usually what you want when the ghost
     that failed it is the reason it failed.
@@ -2923,7 +3033,8 @@ async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
     agent stopped" for everything lost to agent crashes), or `all_failed`
     for every failure on the engagement. Filters combine. At least one is
     required. Only failed tasks move; a named task in any other state is
-    listed under `skipped` with why. Each returns to the pool with its
+    listed under `skipped` with why. Browser tasks are skipped; use Renew
+    from Credentials or record again. Each restarted task returns to the pool with its
     attempt and interruption counters reset. At most `limit` (<= 5000)
     per call; `limited` true means there may be more.
     """

@@ -505,7 +505,15 @@ def blob_key() -> tuple[bytes, int] | None:
     return key, version
 
 
-def seal(plain: bytes) -> tuple[bytes, str | None, int | None]:
+#: The AAD for an attachment. Parameterised only so the test-account store
+#: (`app/credseal.py`) can reuse THIS construction rather than invent a
+#: second one -- a ciphertext sealed as an attachment and one sealed as a
+#: test-account value must not open in the other's place, and the default
+#: keeps every existing caller's bytes identical.
+BLOB_AAD = b"oddjob-report-blob"
+
+
+def seal(plain: bytes, aad: bytes = BLOB_AAD) -> tuple[bytes, str | None, int | None]:
     """-> (stored bytes, nonce hex, key version). Plain when no key."""
     got = blob_key()
     if got is None:
@@ -523,12 +531,13 @@ def seal(plain: bytes) -> tuple[bytes, str | None, int | None]:
     cipher = AES.new(key, AES.MODE_GCM, nonce=os.urandom(12))
     # The AAD binds the stored bytes to "this is a report blob", so a
     # ciphertext lifted into some other table is not silently accepted.
-    cipher.update(b"oddjob-report-blob")
+    cipher.update(aad)
     body, tag = cipher.encrypt_and_digest(plain)
     return body + tag, cipher.nonce.hex(), version
 
 
-def open_sealed(stored: bytes, nonce: str | None, key_version: int | None) -> bytes:
+def open_sealed(stored: bytes, nonce: str | None, key_version: int | None,
+                aad: bytes = BLOB_AAD) -> bytes:
     """The plain bytes, or raise `UploadRefused` saying which part is wrong."""
     if key_version is None:
         return stored
@@ -546,7 +555,7 @@ def open_sealed(stored: bytes, nonce: str | None, key_version: int | None) -> by
         raise UploadRefused("this attachment has no nonce and cannot be decrypted")
     from Crypto.Cipher import AES
     cipher = AES.new(key, AES.MODE_GCM, nonce=bytes.fromhex(nonce))
-    cipher.update(b"oddjob-report-blob")
+    cipher.update(aad)
     try:
         return cipher.decrypt_and_verify(stored[:-16], stored[-16:])
     except ValueError as e:

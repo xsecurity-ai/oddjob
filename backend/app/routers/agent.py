@@ -68,18 +68,38 @@ router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 #: Tools whose RESULT must not be written to a shared transcript.
 #:
-#: One entry, and it should stay hard to add to: everything here is a
-#: capability the agent has that the transcript then cannot show, which
-#: makes the record less complete. `get_finding_secret` earns it
-#: because the value it returns is gated on a role the transcript's
-#: readers do not all hold, and on an audit entry naming the reader.
-SECRET_TOOLS = frozenset({"get_finding_secret"})
+#: Kept hard to add to: everything here is a capability the agent has that
+#: the transcript then cannot show, which makes the record less complete.
+#: Each earns it the same way -- the result is gated on a role the
+#: transcript's readers do not all hold.
+#:
+#: * `get_finding_secret` -- a released credential.
+#: * `get_test_recording` -- a client application's traffic: form values,
+#:   request and response bodies, session cookies. The model asking for it
+#:   gets it (it needs the trace to build a flow); the transcript does not,
+#:   because a transcript is `readonly`-visible and the trace is not.
+#:
+#: The REDACTION is for the transcript only. The tool result is returned to
+#: the requesting model intact; what is withheld is what is stored for
+#: everybody else (see `_redact_steps`).
+SECRET_TOOLS = frozenset({"get_finding_secret", "get_test_recording"})
 
 #: What stands in for it. Says where the value really is, so the note
 #: is a route to the data rather than a dead end.
 WITHHELD = ("[credential withheld from the shared transcript. Read it on "
             "the finding itself, which checks your role and records who "
             "asked.]")
+
+#: What stands in for a trace in the shared transcript. The tools that
+#: consume traces do not need the previous result back, so the note only
+#: has to say where it went.
+WITHHELD_TRACE = ("[recording trace withheld from the shared transcript: it "
+                  "holds values from the client's application. Re-read it "
+                  "with get_test_recording when you need it; the read is "
+                  "audited. To derive a flow from it, use "
+                  "save_test_signin_flow.]")
+
+_WITHHELD = {"get_finding_secret": WITHHELD, "get_test_recording": WITHHELD_TRACE}
 
 SYSTEM = """You are an assistant embedded in Oddjob, a penetration-testing
 engagement database. You are working on engagement {code}{client}.
@@ -636,7 +656,7 @@ def _redact_steps(steps) -> list[dict]:
              "args": dict(st.args or {}),
              "result": (st.result or "")[:4000] if st.result else None}
         if st.tool in SECRET_TOOLS and d["result"]:
-            d["result"] = WITHHELD
+            d["result"] = _WITHHELD.get(st.tool, WITHHELD)
         out.append(d)
     return out
 
@@ -1205,6 +1225,15 @@ async def chat(body: ChatRequest, project: str = Query(...),
         raise HTTPException(502, f"{type(last_error).__name__}: {last_error}") from last_error
 
     steps_out = _redact_steps(reply.steps)
+    history = reply.history
+    shared_text = reply.text
+    if any(step.tool == "get_test_recording" for step in reply.steps):
+        # Later model messages and tool arguments can quote trace values too.
+        # The model saw the real tool result during this request; do not put
+        # any of that request's assistant tail into reusable shared history.
+        shared_text = WITHHELD_TRACE
+        history = [*messages, {"role": "assistant", "content": shared_text}]
+        steps_out = [{"kind": "text", "text": shared_text}]
 
     # One usage row per call, whatever it landed in. Recorded in the
     # same transaction as the turns below when there is a thread, so a
@@ -1230,12 +1259,12 @@ async def chat(body: ChatRequest, project: str = Query(...),
         # history -- everything the model added this round -- so the
         # next turn can hand the model back exactly what it said,
         # tool calls included.
-        tail = reply.history[len(messages):] if reply.history else []
+        tail = history[len(messages):] if history else []
         session.add(AgentTurn(
             session_id=sess.id, seq=seq + 1, role="assistant",
             content=json.dumps(tail if tail else
-                               {"role": "assistant", "content": reply.text}),
-            text=reply.text, steps=json.dumps(steps_out)))
+                               {"role": "assistant", "content": shared_text}),
+            text=shared_text, steps=json.dumps(steps_out)))
         if not sess.title:
             sess.title = body.message.strip()[:200]
         sess.last_at = now
@@ -1249,7 +1278,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
         text=reply.text, provider=provider, model=model,
         steps=[StepOut(**d) for d in steps_out],
         stop_reason=reply.stop_reason, usage=reply.usage,
-        history=reply.history, session_id=(sess.id if sess else None))
+        history=history, session_id=(sess.id if sess else None))
 
 
 # ----------------------------------------------------- usage / call-log

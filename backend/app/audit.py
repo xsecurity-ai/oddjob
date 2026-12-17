@@ -99,9 +99,9 @@ _SECRETISH = re.compile(
 #:
 #: This is NOT wired into `record()`: its `source` stays a caller argument,
 #: and nothing here changes an ordinary audit write. A route opts in by
-#: passing `current_actor()` -- the WAF write routes do, so an assistant's
-#: in-process call is labelled `agent` instead of `ui`. Every other caller
-#: is unaffected.
+#: passing `current_actor()` -- the WAF writes and credential renewal do,
+#: so an assistant's in-process call is labelled `agent` instead of `ui`.
+#: Every other caller is unaffected.
 ACTOR_SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar(
     "oddjob_actor_source", default="ui")
 
@@ -527,7 +527,7 @@ class AuditTrail(BaseHTTPMiddleware):
     and a middleware inside the gate would never see it.
 
     The username is not resolved here. `get_current_user` stamps
-    `request.state.auth_user` when it authenticates one, which this reads
+    `request.state.audit_actor` when it authenticates one, which this reads
     afterwards; doing it that way costs nothing, and covers API keys,
     which would otherwise need an argon2 verify per request just to put
     a name in a log.
@@ -543,7 +543,7 @@ class AuditTrail(BaseHTTPMiddleware):
         elapsed = int((time.perf_counter() - started) * 1000)
 
         try:
-            user = getattr(request.state, "auth_user", None)
+            user = getattr(request.state, "audit_actor", None)
             row = _row("middleware", "request",
                        user=user, ip=_client_ip(request),
                        method=request.method, path=path,

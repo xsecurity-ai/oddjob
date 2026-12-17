@@ -17,6 +17,7 @@ import (
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/blockwatch"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/identity"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/livedriver"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/shell"
 )
 
@@ -255,6 +256,32 @@ type HeartbeatResp struct {
 	//: to understand it opens none rather than an unconfined shell to a
 	//: target. Absent from an older server means "open none".
 	JailShells []JailShell `json:"jail_shells,omitempty"`
+	//: Recordings the operator has opened from the Credentials tab, which
+	//: this Ghost should be driving a browser for. The whole desired set
+	//: every beat, the same reconcile model as HostShells: an entry that
+	//: drops off is one the operator closed, and closing it is the
+	//: operation -- nothing asked for means every browser shuts.
+	//:
+	//: A SEPARATE field from HostShells so a Ghost too old to understand
+	//: it opens no browser at all rather than mistaking a job id for a
+	//: session id. Absent from an older server means "open none".
+	Browsers []BrowserSpec `json:"browsers,omitempty"`
+}
+
+// BrowserSpec is one recording: an application to open, and the job it
+// belongs to so the server can file what comes back against it.
+type BrowserSpec struct {
+	//: The recording's job id, as the server knows it.
+	Stream int `json:"stream"`
+	//: The application's origin. The browser is confined to it.
+	Origin string `json:"origin"`
+	Nonce  string `json:"nonce"`
+	//: AllowInvalidTLS is the plan's word about the application's
+	//: certificate: a self-signed or mis-named one is routine on an
+	//: engagement network, and a browser that refuses it shows its own
+	//: interstitial instead of the client's sign-in page. Per job, never
+	//: global.
+	AllowInvalidTLS bool `json:"allow_invalid_tls,omitempty"`
 }
 
 // JailShell is one jailed terminal the server has asked this Ghost to open:
@@ -428,6 +455,10 @@ func (c *Client) do(ctx context.Context, method, path string,
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	if sealKey != nil && resp.StatusCode < 300 && resp.Header.Get(identity.SealedHeader) == "" &&
+		(strings.HasSuffix(path, "/plan") || strings.Contains(path, "/session/") || strings.HasSuffix(path, "/browser-session")) {
+		return fmt.Errorf("%s %s: refusing an unsealed browser response", method, path)
 	}
 	// A sealed reply has to be opened before anything can be said
 	// about it, including whether it is an error.
@@ -645,6 +676,64 @@ func (c *Client) TaskSecret(ctx context.Context, id int64) (string, error) {
 		return "", err
 	}
 	return out.Secret, nil
+}
+
+// ReplayPlan is what a browser replay is told, and what it is NOT told.
+//
+// Metadata arrives over the sealed channel, not in task arguments. Values
+// remain sealed on the server until the agent reaches a fill step.
+type ReplayPlan = livedriver.ReplayPlanWire
+
+// ReplayPlanFor fetches the plan for a replay this agent was assigned.
+//
+// Separate from the task arguments for the reason above, and gated the
+// same way `TaskSecret` is: the server checks the task was assigned to
+// this agent and is still live, and audits the read.
+func (c *Client) ReplayPlanFor(ctx context.Context, id int64) (*ReplayPlan, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out ReplayPlan
+	if err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/ghosts/tasks/%d/plan", id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SessionValue is one step's worth of a recorded flow: a selector and
+// either the value to type or the place to click.
+//
+// It is the only payload of the session store that carries material,
+// and it is bound to the nonce of the request that fetched it, so a
+// captured reply is not a captured password.
+type SessionValue = livedriver.SessionValue
+
+// FetchSessionStep gets the nth step of a replay's recorded flow.
+//
+// The normal agent channel binds each reply to the direction, agent,
+// route, timestamp and nonce of the request that caused it.
+//
+// Refused by the server once the task is no longer live, so a stale
+// queue entry is not a standing grant -- the same rule `task_secret` has.
+func (c *Client) FetchSessionStep(ctx context.Context, id int64, n int) (*SessionValue, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out SessionValue
+	path := fmt.Sprintf("/api/ghosts/tasks/%d/session/%d", id, n)
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BrowserSession carries a jar only on the enrolled, authenticated sealed
+// channel. The caller never puts this payload into the task result/spool.
+func (c *Client) BrowserSession(ctx context.Context, id int64, body any, out any) error {
+	if c.id == nil || !c.id.CanSeal() {
+		return fmt.Errorf("browser sessions require the sealed Ghost channel")
+	}
+	return c.do(ctx, http.MethodPost, fmt.Sprintf("/api/ghosts/tasks/%d/browser-session", id), body, out)
 }
 
 func (c *Client) StartTask(ctx context.Context, id int) error {

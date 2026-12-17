@@ -951,6 +951,62 @@ check("a named task that is not failed is reported, not touched",
       str(br)[:200])
 call(f"/api/ghosts/tasks/{IT}?project=AGENT", "DELETE", token=admin)
 
+print("-- manual retry cannot bypass the Credentials renewal gate --")
+from _pg import connect as _pgconnect  # noqa: E402
+
+call("/api/projects", "POST", {"code": "BRRETRY", "name": "Browser retry"}, token=admin)
+with _pgconnect() as _db:
+    _br_project = _db.execute("SELECT id FROM projects WHERE code='BRRETRY'").fetchone()[0]
+    _br_account = _db.execute(
+        "INSERT INTO test_accounts (project_id,label,origin,kind,state,created_at,updated_at) "
+        "VALUES (%s,'test login','https://login.acme.example','signin','authenticated',now(),now()) RETURNING id",
+        (_br_project,)).fetchone()[0]
+    _br_args = json.dumps({"account_id": _br_account, "url": "https://login.acme.example/login", "step_count": 3})
+
+    def _br_task(kind, status, args):
+        return _db.execute(
+            "INSERT INTO agent_tasks (project_id,kind,status,args,attempts,error,output,created_at,updated_at) "
+            "VALUES (%s,%s,%s,%s,2,'synthetic failure','prior result',now(),now()) RETURNING id",
+            (_br_project, kind, status, args)).fetchone()[0]
+
+    _br_old = _br_task("browser_replay", "failed", _br_args)
+    _br_record = _br_task("browser_record", "failed", _br_args)
+    _br_active = _br_task("browser_replay", "queued", _br_args)
+    _br_normal = _br_task("nslookup", "failed", json.dumps({"targets": ["normal.acme.example"]}))
+    _br_other = _br_task("nslookup", "failed", json.dumps({"targets": ["other.acme.example"]}))
+
+for _id in (_br_old, _br_record):
+    st, ans = call(f"/api/ghosts/tasks/{_id}/retry?project=BRRETRY", "POST", {}, token=admin)
+    check("failed browser work requires a new Credentials request",
+          st == 409 and "Renew from Credentials" in (ans or {}).get("detail", ""), (st, ans))
+
+st, br = call("/api/ghosts/tasks/retry?project=BRRETRY", "POST",
+              {"ids": [_br_old, _br_record, _br_active, _br_normal, 99999999], "limit": 1}, token=admin)
+_br_skipped = (br or {}).get("skipped", {})
+check("mixed bulk restarts only ordinary failed work even with a one-task limit",
+      st == 200 and br.get("restarted") == 1 and br.get("ids") == [_br_normal], br)
+check("mixed bulk explains the two browser skips, active task and missing id",
+      all("Renew from Credentials" in _br_skipped.get(str(i), "") for i in (_br_old, _br_record))
+      and "not failed" in _br_skipped.get(str(_br_active), "")
+      and _br_skipped.get("99999999") == "no such task", _br_skipped)
+st, br = call("/api/ghosts/tasks/retry?project=BRRETRY", "POST", {"all_failed": True, "limit": 1}, token=admin)
+check("unretryable browser rows cannot starve ordinary work in a filtered retry",
+      st == 200 and br.get("ids") == [_br_other] and "Renew from Credentials" in br.get("note", ""), br)
+st, br = call("/api/ghosts/tasks/retry?project=BRRETRY", "POST", {"kind": "browser_replay"}, token=admin)
+check("browser-only retry by filter skips the failed replay with guidance",
+      st == 200 and br.get("restarted") == 0 and not br.get("limited")
+      and "Renew from Credentials" in br.get("skipped", {}).get(str(_br_old), ""), br)
+for _id in (_br_old, _br_record):
+    st, detail = call(f"/api/ghosts/tasks/{_id}?project=BRRETRY", token=admin)
+    check("browser failure history remains unchanged",
+          st == 200 and detail.get("raw_status") == "failed" and detail.get("attempts") == 2
+          and detail.get("output") == "prior result", detail)
+st, rows = call("/api/ghosts/tasks?project=BRRETRY", token=admin)
+check("the fresh renewal is still the only active browser replay",
+      st == 200 and [r["id"] for r in rows if r["kind"] == "browser_replay"
+                     and r["raw_status"] in ("queued", "claimed", "running")] == [_br_active], rows)
+call("/api/projects/BRRETRY?confirm=BRRETRY", "DELETE", token=admin)
+
 print("-- restarts are counted, and an unclean one is described --")
 call("/api/ghosts/register", "POST",
      {"platform": "linux", "arch": "amd64", "boot_id": "boot-one"}, key=FKEY)
@@ -1748,9 +1804,15 @@ check("...and says where the value really is, rather than nothing",
       "records who asked" in json.dumps(_red), json.dumps(_red)[:160])
 check("every other tool's result is kept",
       any(d["result"] == "three findings" for d in _red), _red)
+# Two, and each for the same reason: the result is gated on a role the
+# transcript's readers do not all hold. `get_test_recording` is a client
+# application's traffic (form values, bodies, cookies) delivered to the
+# requesting model -- a `readonly` transcript is not the place for it.
 check("the withholding is narrow, and stays narrow",
-      frozenset({"get_finding_secret"}) == _ag.SECRET_TOOLS,
+      frozenset({"get_finding_secret", "get_test_recording"}) == _ag.SECRET_TOOLS,
       _ag.SECRET_TOOLS)
+check("...and the trace result is replaced with its own note",
+      "recording trace withheld" in _ag.WITHHELD_TRACE, _ag.WITHHELD_TRACE)
 
 print("== read-only tools are available in read-only mode ==")
 # These four only read, and they are the ones an analyst actually asks
@@ -1785,6 +1847,9 @@ async def _names(allow_writes):
 
 _ro = _aio.run(_names(False))
 _rw = _aio.run(_names(True))
+check("shared web agent has recording metadata but no raw trace tool, even with writes enabled",
+      "list_test_recordings" in _ro and "get_test_recording" not in _ro
+      and "get_test_recording" not in _rw)
 for _n in _READ_ONLY:
     check(f"{_n} is available without writes", _n in _ro,
           "only in write mode" if _n in _rw else "missing entirely")
@@ -4504,8 +4569,6 @@ for code in ("STALL", "BUSY"):
 st, t2 = call("/api/ghosts/tasks?project=BUSY", "POST",
               {"kind": "nslookup", "args": {"targets": ["moving.example"]}},
               token=admin)
-from _pg import connect as _pgconnect  # noqa: E402
-
 _old = _dt.now(_UTC) - _td(hours=2)
 _now = _dt.now(_UTC)
 with _pgconnect() as _db:

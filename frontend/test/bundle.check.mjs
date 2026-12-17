@@ -73,4 +73,14 @@ for (const view of ['TargetsView', 'GhostsView', 'VulnsView', 'WebView',
   if (f) check(`  …and is not in the first load`, !eager.has(f))
 }
 
+// The remote desktop viewer: ~187 KB of noVNC (decoders, ciphers, the
+// keyboard tables) that only a live recording needs. It is imported from
+// inside the `ready` handler, so it must be a chunk of its own and must
+// not be in the first load; an eager `import RFB from '@novnc/novnc'` at
+// the top of the viewer module would put all of that behind the sign-in
+// page, and nothing else would notice.
+const rfb = files.find((f) => f.startsWith('rfb-'))
+check('the remote desktop viewer is its own chunk', !!rfb, rfb ?? 'not split')
+check('  …and is not in the first load', !!rfb && !eager.has(rfb))
+
 process.exit(fail ? 1 : 0)

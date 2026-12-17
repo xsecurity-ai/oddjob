@@ -826,6 +826,9 @@ OPTED = {"agent.allow_writes": True, "slack.chat_write_projects": "AAA"}
 az_w, tools_w = run(schemas("USLACKALICE", "CAAA", "eng-aaa", OPTED))
 check("naming the engagement in site config turns data writes on",
       {"add_target", "add_finding", "add_note"} <= {t.name for t in tools_w})
+check("a Slack writer can list recording metadata but cannot read raw recording traces",
+      az_w.data_writes and "list_test_recordings" in {t.name for t in tools_w}
+      and "get_test_recording" not in {t.name for t in tools_w})
 az_b, tools_b = run(schemas("USLACKMAL", "CBBB", "eng-bbb", OPTED))
 check("and opting AAA in does not opt BBB in",
       "add_target" not in {t.name for t in tools_b})

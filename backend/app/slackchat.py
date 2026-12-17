@@ -945,6 +945,9 @@ def tools_for(session, authz: Authz):
     pr = authz.project
     tools = build(session, pr, authz.user, authz.data_writes,
                   scope_ids=[pr.id], role=authz.role)
+    # Project membership authorizes a private trace read, not disclosure to
+    # everyone in a shared Slack conversation (or elsewhere in its history).
+    tools = [tool for tool in tools if tool.name != "get_test_recording"]
     if authz.members:
         tools = tools + membership_tools(
             session, pr, authz.user, project_admin=authz.project_admin,
