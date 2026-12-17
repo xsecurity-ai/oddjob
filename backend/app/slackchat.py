@@ -1036,7 +1036,7 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
     socket so the whole chain — identity, confinement, rights, tools,
     model — can be driven in a test with a plain `Incoming`.
     """
-    from .routers.agent import GHOST_ON, SYSTEM, WRITES_OFF, WRITES_ON
+    from .routers.agent import GHOST_ON, SYSTEM, WRITES_OFF, WRITES_ON, _today
     from .slack import workspace_key
 
     asks = split_asks(inc.text)
@@ -1062,6 +1062,11 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
         writes = WRITES_ON if (authz.data_writes or authz.members) else WRITES_OFF
         system = SYSTEM.format(
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
+            # SYSTEM carries a `{today}` the model needs for "how old is this
+            # finding" questions. Both web-agent call sites pass it; this one
+            # did not, so every `/oddjob question` raised KeyError('today')
+            # and answered "something went wrong" instead.
+            today=_today(),
             # The same condition the web chat uses. Hardcoding this empty
             # dropped the paragraph that says a scan target comes from
             # the operator and never from scraped content — on the one
