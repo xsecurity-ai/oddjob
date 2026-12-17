@@ -101,6 +101,8 @@ SUITES = [
     "tests/skillindextest.py",
     # No server and no database: proof-method selection, pure.
     "tests/proofselecttest.py",
+    # No server and no database: the per-skill RoE tier gate, pure.
+    "tests/roeskilltest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",

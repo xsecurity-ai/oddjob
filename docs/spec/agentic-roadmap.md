@@ -199,10 +199,18 @@ results to `budget.py`.
 
 ### 4.1 Per-skill RoE tiers (P1)
 
-- Give every skill an `roe_tier` and enforce it in `roe.py`/`gatekeeper.py`: `recon` runs
-  freely, `active` needs the plan-confirm, `operator-go` is drafted for a human to run (the
-  "operator-run write probe" pattern). Tiers compose with scope, never replace it.
-- Test: an `operator-go` skill never auto-queues a Ghost task.
+- Skills already carry an `roe_tier` (shipped in 1.1). **Shipped (this PR):** the gate in
+  `roe.py` — `skill_gate(tier)` → `auto` (recon) | `confirm` (active) | `operator`
+  (operator-go), and `may_autoqueue(tier)` (true only for recon). An unset or unrecognised
+  tier is treated as `operator-go` (strictest), the same "unknown → most restrictive" rule
+  `impact_of` follows, so an omission cannot open the gate. `get_skill` surfaces the gate to
+  the agent. Tiers compose with scope and `max_impact`, never replace them.
+- **Enforcement point:** 3.2's orchestrator must call `roe.may_autoqueue(skill.roe_tier)`
+  before queuing anything a skill names — that is where the test's guarantee bites at
+  runtime (there is no skill→task auto-queue path yet; the gate lands first, per the build
+  order's "4.1 … gate how far 3.x can safely push").
+- Test: `tests/roeskilltest.py` — an `operator-go` (or unset/unknown) skill never
+  auto-queues; only `recon` does; the gate covers every `skills.ROE_TIERS` value.
 
 ### 4.2 Trap / decoy awareness (P2)
 
