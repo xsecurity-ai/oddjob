@@ -8,7 +8,7 @@ cookie jar, CDP handle and profile stay on the ghost. See the
 ones this inert slice does not yet write.
 
 Revision ID: 35bb152f4ea4
-Revises: d1e8c4b7a9f2
+Revises: b2f7a4c91d6e
 """
 
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "35bb152f4ea4"
-down_revision = "d1e8c4b7a9f2"
+down_revision = "b2f7a4c91d6e"
 branch_labels = None
 depends_on = None
 

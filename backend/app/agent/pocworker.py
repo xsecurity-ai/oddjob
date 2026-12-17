@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import proofselect
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import host_port, url_host
@@ -273,6 +274,37 @@ def _url_for(vuln: Vuln, host: str) -> str:
     return f"{scheme}://{url_host(host)}"
 
 
+async def _queue_testssl(session: AsyncSession, vuln: Vuln, project: Project,
+                         host: str, plan: proofselect.Plan) -> Poc:
+    """Prove a transport-crypto finding with a Ghost `testssl` probe.
+
+    A weak-TLS / POODLE / weak-cipher finding is not an HTTP check: a
+    nuclei template pointed at it only ever reports "could not test". The
+    right proof is a TLS handshake, which Ghost's `testssl` task already
+    runs. Record the proof as a `testssl` Poc stub bound to the finding and
+    queue the task against the finding's own `host:port`; its crypto/tls
+    findings come home through the testssl importer.
+    """
+    # No `template` and the default (non-script) language: this Poc is a
+    # RECORD that a TLS probe was queued, not a runnable script. Its presence
+    # stops the forward worker re-picking the finding (`has_poc`); retest only
+    # re-runs PoCs already validated (`validated_at`), so it is left alone.
+    target = f"{host}:{vuln.port}" if vuln.port else host
+    poc = Poc(target_id=vuln.target_id, vuln_id=vuln.id,
+              title=f"Proof: {vuln.title}"[:500],
+              status="unconfirmed", target_url=target,
+              verdict=(f"queued a TLS-posture probe (testssl) against "
+                       f"{target} — {plan.reason}")[:4000])
+    session.add(poc)
+    await session.flush()
+    session.add(AgentTask(
+        agent_id=None, project_id=project.id, requested_by=None,
+        kind="testssl", import_as="testssl", priority=PRIORITY,
+        status="queued",
+        args=json.dumps({"targets": [target], "poc_id": poc.id})))
+    return poc
+
+
 async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
                     host: str, mode: str | None = None) -> Poc:
     """Write a proof for one finding and queue its validation.
@@ -292,6 +324,19 @@ async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
     # normal proof rather than refusing: the operator asked for the
     # finding to be proved, and there is a way to do that.
     auth = mode == AUTH and secret is not None
+
+    # Pick the proof method from what the finding IS. A transport-crypto
+    # finding routes to a Ghost `testssl` probe instead of a nuclei
+    # template (proofselect.py). An explicit auth-replay request still
+    # takes the template path; everything else falls through unchanged.
+    if not auth:
+        plan = proofselect.choose(
+            title=vuln.title or "", severity=vuln.severity or "",
+            port=vuln.port, scanner=vuln.scanner,
+            has_secret=secret is not None,
+            has_request=vuln.asset_id is not None)
+        if plan.task_kind == "testssl":
+            return await _queue_testssl(session, vuln, project, host, plan)
     template = check(
         await _ask(session, project, vuln, host, secret, mode),
         carries_secret=auth)

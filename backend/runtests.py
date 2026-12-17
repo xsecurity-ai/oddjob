@@ -99,6 +99,10 @@ SUITES = [
     "tests/skillstest.py",
     # No server and no database: the skill index + fingerprint ranking, pure.
     "tests/skillindextest.py",
+    # No server and no database: proof-method selection, pure.
+    "tests/proofselecttest.py",
+    # No server and no database: the per-skill RoE tier gate, pure.
+    "tests/roeskilltest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
@@ -111,6 +115,7 @@ SUITES = [
     "tests/sockstest.py",
     "tests/reporttest.py",
     "tests/skillsapitest.py",
+    "tests/facttest.py",
     "tests/slacktest.py",
     "tests/slackchattest.py",
     # Server + DB: the /oddjob slash command's handlers (confined reads,
@@ -190,6 +195,7 @@ SUITES = [
     "tests/c2test.py",
     "tests/softwaretest.py",
     "tests/fingerprinttest.py",
+    "tests/skillhintstest.py",
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.
     "tests/cloudtest.py",

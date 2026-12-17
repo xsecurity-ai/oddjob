@@ -1428,6 +1428,29 @@ async def get_skill(slug: str) -> Any:
     return await _req("GET", f"/api/skills/{slug}")
 
 
+@tool(agent_equivalent="read_facts")
+async def read_facts(subject: str = "", kind: str = "",
+                     project: str | None = None) -> Any:
+    """This engagement's WORKING MEMORY: what has been observed, tried and
+    noted by any worker. Filter by `subject` (substring) or `kind`
+    (fact|intent|hint). Read it before re-deriving — a fact already written is
+    cheaper to recall than to rediscover."""
+    return await _req("GET", "/api/facts",
+                      params={"project": project, "subject": subject or None,
+                              "kind": kind or None})
+
+
+@tool(agent_equivalent="record_fact")
+async def record_fact(subject: str, body: str, kind: str = "fact",
+                      project: str | None = None) -> Any:
+    """Write to this engagement's WORKING MEMORY so a later worker — or a later
+    you, past a context limit — can read it back with read_facts. `kind`: fact
+    (observed), intent (to try next) or hint (a caveat). `subject` is what it
+    is about (a host, product or technique)."""
+    return await _req("POST", "/api/facts", params={"project": project},
+                      json={"kind": kind, "subject": subject, "body": body})
+
+
 # --------------------------------------------------------- ports and services
 @tool(agent_equivalent="list_ports")
 async def list_ports(project: str | None = None, host: str | None = None,

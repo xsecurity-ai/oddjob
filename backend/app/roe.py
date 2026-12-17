@@ -263,6 +263,48 @@ def impact_of(kind: str) -> str:
     return IMPACT.get((kind or "").strip(), "destructive")
 
 
+# ---------------------------------------------------------- skill tiers
+#: A skill's `roe_tier` says how its PROCEDURE -- and the Ghost tasks it
+#: would queue -- may be driven, orthogonally to `max_impact` (which bounds
+#: the individual task kinds). `recon` may run automatically; `active` is
+#: queued only once a human confirms the plan, the way an active probe
+#: already is; `operator-go` is never queued by the agent at all -- it is
+#: written up for a person to run (the "operator-run write probe" pattern).
+#: Scope and `max_impact` still apply ON TOP: a tier can only ever restrict
+#: what a task does, never widen it.
+SKILL_TIER_GATE = {
+    "recon": "auto",            # may be queued without asking
+    "active": "confirm",        # queued only after the plan-confirm
+    "operator-go": "operator",  # never auto-queued; drafted for a human
+}
+#: The safest reading of a tier nobody set, or one this tool does not
+#: recognise: a person runs it. The same rule `impact_of` follows -- an
+#: unclassified thing is the most restrictive, so an omission cannot open
+#: the gate.
+SKILL_TIER_UNKNOWN = "operator"
+
+
+def skill_gate(roe_tier: str | None) -> str:
+    """How a skill of this tier may be driven: 'auto' | 'confirm' | 'operator'.
+
+    An unset or unrecognised tier answers 'operator' -- a person runs it --
+    rather than guessing downward into 'auto'.
+    """
+    return SKILL_TIER_GATE.get((roe_tier or "").strip(), SKILL_TIER_UNKNOWN)
+
+
+def may_autoqueue(roe_tier: str | None) -> bool:
+    """May the agent queue this skill's Ghost tasks on its own?
+
+    True ONLY for a `recon` skill. `active` waits for the plan-confirm,
+    `operator-go` is never queued by the agent, and an unknown tier is
+    treated as `operator-go`. This is the rule the campaign orchestrator
+    (feat 3.2) must consult before it queues anything a skill names -- the
+    gate that keeps an `operator-go` skill from ever auto-running.
+    """
+    return skill_gate(roe_tier) == "auto"
+
+
 def impact_refusal(kind: str, ceiling: str | None) -> str | None:
     """-> why the ceiling refuses this kind, or None."""
     ceiling = (ceiling or DEFAULT_CEILING).strip() or DEFAULT_CEILING

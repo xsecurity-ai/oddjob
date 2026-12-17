@@ -2892,6 +2892,37 @@ class Tag(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
+class Fact(Base, TimestampMixin):
+    """One entry in an engagement's working memory (app/factgraph.py).
+
+    The agent and its workers have no structured state beyond the chat
+    thread, so a campaign loses its reasoning the moment tool results fall
+    out of context. A Fact is a durable note any worker in the engagement
+    can write and read back: a `fact` observed, an `intent` to pursue, or a
+    `hint` worth recalling. Keyed by `subject` (usually a host, a product,
+    or a technique) so a later worker can ask "what do we know about X".
+
+    Scoped to the project, hard: every read filters on `project_id`, so one
+    engagement's working memory is invisible to another -- the same
+    isolation the agent's tool layer enforces everywhere else.
+    """
+    __tablename__ = "facts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False,
+        index=True)
+    #: fact | intent | hint
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    #: What the fact is ABOUT -- a host, a product, a technique. Indexed so
+    #: `read_facts(subject=...)` is cheap.
+    subject: Mapped[str] = mapped_column(String(200), nullable=False,
+                                         index=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Who wrote it -- a worker name or tool, for provenance. Free text.
+    source: Mapped[str | None] = mapped_column(String(64))
+
+
 #: Who wrote a log book entry. `manual` is a person in the UI or the
 #: API with a session; `assistant` the in-product agent; `mcp` an API
 #: key (the operator's own MCP client, usually); `ghost` and `system`

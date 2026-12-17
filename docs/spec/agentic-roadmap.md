@@ -128,20 +128,29 @@ split the datastore's "reported" findings from "validated" ones with an evidence
 
 ### 2.1 Multi-modal proof selection
 
-- `agent/pocworker.py` — given a finding, pick the lightest sufficient proof: nuclei
-  template | `pocscript` (bash/python, already a Ghost task) | `replay_request` | `testssl`
-  (already a Ghost task) | a skill procedure. Keep one-at-a-time / worst-first / bounded.
-- This closes a concrete gap: a weak-TLS/POODLE finding should auto-queue a Ghost `testssl`
-  task rather than wait for a hand-run retest.
-- Test: a TLS finding routes to `testssl`; a web-param finding routes to nuclei/replay; a
-  credential finding keeps the existing EXPOSURE path.
+- `app/proofselect.py` — pure `choose(...)` picks the lightest sufficient proof from a
+  finding's own fields: nuclei template | `replay` | `testssl` (a Ghost task) | `exposure`
+  (the credential path). `agent/pocworker.py` consults it in `build_one`, keeping
+  one-at-a-time / worst-first / bounded.
+- **Shipped (this PR):** the selector + its pure test, and the concrete gap it closes — a
+  weak-TLS/POODLE finding now auto-queues a Ghost `testssl` task against its own `host:port`
+  (recorded as a `testssl` Poc stub bound to the finding) instead of a nuclei template that
+  only ever reports "could not test".
+- **Deferred:** actually wiring the `replay` and `pocscript` branches, and a `skill`-procedure
+  proof, into the worker — the selector already names them; only `testssl` queues a task today.
+- Test: `tests/proofselecttest.py` — a TLS finding routes to `testssl`; a web-param finding
+  routes to nuclei/replay; a credential finding keeps the EXPOSURE path.
 
-### 2.2 Evidence-gated promotion
+### 2.2 Evidence-gated promotion — ALREADY BUILT (`app/verification.py`)
 
-- Add a `verification_status` transition (`reported → validated`) that only the validation
-  worker sets, with the proof artifact (Poc id / task id) as evidence. Surface the split in
-  the Vulns rollup.
-- Test: a finding cannot reach `validated` without a linked passing proof.
+This predates the roadmap and is *stronger* than first described. `Vuln.verification_status`
+(`unverified → verified`, plus `verified_at` and a `poe_level` proof-strength: none /
+theoretical / observed / reproduced) already gates on **bound evidence**: a finding is
+`verified` only when a bound proof (`Poc.vuln_id`) or captured response exists AND every
+operator evidence-quote appears verbatim in it (gzip/deflate decoded first). It is surfaced
+in the Vulns rollup, the REST serialization, and the Slack digest. No rebuild needed; the
+`verification.evaluate(..., persist=True)` path is the gate. A future pass could auto-promote
+when 2.1's queued proof passes, but the gate itself is done.
 
 ---
 
@@ -154,16 +163,20 @@ Intent / Hint graph** every worker reads/writes — hypotheses, techniques tried
 worked/failed, next steps — so a campaign survives context limits instead of losing tool
 results to `budget.py`.
 
-- `backend/app/factgraph.py` + a `facts` table (engagement_id, kind in
-  `fact|intent|hint`, subject, body, source, created_at). Agent tools `record_fact` /
-  `read_facts(subject, kind)`.
-- `budget.py` — when tool results are dropped, prefer regenerating from the fact-graph over
-  a blind re-call; the placeholder points at the fact subject.
+- **Shipped (this PR):** `backend/app/factgraph.py` + a `facts` table (`project_id`, `kind`
+  in `fact|intent|hint`, `subject`, `body`, `source`, timestamps; migration
+  `b2f7a4c91d6e`). Project-scoped routes `GET`/`POST /api/facts` (`require_project`
+  readonly/user), agent tools `read_facts` / `record_fact`, and their MCP wrappers. Reads
+  filter hard on `project_id`, so one engagement's memory is invisible to another.
+- **Deferred:** `budget.py` — when tool results are dropped, prefer regenerating from the
+  fact-graph over a blind re-call; the placeholder points at the fact subject. (The
+  substrate is in place; wiring it into the drop path is a follow-up.)
 - Cross-engagement technique KB (P2 follow-up): index past logbook/findings so FP signatures
   (challenge-token keys, non-canonical token formats, distro backports, advertised≠accepted)
   are recalled, not rediscovered.
-- Test: a fact written by one worker is readable by another in the same engagement and
-  invisible to a different one (same isolation `tools.build()` enforces today).
+- Test: `tests/facttest.py` — a fact written in one engagement is read back in it (a second
+  request is "another worker") and is absent from a different engagement; a non-member is
+  refused entirely; malformed facts are refused, not stored.
 
 ### 3.2 Campaign orchestrator (P2)
 
@@ -186,10 +199,18 @@ results to `budget.py`.
 
 ### 4.1 Per-skill RoE tiers (P1)
 
-- Give every skill an `roe_tier` and enforce it in `roe.py`/`gatekeeper.py`: `recon` runs
-  freely, `active` needs the plan-confirm, `operator-go` is drafted for a human to run (the
-  "operator-run write probe" pattern). Tiers compose with scope, never replace it.
-- Test: an `operator-go` skill never auto-queues a Ghost task.
+- Skills already carry an `roe_tier` (shipped in 1.1). **Shipped (this PR):** the gate in
+  `roe.py` — `skill_gate(tier)` → `auto` (recon) | `confirm` (active) | `operator`
+  (operator-go), and `may_autoqueue(tier)` (true only for recon). An unset or unrecognised
+  tier is treated as `operator-go` (strictest), the same "unknown → most restrictive" rule
+  `impact_of` follows, so an omission cannot open the gate. `get_skill` surfaces the gate to
+  the agent. Tiers compose with scope and `max_impact`, never replace them.
+- **Enforcement point:** 3.2's orchestrator must call `roe.may_autoqueue(skill.roe_tier)`
+  before queuing anything a skill names — that is where the test's guarantee bites at
+  runtime (there is no skill→task auto-queue path yet; the gate lands first, per the build
+  order's "4.1 … gate how far 3.x can safely push").
+- Test: `tests/roeskilltest.py` — an `operator-go` (or unset/unknown) skill never
+  auto-queues; only `recon` does; the gate covers every `skills.ROE_TIERS` value.
 
 ### 4.2 Trap / decoy awareness (P2)
 
