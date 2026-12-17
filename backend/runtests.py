@@ -166,6 +166,7 @@ SUITES = [
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
     "tests/verificationtest.py",
+    "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     # No server: query-shape decisions, asserted directly.
     "tests/dbperftest.py",

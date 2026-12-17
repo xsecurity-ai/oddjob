@@ -44,7 +44,7 @@ import time
 
 from sqlalchemy import bindparam, or_, select, update
 
-from . import fingerprints, skillhints, trafficcrypto
+from . import fingerprints, skillhints, trafficcrypto, traps
 from .db import SessionLocal
 from .events import broker
 from .loginforms import looks_like_login
@@ -255,6 +255,10 @@ async def refresh(project_id: int) -> dict | None:
                 t = await s.get(Target, tid)
                 if t is not None:
                     await skillhints.reconcile(s, t)
+                    # And its trap-likelihood: a host whose signals now look
+                    # like a honeypot is flagged so the verification gate can
+                    # distrust a "success" on it (app/traps.py).
+                    await traps.reconcile(s, t)
             if fp["touched_targets"]:
                 await s.commit()
             inv = None
