@@ -276,8 +276,14 @@ results to `budget.py`.
   thing to distrust. It only ever downgrades; it never invents a finding.
   - *(Named `trap`, not `decoy`: `app/decoy.py` already means OUR Ghost's takeover-proof
     page. This is about THEIR honeypot catching us.)*
-- **Deferred:** active liveness probing and shadow-routing detection (sending a crafted
-  request and reading the response for trap tells), beyond the passive signal heuristic.
+- **Shipped (active analysis):** `traps.probe_tells(probes)` — the analysis half of active
+  liveness / shadow-routing detection. Given the responses to a set of crafted probes (a random
+  path that should 404, two different requests that should differ) it reads the tells a honeypot
+  or shadow route leaves: answering everything (a 2xx to an `expect_absent` probe), one canned
+  response wearing many URLs (byte-identical replies to distinct requests, retry-safe), a
+  honeypot signature in the reply. Pure, additive with `score()`, downgrade-only.
+- **Deferred:** SENDING the crafted probes — a live act (a Ghost task / an operator) whose
+  responses `probe_tells` then scores — and wiring its result into `reconcile`/the gate.
 - Test: `tests/trapstest.py` — the same supported finding verifies on a normal host but is
   held at `cannot_confirm` on a trap-flagged one (the roadmap's "cannot auto-promote to
   validated"), plus the score heuristic and the tag reconcile/withdraw.
