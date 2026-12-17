@@ -583,8 +583,14 @@ async def lifespan(app: FastAPI):
     # from the parent, so without this every /mcp request fails with "task
     # group is not initialized". Entered here, around the yield, so it is live
     # for exactly as long as the app is.
+    # The event-loop lag probe. Started here because it needs the running
+    # loop, and inert unless metrics are enabled (it no-ops otherwise). Its
+    # whole job is to notice when something else stops the loop serving
+    # requests -- the failure this architecture is most prone to.
+    start_runtime_monitors()
     async with _mcp_http.lifespan(_mcp_http.lifespan_arg):
         yield
+    await stop_runtime_monitors()
     for srv in (proxy_srv, proxy_tls_srv):
         if srv is not None:
             srv.close()
@@ -622,6 +628,11 @@ from . import headers as _headers  # noqa: E402
 from .audit import AuditTrail  # noqa: E402
 from .desktopview import DesktopView  # noqa: E402
 from .livedrive import LiveDrive  # noqa: E402
+from .metrics import (  # noqa: E402
+    setup_metrics,
+    start_runtime_monitors,
+    stop_runtime_monitors,
+)
 from .tracing import setup_tracing  # noqa: E402
 
 # ORDER. `add_middleware` prepends, so the LAST one added is the
@@ -728,6 +739,11 @@ app.add_middleware(AuditTrail)
 # is the inner one and answers first for its own path.
 app.add_middleware(DesktopView)
 app.add_middleware(LiveDrive)
+# Metrics BEFORE tracing: FastAPIInstrumentor (attached by setup_tracing)
+# reads the global meter provider when it runs, so the http.server.* metrics
+# only flow if the provider is already set. Both no-op unless
+# OTEL_EXPORTER_OTLP_ENDPOINT is set -- see metrics.py / tracing.py.
+setup_metrics(app)
 # Last, so it is OUTERMOST: a span should cover the whole request, including
 # the ones SecurityHeaders and Gatekeeper short-circuit. A trace that stops
 # at the gate cannot tell you why the gate refused. No-op unless

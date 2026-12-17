@@ -88,6 +88,7 @@ SUITES = [
     # (`app/recordertrace`, `app/deriveflow`), plus the RFB relay and the
     # per-origin TLS setting against a real database.
     "tests/recordertracetest.py",
+    "tests/metricstest.py",
     "tests/credreviewtest.py",
     # No server either, but it needs Go: the server's derived flow is run
     # through the player's own predicates (`ghost/internal/livedriver`).

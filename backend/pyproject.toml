@@ -81,6 +81,9 @@ tracing = [
     "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
     "opentelemetry-instrumentation-asyncpg>=0.50b0",
     "opentelemetry-instrumentation-httpx>=0.50b0",
+    # Process/host CPU, memory, GC and disk/network IO. metrics.py degrades
+    # to HTTP + event-loop metrics without it, so it is additive, not required.
+    "opentelemetry-instrumentation-system-metrics>=0.50b0",
 ]
 
 [dependency-groups]
