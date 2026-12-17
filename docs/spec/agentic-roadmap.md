@@ -163,16 +163,20 @@ Intent / Hint graph** every worker reads/writes — hypotheses, techniques tried
 worked/failed, next steps — so a campaign survives context limits instead of losing tool
 results to `budget.py`.
 
-- `backend/app/factgraph.py` + a `facts` table (engagement_id, kind in
-  `fact|intent|hint`, subject, body, source, created_at). Agent tools `record_fact` /
-  `read_facts(subject, kind)`.
-- `budget.py` — when tool results are dropped, prefer regenerating from the fact-graph over
-  a blind re-call; the placeholder points at the fact subject.
+- **Shipped (this PR):** `backend/app/factgraph.py` + a `facts` table (`project_id`, `kind`
+  in `fact|intent|hint`, `subject`, `body`, `source`, timestamps; migration
+  `b2f7a4c91d6e`). Project-scoped routes `GET`/`POST /api/facts` (`require_project`
+  readonly/user), agent tools `read_facts` / `record_fact`, and their MCP wrappers. Reads
+  filter hard on `project_id`, so one engagement's memory is invisible to another.
+- **Deferred:** `budget.py` — when tool results are dropped, prefer regenerating from the
+  fact-graph over a blind re-call; the placeholder points at the fact subject. (The
+  substrate is in place; wiring it into the drop path is a follow-up.)
 - Cross-engagement technique KB (P2 follow-up): index past logbook/findings so FP signatures
   (challenge-token keys, non-canonical token formats, distro backports, advertised≠accepted)
   are recalled, not rediscovered.
-- Test: a fact written by one worker is readable by another in the same engagement and
-  invisible to a different one (same isolation `tools.build()` enforces today).
+- Test: `tests/facttest.py` — a fact written in one engagement is read back in it (a second
+  request is "another worker") and is absent from a different engagement; a non-member is
+  refused entirely; malformed facts are refused, not stored.
 
 ### 3.2 Campaign orchestrator (P2)
 

@@ -714,6 +714,41 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 "triggers": s.triggers, "ghost_tasks": s.ghost_tasks,
                 "instructions": s.body}
 
+    async def record_fact(subject: str, body: str, kind: str = "fact") -> dict:
+        """Write to this engagement's WORKING MEMORY, so a later worker — or a
+        later you, past a context limit — can read it back instead of
+        re-deriving it. `kind`: `fact` (something observed and now known),
+        `intent` (something to try next), or `hint` (a caveat worth recalling,
+        e.g. "443 here is an Akamai edge"). `subject` is what it is ABOUT — a
+        host, a product, a technique — so read_facts(subject) finds it."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import factgraph
+        try:
+            f = await factgraph.record(session, project.id, kind, subject, body,
+                                       source=f"agent({user.username})")
+        except factgraph.FactRejected as e:
+            return {"error": str(e)}
+        await session.commit()
+        return {"ok": True, "id": f.id, "kind": f.kind, "subject": f.subject}
+
+    async def read_facts(subject: str = "", kind: str = "") -> dict:
+        """Read this engagement's working memory back — what has been observed,
+        tried and noted. Filter by `subject` (substring) or `kind`
+        (fact|intent|hint). Prefer this over re-deriving: a fact a worker
+        already wrote is cheaper to recall than to rediscover, and it is how a
+        campaign survives a context limit."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import factgraph
+        rows = await factgraph.read(session, project.id, subject=subject or None,
+                                    kind=kind or None)
+        return {"items": [{"id": f.id, "kind": f.kind, "subject": f.subject,
+                           "body": f.body, "source": f.source} for f in rows],
+                "total": len(rows), "scope": project.code}
+
     async def exploit_leads(host: str = "", product: str = "",
                             version: str = "", limit: int = 15) -> dict:
         """Public exploits and CVEs that might apply.
@@ -1907,6 +1942,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "Read it before working a target of that class; it carries the "
              "payloads, the verify step and the RoE tier.",
              _obj({"slug": {"type": "string"}}, ["slug"]), get_skill),
+        Tool("read_facts",
+             "This engagement's WORKING MEMORY: what has been observed, "
+             "tried and noted by any worker. Filter by `subject` (substring) "
+             "or `kind` (fact|intent|hint). Read it before re-deriving — a "
+             "fact already written is cheaper to recall than to rediscover.",
+             _obj({"subject": {"type": "string",
+                               "description": "what it is about, e.g. a host"},
+                   "kind": {"type": "string",
+                            "enum": ["fact", "intent", "hint"]}}), read_facts),
         Tool("exploit_leads",
              "Public exploits and CVEs that might apply to a host's "
              "services, or to a product and version. Matched against a "
@@ -3663,6 +3707,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
         Tool("add_note", "Append a note to a host's timeline.",
              _obj({"host": {"type": "string"}, "note": {"type": "string"}},
                   ["host", "note"]), add_note, writes=True),
+        Tool("record_fact",
+             "Write to this engagement's WORKING MEMORY so a later worker — or "
+             "a later you, past a context limit — can read it back with "
+             "read_facts. `kind`: fact (observed), intent (to try next) or "
+             "hint (a caveat). `subject` is what it is about (a host, product "
+             "or technique).",
+             _obj({"subject": {"type": "string"},
+                   "body": {"type": "string"},
+                   "kind": {"type": "string",
+                            "enum": ["fact", "intent", "hint"]}},
+                  ["subject", "body"]), record_fact, writes=True),
         Tool("add_target", "Add a host to this engagement. It is recorded as "
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},
