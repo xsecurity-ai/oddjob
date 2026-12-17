@@ -1900,9 +1900,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
                              "green, blue, ...)"},
                    "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
              list_targets),
-         Tool("get_host", "Host details: services, findings, web addresses, a compact "
-              "target intel brief (use intel_ls/read for more), and its log book digest -- "
-              "what has already been tried there and how it went, failures first. "
+        Tool("get_host", "Host details: services, findings, web addresses, a compact "
+             "target intel brief (use intel_ls/read for more), and its log book digest -- "
+             "what has already been tried there and how it went, failures first. "
              "Read `logbook` before proposing an attack so you do not repeat "
              "one that already failed.",
              _obj({"host": {"type": "string"}}, ["host"]), get_host),
@@ -4054,8 +4054,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},
                   ["host"]), add_target, writes=True),
-         Tool("add_finding", "File one independently triageable issue against a host. "
-              "Use target intel for durable synthesis and open questions, not a catch-all finding.",
+        Tool("add_finding", "File one independently triageable issue against a host. "
+             "Use target intel for durable synthesis and open questions, not a catch-all finding.",
              _obj({"host": {"type": "string"}, "title": {"type": "string"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},

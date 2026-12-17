@@ -1,14 +1,14 @@
 """Canonical target intel files, immutable revisions and derived mentions.
 
 Revision ID: b688bc306d9e
-Revises: a3ed67c490b1
+Revises: c4f954018e23
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "b688bc306d9e"
-down_revision = "a3ed67c490b1"
+down_revision = "c4f954018e23"
 branch_labels = None
 depends_on = None
 

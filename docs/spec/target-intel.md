@@ -1,6 +1,6 @@
 # Target intel: a maintained filesystem per target
 
-**Status: implemented locally across Postgres, HTTP, the agent/MCP tools and browser.**
+**Status: implemented across Postgres, HTTP, the agent/MCP tools and browser.**
 The deliverable is a first-class `intel/` namespace per target, not another text field,
 a raw evidence store, or an append-only feed. See [implementation and validation](#implementation-and-validation)
 for the shipped scope, measurements and remaining limits.
@@ -379,7 +379,8 @@ the Unix vocabulary, grouped output, byte budgets and an explicit no-op curation
   latest focused Postgres suite passed 199 checks; migration, web, MCP, sharing, merge,
   in-process agent, egress, Slack, Slack chat and logbook regression suites also passed.
   TypeScript, ESLint, frontend logic/interaction tests, production build and bundle
-  checks passed. A live browser against the server was not run. A real HTTPX OTel smoke
+  checks passed. The automated frontend interaction suite uses mocked HTTP rather than a
+  live server. A real HTTPX OTel smoke
   test traced an ordinary control request but excluded both intel and an operator-defined
   private URL; the full optional tracing stack was not exercised. The
   local scale experiment is reproducible with `ODDJOB_INTEL_BENCHMARK=1
