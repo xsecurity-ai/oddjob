@@ -224,8 +224,8 @@ func TestSamePartyAsset(t *testing.T) {
 		// withhold exactly the bundles worth reading.
 		{"sibling subdomain", "https://static.acme.example/app.js",
 			"https://www.acme.example/", true},
-		{"multi-label suffix", "https://cdn.acme.co.uk/app.js",
-			"https://www.acme.co.uk/", true},
+		{"multi-label suffix", "https://cdn.example.co.uk/app.js",
+			"https://www.example.co.uk/", true},
 		{"a real CDN", "https://cdn.vendor.example/jquery.min.js",
 			"https://www.acme.example/", false},
 		// `acme.example.evil.test` is not `acme.example`, and a

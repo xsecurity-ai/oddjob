@@ -156,7 +156,7 @@ st, tok = call("/api/auth/login", "POST",
 ADMIN = (tok or {}).get("access_token")
 check("the site admin signs in", bool(ADMIN), str(st))
 
-for code, host in (("AAA", "web01.acme.example"), ("BBB", "db01.corp.com")):
+for code, host in (("AAA", "web01.acme.example"), ("BBB", "db01.corp.example")):
     call("/api/projects", "POST",
          {"code": code, "name": f"Engagement {code}", "client": code},
          token=ADMIN)
@@ -209,7 +209,7 @@ out = run(_run_handler(
 check("get_vulns shows this engagement's finding",
       "AAA only finding" in out, out[:160])
 check("get_vulns does NOT leak the other engagement",
-      "BBB only finding" not in out and "db01.corp.com" not in out, out[:200])
+      "BBB only finding" not in out and "db01.corp.example" not in out, out[:200])
 out = run(_run_handler(
     lambda s, az: cmd._cmd_get_vulns(s, az, "critical", UI), "AAA"))
 check("get_vulns at an empty severity says none", "No *critical*" in out, out)
@@ -225,7 +225,7 @@ check("get_target shows an in-engagement host",
 check("get_target links back with the project upper-cased",
       "/projects/AAA/targets/web01.acme.example" in out)
 out = run(_run_handler(
-    lambda s, az: cmd._cmd_get_target(s, az, "db01.corp.com", UI), "AAA"))
+    lambda s, az: cmd._cmd_get_target(s, az, "db01.corp.example", UI), "AAA"))
 check("get_target cannot see the OTHER engagement's host",
       "No target" in out, out[:160])
 

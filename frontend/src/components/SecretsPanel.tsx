@@ -102,12 +102,9 @@ function worstOf(rows: SecretRow[]): string {
  *  it. The original view, and the right one for "what is exposed on
  *  this machine".
  *
- *  `type` — WHAT the credentials are: detector, then the host. On a
- *  real estate this is the difference between seeing a finding and
- *  not: 482 of 668 secrets on one engagement are "Base64 High
- *  Entropy String", and grouped by host the single AWS Access Key
- *  sits somewhere inside them. Grouped by type it is a row of its
- *  own with a 1 beside it.
+ *  `type` — WHAT the credentials are: detector, then the host.
+ *  This keeps a rare detector result visible even when generic
+ *  entropy hits dominate.
  */
 export type SecretGrouping = 'target' | 'type'
 

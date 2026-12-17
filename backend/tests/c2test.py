@@ -657,7 +657,7 @@ print("\n== a scanner is told apart from a shell ==")
 # Cloud range in Belgium got read as the operator's home connection.
 from app import shellprobe  # noqa: E402
 
-st, why = shellprobe.classify(b"GET / HTTP/1.1\r\nHost: 20.0.0.1\r\n")
+st, why = shellprobe.classify(b"GET / HTTP/1.1\r\nHost: 192.0.2.31\r\n")
 check("an HTTP request is a scanner, not a shell",
       st == shellprobe.SCANNER and "HTTP" in why, f"{st} {why}")
 check("...and the reason quotes the request line so it can be checked",

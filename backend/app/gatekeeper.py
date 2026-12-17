@@ -177,13 +177,13 @@ _PATH_OK = frozenset(
 def safe_next(raw: str) -> str:
     r"""A return path that cannot be turned into an off-site redirect.
 
-    The attack this stops: `next=//evil.com` is a protocol-relative URL
+    The attack this stops: `next=//evil.example` is a protocol-relative URL
     and a browser follows it off-site, so a link to *our* sign-in page
     lands the victim on the attacker's, still trusting the domain they
-    clicked. Variants are endless — `/\evil.com` because browsers read a
-    backslash as a slash in the authority, and `/<TAB>/evil.com` because
+    clicked. Variants are endless — `/\evil.example` because browsers read a
+    backslash as a slash in the authority, and `/<TAB>/evil.example` because
     Chrome *strips* tabs, newlines and returns before parsing and is then
-    left with `//evil.com`.
+    left with `//evil.example`.
 
     So this does not try to spot bad input. It accepts only what a local
     path can contain, after removing the characters a browser would

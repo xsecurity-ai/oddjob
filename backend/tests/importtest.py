@@ -972,11 +972,11 @@ call("/api/bulk", "POST", {"project": "STRICT", "targets": [
 STRAY = "\n".join(json.dumps(x) for x in [
     {"url": "https://known-a.corp.local/x", "input": "known-a.corp.local",
      "host": "10.0.0.1", "port": 443, "scheme": "https", "status_code": 200},
-    {"url": "https://stranger.other.com/a", "input": "stranger.other.com",
+    {"url": "https://stranger.other.example/a", "input": "stranger.other.example",
      "host": "10.9.9.1", "port": 443, "scheme": "https", "status_code": 200},
-    {"url": "https://stranger.other.com/b", "input": "stranger.other.com",
+    {"url": "https://stranger.other.example/b", "input": "stranger.other.example",
      "host": "10.9.9.1", "port": 443, "scheme": "https", "status_code": 401},
-    {"url": "https://lonely.other.com/", "input": "lonely.other.com",
+    {"url": "https://lonely.other.example/", "input": "lonely.other.example",
      "host": "10.9.9.2", "port": 443, "scheme": "https", "status_code": 200},
 ])
 
@@ -988,13 +988,13 @@ check("NOTHING was written", r["targets_created"] == 0 and r["urls_created"] == 
       f'{r["targets_created"]}/{r["urls_created"]}')
 unk = {u["host"]: u for u in r["unknown_hosts"]}
 check("only the unknown hosts are reported",
-      set(unk) == {"stranger.other.com", "lonely.other.com"}, str(sorted(unk)))
+      set(unk) == {"stranger.other.example", "lonely.other.example"}, str(sorted(unk)))
 check("the known host is not questioned", "known-a.corp.local" not in unk)
 check("each one says what it would bring",
-      unk["stranger.other.com"]["web"] == 2 and unk["stranger.other.com"]["services"] == 1,
-      str(unk["stranger.other.com"]))
+      unk["stranger.other.example"]["web"] == 2 and unk["stranger.other.example"]["services"] == 1,
+      str(unk["stranger.other.example"]))
 check("biggest first, so the costly one is seen",
-      r["unknown_hosts"][0]["host"] == "stranger.other.com",
+      r["unknown_hosts"][0]["host"] == "stranger.other.example",
       r["unknown_hosts"][0]["host"])
 check("the project is untouched",
       call("/api/targets?project=STRICT", token=admin)[1]["total"] == 2)
@@ -1002,13 +1002,13 @@ check("the project is untouched",
 print("\n== an unanswered host is rejected, not quietly created ==")
 st, r = call("/api/scans/import?project=STRICT", "POST",
              {"content": STRAY, "format": "auto",
-              "decisions": {"stranger.other.com": {"action": "reject"},
-                            "lonely.other.com": {"action": "reject"}}}, token=admin)
+              "decisions": {"stranger.other.example": {"action": "reject"},
+                            "lonely.other.example": {"action": "reject"}}}, token=admin)
 check("the import proceeds", st == 200 and r["needs_decision"] is False, str(st))
 check("the known host's data landed", r["urls_created"] == 1, str(r["urls_created"]))
 check("no new targets", r["targets_created"] == 0, str(r["targets_created"]))
 check("and the rejection is reported, not silent",
-      set(r["rejected_hosts"]) == {"stranger.other.com", "lonely.other.com"},
+      set(r["rejected_hosts"]) == {"stranger.other.example", "lonely.other.example"},
       str(r["rejected_hosts"]))
 check("still two targets",
       call("/api/targets?project=STRICT", token=admin)[1]["total"] == 2)
@@ -1017,14 +1017,14 @@ print("\n== 'add' creates the host; 'map' attaches to an existing one ==")
 st, r = call("/api/scans/import?project=STRICT", "POST",
              {"content": STRAY, "format": "auto",
               "decisions": {
-                  "stranger.other.com": {"action": "add"},
-                  "lonely.other.com": {"action": "map",
+                  "stranger.other.example": {"action": "add"},
+                  "lonely.other.example": {"action": "map",
                                        "target": "known-b.corp.local"}}},
              token=admin)
-check("the added host is created", r["created_hosts"] == ["stranger.other.com"],
+check("the added host is created", r["created_hosts"] == ["stranger.other.example"],
       str(r["created_hosts"]))
 check("the mapped host is recorded as mapped",
-      r["mapped_hosts"] == {"lonely.other.com": "known-b.corp.local"},
+      r["mapped_hosts"] == {"lonely.other.example": "known-b.corp.local"},
       str(r["mapped_hosts"]))
 check("three targets now, not four",
       call("/api/targets?project=STRICT", token=admin)[1]["total"] == 3,
@@ -1035,8 +1035,8 @@ check("the mapped host's URL landed on the chosen target",
           for w in call("/api/web?project=STRICT", token=admin)[1]["items"]),
       str([(w["host"], w["url"]) for w in
            call("/api/web?project=STRICT", token=admin)[1]["items"]])[:140])
-check("no target called lonely.other.com was created",
-      not any(t["host"] == "lonely.other.com" for t in
+check("no target called lonely.other.example was created",
+      not any(t["host"] == "lonely.other.example" for t in
               call("/api/targets?project=STRICT", token=admin)[1]["items"]))
 
 print("\n== mapping to a target that does not exist is refused ==")
@@ -1046,11 +1046,11 @@ call("/api/bulk", "POST", {"project": "STRICT2",
 st, r = call("/api/scans/import?project=STRICT2", "POST",
              {"content": STRAY, "format": "auto",
               "decisions": {"known-a.corp.local": {"action": "reject"},
-                            "stranger.other.com": {"action": "map",
+                            "stranger.other.example": {"action": "map",
                                                    "target": "does-not-exist.local"},
-                            "lonely.other.com": {"action": "reject"}}}, token=admin)
+                            "lonely.other.example": {"action": "reject"}}}, token=admin)
 check("a bad mapping rejects rather than inventing a target",
-      "stranger.other.com" in r["rejected_hosts"], str(r["rejected_hosts"]))
+      "stranger.other.example" in r["rejected_hosts"], str(r["rejected_hosts"]))
 check("and no phantom target appears",
       call("/api/targets?project=STRICT2", token=admin)[1]["total"] == 1)
 
@@ -2001,7 +2001,7 @@ check("a bare label is not a name", _cn.clean_name("localhost") is None)
 check("free text with a space is not a name",
       _cn.clean_name("Internal CA") is None)
 check("SAN typing is read, not guessed",
-      _cn.san_names("DNS:a.example, IP Address:1.2.3.4, DNS:b.example")
+      _cn.san_names("DNS:a.example, IP Address:192.0.2.4, DNS:b.example")
       == ["a.example", "b.example"])
 check("...and a list shape works the same",
       _cn.san_names(["a.example", "*.b.example"]) == ["a.example", "b.example"])
@@ -2012,8 +2012,8 @@ check("...and a list shape works the same",
 # has dots, no space and no wildcard, and would otherwise be filed as
 # a hostname on the host that presented the certificate.
 check("a bare address in a SAN list is not a hostname",
-      _cn.san_names(["a.example", "1.2.3.4"]) == ["a.example"],
-      _cn.san_names(["a.example", "1.2.3.4"]))
+      _cn.san_names(["a.example", "192.0.2.4"]) == ["a.example"],
+      _cn.san_names(["a.example", "192.0.2.4"]))
 check("...nor a v6 one", _cn.san_names(["2001:db8::1"]) == [])
 check("...nor one behind the short label",
       _cn.san_names("IP:10.0.0.1") == [])

@@ -188,7 +188,7 @@ async def countries_for(session, project_id: int, hosts) -> dict[str, list[str]]
     must be treated as UNKNOWN rather than allowed.
 
     Two ways in, because a task's target may be either spelling: the
-    address itself (`nmap 1.2.3.4`) or a name the project has
+    address itself (`nmap 192.0.2.4`) or a name the project has
     recorded addresses against (`nmap host.example`).
     """
     from sqlalchemy import select

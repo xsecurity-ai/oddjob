@@ -1155,9 +1155,9 @@ check("a hand-written status entry always counts",
 check("so does a note somebody wrote",
       timeline_mod.is_notable("note", "left a shell here"))
 check("prose from a merge is counted rather than parsed as a field",
-      timeline_mod.is_notable("change", "merged old.acme.example into corp.com: 2 findings moved"))
+      timeline_mod.is_notable("change", "merged old.acme.example into corp.example: 2 findings moved"))
 check("a rename written as prose counts too",
-      timeline_mod.is_notable("change", "named corp.com from a reverse lookup on 10.0.0.9"))
+      timeline_mod.is_notable("change", "named corp.example from a reverse lookup on 10.0.0.9"))
 check("a service appearing never reaches the digest",
       not timeline_mod.is_notable("service", "nmap: 4 service(s) found"))
 check("nor a finding, which has its own slack path with a severity",
@@ -1242,7 +1242,7 @@ check("a target added and then edited in one window counts once, as added",
 print("-- 300 targets in one window --")
 POSTED.clear()
 bulk = {"project": "DGST", "targets": [
-    {"host": f"h{i:03d}.corp.com"} for i in range(300)]}
+    {"host": f"h{i:03d}.corp.example"} for i in range(300)]}
 st, br = call("/api/bulk", "POST", bulk, token=admin)
 check("300 targets land in one operation", st == 200
       and (br or {}).get("created", {}).get("targets") == 300,
@@ -1254,7 +1254,7 @@ check("300 new targets produce exactly ONE slack message",
 check("naming the count and not the hosts",
       "`300` new targets added" in (digests() or [""])[0], str(digests())[:200])
 check("and no hostname reaches the channel",
-      "corp.com" not in "".join(digests()), str(digests())[:200])
+      "corp.example" not in "".join(digests()), str(digests())[:200])
 check("the whole import is one line of channel traffic",
       len([m for m in POSTED if m.get("channel") == CH]) == 1,
       str([m.get("text") for m in POSTED if m.get("channel") == CH])[:200])
@@ -1386,22 +1386,22 @@ _loop.close()
 from app.routers.agents import announces_offline as _ann  # noqa: E402
 
 check("created names the ghost and where it is",
-      slack.ghost_created("azure-japaneast", "JP", "20.222.74.8")
-      == ":new: Ghost `azure-japaneast` enrolled — JP · `20.222.74.8`.",
-      slack.ghost_created("azure-japaneast", "JP", "20.222.74.8"))
+      slack.ghost_created("ghost-jp-1", "JP", "192.0.2.18")
+      == ":new: Ghost `ghost-jp-1` enrolled — JP · `192.0.2.18`.",
+      slack.ghost_created("ghost-jp-1", "JP", "192.0.2.18"))
 
 check("offline says how long it has been quiet",
       "went offline after 4m quiet" in
-      slack.ghost_offline("gcp-tokyo-2", "JP", "34.84.12.19", quiet_for=4),
-      slack.ghost_offline("gcp-tokyo-2", "JP", "34.84.12.19", quiet_for=4))
+      slack.ghost_offline("ghost-jp-2", "JP", "198.51.100.19", quiet_for=4),
+      slack.ghost_offline("ghost-jp-2", "JP", "198.51.100.19", quiet_for=4))
 
 check("...and drops the duration rather than printing a bare 0",
-      "quiet" not in slack.ghost_offline("g", "JP", "1.2.3.4"),
-      slack.ghost_offline("g", "JP", "1.2.3.4"))
+      "quiet" not in slack.ghost_offline("g", "JP", "192.0.2.4"),
+      slack.ghost_offline("g", "JP", "192.0.2.4"))
 
 check("terminated reads differently from offline",
-      ":wave:" in slack.ghost_retired("do-singapore", "SG", "206.189.149.178")
-      and ":red_circle:" not in slack.ghost_retired("do", "SG", "1.2.3.4"))
+      ":wave:" in slack.ghost_retired("ghost-sg-1", "SG", "203.0.113.78")
+      and ":red_circle:" not in slack.ghost_retired("do", "SG", "192.0.2.4"))
 
 # A ghost that never connected has NO address. One that connected but
 # could not be geolocated has one. Saying "no address yet" about the
@@ -1410,19 +1410,19 @@ check("no address at all reads as not yet arrived",
       slack._ghost_where(None, None) == "no address yet",
       slack._ghost_where(None, None))
 check("an address that would not geolocate still shows the address",
-      slack._ghost_where(None, "20.222.74.8") == "country unknown · `20.222.74.8`",
-      slack._ghost_where(None, "20.222.74.8"))
+      slack._ghost_where(None, "192.0.2.18") == "country unknown · `192.0.2.18`",
+      slack._ghost_where(None, "192.0.2.18"))
 
 check("back online names the ghost and where it is",
-      slack.ghost_online("gcp-tokyo-3", "JP", "34.104.200.245")
-      == ":large_green_circle: Ghost `gcp-tokyo-3` is back online — JP · `34.104.200.245`.",
-      slack.ghost_online("gcp-tokyo-3", "JP", "34.104.200.245"))
+      slack.ghost_online("ghost-jp-3", "JP", "203.0.113.45")
+      == ":large_green_circle: Ghost `ghost-jp-3` is back online — JP · `203.0.113.45`.",
+      slack.ghost_online("ghost-jp-3", "JP", "203.0.113.45"))
 
 # A ghost starting for the first time has not come BACK from anywhere.
 # Saying so would have an operator hunting an outage that never was.
 check("a first start is not a return",
-      "came online" in slack.ghost_online("new-one", "JP", "1.2.3.4", first_time=True)
-      and "back" not in slack.ghost_online("new-one", "JP", "1.2.3.4", first_time=True))
+      "came online" in slack.ghost_online("new-one", "JP", "192.0.2.4", first_time=True)
+      and "back" not in slack.ghost_online("new-one", "JP", "192.0.2.4", first_time=True))
 
 # One ghost dying is one message.
 check("a healthy ghost going quiet announces", _ann("online", "offline"))

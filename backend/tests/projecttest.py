@@ -43,16 +43,16 @@ check("alice is not a site admin", me["user"]["is_site_admin"] is False)
 st, r = call("/api/projects", "POST", {
     "code": "falcon-1", "name": "Falcon Engagement", "client": "Acme Corp",
     "scope": ["10.0.0.0/24", "192.168.1.5", "2001:db8::/32", "2001:db8::1",
-              "portal.acme.com", "https://vpn.acme.com/login", "  WWW.Acme.com. ",
-              "!10.0.0.5", "-staging.acme.com",
+              "portal.acme.example", "https://vpn.acme.example/login", "  WWW.Acme.example. ",
+              "!10.0.0.5", "-staging.acme.example",
               # `intranet` is the single-label case: somebody typed a
               # bare hostname. It used to be `localhost`, which is now
               # refused one step earlier for being a reserved name --
               # a better reason, but not the reason this line tests.
-              "*.acme.com", "10.0.0.0/99", "intranet", "localhost", ""],
-    "contacts": [{"name": "Dana Reed", "email": "dana@acme.com",
+              "*.acme.example", "10.0.0.0/99", "intranet", "localhost", ""],
+    "contacts": [{"name": "Example Lead", "email": "lead@acme.example",
                   "title": "CISO", "primary_contact": True},
-                 {"name": "Sam Vale", "email": "sam@acme.com", "phone": "+1 555 0100"}],
+                 {"name": "Example Backup", "email": "backup@acme.example", "phone": "+1 555 0100"}],
     "members": [{"username": "bob", "role": "user"},
                 {"username": "carol", "role": "viewer"},
                 {"username": "nobody", "role": "admin"}],
@@ -70,16 +70,16 @@ check("cidr v4 + v6", sorted(kinds.get("cidr", [])) == ["10.0.0.0/24", "2001:db8
 check("ipv4", kinds.get("ipv4") == ["10.0.0.5", "192.168.1.5"] or sorted(kinds.get("ipv4", [])) == ["10.0.0.5", "192.168.1.5"], str(kinds.get("ipv4")))
 check("ipv6", kinds.get("ipv6") == ["2001:db8::1"], str(kinds.get("ipv6")))
 check("fqdn incl. URL-stripped and normalised",
-      sorted(kinds.get("fqdn", [])) == ["portal.acme.com", "staging.acme.com", "vpn.acme.com", "www.acme.com"],
+      sorted(kinds.get("fqdn", [])) == ["portal.acme.example", "staging.acme.example", "vpn.acme.example", "www.acme.example"],
       str(sorted(kinds.get("fqdn", []))))
 excl = sorted(e["value"] for e in r["scope"] if not e["included"])
-check("exclusions preserved", excl == ["10.0.0.5", "staging.acme.com"], str(excl))
+check("exclusions preserved", excl == ["10.0.0.5", "staging.acme.example"], str(excl))
 check("bad lines named, not fatal", len(r["scope_errors"]) == 3, str(r["scope_errors"])[:160])
 # A wildcard is not a host and never will be, but it IS a scope entry —
 # scope documents are written with them, and the list is now enforced,
 # so refusing to record one meant refusing to enforce it.
 check("wildcard classified, not rejected",
-      kinds.get("wildcard") == ["*.acme.com"], str(kinds.get("wildcard")))
+      kinds.get("wildcard") == ["*.acme.example"], str(kinds.get("wildcard")))
 check("single label rejected", any("single label" in e for e in r["scope_errors"]),
       str(r["scope_errors"])[:160])
 # `localhost` is also refused, but under the harness it is refused for
@@ -260,13 +260,13 @@ check("an unknown kind is refused rather than stored", st == 422, f"{st} {str(r)
 print("\n== cloud targets ==")
 st, c = call("/api/targets?project=CN1", "POST",
              {"host": "mybucket.s3.amazonaws.com", "kind": "cloud",
-              "provider": " AWS ", "ip_address": "52.1.2.3"}, token=admin)
+              "provider": " AWS ", "ip_address": "192.0.2.23"}, token=admin)
 check("a cloud target can be created", st == 201, f"{st} {str(c)[:90]}")
 check("its kind is recorded", (c or {}).get("kind") == "cloud")
 check("the provider is normalised", (c or {}).get("provider") == "aws",
       str((c or {}).get("provider")))
 check("and unlike mobile it KEEPS its address, because a bucket resolves",
-      (c or {}).get("ip_address") == "52.1.2.3", str((c or {}).get("ip_address")))
+      (c or {}).get("ip_address") == "192.0.2.23", str((c or {}).get("ip_address")))
 
 for ident in ("arn:aws:iam::123456789012:role/admin",
               "projects/acme-prod/buckets/backups",
@@ -647,8 +647,7 @@ check("a project whose code resembles the static path still resolves",
 
 # ========================================== cloud-provider naming
 # A reverse lookup across a provider's ranges finds the provider's PTR
-# template, once per address -- not the client's assets. On the
-# engagement this was written for that is 7,344 of 8,578 targets.
+# template, once per address -- not the client's assets.
 from app import cloudnames as _cn  # noqa: E402
 
 print("\n== telling a provider's naming from a chosen name ==")
@@ -679,7 +678,7 @@ check("case is not a different answer",
 # A name somebody CHOSE inside a cloud is estate and is not.
 print("\n== assigned names condense, chosen names do not ==")
 check("an ephemeral compute PTR is condensable",
-      _cn.classify("1.2.3.4.bc.googleusercontent.com")[2] is True)
+      _cn.classify("5.113.0.203.bc.googleusercontent.com")[2] is True)
 check("an App Service somebody named is NOT condensable, though it is Azure",
       _cn.classify("payments-api.azurewebsites.net")[1] == "Azure"
       and _cn.classify("payments-api.azurewebsites.net")[2] is False)

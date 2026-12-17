@@ -422,10 +422,8 @@ jobs:
           .github/scripts/publish.sh ghost  "$GHOST_BUILD"  "$GHOST_HAVE"
           .github/scripts/publish.sh oddjob "$ODDJOB_BUILD" "$ODDJOB_HAVE"
 
-  # The mediacenter runs the baked image (cr0n1cx/oddjob:develop), so a
-  # new :develop is only live once that host pulls it. This job does that
-  # automatically on every merge, so "redeploy after every image push" is
-  # a property of the pipeline rather than something someone remembers.
+  # The deployment runs a baked image, so a new :develop is only live
+  # once the configured host pulls it.
   #
   # Only the develop pointer deploys. A nightly (schedule) or a manual
   # rebuild moves :nightly / re-points a tag, but the host keeps running
@@ -437,28 +435,26 @@ jobs:
     if: always() && needs.plan.result == 'success' && needs.publish.result == 'success' && needs.plan.outputs.pointer == 'develop'
     runs-on: ubuntu-latest
     steps:
-      # The mediacenter is on the LAN (192.168.50.0/24), which a
-      # GitHub-hosted runner cannot reach directly. It advertises that
-      # subnet as a Tailscale route and is an exit node, so joining the
-      # tailnet is what makes 192.168.50.202 reachable. The official action
-      # handles install, join, and cleanup: the node it creates is ephemeral
-      # and logs out when the job ends, leaving no residue on the tailnet.
-      # The auth key is reusable (one key for every deploy) and plain — no
-      # route attributes of its own; the node simply accepts the subnet the
-      # mediacenter advertises. `ping` blocks until the mediacenter is
-      # actually reachable, so a later step never races the join.
+      # Wait for the configured host before attempting SSH.
       - name: Tailscale
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           authkey: ${{ secrets.ODDJOB_DEPLOY_TS_AUTHKEY }}
-          ping: 192.168.50.202
+          ping: ${{ secrets.ODDJOB_DEPLOY_PING_HOST }}
 
-      - name: Pull and recreate the app on the mediacenter
+      - name: Pull and recreate the app on the deploy host
         env:
           DEPLOY_HOST: ${{ secrets.ODDJOB_DEPLOY_HOST }}
           DEPLOY_KEY: ${{ secrets.ODDJOB_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.ODDJOB_DEPLOY_DIR }}
         run: |
           set -euo pipefail
+          if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_KEY" || "$DEPLOY_DIR" != /* ]]; then
+            echo "::error::Set the deployment host, SSH key, and absolute Compose directory"
+            exit 1
+          fi
+          # Quote one argument for the remote POSIX shell, including apostrophes.
+          deploy_dir="'${DEPLOY_DIR//\'/\'\\\'\'}'"
 
           # The SSH key arrives as a secret with no trailing newline; add
           # one, because ssh rejects a private key whose final line is not
@@ -475,7 +471,7 @@ jobs:
                 "$DEPLOY_HOST" "$@"
           }
 
-          echo "### Deploying to \`${DEPLOY_HOST##*@}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Deploying Oddjob" >> "$GITHUB_STEP_SUMMARY"
           # The app runs a baked image with no source bind-mount, so the
           # only thing that changes what it serves is the image. Pull the
           # fresh :develop and force-recreate the app container on it.
@@ -483,8 +479,8 @@ jobs:
           # tag and would otherwise leave the old container running because
           # "the config has not changed" — which is precisely the case we
           # are in, since the name did not move, only the bytes behind it.
-          remote 'cd ~/Containers/oddjob && docker compose pull app'
-          remote 'cd ~/Containers/oddjob && PROXY_TLS_PORT=18444 docker compose up -d --force-recreate app'
+          remote "cd $deploy_dir && docker compose pull app"
+          remote "cd $deploy_dir && docker compose up -d --force-recreate app"
 
           # Prove it actually came up and report which image ID it is now
           # running. .Image is the resolved image ID (sha256:…), not the

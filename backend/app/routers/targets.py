@@ -628,10 +628,8 @@ async def host_names(pr: Project = Depends(require_project("readonly")),
     mapping an unknown host during an import. Both read `t.host` and
     no other field.
 
-    They were asking `/api/targets?limit=100000` for it, which on this
-    engagement is 10,340 full rows and 8.3 MB -- hostnames, notes,
-    addresses, timestamps, cloud classifications and vulnerability
-    counts -- to build a list of 10,340 strings.
+    The full targets endpoint returns notes, addresses, classifications,
+    and counts that neither autocomplete needs.
 
     One column, ordered so the response is stable between calls.
 

@@ -33,7 +33,7 @@ func noEnv(string) string { return "" }
 
 const (
 	wsl2Version = "Linux version 5.15.153.1-microsoft-standard-WSL2 " +
-		"(root@941d701f84f1) (gcc (GCC) 11.2.0) #1 SMP Fri Mar 29 23:14:13 UTC 2024"
+		"(root@container-fixture) (gcc (GCC) 11.2.0) #1 SMP Fri Mar 29 23:14:13 UTC 2024"
 	debianVersion = "Linux version 6.1.0-21-amd64 " +
 		"(debian-kernel@lists.debian.org) (gcc-12 12.2.0) #1 SMP Debian 6.1.90-1"
 	linuxkitVersion = "Linux version 6.6.26-linuxkit " +

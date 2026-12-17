@@ -3,7 +3,7 @@
 `-oX` is nmap-shaped (it says so: `<nmaprun scanner="masscan">`), so that
 path reuses the nmap parser wholesale. `-oJ` is a JSON array of
 `{ip, ports:[{port, proto, status, reason, ttl, service{name,banner}}]}`,
-and `-oL` is the grepable `open tcp 443 1.2.3.4 1699999999` list.
+and `-oL` is the grepable `open tcp 443 192.0.2.4 1699999999` list.
 
 masscan only ever reports that a port answered. It does no service
 detection, so every service lands as UNKNOWN unless a banner grab

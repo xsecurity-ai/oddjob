@@ -450,9 +450,8 @@ class Project(Base, TimestampMixin):
     # ---- the rest of the authorisation letter -----------------------
     #
     # The scope list has been enforced config since the beginning.
-    # These two sentences were in the same document and the tool could
-    # not read them, so an engagement that ended on the 14th went on
-    # scanning on the 20th. See `app/roe.py`.
+    # The testing window and technique restrictions are also enforced
+    # configuration. See `app/roe.py`.
     #
     #: When testing is authorised from, and until. NULL at either end
     #: means unbounded, which is what every project had before these

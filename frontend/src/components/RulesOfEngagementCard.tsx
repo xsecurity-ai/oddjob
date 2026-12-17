@@ -11,10 +11,8 @@ import { neon, glow } from '../theme'
 /**
  * The rest of the authorisation letter, as config the tool enforces.
  *
- * The scope list has been enforced since the beginning. The dates and
- * the permitted techniques were in the same document and nothing in
- * the system could read them, so an engagement that ended on the 14th
- * went on scanning on the 20th.
+ * The dates and permitted techniques are enforced alongside the scope
+ * list, including for work already queued.
  *
  * Shown with the state it is actually in rather than with empty
  * boxes. A project with no window has one — unbounded — and a blank

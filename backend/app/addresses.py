@@ -117,8 +117,7 @@ async def attach(session: AsyncSession, target: Target,
 
     That second kind used to be attached like any other. A scan that
     reported `0.0.0.0` for a host it could not resolve wrote it to the
-    inventory, and on the live instance one such row had accumulated
-    four services and 175 findings.
+    inventory, where unrelated services and findings could accumulate.
 
     **The scope gate is not called here and must not be.** The gate
     needs to name what it is refusing ("adding 203.0.113.9 to FALCON-1")

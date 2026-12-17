@@ -22,7 +22,7 @@ rather than merely nested: a reader who lands on a service should be able
 to get back to its host without knowing how the URL is built.
 
 `{target}` accepts either the hostname or the numeric id. A path is
-something people type and paste, and refusing `…/targets/web01.corp.com`
+something people type and paste, and refusing `…/targets/web01.corp.example`
 because the canonical form is `…/targets/4821` is pedantry.
 """
 from __future__ import annotations

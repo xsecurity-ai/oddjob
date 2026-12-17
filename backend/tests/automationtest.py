@@ -714,18 +714,18 @@ async def backlog_cap():
 asyncio.run(backlog_cap())
 
 print("\n--- the walk sees zones a registrable-domain-only derivation misses ---")
-# A project scoped `*.api.openai.com` has a target under that zone.
-# The registrable domain is `openai.com`; the wildcard does NOT cover
+# A project scoped `*.api.acme.example` has a target under that zone.
+# The registrable domain is `acme.example`; the wildcard does NOT cover
 # it (a parent above the wildcard is refused). Only the full walk
-# produces `api.openai.com`, which IS cleared by the scope. Without
-# the walk, the standing order sees only `openai.com`, refuses it,
+# produces `api.acme.example`, which IS cleared by the scope. Without
+# the walk, the standing order sees only `acme.example`, refuses it,
 # and queues nothing -- for ever. The operator with the toggle on
 # goes through the dialog by hand, which is the complaint this ends.
 call("/api/projects", "POST", {"code": "WALK", "name": "Walk"}, token=admin)
 call("/api/projects/WALK/scope", "POST",
-     {"lines": ["*.api.openai.com"]}, token=admin)
+     {"lines": ["*.api.acme.example"]}, token=admin)
 call("/api/targets?project=WALK", "POST",
-     {"host": "cdn.api.openai.com"}, token=admin)
+     {"host": "cdn.api.acme.example"}, token=admin)
 
 
 async def walk_gap():
@@ -746,21 +746,21 @@ async def walk_gap():
             if kind == "amass":
                 got.append(a["domain"])
 
-        # `api.openai.com` is the zone the wildcard authorises (it is
+        # `api.acme.example` is the zone the wildcard authorises (it is
         # a scope root, taken as written). The registrable domain
-        # `openai.com` is a parent above the wildcard and is refused.
+        # `acme.example` is a parent above the wildcard and is refused.
         check("the zone the scope names is queued",
-              "api.openai.com" in got, got)
+              "api.acme.example" in got, got)
         # The host's full name is NOT a zone anymore: the walk yields
-        # only registrable domains and scope roots, so `cdn.api.openai.com`
-        # collapses to `openai.com` (refused) and the scope root
-        # `api.openai.com` (allowed).
+        # only registrable domains and scope roots, so `cdn.api.acme.example`
+        # collapses to `acme.example` (refused) and the scope root
+        # `api.acme.example` (allowed).
         check("...and the host's full name is not its own zone",
-              "cdn.api.openai.com" not in got, got)
+              "cdn.api.acme.example" not in got, got)
         # The registrable domain is NOT queued: it is a parent above
         # the wildcard, and the gate refuses it.
         check("the parent above the wildcard is not queued",
-              "openai.com" not in got, got)
+              "acme.example" not in got, got)
 
 
 asyncio.run(walk_gap())

@@ -101,8 +101,8 @@ class Location:
     #: the one most consumers drop: an anycast address like 8.8.8.8
     #: answers with the geographic centre of its COUNTRY and a radius
     #: of 1000 km, which is indistinguishable from a real position
-    #: unless this is carried alongside. 162.243.56.114 answers with a
-    #: radius of 20 km and a city, and is a position.
+    #: unless this is carried alongside. A city-level result with a
+    #: narrower radius is a better estimate, not an exact position.
     accuracy_km: int | None = None
     asn: int | None = None
     organisation: str | None = None

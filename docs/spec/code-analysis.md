@@ -2,11 +2,8 @@
 
 ## Context
 
-Every critical/high finding on the OPENAI engagement came from source review, not Ghost.
-The current stack (nmap, masscan, portscan, amass, gobuster, vhost, katana, screenshot,
-httpx, nuclei, replay, nslookup, reverse_ip) found infra findings and generated most of
-the false positives. The actual crits — SQLi, evals RCE, open proxies, path traversal,
-IDOR, tar-slip, torch.load RCE, the Artifactory cred leak — came from reading code.
+Infrastructure scanning cannot replace source review. Oddjob needs a way
+to ingest findings that originate in source code rather than on a network host.
 
 This spec adds the capability to run SAST/SCA/secret-scanning tools against source repos
 and import their findings into Oddjob automatically.
@@ -21,7 +18,7 @@ Add `"repo"` to the existing `Target.kind` vocabulary alongside `host | mobile |
 
 A repo target is identified by its clone URL (lowercased, like every other host). It has
 no IP, no liveness — treated like `mobile` for those purposes. The `host` field carries
-the repo slug or URL, e.g. `github.com/openai/whisper` or the bare URL.
+the repo slug or URL, e.g. `git.acme.example/team/demo`.
 
 **Backend changes:**
 
@@ -148,7 +145,7 @@ in this directory").
 
 ```json
 {
-  "repo_url": "https://github.com/org/repo.git",
+  "repo_url": "https://git.acme.example/team/demo.git",
   "branch": "main",
   "config": "auto",           // or a specific rule set path / semgrep registry ID
   "depth": 1,                 // git clone depth; 0 = full history (for trufflehog)
@@ -243,8 +240,7 @@ TASK_KINDS.
 
 ### 3b. DNS takeover / subdomain takeover scanner
 
-The images.openai.com takeover check was done manually. This maps to an existing
-capability gap:
+Manual DNS takeover checks identified a capability gap:
 
 - New ghost task kind: `"takeover"` — takes a list of CNAME targets, checks each
   against known provider patterns (the backend already has `app/takeover.py` with the

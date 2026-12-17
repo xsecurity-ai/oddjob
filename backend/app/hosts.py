@@ -48,10 +48,8 @@ def address_refusal(value: str) -> str | None:
     **An address is not automatically an asset.** Scanners, importers
     and reverse lookups all produce addresses that name no machine
     anybody can test, and until this existed every one of them got a
-    row. On the live instance that produced a `0.0.0.0` target in a
-    real engagement carrying four services and **175 findings** -- a
-    bucket that unrelated results accumulated in, which is the exact
-    failure the module docstring above describes for wildcards.
+    row. A target like `0.0.0.0` then became a bucket for unrelated
+    services and findings, much like the wildcard case above.
 
     What is refused is "this cannot be a host", never "this is not
     interesting":
@@ -271,7 +269,7 @@ def is_valid_host(raw: str) -> bool:
 # For DNS hostnames used as amass zones, we are stricter: only letters,
 # digits, hyphens and dots. Underscores appear in SRV/TXT records but not
 # in the names amass enumerates. This rejects file-path-like pollution such
-# as `robots.txt.checkpoints-in.files.openai.com` (which passes DNS label
+# as `robots.txt.docs.files.acme.example` (which passes DNS label
 # validation because each dot-separated chunk is a legal label, but is
 # clearly a filename concatenated with a domain).
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -361,7 +359,7 @@ def dns_subject(kind: str | None) -> bool:
       `storage.example`. That is a zone, it is not the client's, and
       amass was being pointed at it.
 
-    **A mobile app is named by its bundle id** — `com.acme.app`. That
+    **A mobile app is named by its bundle id** — `com.acme.example`. That
     has dots in it and nothing else in common with a hostname:
     `registrable()` reports `acme.app` quite happily, a zone belonging
     to somebody who has never heard of the engagement. Two call sites

@@ -180,7 +180,7 @@ check("...and invents nothing when there is no database",
 
 # positioned() is the guard that stops a country centroid being shown
 # as a place. Asserted on the dataclass, since it needs no database.
-near = geoip.Location(address="1.2.3.4", latitude=1.0, longitude=2.0,
+near = geoip.Location(address="192.0.2.4", latitude=1.0, longitude=2.0,
                       accuracy_km=20, city="Somewhere")
 far = geoip.Location(address="8.8.8.8", latitude=37.751, longitude=-97.822,
                      accuracy_km=1000)

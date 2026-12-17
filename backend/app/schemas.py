@@ -1567,7 +1567,7 @@ class AgentOverride(BaseModel):
     agent_anthropic_token: str | None = None
     agent_openai_token: str | None = None
     agent_model: str | None = None
-    #: For provider='local': the server URL (e.g. http://llm.helms.world:8000/v1).
+    #: For provider='local': the server URL (e.g. http://llm.example:8000/v1).
     agent_local_base_url: str | None = None
     #: For provider='local': optional bearer token for the local server.
     agent_local_token: str | None = None

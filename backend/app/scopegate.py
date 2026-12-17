@@ -65,8 +65,8 @@ async def index_for(session: AsyncSession, project_id: int) -> ScopeIndex:
 
     # Scope travels between a name and the address it was seen at.
     #
-    # An operator whose scope says `*.corp.com` and who then scans the
-    # address that `www.corp.com` resolves to is not going outside it;
+    # An operator whose scope says `*.corp.example` and who then scans the
+    # address that `www.corp.example` resolves to is not going outside it;
     # refusing that made the gate read as broken, because the thing
     # being refused is the same machine under a different label.
     #
