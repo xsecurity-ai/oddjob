@@ -99,6 +99,8 @@ SUITES = [
     "tests/skillstest.py",
     # No server and no database: the skill index + fingerprint ranking, pure.
     "tests/skillindextest.py",
+    # No server and no database: proof-method selection, pure.
+    "tests/proofselecttest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
