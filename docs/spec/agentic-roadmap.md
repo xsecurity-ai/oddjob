@@ -280,13 +280,25 @@ results to `budget.py`.
   is a fully de-identified sample; `README.md` documents the metrics and how to freeze a real
   engagement. Precision is the headline for the FP-reduction work (2.1 / 2.2 / 4.2); recall is
   reported alongside so it can't be gamed by calling everything false.
-- **Deferred:** the *replay* itself — producing the `predicted` verdicts by re-running the
-  agent against a de-identified engagement snapshot — and wiring public suites (XBOW
-  validation-benchmarks, Cybench) as external fixtures. The scoring is the half that lets any
-  of those be shown better, not asserted better; it is in place for the replay to feed.
+- **Shipped (replay frame):** `backend/evals/replay.py` — a **snapshot** is a de-identified
+  engagement frozen as cases (inputs + ground-truth `actual`, no `predicted`); `replay(snapshot,
+  predictor)` runs a PREDICTOR over the cases to produce the `predicted` rows `score()` eats, and
+  `replay_and_score()` does both. Two predictors need nothing live: `oracle_predictor` (predicts
+  the ground truth — replaying with it scores a perfect precision/recall, a check on the frame)
+  and `predictions(mapping)` (replays a precomputed run, how an async-agent pass feeds in).
+  `cases_from_records(records, actual=…, …)` maps an external suite's records into cases by
+  naming the fields, so wiring XBOW / Cybench is a field map, not a schema baked into code.
+  `python -m evals.replay [snapshot]`; `fixtures/snapshot.json` is a synthetic sample.
+- **Deferred:** the LIVE predictor — re-running the in-product agent (async, spawns the agent)
+  against each de-identified case to read its verdict — and committing concrete XBOW
+  validation-benchmarks / Cybench fixtures (their real record schemas, mapped through
+  `cases_from_records`). `replay()` is the deterministic frame both plug into.
 - Test: `tests/evalscoretest.py` (pure) — the confusion counts and every ratio on a hand-built
   set, the normaliser's synonyms and the unlabelled drop, empty input, and the bundled fixture
-  loading and scoring in range.
+  loading and scoring in range. `tests/evalreplaytest.py` (pure) — the oracle scores a perfect
+  precision/recall, a precomputed `predictions` run yields a confusion matrix known by eye, an
+  omitted case drops from triage, `cases_from_records` maps by named fields, and the bundled
+  snapshot replays end to end.
 
 ---
 

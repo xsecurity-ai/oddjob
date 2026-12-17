@@ -127,6 +127,8 @@ SUITES = [
     "tests/concurrencytest.py",
     # No server and no database: the eval-harness scoring, pure.
     "tests/evalscoretest.py",
+    # No server and no database: the eval-harness snapshot replay, pure.
+    "tests/evalreplaytest.py",
     "tests/projecttest.py",
     "tests/timelinetest.py",
     "tests/edittest.py",
