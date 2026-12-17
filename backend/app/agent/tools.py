@@ -755,6 +755,23 @@ def build(session: AsyncSession, project: Project | None, user: User,
                            "body": f.body, "source": f.source} for f in rows],
                 "total": len(rows), "scope": project.code}
 
+    async def plan_campaign(limit: int = 10, kind: str = "all") -> dict:
+        """A DRY-RUN campaign plan for this engagement: the highest-value
+        hosts, the skills each host's fingerprint matches, and the Ghost tasks
+        those skills would run — each marked `queue` (recon-tier, in scope, so
+        auto-eligible), `confirm` (active-tier, needs the plan-confirm),
+        `operator` (operator-run, draft it for a person) or `refused` (out of
+        scope/RoE). It queues NOTHING: review it, then run the pieces you
+        choose. `kind='web'` restricts to hosts with a web surface."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.plan(session, project, limit=limit, kind=k)
+
     async def exploit_leads(host: str = "", product: str = "",
                             version: str = "", limit: int = 15) -> dict:
         """Public exploits and CVEs that might apply.
@@ -1924,6 +1941,16 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
              rank_targets),
+        Tool("plan_campaign",
+             "A DRY-RUN plan across this engagement's top-ranked hosts: the "
+             "skills each host's fingerprint matches and the Ghost tasks they "
+             "would run, each marked queue (auto-eligible), confirm (needs the "
+             "plan-confirm), operator (draft for a person) or refused (out of "
+             "scope/RoE). Queues NOTHING — review it, then run what you choose. "
+             "The orchestrator's view of 'what next', in one call.",
+             _obj({"limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]}}),
+             plan_campaign),
         Tool("find_by_technology",
              "Hosts running a given technology — php, wordpress, nginx, "
              "jboss. Matches service product, version and banner, and "
