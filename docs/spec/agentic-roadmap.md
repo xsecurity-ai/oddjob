@@ -261,10 +261,21 @@ results to `budget.py`.
 
 ### 4.3 Eval harness (P2)
 
-- `backend/evals/` — replay a frozen past engagement (de-identified) and score the agent:
-  triage precision, FP rate, proof success. Lets any of the above be shown better, not
-  asserted better. Optionally wire public suites (XBOW validation-benchmarks, Cybench) as
-  external fixtures.
+- **Shipped:** `backend/evals/` — `score.py` computes triage **precision**, **false-positive
+  rate**, **recall** and **proof success** from label rows (a row carries the agent's
+  `predicted` verdict and the ground-truth `actual`, plus optional proof outcome), with a
+  verdict normaliser over the many spellings and divide-by-zero handled. `run.py`
+  (`python -m evals.run [fixture]`) loads a fixture and prints the scores; `fixtures/sample.json`
+  is a fully de-identified sample; `README.md` documents the metrics and how to freeze a real
+  engagement. Precision is the headline for the FP-reduction work (2.1 / 2.2 / 4.2); recall is
+  reported alongside so it can't be gamed by calling everything false.
+- **Deferred:** the *replay* itself — producing the `predicted` verdicts by re-running the
+  agent against a de-identified engagement snapshot — and wiring public suites (XBOW
+  validation-benchmarks, Cybench) as external fixtures. The scoring is the half that lets any
+  of those be shown better, not asserted better; it is in place for the replay to feed.
+- Test: `tests/evalscoretest.py` (pure) — the confusion counts and every ratio on a hand-built
+  set, the normaliser's synonyms and the unlabelled drop, empty input, and the bundled fixture
+  loading and scoring in range.
 
 ---
 
