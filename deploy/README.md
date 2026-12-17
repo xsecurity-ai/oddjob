@@ -47,12 +47,8 @@ curl -s localhost:8000/api/auth/setup-required     # {"setup_required":true}
 
 ## 2. TLS and the proxy
 
-For the repository's automatic deployment, set `ODDJOB_DEPLOY_TS_AUTHKEY`,
-`ODDJOB_DEPLOY_PING_HOST` (address without a username), `ODDJOB_DEPLOY_HOST`
-(SSH destination), `ODDJOB_DEPLOY_SSH_KEY`, and `ODDJOB_DEPLOY_DIR` (absolute
-path to the Compose directory) as repository secrets. Put any host-specific
-Compose values, including a nondefault `PROXY_TLS_PORT`, in that directory's
-untracked `.env` before enabling the deploy job.
+Put any host-specific Compose values, including a nondefault `PROXY_TLS_PORT`,
+in the Compose directory's untracked `.env`.
 
 ```bash
 cp deploy/nginx/oddjob.conf        /etc/nginx/sites-available/oddjob
