@@ -815,6 +815,36 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return await orchestrator.execute(session, project, user, limit=limit,
                                           kind=k, confirm=confirm)
 
+    async def confirm_campaign(approvals: list | None = None, limit: int = 10,
+                               kind: str = "all") -> dict:
+        """Queue the active-tier (`confirm`) campaign tasks you approve
+        INDIVIDUALLY — the per-task human go. `run_campaign` queues the
+        auto-eligible recon tasks and HOLDS the `confirm` ones; this releases
+        the specific held tasks you have reviewed. Pass `approvals` as a list of
+        `{host, skill, kind}` triples from `plan_campaign`; only those queue,
+        and only while they are still `confirm`-tier — a triple that is now
+        `queue`, `operator` or `refused` is rejected, never run. With no
+        approvals it lists the confirm-tier tasks available to approve. Each
+        queue routes through the same chokepoint as `task_ghost` (scope + RoE
+        enforced once) and is recorded to the fact-graph. Review with
+        `plan_campaign` first."""
+        if project is None:
+            return {"error": "this needs one engagement in view; name the "
+                             "project"}
+        if focus is not None:
+            return {"error": (f"refused: this session is bound to "
+                              f"{focus.host}. A campaign spans the whole "
+                              f"engagement — run it from an unbound session, or "
+                              f"task this host directly with `task_ghost`."),
+                    "bound_to": focus.host}
+        from .. import orchestrator
+        k = (kind or "all").strip().lower()
+        if k not in ranking.KINDS:
+            return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
+        return await orchestrator.confirm_tasks(session, project, user,
+                                                approvals=approvals or [],
+                                                limit=limit, kind=k)
+
     async def exploit_leads(host: str = "", product: str = "",
                             version: str = "", limit: int = 15) -> dict:
         """Public exploits and CVEs that might apply.
@@ -3996,6 +4026,25 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "kind": {"type": "string", "enum": ["all", "web"]},
                    "confirm": {"type": "boolean"}}),
              run_campaign, writes=True),
+        Tool("confirm_campaign",
+             "The per-task human go: queue the active-tier (confirm) campaign "
+             "tasks you approve INDIVIDUALLY. run_campaign holds the confirm "
+             "tasks; this releases the specific ones you reviewed. approvals is "
+             "a list of {host, skill, kind} triples from plan_campaign; only "
+             "those queue, and only while still confirm-tier — a triple that is "
+             "now queue/operator/refused is rejected, never run. No approvals "
+             "lists what is available to approve. Routes each queue through the "
+             "task_ghost chokepoint (scope + RoE enforced once) and records it. "
+             "Review with plan_campaign first.",
+             _obj({"approvals": {"type": "array", "items": {
+                       "type": "object",
+                       "properties": {"host": {"type": "string"},
+                                      "skill": {"type": "string"},
+                                      "kind": {"type": "string"}},
+                       "required": ["host", "skill", "kind"]}},
+                   "limit": {"type": "integer"},
+                   "kind": {"type": "string", "enum": ["all", "web"]}}),
+             confirm_campaign, writes=True),
         Tool("add_target", "Add a host to this engagement. It is recorded as "
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},

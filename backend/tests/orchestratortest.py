@@ -183,6 +183,69 @@ check("the active/refused tasks were held, not queued",
 check("the queue was recorded to the fact-graph",
       asyncio.run(campaign_fact_count(pid)) >= 1)
 
+print("\n== confirm with no approvals lists the confirm-tier tasks, queues 0 ==")
+before_conf = asyncio.run(agent_task_count(pid))
+r = call(f"/api/campaign/confirm?project={code}", "POST", {"approvals": []},
+         token=admin)
+check("confirm returned", r.status_code == 200, (r.status_code, r.text[:300]))
+conf = r.json()
+check("it queued nothing without approvals", conf.get("queued") == 0, conf)
+avail = {(a["host"], a["skill"], a["kind"]) for a in conf.get("available", [])}
+check("the held active-tier httpx task is offered to approve",
+      ("box.acme.example", "exposed-admin-panel", "httpx") in avail, avail)
+check("no AgentTask was created by the empty confirm",
+      asyncio.run(agent_task_count(pid)) == before_conf)
+
+print("\n== approving the confirm-tier task queues exactly it ==")
+r = call(f"/api/campaign/confirm?project={code}", "POST",
+         {"approvals": [{"host": "box.acme.example",
+                         "skill": "exposed-admin-panel", "kind": "httpx"}]},
+         token=admin)
+check("confirmed-approve returned", r.status_code == 200,
+      (r.status_code, r.text[:300]))
+conf = r.json()
+check("queued exactly the one approved confirm-tier task",
+      conf.get("queued") == 1, (conf.get("queued"), conf.get("errors")))
+ck = [t["kind"] for t in conf.get("tasks", [])]
+check("the queued task is the active-tier httpx", ck == ["httpx"], ck)
+check("an AgentTask row was actually created by the confirm",
+      asyncio.run(agent_task_count(pid)) == before_conf + 1)
+check("the confirm was recorded to the fact-graph",
+      asyncio.run(campaign_fact_count(pid)) >= 2)
+
+print("\n== a confirm CANNOT queue a refused or auto-eligible task ==")
+before_rej = asyncio.run(agent_task_count(pid))
+r = call(f"/api/campaign/confirm?project={code}", "POST",
+         {"approvals": [
+             {"host": "box.acme.example", "skill": "exposed-admin-panel",
+              "kind": "screenshot"},               # refused (read-only ceiling)
+             {"host": "box.acme.example", "skill": "weak-tls",
+              "kind": "testssl"}]},                 # queue-tier, not confirm
+         token=admin)
+conf = r.json()
+check("neither non-confirm approval was queued", conf.get("queued") == 0, conf)
+rej = {(x["kind"], x["decision"]) for x in conf.get("rejected", [])}
+check("the refused screenshot approval was rejected as refused",
+      ("screenshot", "refused") in rej, rej)
+check("the auto-eligible testssl approval was rejected as queue",
+      ("testssl", "queue") in rej, rej)
+check("no AgentTask was created by the rejected approvals",
+      asyncio.run(agent_task_count(pid)) == before_rej)
+
+print("\n== an approval that matches no current task is reported, not queued ==")
+r = call(f"/api/campaign/confirm?project={code}", "POST",
+         {"approvals": [{"host": "ghost.acme.example",
+                         "skill": "exposed-admin-panel", "kind": "httpx"}]},
+         token=admin)
+conf = r.json()
+check("the unknown triple is unmatched, nothing queued",
+      conf.get("queued") == 0 and len(conf.get("unmatched", [])) == 1, conf)
+
+print("\n== confirm needs the user role; anonymous is refused ==")
+check("anonymous is refused (confirm)",
+      call(f"/api/campaign/confirm?project={code}", "POST",
+           {"approvals": []}).status_code == 401)
+
 print("\n== fan-out splits the plan into DISJOINT host shards ==")
 asyncio.run(add_more_targets(6))        # 7 HTTPS hosts in scope now
 r = call(f"/api/campaign/fanout?project={code}", token=admin)
