@@ -1559,6 +1559,16 @@ NEVER_EXPOSED = {
                   "create time from the UI; the feat-12 first slice ships no "
                   "MCP tool for managing them, so there is nothing to reach "
                   "yet",
+    "/browser-sessions": "operator browser take-over (feat-11): holding a "
+                         "live, cookie-bearing browser against an in-scope "
+                         "host, and driving it, is an operator's action -- an "
+                         "agent reaching it to start or steer its own session "
+                         "is the same thing `/approvals` and `/planner` are "
+                         "withheld to stop. The inert first slice ships only "
+                         "the lifecycle endpoints, with no MCP tool; "
+                         "agent-initiated starts and intents are a follow-up "
+                         "routed through the feat-03 gate, so there is nothing "
+                         "to reach yet",
 }
 
 from app.main import app as _app  # noqa: E402
