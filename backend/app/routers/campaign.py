@@ -7,6 +7,7 @@ would do across the engagement's top-ranked hosts. It queues nothing, so a
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import orchestrator, ranking
@@ -15,6 +16,17 @@ from ..models import Project, User
 from ..security import get_current_user, require_project
 
 router = APIRouter(prefix="/api/campaign", tags=["campaign"])
+
+
+class Approval(BaseModel):
+    """One `confirm`-tier task an operator approves, by its plan triple."""
+    host: str
+    skill: str
+    kind: str
+
+
+class ConfirmIn(BaseModel):
+    approvals: list[Approval] = []
 
 
 @router.get("/plan")
@@ -45,6 +57,27 @@ async def campaign_run(limit: int = 10, kind: str = "all", confirm: bool = False
         k = "all"
     return await orchestrator.execute(session, pr, user, limit=limit, kind=k,
                                       confirm=confirm)
+
+
+@router.post("/confirm")
+async def campaign_confirm(body: ConfirmIn, limit: int = 10, kind: str = "all",
+                           pr: Project = Depends(require_project("user")),
+                           user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    """The per-task human go: queue the `confirm`-tier tasks named in
+    `approvals` (each a `{host, skill, kind}` triple from `/plan`), and only
+    those — and only while they are still `confirm`-tier. A triple that is
+    now `queue`, `operator` or `refused` is rejected, not queued. With no
+    approvals it lists the confirm-tier tasks available to approve. Needs
+    `user` role — it writes. Each queue routes through the Ghost-task
+    chokepoint, so scope/RoE are enforced once."""
+    k = (kind or "all").strip().lower()
+    if k not in ranking.KINDS:
+        k = "all"
+    return await orchestrator.confirm_tasks(
+        session, pr, user,
+        approvals=[a.model_dump() for a in body.approvals],
+        limit=limit, kind=k)
 
 
 @router.get("/fanout")

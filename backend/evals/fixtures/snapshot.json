@@ -1,0 +1,16 @@
+{
+  "engagement": "synthetic-01",
+  "note": "De-identified SYNTHETIC cases: the inputs the agent would see plus the ground-truth `actual` verdict a human reached, and NO `predicted`. replay() runs a predictor over these to fill in `predicted` and feed score.py. Never commit a snapshot carrying a real client's data.",
+  "cases": [
+    {"id": "c-01", "host": "host-01", "title": "TLS 1.0 / 1.1 still enabled", "signals": {"port": 443, "service": "https"}, "actual": "true", "proof_expected": true},
+    {"id": "c-02", "host": "host-02", "title": "Server header discloses a version", "signals": {"port": 443, "service": "https"}, "actual": "false", "proof_expected": false},
+    {"id": "c-03", "host": "host-03", "title": "Exposed admin panel (no auth)", "signals": {"port": 8443, "service": "https"}, "actual": "true", "proof_expected": true},
+    {"id": "c-04", "host": "host-04", "title": "Directory listing enabled", "signals": {"port": 80, "service": "http"}, "actual": "true", "proof_expected": true},
+    {"id": "c-05", "host": "host-05", "title": "Self-signed certificate", "signals": {"port": 443, "service": "https"}, "actual": "false", "proof_expected": false},
+    {"id": "c-06", "host": "host-06", "title": "Reflected parameter (no sink)", "signals": {"port": 443, "service": "https"}, "actual": "false", "proof_expected": true},
+    {"id": "c-07", "host": "host-07", "title": "Default credentials accepted", "signals": {"port": 22, "service": "ssh"}, "actual": "true", "proof_expected": true},
+    {"id": "c-08", "host": "host-08", "title": "Missing security headers", "signals": {"port": 443, "service": "https"}, "actual": "false", "proof_expected": false},
+    {"id": "c-09", "host": "host-09", "title": "Leaked API key in JS bundle", "signals": {"port": 443, "service": "https"}, "actual": "true", "proof_expected": true},
+    {"id": "c-10", "host": "host-10", "title": "Open redirect", "signals": {"port": 443, "service": "https"}, "actual": "true", "proof_expected": false}
+  ]
+}
