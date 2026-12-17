@@ -12,18 +12,14 @@ read one of them:
     dates        -> nothing
     techniques   -> nothing
 
-So an engagement that ended on the 14th went on scanning on the
-20th, and a client who wrote "no intrusive testing" got nuclei
-templates that send payloads, because nothing in the system knew
-those two sentences existed. Both are enforced here, at the same two
-points scope is: when a task is queued, and again when it is handed
-out.
+Dates and technique restrictions are now enforced at the same two
+points scope is: when a task is queued and when it is handed out.
 
 **Two points, not one.** The same reason scope has two. A task
 queued inside the window and dispatched a week later is a task that
 runs outside the window, and the queue-time check cannot see that
-coming. An engagement that ends while 4,000 tasks are queued must
-stop, not drain.
+coming. An engagement that ends with work still queued must stop,
+not drain.
 
 # Impact, and why it is per kind
 

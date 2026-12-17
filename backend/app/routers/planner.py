@@ -95,7 +95,8 @@ async def plan(request: Request, project: str = Query(...),
     fro = await _frontier(session, user, pr)
     return await planner.propose(
         session, pr, fro, cfg=cfg, model_configured=model_ok,
-        allow_writes=allow_writes, actor=actor, limit=limit,
+        allow_writes=allow_writes, actor=actor,
+        fire_probes=pr.autonomy_fire_probes, limit=limit,
         max_steps=_max_steps(cfg), record=do_record)
 
 
@@ -127,4 +128,5 @@ async def step(project: str = Query(...),
     return await planner.step(
         session, pr, fro, cfg=cfg, model_configured=model_ok,
         allow_writes=allow_writes, actor=actor, reread=reread,
+        fire_probes=pr.autonomy_fire_probes, user=user,
         max_steps=_max_steps(cfg))

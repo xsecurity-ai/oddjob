@@ -1150,7 +1150,7 @@ func samePartyAsset(a asset) bool {
 }
 
 // registrableHost reduces a hostname to the domain somebody can
-// register, so `a.b.acme.co.uk` and `acme.co.uk` compare equal.
+// register, so `a.b.example.co.uk` and `example.co.uk` compare equal.
 //
 // Falls back to the hostname itself when the public suffix list
 // cannot place it -- an IP literal, an internal name like

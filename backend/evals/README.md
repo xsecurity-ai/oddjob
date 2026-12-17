@@ -72,8 +72,9 @@ validation-benchmarks** or **Cybench** is a field map rather than a code change.
 
 ## Freezing a real engagement (the deferred half)
 
-`fixtures/sample.json` and `fixtures/snapshot.json` are synthetic. To score
-against real history:
+`fixtures/sample.json` and `fixtures/snapshot.json` are synthetic. Keep
+exports, replay inputs, and results derived from real work outside this
+repository, even after de-identification. To score against real history in private:
 
 1. Export a completed engagement's findings with their **human** triage verdicts
    as `actual`, and freeze them as a snapshot's `cases`.

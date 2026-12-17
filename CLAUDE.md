@@ -34,12 +34,15 @@ build, nine assertions 404 and the failure looks like an auth bug.
 It builds a tool that holds client engagement data. Never commit:
 
 - a database, `.secret`, `pg.env`, `.env`, keys, scanner output
-- **a real client's hostnames, IP ranges, project names or findings** —
-  including in a test fixture or a code comment. Use `*.acme.example`,
-  `ACME`, `FALCON`. A client name here discloses who the engagement was
-  with.
+- **client or deployment details** — hostnames, IP ranges, contacts,
+  project names, measurements, paths from captures, and findings, even
+  in tests, screenshots, or comments. Write synthetic fixtures from
+  scratch. Use `*.acme.example`, RFC 5737 addresses, and `2001:db8::/32`
+  for examples. Keep actual addresses and paths in deployment config.
 
-CI fails the build on both. Check before staging, not after.
+The automated checks catch common credential and artifact shapes. They
+cannot tell whether a hostname, comment, or fixture came from a client;
+review those before staging. Never print a suspected secret in scan output.
 
 ## Things that will bite
 

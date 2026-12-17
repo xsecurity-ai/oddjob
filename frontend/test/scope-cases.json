@@ -63,11 +63,11 @@
 "include_subdomains": false
 },
 {
-"raw": "corp.com",
+"raw": "corp.example",
 "subs": false,
 "ok": true,
 "kind": "fqdn",
-"value": "corp.com",
+"value": "corp.example",
 "included": true,
 "include_subdomains": false
 },
@@ -150,11 +150,11 @@
 "ok": false
 },
 {
-"raw": "-corp.com",
+"raw": "-corp.example",
 "subs": false,
 "ok": true,
 "kind": "fqdn",
-"value": "corp.com",
+"value": "corp.example",
 "included": false,
 "include_subdomains": false
 },
@@ -959,11 +959,11 @@
 "include_subdomains": true
 },
 {
-"raw": "-corp.com",
+"raw": "-corp.example",
 "subs": true,
 "ok": true,
 "kind": "fqdn",
-"value": "corp.com",
+"value": "corp.example",
 "included": false,
 "include_subdomains": true
 },

@@ -13,9 +13,8 @@ customer. That single sentence decides almost every endpoint below:
   revision it was written under. Upgrading to a newer pack revision is an
   explicit call (`POST /{id}/upgrade`), so an issued report cannot silently
   change what it claims to follow.
-* **Share state is derived.** "Never shared", "Shared" or "Changed since
-  shared" comes from the newest `share` event's revision against the
-  current one. There is no column to fall out of step.
+* **Signoff and sharing are derived independently.** Decisions are
+  append-only events against a revision, not mutable report flags.
 * **Nothing leaves with an error in it.** Share and download both run the
   linter and refuse on any `error` finding. A report is not a debug aid; an
   internal hostname in one is a disclosure with a delivery date.
@@ -23,8 +22,8 @@ customer. That single sentence decides almost every endpoint below:
 Roles, all through `require_project`:
 
     readonly   read a report, its revisions, its files; download it
-    user       create, save, attach, share, archive, restore
-    admin      manage project packs, unarchive
+    user       create, save, attach, restore; review and share interactively
+    admin      manage project packs, archive, unarchive
 
 Site admins bypass ACLs everywhere else in the app and do here too. Global
 packs are the exception: they need the site-admins group, because changing
@@ -41,11 +40,12 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,6 +99,10 @@ class FileOut(BaseModel):
     storage: str
 
 
+class AttachedFileOut(FileOut):
+    revision: int
+
+
 class RevisionOut(BaseModel):
     id: int
     revision: int
@@ -131,6 +135,11 @@ class ReportOut(BaseModel):
     revision: int
     #: "" | "shared" | "changed" -- see `share_state`. Never a stored column.
     share_state: str
+    shared_with_customer: bool = False
+    approved: bool = False
+    review_state: Literal["pending", "approved", "revoked"] = "pending"
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
     pack_revision_id: int | None = None
     pack_name: str | None = None
     author: str | None = None
@@ -172,11 +181,17 @@ class SaveReport(BaseModel):
     change_note: str | None = Field(None, max_length=2000)
 
 
+class ReviewReport(BaseModel):
+    expected_revision: int = Field(ge=1)
+    approved: StrictBool
+
+
 class ShareReport(BaseModel):
-    recipient: str = Field(min_length=1, max_length=200)
+    recipient: str | None = Field(None, min_length=1, max_length=200)
     channel: str = Field("email", max_length=40)
     note: str | None = Field(None, max_length=2000)
     expected_revision: int | None = Field(None, ge=1)
+    shared: StrictBool = True
 
 
 class AttachmentIn(BaseModel):
@@ -247,6 +262,34 @@ async def _current_revision(session: AsyncSession, report: Report) -> ReportRevi
                ReportRevision.revision == report.revision))).scalar_one_or_none()
 
 
+async def _copy_files(session: AsyncSession, source_id: int, target_id: int,
+                      *, exclude_id: int | None = None) -> None:
+    stmt = select(ReportFile).where(ReportFile.revision_id == source_id)
+    if exclude_id is not None:
+        stmt = stmt.where(ReportFile.id != exclude_id)
+    for f in (await session.execute(stmt)).scalars():
+        session.add(ReportFile(revision_id=target_id, blob_id=f.blob_id,
+                               path=f.path, kind=f.kind, caption=f.caption,
+                               position=f.position, created_at=f.created_at))
+
+
+async def _revise_snapshot(session: AsyncSession, report: Report, current: ReportRevision,
+                           user: User, note: str, *, exclude_id: int | None = None
+                           ) -> ReportRevision:
+    """Append the same text with the report's pin and a copy of its files."""
+    report.revision += 1
+    revision = ReportRevision(
+        report_id=report.id, revision=report.revision, title=current.title,
+        markdown=current.markdown, sha256=current.sha256,
+        pack_revision_id=report.pack_revision_id, author=_name(user),
+        source="edit", change_note=note)
+    session.add(revision)
+    await session.flush()
+    await _copy_files(session, current.id, revision.id, exclude_id=exclude_id)
+    await session.flush()
+    return revision
+
+
 async def _files_for(session: AsyncSession, revision_ids: list[int]) -> dict[int, list[ReportFile]]:
     if not revision_ids:
         return {}
@@ -261,33 +304,36 @@ async def _files_for(session: AsyncSession, revision_ids: list[int]) -> dict[int
     return out
 
 
-async def _share_events(session: AsyncSession, report_ids: list[int]):
-    """The newest share per report, in one query for the whole page."""
-    if not report_ids:
+async def _decision_events(session: AsyncSession, reports: list[Report]
+                           ) -> dict[int, dict[tuple[int, str], ReportEvent]]:
+    """Newest event per revision and kind, fetched together for a list page."""
+    if not reports:
         return {}
+    heads = {r.id: r.revision for r in reports}
     rows = (await session.execute(
         select(ReportEvent)
-        .where(ReportEvent.report_id.in_(report_ids),
-               ReportEvent.kind == "share")
-        .order_by(ReportEvent.report_id, ReportEvent.at.desc(),
-                  ReportEvent.id.desc()))).scalars().all()
-    newest: dict[int, ReportEvent] = {}
+        .where(ReportEvent.report_id.in_(heads), ReportEvent.revision.is_not(None),
+               ReportEvent.kind.in_(("share", "unshare", "approve", "revoke")))
+        .distinct(ReportEvent.report_id, ReportEvent.revision, ReportEvent.kind)
+        .order_by(ReportEvent.report_id, ReportEvent.revision, ReportEvent.kind,
+                  ReportEvent.at.desc(), ReportEvent.id.desc()))).scalars().all()
+    newest: dict[int, dict[tuple[int, str], ReportEvent]] = {}
     for e in rows:
-        newest.setdefault(e.report_id, e)
+        if e.revision is not None and e.revision <= heads[e.report_id]:
+            newest.setdefault(e.report_id, {})[e.revision, e.kind] = e
     return newest
 
 
-def share_state(report: Report, last_share: ReportEvent | None) -> str:
-    """Never shared / Shared / Changed since shared.
+def _latest(first: ReportEvent | None, second: ReportEvent | None) -> ReportEvent | None:
+    return max((e for e in (first, second) if e is not None),
+               key=lambda e: (e.at, e.id), default=None)
 
-    Derived from the newest share event every time it is asked. A stored
-    column would need every save path to remember to set it, and the first
-    one that forgot would tell a customer's report was unchanged when it
-    was not.
-    """
-    if last_share is None:
+
+def share_state(report: Report, decision: ReportEvent | None) -> str:
+    """Not marked shared / current revision shared / older revision shared."""
+    if decision is None or decision.kind != "share":
         return ""
-    if (last_share.revision or 0) < (report.revision or 0):
+    if decision.revision != report.revision:
         return "changed"
     return "shared"
 
@@ -304,7 +350,7 @@ async def _pack_names(session: AsyncSession, revision_ids: list[int]) -> dict[in
 
 
 async def _out(session: AsyncSession, report: Report, code: str,
-               user: User | None, last_share: ReportEvent | None = None,
+               user: User | None, decisions: dict[tuple[int, str], ReportEvent] | None = None,
                pack_name: str | None = None) -> ReportOut:
     rev = await _current_revision(session, report) if report.revision else None
     files = await _files_for(session, [rev.id] if rev else [])
@@ -313,15 +359,31 @@ async def _out(session: AsyncSession, report: Report, code: str,
     if report.pack_revision_id and pack_name is None:
         names = await _pack_names(session, [report.pack_revision_id])
         pack_name = names.get(report.pack_revision_id)
-    if last_share is None:
-        last_share = (await _share_events(session, [report.id])).get(report.id)
+    if decisions is None:
+        decisions = (await _decision_events(session, [report])).get(report.id, {})
+    last_share = active_share = None
+    for (revision, kind), event in decisions.items():
+        if kind == "share":
+            last_share = _latest(last_share, event)
+            if _latest(event, decisions.get((revision, "unshare"))) is event:
+                active_share = _latest(active_share, event)
+    sharing = share_state(report, active_share)
+    review = _latest(decisions.get((report.revision, "approve")),
+                     decisions.get((report.revision, "revoke")))
+    approved = review is not None and review.kind == "approve"
     summary = _lint_cache(report)
     author = None
     if rev is not None:
         author = rev.author
     return ReportOut(
         id=report.id, project_code=code, title=report.title,
-        revision=report.revision, share_state=share_state(report, last_share),
+        revision=report.revision, share_state=sharing,
+        shared_with_customer=sharing == "shared",
+        last_shared_at=last_share.at if last_share else None,
+        approved=approved,
+        review_state="approved" if approved else "revoked" if review else "pending",
+        reviewed_by=review.actor if review else None,
+        reviewed_at=review.at if review else None,
         pack_revision_id=report.pack_revision_id, pack_name=pack_name,
         author=author, created_by=_name(user),
         created_at=report.created_at, updated_at=report.updated_at,
@@ -403,6 +465,12 @@ async def _file_texts(session: AsyncSession, revision_id: int | None):
     return texts, full
 
 
+async def _lint_snapshot(session: AsyncSession, report: Report, rev: ReportRevision) -> dict:
+    files_text, _ = await _file_texts(session, rev.id)
+    return await _lint_report(session, report, rev.markdown, rev.title, files_text,
+                              await _required_sections(session, rev.pack_revision_id))
+
+
 async def _event(session: AsyncSession, report: Report, kind: str,
                  user: User | None, *, revision: int | None = None,
                  actor: str | None = None, recipient: str | None = None,
@@ -423,6 +491,14 @@ async def _audit(session: AsyncSession, user: User, action: str, report: Report,
 
 async def _publish(action: str, code: str | None, report_id: int | None = None) -> None:
     await broker.publish(SSE_KIND, action=action, id=report_id, project=code)
+
+
+async def _interactive_user(request: Request,
+                            user: User = Depends(get_current_user)) -> User:
+    """Use the credential authenticated by get_current_user, not its owner."""
+    if getattr(request.state, "api_key_name", None) is not None:
+        raise HTTPException(403, "an interactive session is required")
+    return user
 
 
 async def _project_for_report(session: AsyncSession, user: User, role: str,
@@ -554,7 +630,7 @@ async def list_reports(archived: bool = Query(False),
     # its `archived_at` says, because the whole thing is history.
     reports = (await session.execute(stmt.order_by(Report.updated_at.desc()))).scalars().all()
     authored = [r for r in reports if not legacy.is_legacy(r)]
-    shares = await _share_events(session, [r.id for r in authored])
+    decisions = await _decision_events(session, authored)
     pack_names = await _pack_names(session, [r.pack_revision_id for r in authored
                                              if r.pack_revision_id])
     creators = {u.id: u for u in (await session.execute(select(User).where(
@@ -562,7 +638,7 @@ async def list_reports(archived: bool = Query(False),
     out = []
     for r in authored:
         out.append(await _out(session, r, pr.code, creators.get(r.created_by),
-                              shares.get(r.id), pack_names.get(r.pack_revision_id or 0)))
+                              decisions.get(r.id, {}), pack_names.get(r.pack_revision_id or 0)))
     return out
 
 
@@ -662,9 +738,8 @@ async def _detail(session: AsyncSession, report: Report, pr: Project,
                                  required)
     pack_names = await _pack_names(session, [report.pack_revision_id or 0])
     creator = await session.get(User, report.created_by) if report.created_by else None
-    last_share = (await _share_events(session, [report.id])).get(report.id)
-    out = await _out(session, report, pr.code, creator, last_share,
-                     pack_names.get(report.pack_revision_id or 0))
+    out = await _out(session, report, pr.code, creator,
+                     pack_name=pack_names.get(report.pack_revision_id or 0))
     return ReportDetail(
         **out.model_dump(), markdown=markdown, lint=summary,
         files_detail=[_file_out(f, b) for f, b in files_full])
@@ -773,12 +848,7 @@ async def save_report(report_id: int, body: SaveReport,
     # Attachments follow the document. A screenshot added before this save
     # must still be in the zip after it, so each file row is COPIED onto the
     # new revision -- they share the blob, so this costs one row each.
-    prev_files = (await session.execute(
-        select(ReportFile).where(ReportFile.revision_id == current.id))).scalars().all()
-    for f in prev_files:
-        session.add(ReportFile(revision_id=revision.id, blob_id=f.blob_id,
-                               path=f.path, kind=f.kind, caption=f.caption,
-                               position=f.position, created_at=datetime.now(UTC)))
+    await _copy_files(session, current.id, revision.id)
     await session.flush()
     files_text, _ = await _file_texts(session, revision.id)
     summary = await _lint_report(session, report, markdown, title, files_text,
@@ -871,12 +941,7 @@ async def restore_revision(report_id: int, revision: int = Query(...),
     report.revision = n
     report.title = src.title
     await session.flush()
-    src_files = (await session.execute(
-        select(ReportFile).where(ReportFile.revision_id == src.id))).scalars().all()
-    for f in src_files:
-        session.add(ReportFile(revision_id=new.id, blob_id=f.blob_id, path=f.path,
-                               kind=f.kind, caption=f.caption,
-                               position=f.position, created_at=datetime.now(UTC)))
+    await _copy_files(session, src.id, new.id)
     await session.flush()
     files_text, _ = await _file_texts(session, new.id)
     summary = await _lint_report(session, report, new.markdown, new.title, files_text,
@@ -894,7 +959,7 @@ async def restore_revision(report_id: int, revision: int = Query(...),
 
 
 # ================================================= reports: files, sharing
-@router.post("/{report_id}/files", response_model=FileOut, status_code=201)
+@router.post("/{report_id}/files", response_model=AttachedFileOut, status_code=201)
 async def attach_file(report_id: int,
                       file: UploadFile = File(...),
                       kind: str = Form("image"),
@@ -902,7 +967,7 @@ async def attach_file(report_id: int,
                       expected_revision: int = Form(...),
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
-    """Attach a file to the report's CURRENT revision.
+    """Append a revision including the new attachment.
 
     `expected_revision` is the same guard the save endpoint uses: two people
     uploading into a draft that moved is the same lost-update problem, and an
@@ -932,31 +997,31 @@ async def attach_file(report_id: int,
     except blobs.UndecodableImage as e:
         raise HTTPException(422, f"the image could not be sanitised: {e}") from e
     blob = await _blob_for(session, mime, clean)
-    taken = (await session.execute(
-        select(ReportFile).where(ReportFile.revision_id == current.id,
-                                 ReportFile.path == path))).scalar_one_or_none()
-    if taken is not None:
-        tmime = mime.split("/")[-1]
-        path = f"{path.rsplit('.', 1)[0]}-{blob.sha256[:8]}.{tmime}"
-    position = int((await session.execute(
-        select(func.coalesce(func.max(ReportFile.position), -1))
-        .where(ReportFile.revision_id == current.id))).scalar_one()) + 1
-    row = ReportFile(revision_id=current.id, blob_id=blob.id, path=path,
+    rows = (await session.execute(select(ReportFile.path, ReportFile.position)
+            .where(ReportFile.revision_id == current.id))).all()
+    paths = {p for p, _ in rows}
+    if path in paths:
+        stem, ext = path.rsplit(".", 1)
+        base = f"{stem}-{blob.sha256[:8]}"
+        path = f"{base}.{ext}"
+        suffix = 2
+        while path in paths:
+            path = f"{base}-{suffix}.{ext}"
+            suffix += 1
+    revision = await _revise_snapshot(session, report, current, user, f"attached {path}")
+    position = max((p for _, p in rows), default=-1) + 1
+    row = ReportFile(revision_id=revision.id, blob_id=blob.id, path=path,
                      kind=kind, caption=(caption or "").strip() or None,
                      position=position, created_at=datetime.now(UTC))
     session.add(row)
     await session.flush()
-    files_text, _ = await _file_texts(session, current.id)
-    summary = await _lint_report(session, report, current.markdown, current.title,
-                                 files_text,
-                                 await _required_sections(session, report.pack_revision_id))
-    _store_lint(report, summary)
+    _store_lint(report, await _lint_snapshot(session, report, revision))
     await _event(session, report, "attach", user, detail=path)
     await _audit(session, user, "report.attach", report, pr.code,
                  f"{path} ({len(data)} bytes)")
     await session.commit()
     await _publish("attach", pr.code, report.id)
-    return _file_out(row, blob)
+    return AttachedFileOut(**_file_out(row, blob).model_dump(), revision=revision.revision)
 
 
 async def _blob_for(session: AsyncSession, mime: str, data: bytes) -> ReportBlob:
@@ -990,10 +1055,10 @@ async def detach_file(report_id: int, file_id: int,
     if row is None or current is None or row.revision_id != current.id:
         raise HTTPException(404, "no such attachment on the current revision")
     path = row.path
-    # The blob is NOT deleted: another revision, or another report, may
-    # share it, and the earlier revisions must keep opening. Orphaned blobs
-    # are a storage concern, not a correctness one.
-    await session.delete(row)
+    # The prior revision, its file row, and its blob remain readable.
+    revision = await _revise_snapshot(session, report, current, user,
+                                      f"removed {path}", exclude_id=row.id)
+    _store_lint(report, await _lint_snapshot(session, report, revision))
     await _event(session, report, "edit", user, detail=f"removed {path}")
     await _audit(session, user, "report.detach", report, pr.code, path)
     await session.commit()
@@ -1054,46 +1119,84 @@ async def lint_report(report_id: int,
     return summary
 
 
+def _expect_revision(report: Report, expected_revision: int) -> None:
+    if expected_revision != report.revision:
+        raise HTTPException(409, {
+            "error": "this report has changed since you opened it",
+            "expected_revision": expected_revision,
+            "current_revision": report.revision,
+        })
+
+
+async def _record_decision(session: AsyncSession, report: Report, pr: Project,
+                           user: User, kind: str, *, recipient: str | None = None,
+                           channel: str | None = None, note: str | None = None) -> ReportOut:
+    await _event(session, report, kind, user, recipient=recipient, channel=channel,
+                 detail=note)
+    audit_detail = f"report {report.id} revision {report.revision}"
+    if recipient:
+        audit_detail += f" to {recipient!r} via {channel}"
+    await _audit(session, user, f"report.{kind}", report, pr.code, audit_detail)
+    # Build the response while still holding the lock: it describes this
+    # decision, even if another writer is already waiting to change the head.
+    await session.flush()
+    creator = await session.get(User, report.created_by) if report.created_by else None
+    out = await _out(session, report, pr.code, creator)
+    await session.commit()
+    await _publish(kind, pr.code, report.id)
+    return out
+
+
+@router.post("/{report_id}/review", response_model=ReportOut)
+async def review_report(report_id: int, body: ReviewReport,
+                         user: User = Depends(_interactive_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Approve this revision, or revoke its approval, independently of sharing."""
+    report, pr = await _project_for_report(session, user, "user", report_id, lock=True)
+    _legacy_guard(report)
+    _expect_revision(report, body.expected_revision)
+    if await _current_revision(session, report) is None:
+        raise HTTPException(409, "this report has nothing to review")
+    return await _record_decision(session, report, pr, user,
+                                  "approve" if body.approved else "revoke")
+
+
 @router.post("/{report_id}/share", response_model=ReportOut)
 async def share_report(report_id: int, body: ShareReport,
-                       user: User = Depends(get_current_user),
-                       session: AsyncSession = Depends(get_session)):
-    """Record that this revision went to somebody.
+                        user: User = Depends(_interactive_user),
+                        session: AsyncSession = Depends(get_session)):
+    """Mark this revision shared with the customer, or undo that record.
 
-    A RECORD, not a send: recipient is a label the operator chooses ("ACME
-    security team") and no mail is composed. Sending is somebody else's
-    job and a different authority; what this tool owes is the answer to
-    "which version did they get, when, and has it changed since".
-
-    Refused when the lint has errors: sharing is the moment a report becomes
-    a disclosure, so it is the moment the rule matters.
+    Nothing is sent or recalled; undo appends an event, leaving prior
+    shares visible in activity. The existing lint gate applies only to
+    marking shared, not to undoing a record.
     """
     report, pr = await _project_for_report(session, user, "user", report_id, lock=True)
     _legacy_guard(report)
-    if body.expected_revision is not None and body.expected_revision != report.revision:
-        raise HTTPException(409, "the report changed; reopen the share dialog "
-                                 "to confirm the revision")
+    recipient = (body.recipient or "").strip() or None
+    if body.expected_revision is not None:
+        _expect_revision(report, body.expected_revision)
+    elif not (recipient and body.shared and "shared" not in body.model_fields_set):
+        # Older clients sent a recipient and omitted both expected_revision
+        # and the toggle. Such calls still record against the locked head.
+        raise HTTPException(422, "expected_revision is required")
     current = await _current_revision(session, report)
     if current is None:
         raise HTTPException(409, "this report has nothing to share")
-    files_text, _ = await _file_texts(session, current.id)
-    summary = await _lint_report(session, report, current.markdown, report.title,
-                                 files_text,
-                                 await _required_sections(session, report.pack_revision_id))
+    if not body.shared:
+        return await _record_decision(session, report, pr, user, "unshare", note=body.note)
+
+    summary = await _lint_snapshot(session, report, current)
     if not summary["ok"]:
         raise HTTPException(409, {
             "error": "this report has lint errors; fix them before it is shared",
             "lint": summary})
     _store_lint(report, summary)
-    await _event(session, report, "share", user, revision=report.revision,
-                 recipient=body.recipient.strip(), channel=body.channel.strip() or "email",
-                 detail=body.note)
-    await _audit(session, user, "report.share", report, pr.code,
-                 f"revision {report.revision} to {body.recipient!r} via {body.channel}")
-    await session.commit()
-    await session.refresh(report)
-    await _publish("share", pr.code, report.id)
-    return await _out(session, report, pr.code, user)
+    # A bare toggle records no channel; don't claim email if none was given.
+    channel = ((body.channel.strip() or "email")
+               if recipient or "channel" in body.model_fields_set else None)
+    return await _record_decision(session, report, pr, user, "share",
+                                  recipient=recipient, channel=channel, note=body.note)
 
 
 @router.get("/{report_id}/activity", response_model=list[EventOut])
@@ -1170,16 +1273,11 @@ async def upgrade_pack(report_id: int, pack_revision_id: int = Query(...),
     current = await _current_revision(session, report)
     if current is None:
         raise HTTPException(409, "this report has no revision to move")
-    n = report.revision + 1
-    session.add(ReportRevision(
-        report_id=report.id, revision=n, title=report.title,
-        markdown=current.markdown, sha256=current.sha256,
-        pack_revision_id=target.id, author=_name(user), source="edit",
-        change_note=note or f"pack upgraded to revision {target.revision}"))
-    report.revision = n
     report.pack_revision_id = target.id
-    await session.flush()
-    await _event(session, report, "edit", user, revision=n,
+    revision = await _revise_snapshot(session, report, current, user,
+                                      note or f"pack upgraded to revision {target.revision}")
+    _store_lint(report, await _lint_snapshot(session, report, revision))
+    await _event(session, report, "edit", user,
                  detail=f"pack revision set to {target.id}")
     await _audit(session, user, "report.upgrade_pack", report, pr.code,
                  f"pack revision {target.id}")
@@ -1279,9 +1377,7 @@ async def _revision_for_download(session: AsyncSession, report: Report,
 
 async def _guard_clean(session: AsyncSession, report: Report,
                        rev: ReportRevision) -> None:
-    files_text, _ = await _file_texts(session, rev.id)
-    summary = await _lint_report(session, report, rev.markdown, rev.title, files_text,
-                                 await _required_sections(session, report.pack_revision_id))
+    summary = await _lint_snapshot(session, report, rev)
     if not summary["ok"]:
         raise HTTPException(409, {
             "error": "this revision has lint errors and will not be exported",

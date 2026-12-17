@@ -1,16 +1,10 @@
 """Telling a cloud provider's own naming apart from the client's estate.
 
 A reverse lookup across a cloud provider's ranges does not find the
-client's assets. It finds the provider's PTR template, once per
-address, and on this engagement that is **86% of the target list**:
-5,943 `*.bc.googleusercontent.com` and 1,401 `*.compute.amazonaws.com`
-against 1,234 actually-named hosts. Of the 7,344, fifty-one have an
-open port and the rest have never answered anything.
-
-Those are not 7,344 assets. They are two facts -- "this range is GCP
-compute", "this range is EC2" -- written out one address at a time,
-and a Targets view that lists them row by row is a view where the
-engagement's real estate is a rounding error.
+client's assets. It can return the same provider PTR template for
+many addresses. Listing each name separately can bury named hosts
+under provider-generated labels, even when those addresses have no
+other evidence.
 
 **What this does NOT do.** It does not delete anything, hide anything
 with evidence behind it, or decide that a host is uninteresting. A

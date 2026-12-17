@@ -12,8 +12,8 @@ to think about scope.
 What it is good at is the pattern a real estate actually has. Organisations
 name machines systematically — `web01/web02`, `api.x/api-uat.x`,
 `sso/vpn/mail` recurring under every domain they own — and an operator who
-has found `api.corp.com` and `vpn.other.com` can reasonably guess
-`vpn.corp.com`. That is the whole idea: harvest the vocabulary the estate
+has found `api.corp.example` and `vpn.other.example` can reasonably guess
+`vpn.corp.example`. That is the whole idea: harvest the vocabulary the estate
 has already demonstrated, then apply it to the domain in question.
 
 What it cannot do is tell you a name exists. Every candidate is a
@@ -69,7 +69,7 @@ def is_ip(host: str) -> bool:
     `registrable("10.0.0.5")` used to return "0.5" — the last two
     dot-separated labels — which then appeared in the root-domain list and
     contributed "10.0" to the label vocabulary, producing candidates like
-    `10.0.corp.com`. Splitting on dots does not distinguish the two, so
+    `10.0.corp.example`. Splitting on dots does not distinguish the two, so
     this does.
     """
     try:
@@ -99,7 +99,7 @@ def walk_to_registrable(host: str) -> list[str]:
     d.e.f.com, e.f.com, f.com — longest first, the host itself included.
 
     **The registrable domain is a floor, not a suggestion.** Stripping
-    labels until two are left turns `a.b.acme.co.uk` into `co.uk`, which
+    labels until two are left turns `a.b.example.co.uk` into `co.uk`, which
     is a public suffix: nobody owns it, enumerating it is enumerating
     every British company at once, and it is the one name in that list
     guaranteed not to belong to the client. `registrable()` already
@@ -139,8 +139,8 @@ def walk_to_registrable(host: str) -> list[str]:
 def subdomain_of(host: str, root: str) -> str | None:
     """The part of `host` in front of `root`, or None if it is not under it.
 
-    Suffix matching is anchored on a label boundary. `notcorp.com` must not
-    count as a subdomain of `corp.com`, and a plain `endswith` says it does
+    Suffix matching is anchored on a label boundary. `notcorp.example` must not
+    count as a subdomain of `corp.example`, and a plain `endswith` says it does
     — the same identity-anchoring mistake that bites hostname matching
     everywhere else.
     """

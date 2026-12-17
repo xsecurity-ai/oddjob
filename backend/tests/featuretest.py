@@ -52,7 +52,7 @@ st, r = call("/api/auth/google/start")
 check("start refuses with 503 when unconfigured", st == 503, f"status={st}")
 
 print("\n== profile ==")
-st, r = call("/api/auth/me", "PATCH", {"full_name": "Root User", "email": "r@x.io"}, token=admin)
+st, r = call("/api/auth/me", "PATCH", {"full_name": "Root User", "email": "r@example.test"}, token=admin)
 check("can edit own name/email", st == 200 and r["full_name"] == "Root User", f"status={st}")
 check("has_password reported", r["has_password"] is True and r["has_google"] is False)
 st, r = call("/api/auth/me", "PATCH", {"new_password": "new-password-99"}, token=admin)

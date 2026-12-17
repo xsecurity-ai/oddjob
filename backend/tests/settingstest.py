@@ -93,16 +93,13 @@ check("can grant on own project", call("/api/projects/ALPHA/acl","POST",{"userna
 
 # --- customer Postgres DSN: masked, never echoed, gated like the rest ---
 print("\n== postgres connection string ==")
-DSN_IN = "postgresql://msuser:p%40ss%3Aw%2Frd@db.corp.com:5432/customer?sslmode=require"  # nosemgrep
+DSN_IN = "postgresql://msuser:p%40ss%3Aw%2Frd@db.corp.example:5432/customer?sslmode=require"  # nosemgrep
 st,r=call("/api/settings","PATCH",{"values":{"db.external_url":DSN_IN}},token=admin)
 check("an untested DSN is refused", st==409, f"status={st}")
 
 st,r=call("/api/settings/test/postgres","POST",{"values":{"db.external_url":DSN_IN}},token=admin)
 # What matters is that it really tried and said so, not the wording.
-# Asserting the hostname appears in the message assumed the failure
-# would be a DNS one; on a CI runner `db.corp.com` resolves and the
-# connection is refused instead, so the message names an errno rather
-# than a host.
+# The failure message can vary by resolver and operating system.
 check("test attempts a real connection and fails honestly",
       st==200 and r["ok"] is False and len(r.get("detail") or "") > 10,
       str(r)[:140])
@@ -128,7 +125,7 @@ from app.dsn import parse as _parse
 
 m=_mask(DSN_IN)
 check("password replaced", "p@ss:w/rd" not in m and "p%40ss" not in m, m)
-check("host still visible", "db.corp.com" in m, m)
+check("host still visible", "db.corp.example" in m, m)
 check("user still visible", "msuser" in m, m)
 check("database still visible", "customer" in m, m)
 check("mask is readable, not percent-encoded", "%E2%80%A2" not in m, m)

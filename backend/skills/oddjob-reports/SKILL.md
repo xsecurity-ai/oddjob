@@ -6,15 +6,22 @@ description: Write and revise customer-facing security reports in Oddjob. Use a 
 # Reports
 
 A report in Oddjob is Markdown you write, held under a **report type**: the
-rules it follows, with the files it depends on stored beside it. Oddjob does
-not generate the prose for you and does not publish anything: it keeps the
-versions, checks what must not leave, and packages the files.
+rules it follows, with the files it depends on stored beside it. You can write
+it manually or start from a source-driven draft. Oddjob does not publish
+anything: it keeps the versions, checks what must not leave, and packages the files.
 
 Choose the task before loading anything else:
 
-- **Start a report** — read the report type's `template.md` and `voice.md`
-  first. The template is the customer's required headings; the voice is how
-  it must read. Then write into the template.
+- **Draft from sources** — use `pack_index` to get the selected report type's
+  revision ID (`latest_revision_id` for its latest revision). Call
+  `report_create` with `pack_revision_id` and the explicitly selected
+  `finding_ids`, defensive `text` notes, or both. Do not send raw evidence,
+  credentials, commands, reproduction steps, or unrelated conversation context.
+  The drafting model has no tools. The result is unshared and needs review:
+  check its claims against the selected sources, fill gaps only with supported
+  facts, and lint it. If the type became unavailable, ask which revision to use.
+- **Start a report manually** — read the report type's `template.md` and
+  `voice.md` first, then write into the template.
 - **Revise a report** — read the current revision, decide what changes, and
   save with the revision you were given (`expected_revision`). Never work
   from memory of an older revision; a save built on a stale one is refused,

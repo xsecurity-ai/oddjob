@@ -5,10 +5,13 @@ WHAT THIS IS
 The in-product agent is tool-at-a-time and operator-steered: it answers a
 question, then stops. There is no engine that, on its own, reads what the
 engagement has NOT looked at yet and turns it into the next concrete move.
-This module is the first slice of that engine. It is deliberately SMALL
-and SAFE: it reads the exploration frontier (feat-04), ranks what is worth
-doing next worst-explored-first, and -- only when autonomy is switched on
-for the project -- advances exactly ONE bounded cycle.
+This module is that engine, still deliberately SMALL and SAFE: it reads the
+exploration frontier (feat-04), ranks what is worth doing next
+worst-explored-first, and -- only when autonomy is switched on for the
+project -- advances exactly ONE bounded cycle. Slice one recorded intents
+only; slice two (`autonomy_fire_probes`) lets a cycle also dispatch one
+real read-only probe to conclude an open intent. Both stay behind the gate,
+the ROE, the budget and the noise profile.
 
 It is NOT a background daemon and NOT a mass-targeting mechanism. The two
 halves are:
@@ -21,24 +24,38 @@ halves are:
     does, through the same `lineage.emit` seam.
 
   * **step** -- opt-in, default OFF. One bounded cycle: pick the top
-    ACTIONABLE frontier move, run the appropriate existing agent action
-    (in this slice: record the probe intent, through the approval gate and
-    paced by the noise governor), then re-read the frontier so the one
-    subject it advanced is visible. Bounded by the project's
-    `autonomy_max_cycles`; with that at 0 the planner only proposes.
+    ACTIONABLE frontier move, run the appropriate existing agent action,
+    through the approval gate and paced by the noise governor, then re-read
+    the frontier so the one subject it advanced is visible. Bounded by the
+    project's `autonomy_max_cycles`; with that at 0 the planner only
+    proposes.
 
-WHY ONLY RECORD-AN-INTENT IN SLICE ONE
---------------------------------------
-Concluding an open intent means firing a real probe at someone else's
-estate. That belongs behind the gate, the budget and the noise profile --
-all of which this honors -- but turning the loop fully unattended is the
-follow-up, not the first slice. So the one action a cycle takes here is to
-turn a genuinely dark host into a recorded INTENT to probe it: the frontier
-state transition `untested_asset -> open_intent`, which is real forward
-progress on the coverage ledger, costs no packets, and is reversible. A
-host that already has an open intent is not re-proposed (dedup by
-construction: next frontier read shows it under `open_intents`, so it is
-an `advance_intent` move, not actionable here).
+TWO ACTIONS A CYCLE CAN TAKE
+----------------------------
+The frontier has two forward moves, and they are two separate opt-ins:
+
+  * **record an intent** (slice one). A genuinely dark host becomes a
+    recorded INTENT to probe it: the transition `untested_asset ->
+    open_intent`. Real progress on the coverage ledger, costs NO packets,
+    reversible. This is always what a cycle does for a probe/recheck move.
+
+  * **fire a probe** (slice two, `autonomy_fire_probes`). An open intent
+    with nothing concluded under it is ADVANCED by queuing one
+    conservative, read-only ghost task (`PROBE_KIND`) against its host and
+    marking the intent concluded in the same commit. This is the one action
+    that puts packets on the client's estate, so it is a SECOND, separate
+    switch on top of `autonomy_max_cycles`: recording an intent and
+    dispatching a probe are two deliberate decisions, not one. It still
+    passes the gate, the ROE window/ceiling, the budget and the noise
+    profile -- the same stack the chat agent's tasking goes through.
+
+Concluding the intent on dispatch is what makes a re-fire impossible: the
+yields edge and the queued task land together, so the next frontier read no
+longer shows the intent as open. A host that already has an open intent is
+not re-proposed as a probe (dedup by construction: it shows under
+`open_intents`, an `advance_intent` move). The multi-cycle loop that spends
+the whole `autonomy_max_cycles` ceiling in one call is still a follow-up;
+`step` runs exactly one.
 
 SAFETY, in one place
 --------------------
@@ -61,10 +78,11 @@ through.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import lineage
+from .. import lineage, roe
 from ..models import Project
 from ..noise import NoiseGovernor, pacing_for
 from ..schemas import CycleOut, FrontierOut, PlanOut, PlanStep
@@ -72,17 +90,34 @@ from . import gate
 from .accounting import usage_totals
 from .taskbudget import Budget as TaskBudget
 
+if TYPE_CHECKING:
+    from ..models import User
+
 #: The three move kinds a plan step can be.
 PROBE = "probe_asset"       # a dark host -> record an intent to probe it
 RECHECK = "recheck_fact"    # only-inconclusive host -> worth another look
-ADVANCE = "advance_intent"  # an intent already open -> needs a real action
+ADVANCE = "advance_intent"  # an intent already open -> fire a real probe
+
+#: The probe a fired cycle queues to conclude an open intent (feat-06 s2).
+#: portscan is the gentlest real reconnaissance there is -- `read_only` in
+#: the ROE map, so it clears any technique ceiling, and discovering a host's
+#: open ports is exactly the fact that makes a dark host not-dark. Richer
+#: probe selection (httpx for a web host, a finding sweep) is a follow-up;
+#: this slice fires one conservative kind so the first unattended packet the
+#: planner ever sends is the mildest one.
+PROBE_KIND = "portscan"
+
+#: The agent tool name the dispatch is gated under, so an operator's
+#: `task_ghost` approval rule governs a planner-fired probe exactly as it
+#: governs one the chat agent queues.
+PROBE_TOOL = "task_ghost"
 
 #: The title the planner's own goal node carries, so a graph reader can
 #: tell the engine's objective from an operator's.
 GOAL_TITLE = "autonomous planner: cover the frontier"
 
 
-def rank(frontier: FrontierOut) -> list[PlanStep]:
+def rank(frontier: FrontierOut, *, fire_probes: bool = False) -> list[PlanStep]:
     """Order the frontier worst-explored-first into concrete moves. Pure.
 
     The three frontier lists arrive already sorted within themselves
@@ -90,9 +125,11 @@ def rank(frontier: FrontierOut) -> list[PlanStep]:
     interleaves them by priority:
 
       1. `advance_intent` -- something was STARTED and nothing concluded
-         under it. Finish what you started comes first. Not actionable in
-         this slice (concluding it needs a real probe), so it is proposed
-         with its rationale but never auto-run.
+         under it. Finish what you started comes first. Concluding it needs
+         a real probe: actionable only when `fire_probes` is on for the
+         project (the `step` cycle then queues one read-only probe and marks
+         the intent concluded). With `fire_probes` off it is proposed with
+         its rationale but never auto-run, exactly as in slice one.
       2. `probe_asset` -- a genuinely dark host (no intent on it yet).
          Actionable: record an intent to probe it. A host that already
          carries an open intent is NOT actionable (it is an advance move),
@@ -101,7 +138,9 @@ def rank(frontier: FrontierOut) -> list[PlanStep]:
          Actionable unless it already has an open intent.
 
     `actionable` is the one bit the cycle reads: it executes the top
-    actionable move and leaves the rest as a plan.
+    actionable move and leaves the rest as a plan. `fire_probes` only ever
+    raises an `advance_intent` from proposed to actionable; it never widens
+    what a probe/recheck move does.
     """
     # Hosts that already have an OPEN intent under them -- read straight
     # off the frontier, no second query. A move onto one of these would
@@ -110,13 +149,16 @@ def rank(frontier: FrontierOut) -> list[PlanStep]:
 
     steps: list[PlanStep] = []
     for i in frontier.open_intents:
+        tail = ("record no new intent -- queue one read-only probe and mark "
+                "it concluded" if fire_probes
+                else "concluding it needs a real probe (fire_probes is off)")
         steps.append(PlanStep(
-            kind=ADVANCE, subject=i.title, host=i.host, target_id=None,
+            kind=ADVANCE, subject=i.title, host=i.host, target_id=i.target_id,
             intent_node_id=i.node_id,
             rationale=(
                 f"intent open {i.age_hours:.0f}h with nothing concluded "
-                f"under it; concluding it needs a real probe (follow-up)"),
-            actionable=False, source="open_intents"))
+                f"under it; {tail}"),
+            actionable=fire_probes, source="open_intents"))
     for a in frontier.untested_assets:
         dark = a.intents == 0 and a.host not in open_hosts
         steps.append(PlanStep(
@@ -188,18 +230,21 @@ async def _budget_ok(session: AsyncSession, cfg: dict, project_id: int,
 
 async def propose(session: AsyncSession, project: Project, frontier: FrontierOut,
                   *, cfg: dict, model_configured: bool, allow_writes: bool,
-                  actor: str, limit: int = 12, max_steps: int = 12,
-                  record: bool = True) -> PlanOut:
+                  actor: str, fire_probes: bool = False, limit: int = 12,
+                  max_steps: int = 12, record: bool = True) -> PlanOut:
     """Rank the frontier and (optionally) record the plan as goal/intents.
 
     Always returns the ranked plan and the readiness it was built against;
     `blocked` names the missing half a cycle would hit. When `record` and
-    writes are on, the top actionable moves (up to `limit`) are written as
-    a planner `goal` with an `intent` per host under it, through the same
+    writes are on, the top actionable NEW moves (up to `limit`) are written
+    as a planner `goal` with an `intent` per host under it, through the same
     `lineage.emit` seam `add_exploration_step` uses -- so the frontier
-    picks them up as open intents on the next read.
+    picks them up as open intents on the next read. An `advance_intent` move
+    is never recorded here: it already HAS its intent node (that is what
+    makes it an advance), so recording it would duplicate the node -- it is
+    the `step` cycle, not `propose`, that acts on it.
     """
-    steps = rank(frontier)
+    steps = rank(frontier, fire_probes=fire_probes)
     budget_ok = await _budget_ok(session, cfg, project.id, max_steps=max_steps)
     actionable = [s for s in steps if s.actionable]
     blocked = _block_reason(
@@ -207,19 +252,22 @@ async def propose(session: AsyncSession, project: Project, frontier: FrontierOut
         model_configured=model_configured, allow_writes=allow_writes,
         budget_ok=budget_ok, has_actionable=bool(actionable))
 
+    # Only PROBE/RECHECK moves become NEW intent nodes; an ADVANCE move is
+    # an already-open intent and must not be re-recorded.
+    to_record = [s for s in actionable if s.kind != ADVANCE]
     goal_id: int | None = None
     recorded = 0
     # Recording the plan is a write; it needs writes on. A refusal to
     # record is not a refusal to PROPOSE -- the ranked plan still comes
     # back, so an operator sees the moves even read-only.
-    if record and allow_writes and actionable:
+    if record and allow_writes and to_record:
         goal = await lineage.emit(
             session, project.id, node_type="goal", title=GOAL_TITLE,
             detail="Proposed by the autonomous planner from the frontier.",
             source="planner", actor=actor)
         if goal is not None:
             goal_id = goal.id
-            for s in actionable[:max(1, int(limit))]:
+            for s in to_record[:max(1, int(limit))]:
                 node = await lineage.emit(
                     session, project.id, node_type="intent", title=s.subject,
                     detail=s.rationale, source="planner", actor=actor,
@@ -234,20 +282,21 @@ async def propose(session: AsyncSession, project: Project, frontier: FrontierOut
     note = _NOTE.get(blocked or "", "")
     if blocked is None:
         note = (f"ready: {len(actionable)} actionable move(s); "
-                f"autonomy_max_cycles={project.autonomy_max_cycles}.")
+                f"autonomy_max_cycles={project.autonomy_max_cycles}, "
+                f"fire_probes={'on' if fire_probes else 'off'}.")
     return PlanOut(
         project=frontier.project, generated_at=frontier.generated_at,
         autonomy_max_cycles=project.autonomy_max_cycles,
         model_configured=model_configured, budget_ok=budget_ok,
         has_frontier=bool(actionable), blocked=blocked, note=note,
         steps=steps[:max(1, int(limit))], goal_id=goal_id, recorded=recorded,
-        counts=dict(frontier.counts))
+        counts=dict(frontier.counts), fire_probes=fire_probes)
 
 
 async def step(session: AsyncSession, project: Project, frontier: FrontierOut,
                *, cfg: dict, model_configured: bool, allow_writes: bool,
-               actor: str, reread,
-               max_steps: int = 12) -> CycleOut:
+               actor: str, reread, fire_probes: bool = False,
+               user: User | None = None, max_steps: int = 12) -> CycleOut:
     """Run ONE bounded planner cycle, or say why it cannot.
 
     `reread` is an async callable returning a fresh `FrontierOut` -- the
@@ -260,7 +309,20 @@ async def step(session: AsyncSession, project: Project, frontier: FrontierOut,
       3. Take it inside the project's noise `slot` and through the approval
          gate: a deny or a hold STOPS the cycle (`blocked=gate`), never
          worked around.
-      4. Record the intent via `lineage.emit`; re-read the frontier.
+      4. Act, then re-read the frontier. The act depends on the move:
+
+         * a **probe/recheck** move records an intent via `lineage.emit`,
+           exactly as slice one did -- no packets.
+         * an **advance** move (only reachable when `fire_probes` is on)
+           FIRES a real probe: it queues one conservative, read-only ghost
+           task (`PROBE_KIND`) against the host and, atomically with that
+           queue, marks the open intent concluded (a `yields` edge to a
+           fact recording the dispatch). Concluding on dispatch is what
+           stops the planner ever firing twice at the same intent, and it
+           needs the gate, the ROE window/ceiling, the budget and the noise
+           profile all to pass -- the same stack the chat agent's tasking
+           goes through. `user` is the operator who ran the step; the queued
+           task is recorded as requested by them.
 
     One subject, worst first, bounded failure: any error turns into a
     readable refusal, not a crash, so the engine outlives a single bad
@@ -268,7 +330,7 @@ async def step(session: AsyncSession, project: Project, frontier: FrontierOut,
     """
     before = dict(frontier.counts)
     budget_ok = await _budget_ok(session, cfg, project.id, max_steps=max_steps)
-    steps = rank(frontier)
+    steps = rank(frontier, fire_probes=fire_probes)
     top = first_actionable(steps)
     blocked = _block_reason(
         autonomy_max_cycles=project.autonomy_max_cycles,
@@ -282,17 +344,23 @@ async def step(session: AsyncSession, project: Project, frontier: FrontierOut,
             autonomy_max_cycles=project.autonomy_max_cycles, cycles_run=0)
 
     assert top is not None  # _block_reason returned None, so one exists
-    args = {"kind": "intent", "title": top.subject, "detail": top.rationale,
-            "host": top.host or ""}
 
-    # The approval gate, consulted exactly as the tool chokepoint does, for
-    # the same action name the chat agent would use. The planner owns its
-    # own gate context (it has no chat thread): a deny or a hold stops the
-    # cycle with the gate's own sentence.
+    # The planner owns its own gate context (it has no chat thread): every
+    # action it takes is consulted exactly as the tool chokepoint does, and
+    # a deny or a hold stops the cycle with the gate's own sentence.
     gov = NoiseGovernor(pacing_for(project.noise_profile))
     try:
         with gate.active(gate.GateContext(
                 project_id=project.id, session_id=None, turbo=False)):
+            # An ADVANCE move fires a real probe (only reachable with
+            # fire_probes on); everything else records an intent, no packets.
+            if top.kind == ADVANCE:
+                return await _fire_probe(
+                    session, project, top, actor=actor, user=user, gov=gov,
+                    frontier=frontier, before=before, reread=reread)
+
+            args = {"kind": "intent", "title": top.subject,
+                    "detail": top.rationale, "host": top.host or ""}
             decision = await gate.decide("add_exploration_step", args)
             if decision is not None and not decision.allow:
                 return CycleOut(
@@ -342,4 +410,102 @@ async def step(session: AsyncSession, project: Project, frontier: FrontierOut,
         note=f"recorded an intent to {top.kind.replace('_', ' ')} "
              f"{top.subject}; re-read the frontier.",
         frontier_before=before, frontier_after=after,
+        autonomy_max_cycles=project.autonomy_max_cycles, cycles_run=1)
+
+
+async def _fire_probe(session: AsyncSession, project: Project, top: PlanStep, *,
+                      actor: str, user: User | None, gov: NoiseGovernor,
+                      frontier: FrontierOut, before: dict, reread) -> CycleOut:
+    """Advance one open intent by FIRING a real probe (feat-06 slice 2).
+
+    Runs inside the caller's `gate.active` context and its bounded
+    try/except. The order is the safety:
+
+      gate -> ROE (window + ceiling) -> noise slot -> conclude the intent
+      (uncommitted) -> queue the probe (which commits both atomically).
+
+    Concluding the intent is a `yields` edge to a fact that records the
+    dispatch. It and the queued task land in one commit, so the invariant
+    holds: an intent is marked done exactly when its probe is queued --
+    never one without the other. That is what makes a re-fire impossible
+    (next frontier read no longer shows the intent as open) and what makes
+    a rollback safe (neither the conclusion nor the task persists).
+    """
+    code, gen = frontier.project, frontier.generated_at
+
+    def refuse(blocked: str, note: str, *, gate_reason: str | None = None
+               ) -> CycleOut:
+        return CycleOut(
+            project=code, generated_at=gen, executed=False, blocked=blocked,
+            note=note, gate_reason=gate_reason, step=top,
+            frontier_before=before, frontier_after=before,
+            autonomy_max_cycles=project.autonomy_max_cycles, cycles_run=0)
+
+    if user is None:
+        return refuse("writes_off", "a fired cycle needs an operator to "
+                      "charge the probe to, and none was supplied.")
+    if not top.host:
+        return refuse("error", "the open intent names no host to probe.")
+
+    # 1. The approval gate, under the tasking tool's own name, so an
+    #    operator's `task_ghost` rule governs a planner-fired probe too.
+    decision = await gate.decide(PROBE_TOOL,
+                                 {"kind": PROBE_KIND, "targets": [top.host]})
+    if decision is not None and not decision.allow:
+        return refuse("gate", "the probe was denied or held by the approval "
+                      "gate; the planner does not work around it.",
+                      gate_reason=decision.reason)
+
+    # 2. The rules of engagement: the window must be open and the technique
+    #    ceiling must permit a read-only probe. portscan is read_only, so in
+    #    practice only a closed window stops it here -- but it is the same
+    #    check, by the same name, the chat tasking path runs.
+    why = roe.refusal(project, PROBE_KIND)
+    if why:
+        return refuse("roe", why)
+
+    from fastapi import HTTPException
+
+    from ..routers.agents import TaskIn, create_pooled_task
+
+    # 3. Paced per the engagement's profile, keyed on the host. Conclude
+    #    first, then queue: create_pooled_task commits the shared session,
+    #    so the yields edge and the task row persist together.
+    async with gov.slot(top.host):
+        fact = await lineage.emit(
+            session, project.id, node_type="fact",
+            title=f"dispatched {PROBE_KIND} against {top.host}",
+            detail=top.rationale, source="planner", actor=actor,
+            anchors=([{"target_id": top.target_id}]
+                     if top.target_id is not None else ()),
+            edges=([(top.intent_node_id, "yields")]
+                   if top.intent_node_id is not None else ()))
+        # If the conclusion could not be written, do NOT queue the probe:
+        # an un-concluded intent with a live task under it would re-fire.
+        if fact is None:
+            await session.rollback()
+            return refuse("error", "could not record the intent's conclusion; "
+                          "no probe was queued.")
+        try:
+            out = await create_pooled_task(
+                TaskIn(kind=PROBE_KIND, args={"targets": [top.host]}),
+                pr=project, user=user, session=session)
+        except HTTPException as e:
+            # Rolls back the uncommitted conclusion with it (same txn).
+            await session.rollback()
+            return refuse("dispatch",
+                          f"the probe could not be queued: {e.detail}")
+        # Cosmetic backref only; the edge and the task already committed.
+        fact.task_id = out.id
+        await session.commit()
+
+    top.recorded_id = fact.id
+    after = dict((await reread()).counts)
+    return CycleOut(
+        project=code, generated_at=datetime.now(UTC).isoformat(),
+        executed=True, step=top, recorded_id=fact.id, task_id=out.id,
+        probe_kind=PROBE_KIND,
+        note=f"queued a {PROBE_KIND} against {top.subject} (task {out.id}) "
+             f"and marked the intent concluded; it runs when a ghost claims "
+             f"it.", frontier_before=before, frontier_after=after,
         autonomy_max_cycles=project.autonomy_max_cycles, cycles_run=1)

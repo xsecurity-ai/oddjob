@@ -1908,6 +1908,7 @@ async def _assets(session: AsyncSession, project: Project,
         known_refs.add(key)
         t = await resolve(page_host) if (resolve and page_host) else None
         session.add(WebAssetRef(asset_id=row.id, page_url=pa.page,
+                                page_url_hash=url_key(pa.page),
                                 target_id=t.id if t is not None else None))
         # Derived from the references rather than incremented blindly,
         # so re-importing the same crawl does not inflate it.

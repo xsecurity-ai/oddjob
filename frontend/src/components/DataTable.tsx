@@ -86,9 +86,8 @@ export function DataTable({
   expanded?: string | null
   onExpand?: (id: string | null) => void
   /** Supplied when the database does the paging, sorting and searching.
-   *  `rows` is then ONE PAGE, not the whole table. Needed for Web,
-   *  where one engagement holds 211,012 rows: loading them to filter in
-   *  the browser is both slow and wrong, because a search would only
+   *  `rows` is then ONE PAGE, not the whole table. Filtering a large
+   *  table in the browser is slow and wrong, because a search would only
    *  ever see whatever subset had been fetched. */
   server?: ServerTable
   /** Mirror of the selection, for a view that acts on it. */

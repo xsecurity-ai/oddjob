@@ -21,16 +21,17 @@ cd "$(git rev-parse --show-toplevel)"
 
 fail=0
 
-# Files that are never acceptable, by name or extension.
-if git ls-files | grep -nE '\.(db|sqlite3?|pem|key)$|(^|/)\.secret$|(^|/)pg\.env$|(^|/)\.env$'; then
-    echo "error: a database, key or environment file is committed" >&2
+# Check the tracked paths, including files staged but not yet committed.
+if git ls-files | grep -iE '\.(db(-wal|-shm|-journal)?|sqlite3?(-wal|-shm|-journal)?|dump|pem|key|p12|pfx|pcap(ng)?|har)(\.(gz|zip|zst))?$|(^|/)\.secret$|(^|/)\.deploy/|(^|/)[^/]+\.env$|(^|/)\.env(\..+)?$' | grep -viE '(^|/)\.env\.example$'; then
+    echo "error: a database, key, environment file, or capture is tracked" >&2
     fail=1
 fi
 
 # Real tokens have a length; the placeholders in the docs and tests do
 # not reach these thresholds. Kept deliberately narrow — a pattern
 # that fires on example values is one people learn to skip past.
-if git grep -nIE 'xoxb-[A-Za-z0-9-]{20,}|xapp-[A-Za-z0-9-]{20,}|ghp_[A-Za-z0-9]{30,}|sk-ant-[A-Za-z0-9_-]{40,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|dckr_pat_[A-Za-z0-9_-]{20,}|msk_[A-Za-z0-9_-]{30,}' -- . ; then
+# Report paths only: CI logs and terminal transcripts must not echo candidates.
+if git grep --cached -lIE 'xoxb-[A-Za-z0-9-]{20,}|xapp-[A-Za-z0-9-]{20,}|ghp_[A-Za-z0-9]{30,}|sk-ant-[A-Za-z0-9_-]{40,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|dckr_pat_[A-Za-z0-9_-]{20,}|msk_[A-Za-z0-9_-]{30,}' -- . ; then
     echo "error: what looks like a real credential is committed" >&2
     fail=1
 fi

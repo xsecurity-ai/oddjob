@@ -307,7 +307,7 @@ if DB:
             # Deliberately through the caller's transaction, commit=False,
             # which is the path that used to take the caller down with it.
             await record(s, "x" * 200, "y" * 200,
-                         username="u" * 400, ip="1.2.3.4",
+                         username="u" * 400, ip="192.0.2.4",
                          method="PROPPATCH-AND-THEN-SOME",
                          project_code="p" * 400, detail="d" * 9000)
             await s.commit()

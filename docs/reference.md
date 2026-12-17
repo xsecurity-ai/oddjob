@@ -87,7 +87,7 @@ is coerced to null rather than widening the column into "some string".
 - **Once signed in, a missing page is a 404**, not a 403. There is nothing
   left to withhold from someone who has proved who they are, and
   pretending every unknown path is forbidden makes a typo unreadable.
-- `next` is validated on **both** sides. `//evil.com` is a
+- `next` is validated on **both** sides. `//evil.example` is a
   protocol-relative URL browsers follow off-site, and checking it in one
   place only is how a return-path parameter becomes a phishing link.
 - `readonly < user < admin`, granted **per project** to a user or a group.
@@ -444,8 +444,8 @@ The URL is the app's state, not a side effect of it.
 /projects                                          the project list
 /projects/ACME                                     that project's targets
 /projects/ACME/vulns                               its findings
-/projects/ACME/targets/web01.corp.com              opens that host
-/projects/ACME/targets/web01.corp.com/services/tcp/443
+/projects/ACME/targets/web01.corp.example              opens that host
+/projects/ACME/targets/web01.corp.example/services/tcp/443
 /config  /users  /profile                          global views
 ```
 
@@ -492,7 +492,7 @@ an API that is nested and one that is browsable. A reader who lands on a
 service can get back to its host without knowing how the URL is built.
 
 `{target}` takes the hostname **or** the numeric id. A path is something
-people type, and refusing `…/targets/web01.corp.com` because the
+people type, and refusing `…/targets/web01.corp.example` because the
 canonical form is `…/targets/4821` is pedantry.
 
 The flat collections (`/api/targets?project=…`) stay as they are and are
@@ -1134,7 +1134,7 @@ upserts on host and on the vuln's external id, so re-running reconciles.
 
 Hosts are keyed on a **hostname** where Faraday has one, even though
 Faraday itself keys on IP. Otherwise a box imported from a scan as
-`api.corp.com` and the same box from Faraday as `10.0.0.5` would be two
+`api.corp.example` and the same box from Faraday as `10.0.0.5` would be two
 targets forever.
 
 **Archived workspaces** read 403 until un-archived, so the script

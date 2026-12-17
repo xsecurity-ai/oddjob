@@ -1,0 +1,162 @@
+"""Source-driven creation. Manual creation remains in the report store."""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..agent.accounting import llm_call_from_reply, usage_totals
+from ..agent.taskbudget import Budget
+from ..db import get_session
+from ..models import ROLE_ORDER, Project, Report, ReportRevision, Target, User, Vuln
+from ..reports import drafting
+from ..security import effective_role, get_current_user, require_project
+from ..targetshare import in_project
+from . import reports as store
+
+router = APIRouter(prefix="/api/reports", tags=["reports"])
+
+_PositiveId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
+
+
+class DraftReport(BaseModel):
+    pack_revision_id: _PositiveId
+    title: str | None = Field(None, max_length=store.MAX_TITLE)
+    finding_ids: list[_PositiveId] = Field(default_factory=list, max_length=drafting.MAX_FINDINGS)
+    text: str | None = Field(None, max_length=drafting.MAX_NOTES)
+
+
+async def _scope(session: AsyncSession, project_id: int, user_id: int) -> tuple[Project, User]:
+    project = await session.get(Project, project_id)
+    user = await session.get(User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(401, "user not found or disabled")
+    role = await effective_role(session, user, project_id) if project is not None else None
+    if role is None:
+        raise HTTPException(404, "no such project")
+    if ROLE_ORDER[role] < ROLE_ORDER["user"]:
+        raise HTTPException(403, "user required on this project")
+    return project, user
+
+
+async def create_draft(body: DraftReport, project_id: int, user_id: int,
+                       session: AsyncSession) -> store.ReportDetail:
+    """Use an owned request/tool session; release its read transaction before inference."""
+    from .agent import _resolve_with_failover
+
+    ids = list(dict.fromkeys(body.finding_ids))
+    notes = drafting.defensive_notes(body.text or "")
+    if not ids and not notes:
+        raise HTTPException(422, "select at least one finding or supply defensive notes")
+    title = body.title.strip() if body.title is not None else "Draft report"
+    if not title or "\x00" in title:
+        raise HTTPException(422, "a report needs a valid title")
+
+    project, _ = await _scope(session, project_id, user_id)
+    pack_id = body.pack_revision_id
+    pack = await store._project_pack_revision(session, project_id, pack_id)
+    digest = pack.sha256
+    structure, omitted = drafting.type_structure(pack.manifest, pack.documents)
+
+    findings = []
+    used_ids = []
+    if ids:
+        rows = (await session.execute(
+            select(Vuln.id, Vuln.title, Vuln.severity, Vuln.triage, Vuln.status)
+            .join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id.in_(ids), in_project(project_id)))).all()
+        by_id = {row.id: row for row in rows}
+        if len(by_id) != len(ids):
+            raise HTTPException(404, "one or more selected findings were not found in this project")
+        for finding_id in ids:
+            row = by_id[finding_id]
+            if label := drafting.finding_title(row.title):
+                # No IDs, target details, descriptions, remediation prose, proof, or attachments.
+                fields = {"title": label}
+                for key, allowed in (
+                    ("severity", {"critical", "high", "medium", "low", "info"}),
+                    ("triage", {"confirmed", "false_positive", "needs_investigating",
+                                "accepted_risk"}),
+                    ("status", {"open", "closed", "fixed", "resolved"}),
+                ):
+                    if (value := getattr(row, key)) in allowed:
+                        fields[key] = value
+                findings.append(fields)
+                used_ids.append(finding_id)
+    if not findings and not notes:
+        raise HTTPException(422, "the selected sources did not contain usable defensive text")
+
+    chain = await _resolve_with_failover(session, project)
+    configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
+    if configuration is None:
+        raise HTTPException(503, "No model provider is configured for report drafting.")
+    provider, token, model, _source, base_url, cfg = configuration
+    budget = Budget.from_config(cfg, hard_step_cap=1)
+    if budget.active:
+        verdict = budget.assess(await usage_totals(session, project_id=project_id))
+        if not verdict.may_start:
+            raise HTTPException(409, verdict.reason)
+    # Release the connection and pack lock. Only plain values cross the model call.
+    await session.rollback()
+    started = datetime.now(UTC)
+    reply = await drafting.generate(provider, token, model, base_url, {
+        "report_type": structure, "findings": findings, "notes": notes or None,
+    })
+    finished = datetime.now(UTC)
+    markdown = drafting.markdown(reply, omitted)
+
+    # Recheck access and lock the exact pin before writing. Archive/delete may
+    # win while inference runs; in that case never silently pick another type.
+    project, user = await _scope(session, project_id, user_id)
+    try:
+        pack = await store._project_pack_revision(session, project_id, pack_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        raise HTTPException(
+            409, "The selected report type became unavailable; no draft was saved.") from None
+    if pack.sha256 != digest:
+        raise HTTPException(409, "The selected report type changed; no draft was saved.")
+
+    # Use the store's version, lint, activity, audit and SSE conventions. The
+    # existing revision metadata records provenance without storing pasted notes.
+    report = Report(project_id=project_id, title=title, slug=store._slug_of(title),
+                    revision=1, pack_revision_id=pack_id, created_by=user_id)
+    session.add(report)
+    await session.flush()
+    session.add(ReportRevision(
+        report_id=report.id, revision=1, title=title, markdown=markdown,
+        sha256=hashlib.sha256(markdown.encode()).hexdigest(), pack_revision_id=pack_id,
+        author=store._name(user), source="draft", change_note=json.dumps({
+            "finding_ids": used_ids,
+            "notes_sha256": hashlib.sha256(notes.encode()).hexdigest() if notes else None,
+        }, separators=(",", ":")),
+    ))
+    await store._event(session, report, "create", user, detail="Drafted from selected sources")
+    required = [str(s) for s in (pack.manifest.get("required_sections") or [])]
+    summary = await store._lint_report(session, report, markdown, title, [], required)
+    store._store_lint(report, summary)
+    await store._audit(session, user, "report.create", report, project.code,
+                       f"Drafted report {report.id} under pack revision {pack_id}")
+    session.add(llm_call_from_reply(
+        reply, provider=provider, model=model, project_id=project_id, user_id=user_id,
+        kind="report_draft", started_at=started, finished_at=finished,
+    ))
+    await session.commit()
+    await session.refresh(report)
+    await store._publish("create", project.code, report.id)
+    return await store._detail(session, report, project, user)
+
+
+@router.post("/draft", response_model=store.ReportDetail, status_code=201)
+async def draft_report(body: DraftReport,
+                       pr: Project = Depends(require_project("user")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    return await create_draft(body, pr.id, user.id, session)

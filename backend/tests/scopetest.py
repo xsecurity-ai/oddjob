@@ -247,18 +247,18 @@ for host, want in (("acme.example", 201),        # the apex — the whole point
 
 print("\n-- without it, a name is still only itself --")
 project("NOSUBS")
-add_scope("NOSUBS", lines=["corp.com"])
-drop_target("NOSUBS", "corp.com")
-st, _ = add_target("NOSUBS", "corp.com")
+add_scope("NOSUBS", lines=["corp.example"])
+drop_target("NOSUBS", "corp.example")
+st, _ = add_target("NOSUBS", "corp.example")
 check("the name is in scope", st == 201, f"status={st}")
-st, _ = add_target("NOSUBS", "a.corp.com")
+st, _ = add_target("NOSUBS", "a.corp.example")
 check("its subdomain is not — the default did not move", st == 422,
       f"status={st}")
 
 print("\n-- the flag is dropped on kinds that cannot answer it --")
 project("SUBKIND")
 st, r = add_scope("SUBKIND",
-                  lines=["203.0.113.0/24", "*.corp.com", "2001:db8::1"],
+                  lines=["203.0.113.0/24", "*.corp.example", "2001:db8::1"],
                   include_subdomains=True)
 check("a mixed paste with the box ticked is not an error",
       st == 200 and not r["scope_errors"], str(r.get("scope_errors"))[:160])
@@ -266,7 +266,7 @@ st, rows = call("/api/projects/SUBKIND/scope", token=admin)
 check("and no range, address or wildcard row claims a rule it has not got",
       all(e["include_subdomains"] is False for e in rows),
       str([(e["value"], e["include_subdomains"]) for e in rows])[:200])
-st, _ = add_target("SUBKIND", "corp.com")
+st, _ = add_target("SUBKIND", "corp.example")
 check("the wildcard still does not cover its own apex", st == 422,
       f"status={st}")
 
@@ -319,19 +319,19 @@ print("\n-- nothing widens by accident --")
 # ticked for the sake of four new names. The other 396 are already
 # enforced as single names and must not quietly become whole zones.
 project("NOWIDEN")
-add_scope("NOWIDEN", lines=["corp.com", "portal.corp.com"])
-st, r = add_scope("NOWIDEN", lines=["corp.com", "new.example"],
+add_scope("NOWIDEN", lines=["corp.example", "portal.corp.example"])
+st, r = add_scope("NOWIDEN", lines=["corp.example", "new.example"],
                   include_subdomains=True)
 check("re-adding an in-scope entry with the box ticked is REFUSED",
-      any("corp.com" in e and "NOT added" in e for e in r["scope_errors"]),
+      any("corp.example" in e and "NOT added" in e for e in r["scope_errors"]),
       str(r["scope_errors"])[:260])
-st, _ = add_target("NOWIDEN", "a.corp.com")
+st, _ = add_target("NOWIDEN", "a.corp.example")
 check("so the zone is still not in scope", st == 422, f"status={st}")
 st, rows = call("/api/projects/NOWIDEN/scope", token=admin)
 by_value = {e["value"]: e for e in rows}
 check("the stored entry is untouched",
-      by_value["corp.com"]["include_subdomains"] is False,
-      str(by_value["corp.com"])[:160])
+      by_value["corp.example"]["include_subdomains"] is False,
+      str(by_value["corp.example"])[:160])
 # Refusing one line must not cost the rest of the batch, same as a
 # line that fails to parse.
 check("but the new name in the same batch still landed, with its zone",
@@ -356,18 +356,18 @@ check("and the whole zone is barred from then on", st == 403, f"status={st}")
 
 print("\n-- the per-entry patch is where widening is deliberate --")
 st, rows = call("/api/projects/NOWIDEN/scope", token=admin)
-eid = next(e["id"] for e in rows if e["value"] == "corp.com")
+eid = next(e["id"] for e in rows if e["value"] == "corp.example")
 st, r = call(f"/api/projects/NOWIDEN/scope/{eid}", "PATCH",
              {"include_subdomains": True}, token=admin)
 check("naming one entry turns it on", st == 200
       and r["include_subdomains"] is True, f"status={st} {str(r)[:140]}")
-st, _ = add_target("NOWIDEN", "b.corp.com")
+st, _ = add_target("NOWIDEN", "b.corp.example")
 check("and the zone is in scope from then on", st == 201, f"status={st}")
 st, r = call(f"/api/projects/NOWIDEN/scope/{eid}", "PATCH",
              {"include_subdomains": False}, token=admin)
 check("turning it back off is one act on one row", st == 200
       and r["include_subdomains"] is False, f"status={st} {str(r)[:140]}")
-st, _ = add_target("NOWIDEN", "c.corp.com")
+st, _ = add_target("NOWIDEN", "c.corp.example")
 check("and the zone is out again", st == 422, f"status={st}")
 check("the entry that was already there is still here, not replaced",
       eid in [e["id"] for e in call("/api/projects/NOWIDEN/scope",
@@ -687,16 +687,16 @@ def _idx(entries, links=()):
     return ix
 
 
-_i = _idx([("wildcard", "*.corp.com", True)],
-          links=[("www.corp.com", "198.51.100.7")])
-check("the name itself is in scope", _i.check("www.corp.com").allowed, "")
+_i = _idx([("wildcard", "*.corp.example", True)],
+          links=[("www.corp.example", "198.51.100.7")])
+check("the name itself is in scope", _i.check("www.corp.example").allowed, "")
 _r = _i.check("198.51.100.7")
 check("and so is the address it was recorded at", _r.allowed, _r.reason)
 # Provenance is the whole point of doing it this way: an address in
 # scope only because something else is must never read the same as one
 # written on the scope document.
 check("the ruling names what it came in on",
-      "via www.corp.com" in _r.reason, _r.reason)
+      "via www.corp.example" in _r.reason, _r.reason)
 
 check("an unrelated address is still refused",
       not _i.check("203.0.113.9").allowed, _i.check("203.0.113.9").reason)
@@ -710,15 +710,15 @@ check("a name inherits from an in-scope address too", _r2.allowed, _r2.reason)
 # Out-of-scope still wins over anything inherited. A barred address
 # that an in-scope name happens to resolve to is still barred —
 # otherwise the deny list could be walked around by adding a CNAME.
-_k = _idx([("wildcard", "*.corp.com", True), ("ipv4", "198.51.100.7", False)],
-          links=[("www.corp.com", "198.51.100.7")])
+_k = _idx([("wildcard", "*.corp.example", True), ("ipv4", "198.51.100.7", False)],
+          links=[("www.corp.example", "198.51.100.7")])
 check("an out-of-scope address is not rescued by an in-scope name",
       not _k.check("198.51.100.7").allowed, _k.check("198.51.100.7").reason)
 
 # Nothing is resolved here. A name the project has never observed at
 # an address inherits nothing, which is the honest answer rather than
 # a guess made by a resolver at gate time.
-_l = _idx([("wildcard", "*.corp.com", True)])
+_l = _idx([("wildcard", "*.corp.example", True)])
 check("an address nothing has been observed at inherits nothing",
       not _l.check("198.51.100.7").allowed, _l.check("198.51.100.7").reason)
 
@@ -751,10 +751,10 @@ for miss in ("acme.example.evil.test", "notacme.example", "example",
 # rule the operator never wrote.
 _n = _sidx(Entry("cidr", "203.0.113.0/24", True, True),
            Entry("ipv4", "198.51.100.7", True, True),
-           Entry("wildcard", "*.corp.com", True, True),
+           Entry("wildcard", "*.corp.example", True, True),
            Entry("country", "jp", True, True))
 check("no suffix is derived from a range, an address or a country",
-      set(_n.inc.suffixes) == {".corp.com"}, str(_n.inc.suffixes))
+      set(_n.inc.suffixes) == {".corp.example"}, str(_n.inc.suffixes))
 
 # Both spellings of the same coverage on one side. The verdict must be
 # identical either way; only the sentence differs, and it names the
@@ -1033,7 +1033,7 @@ from app import scopegate as _sg  # noqa: E402
 
 print("\n== a DNS lookup of a hop an in-scope host points at ==")
 _hops = {"d111111abcdef8.cloudfront.net",
-         "pti-acme-prod.eastus.cloudapp.azure.com"}
+         "oddjob-fixture.eastus.cloudapp.azure.com"}
 
 check("nslookup of a hop in the chain is allowed",
       _sg.resolvable_hop("nslookup", "d111111abcdef8.cloudfront.net", _hops))

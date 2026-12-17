@@ -450,9 +450,8 @@ class Project(Base, TimestampMixin):
     # ---- the rest of the authorisation letter -----------------------
     #
     # The scope list has been enforced config since the beginning.
-    # These two sentences were in the same document and the tool could
-    # not read them, so an engagement that ended on the 14th went on
-    # scanning on the 20th. See `app/roe.py`.
+    # The testing window and technique restrictions are also enforced
+    # configuration. See `app/roe.py`.
     #
     #: When testing is authorised from, and until. NULL at either end
     #: means unbounded, which is what every project had before these
@@ -565,6 +564,20 @@ class Project(Base, TimestampMixin):
     #: engagement exactly as it was -- proposing only, never acting.
     autonomy_max_cycles: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0", default=0)
+
+    #: feat-06 slice 2: whether a planner cycle may FIRE a real reconnaissance
+    #: probe (queue a ghost task) to conclude an open intent, or only record
+    #: intents. The second, separate switch, and it is the one that puts
+    #: packets on the client's estate -- so recording an intent (which costs
+    #: no packets) and dispatching a probe (which does) are two deliberate
+    #: decisions, not one. OFF by default: `autonomy_max_cycles > 0` alone
+    #: keeps the slice-1 behaviour (record intents only). With BOTH on, a
+    #: cycle advances the oldest open intent by queuing one conservative,
+    #: read-only probe -- still through the approval gate, the ROE ceiling,
+    #: the budget and the noise profile. server_default "false" so every
+    #: existing engagement stays record-only until someone flips it.
+    autonomy_fire_probes: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False)
 
     targets: Mapped[list[Target]] = relationship(
         back_populates="project", cascade="all, delete-orphan", passive_deletes=True
@@ -2767,9 +2780,14 @@ class WebAssetRef(Base):
     cannot say which page is the one still on the old version.
     """
     __tablename__ = "web_asset_refs"
+    # The uniqueness and the index are carried by a sha256 of page_url, NOT
+    # the URL itself. page_url is unbounded Text, and a Postgres btree entry
+    # caps near 2.7 KB -- a crawled page URL can blow past that (a login
+    # redirect carrying a multi-kilobyte JWT stateToken is a real one), so a
+    # btree on the raw URL makes the INSERT fail, not the query. Same fix as
+    # web_addresses.url_hash (migration 7e1d79f1be45 / c4f954018e23).
     __table_args__ = (
-        UniqueConstraint("asset_id", "page_url", name="uq_asset_ref_page"),
-        Index("ix_web_asset_refs_page", "page_url"),
+        UniqueConstraint("asset_id", "page_url_hash", name="uq_asset_ref_page"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -2781,6 +2799,11 @@ class WebAssetRef(Base):
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
     page_url: Mapped[str] = mapped_column(Text)
+    #: sha256 of page_url, which is what the uniqueness and the index are
+    #: keyed on -- the URL itself is unbounded and cannot sit in a btree.
+    #: Computed with weburl.url_key, the same digest web_addresses.url_hash
+    #: uses, so the two never disagree about what a URL hashes to.
+    page_url_hash: Mapped[str] = mapped_column(String(64), index=True)
 
     asset: Mapped[WebAsset] = relationship()
 
@@ -3432,7 +3455,7 @@ class Report(Base, TimestampMixin):
     #: a drift that is only a disagreement about spelling.
     revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     pack_revision_id: Mapped[int | None] = mapped_column(
-        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+        ForeignKey("report_pack_revisions.id", name="fk_reports_pack_revision_id"), index=True)
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True)
     created_by: Mapped[int | None] = mapped_column(
@@ -3478,11 +3501,11 @@ class ReportRevision(Base):
     # A model that omits them makes `alembic check` call it drift.
     markdown: Mapped[str] = mapped_column(Text, default="", server_default="")
     sha256: Mapped[str] = mapped_column(String(64))
-    #: The pack revision this text was written under, pinned. SET NULL only
-    #: if the pack revision is ever deleted, which the API refuses; the
-    #: report keeps its text either way.
+    #: The pack revision this text was written under, pinned. A referenced
+    #: revision cannot be deleted, even after a report upgrades or is archived.
     pack_revision_id: Mapped[int | None] = mapped_column(
-        ForeignKey("report_pack_revisions.id", ondelete="SET NULL"), index=True)
+        ForeignKey("report_pack_revisions.id", name="fk_report_revisions_pack_revision_id"),
+        index=True)
     author: Mapped[str | None] = mapped_column(String(200))
     #: Where the text came from: "create" | "edit" | "restore" | "import".
     source: Mapped[str] = mapped_column(String(16), default="edit",

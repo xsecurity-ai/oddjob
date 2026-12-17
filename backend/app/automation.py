@@ -149,9 +149,8 @@ WEB_PER_CYCLE = 250
 #: in `BACKLOG_CAPPED_KINDS`. Every other policy is bounded by the
 #: estate and its subjects take seconds, so queueing the whole backlog
 #: at once is right -- see "a cycle does the whole backlog". amass is
-#: neither: a task runs for minutes and holds a heavy slot. One
-#: engagement reached 911 queued and 1,809 failed amass tasks, every
-#: Ghost slot full of them and an operator's replays waiting behind.
+#: neither: a task runs for minutes and holds a heavy slot, which
+#: can starve operator work when the backlog is large.
 #: 200 is several hours of work for a ten-Ghost fleet at two slots
 #: each; the next cycle tops it back up as tasks drain, so nothing is
 #: withheld, only paced. Hand-queued tasks count towards it, because
@@ -585,11 +584,6 @@ def cleared(idx: ScopeIndex | None, kind: str, subject: str) -> bool:
     third time this file has been bitten by two readings of one
     question (`tasked_subjects`, `enumerable_roots`, now this).
 
-    It is not a small discrepancy. One engagement reported 3,827
-    outstanding items across nine policies; the gate allowed none of
-    them. The standing orders had in fact finished every host they
-    were permitted to touch, and no surface could say so.
-
     A zone handed to amass is asked `check_zone`; everything else is a
     host something will be done TO, and gets `check`. The two disagree
     on exactly one input -- the apex of a wildcard -- and collapsing
@@ -726,12 +720,6 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
         for ever, because the list is sorted and the same refused
         names come up first every single time.
 
-        That is not a rounding error. One engagement had 1,027
-        in-scope URLs owed an `httpx` probe and a cycle proposing 250
-        candidates, of which the gate cleared ZERO: the first 250
-        names in sort order were all out of scope, and the in-scope
-        work sat behind them indefinitely with the toggle on.
-
         `run_once` still gates every candidate on the way out. This
         does not replace that check -- it stops the budget being
         spent before the check is reached.
@@ -744,7 +732,7 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
         # `scope_zones` is the set of registrable domains (zone apexes)
         # derived from every known hostname, plus scope roots. Each
         # hostname maps to exactly one zone via `registrable()` --
-        # `kiwi.fde.openai.com` yields `openai.com`, not the full chain
+        # `kiwi.fde.acme.example` yields `acme.example`, not the full chain
         # of intermediate labels. Amass enumerates a zone recursively,
         # so running it on the apex discovers every subdomain underneath;
         # handing those subdomains to amass as separate tasks is the
@@ -1046,18 +1034,14 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     # Kitchen Sink enumerate uses.
     #
     # This used to read only `kind == "wildcard"` and derive the rest
-    # from `Target.host`. Both halves were too narrow, and on a real
-    # project both mattered: one had three scope entries, all `fqdn`
-    # and no wildcards, so this set came back EMPTY and the only
-    # authorised domains were invisible to the automation meant to
-    # enumerate them; and 626 of its 1,038 targets carried alternate
-    # names or TLS SANs that only the dialog's wider sweep read.
+    # from `Target.host`. That skipped FQDN-only scopes and missed
+    # alternate names and TLS SANs.
     #
     # The second narrowing was subtler: `enumerable_roots` took only
     # the registrable domain of each host, while the manual kitchen
     # sink walks every parent down to the apex. A project scoped
-    # `*.api.openai.com` could enumerate `api.openai.com` by hand but
-    # the standing order only saw `openai.com`, refused it as a parent
+    # `*.api.acme.example` could enumerate `api.acme.example` by hand but
+    # the standing order only saw `acme.example`, refused it as a parent
     # above the wildcard, and queued nothing -- for ever. The operator
     # with the toggle on went through the dialog one zone at a time,
     # which is the exact complaint this exists to end.

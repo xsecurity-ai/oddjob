@@ -90,16 +90,16 @@ def safe_next(raw: str) -> str:
     r"""A path on this site to return to after sign-in, or "/".
 
     `startswith("/")` is not enough, which is what this used to do.
-    `//evil.com` starts with a slash and a browser resolves it as
-    `https://evil.com` — a protocol-relative URL. That made the
+    `//evil.example` starts with a slash and a browser resolves it as
+    `https://evil.example` — a protocol-relative URL. That made the
     sign-in flow an open redirect: send someone
-    `/api/auth/google/start?next=//evil.com`, they authenticate
+    `/api/auth/google/start?next=//evil.example`, they authenticate
     against the real site, and land on the attacker's, having just
     been shown a genuine Google consent screen. The cookie is not
     leaked, but the credibility is.
 
     Backslashes are rejected too: some browsers normalise `\` to `/`
-    before resolving, so `/\evil.com` is the same attack with a
+    before resolving, so `/\evil.example` is the same attack with a
     different spelling. So is a control character, which can be used
     to break the Location header.
     """

@@ -7,7 +7,7 @@ func TestHostnamesUnder(t *testing.T) {
 		"No assets were discovered",
 		"www.example.com",
 		"WWW.EXAMPLE.COM",
-		"api.example.com (FQDN) --> a_record --> 1.2.3.4",
+		"api.example.com (FQDN) --> a_record --> 192.0.2.4",
 		"evil.example.org",
 		"  mail.example.com.  ",
 		"-bad.example.com",

@@ -11,12 +11,8 @@ alone and read only `wildcard` scope rows. So the dialog kept
 offering zones the standing order could not see, and an operator with
 the toggle on still found work waiting every time they looked.
 
-On a real engagement that was not a corner case. One project had
-three scope entries, all of kind `fqdn` and no wildcards at all, so
-the standing order's scope list was empty: the only authorised
-domains in the project were invisible to the automation meant to
-enumerate them. Separately, 626 of its 1,038 targets carried
-alternate names or TLS SANs that only the dialog's wider sweep read.
+Projects with only `fqdn` scope entries had no standing-order scope.
+The narrower sweep also missed alternate names and TLS SANs.
 
 `tasked_subjects` carries the same warning for the same reason — two
 implementations of "has this been done" would disagree, invisibly.
@@ -171,17 +167,17 @@ async def walked_zones(session: AsyncSession, project_id: int) -> set[str]:
     """Every registrable zone the project should hand to amass.
 
     Each known hostname maps to exactly ONE zone: its registrable
-    domain (the apex). `kiwi.fde.openai.com` yields `openai.com`, not
-    the full chain `kiwi.fde.openai.com / fde.openai.com / openai.com`.
+    domain (the apex). `kiwi.fde.acme.example` yields `acme.example`, not
+    the full chain `kiwi.fde.acme.example / fde.acme.example / acme.example`.
 
     The old behaviour -- walking every hostname back through all
     intermediate labels to the apex and keeping each one as a separate
     amass task -- was redundant in two ways. First, amass enumerates a
-    zone recursively: running it on `openai.com` discovers
-    `fde.openai.com` and `kiwi.fde.openai.com` among its results, so
+    zone recursively: running it on `acme.example` discovers
+    `fde.acme.example` and `kiwi.fde.acme.example` among its results, so
     handing those names to amass as separate tasks is the same work
     twice. Second, the vhost sweep stores file-path artefacts (e.g.
-    `robots.txt.checkpoints-in.files.openai.com`) in Target.hostnames;
+    `robots.txt.docs.files.acme.example`) in Target.hostnames;
     walking each one produced thousands of intermediate zones that all
     collapse to the same registrable domain anyway.
 
@@ -201,7 +197,7 @@ async def walked_zones(session: AsyncSession, project_id: int) -> set[str]:
         if gen.is_ip(h):
             continue
         # RFC 3986 reg-name gate: file-path pollution like
-        # `robots.txt.checkpoints-in.files.openai.com` passes DNS label
+        # `robots.txt.docs.files.acme.example` passes DNS label
         # validation but is not a zone worth enumerating. Filtering here
         # stops bogus amass tasks from being derived from vhost sweep
         # artefacts stored in Target.hostnames.

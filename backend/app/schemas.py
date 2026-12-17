@@ -239,6 +239,14 @@ class ProjectUpdate(BaseModel):
                 f"autonomy_max_cycles may not exceed {AUTONOMY_MAX_CYCLES_CAP}")
         return v
 
+    #: feat-06 slice 2: whether a planner cycle may FIRE a real probe (queue
+    #: a read-only reconnaissance task) to conclude an open intent, or only
+    #: record intents. The switch that puts packets on the estate; OFF by
+    #: default and independent of autonomy_max_cycles (both must be on, and
+    #: a cycle still passes the gate, the ROE ceiling, the budget and the
+    #: noise profile). None leaves it alone. See Project.autonomy_fire_probes.
+    autonomy_fire_probes: bool | None = None
+
     @field_validator("noise_profile")
     @classmethod
     def _noise_profile(cls, v: str | None) -> str | None:
@@ -452,6 +460,10 @@ class ProjectOut(ProjectBase):
     #: feat-06: the autonomous planner ceiling. 0 is OFF (propose only).
     #: See Project.autonomy_max_cycles and app/agent/planner.py.
     autonomy_max_cycles: int = 0
+    #: feat-06 slice 2: whether a planner cycle may fire a real probe to
+    #: conclude an open intent (vs only record intents). See
+    #: Project.autonomy_fire_probes.
+    autonomy_fire_probes: bool = False
     # The token itself is never returned — only whether an override exists.
     slack_token_set: bool = False
     # Whether a notification posted now would reach a channel: a token
@@ -1567,7 +1579,7 @@ class AgentOverride(BaseModel):
     agent_anthropic_token: str | None = None
     agent_openai_token: str | None = None
     agent_model: str | None = None
-    #: For provider='local': the server URL (e.g. http://llm.helms.world:8000/v1).
+    #: For provider='local': the server URL (e.g. http://llm.example:8000/v1).
     agent_local_base_url: str | None = None
     #: For provider='local': optional bearer token for the local server.
     agent_local_token: str | None = None
@@ -1891,6 +1903,9 @@ class FrontierIntent(BaseModel):
     session_id: int | None = None
     #: The anchored host, when the intent names one.
     host: str | None = None
+    #: The anchored host's target id, when the intent names one -- so the
+    #: planner can anchor a dispatched-probe fact to it (feat-06 s2).
+    target_id: int | None = None
     #: The goal that spawned it, when one did.
     goal_title: str | None = None
     created_at: str | None = None
@@ -1981,6 +1996,9 @@ class PlanOut(BaseModel):
     goal_id: int | None = None
     recorded: int = 0
     counts: dict[str, int] = {}
+    #: feat-06 slice 2: whether this project may fire real probes. When
+    #: False, `advance_intent` moves are proposed but never actionable.
+    fire_probes: bool = False
 
 
 class CycleOut(BaseModel):
@@ -1988,8 +2006,10 @@ class CycleOut(BaseModel):
 
     `executed` says whether a move actually ran; when it did not,
     `blocked` names why -- `autonomy_off`, `no_model`, `no_budget`,
-    `no_frontier` or `gate` (an approval rule denied or held the action,
-    which is honored, never worked around). `step` is the move that was
+    `no_frontier`, `gate` (an approval rule denied or held the action,
+    which is honored, never worked around), and for a fired probe (feat-06
+    s2) `roe` (window closed or technique ceiling too low) or `dispatch`
+    (the probe could not be queued). `step` is the move that was
     chosen; `frontier_before`/`frontier_after` are the per-list counts
     around the cycle, so the one subject the cycle advanced is visible."""
     project: str
@@ -2001,6 +2021,11 @@ class CycleOut(BaseModel):
     recorded_id: int | None = None
     #: The gate's sentence when `blocked` is `gate`.
     gate_reason: str | None = None
+    #: feat-06 slice 2: the ghost task a fired cycle queued, when it advanced
+    #: an intent by dispatching a real probe (None for a record-only cycle).
+    task_id: int | None = None
+    #: The probe kind queued, when `task_id` is set (e.g. "portscan").
+    probe_kind: str | None = None
     frontier_before: dict[str, int] = {}
     frontier_after: dict[str, int] = {}
     #: The planner ceiling and how much of it this call used (1, or 0 when

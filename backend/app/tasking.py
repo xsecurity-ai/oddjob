@@ -76,11 +76,7 @@ async def tasked_subjects(
     propose it again, because the only record of it is the proof that
     it must not be repeated.
 
-    That is not theoretical. One engagement had 54,147 subjects whose
-    every task had been cancelled, 4,982 of them in scope and never
-    scanned, left behind by a queue cleanup. The operator with the
-    toggle on found them by hand, which is the thing these two
-    callers exist to make unnecessary.
+    A queue cleanup must not make an untouched subject look complete.
 
     `args` is JSON, so it is parsed here rather than matched in SQL --
     a LIKE against a serialised blob would match `a.example` inside

@@ -166,8 +166,8 @@ const webCols: ColumnDef[] = [
 const web = [
   { url: 'https://a.acme.example/admin', status_code: 500, crawled: true, title: null, secret: 'hunter2' },
   { url: 'https://a.acme.example/login', status_code: 200, crawled: true, title: 'Login', secret: 'hunter2' },
-  { url: 'https://b.corp.com/admin', status_code: 503, crawled: false, title: null, secret: 'hunter2' },
-  { url: 'https://b.corp.com/health', status_code: 404, crawled: false, title: 'Health', secret: 'hunter2' },
+  { url: 'https://b.corp.example/admin', status_code: 503, crawled: false, title: null, secret: 'hunter2' },
+  { url: 'https://b.corp.example/health', status_code: 404, crawled: false, title: 'Health', secret: 'hunter2' },
 ]
 const and: FilterModel = {
   items: [{ field: 'status_code', operator: '>=', value: '500' },
@@ -439,13 +439,13 @@ console.log('\n== ended-session banner ==')
 
 console.log('\n== URL routing ==')
 
-const r1 = parseRoute('/projects/ACME/targets/web01.corp.com/services/tcp/443')
+const r1 = parseRoute('/projects/ACME/targets/web01.corp.example/services/tcp/443')
 check('the full path parses',
       r1.project === 'ACME' && r1.view === 'targets'
-      && r1.host === 'web01.corp.com' && r1.protocol === 'tcp' && r1.port === 443,
+      && r1.host === 'web01.corp.example' && r1.protocol === 'tcp' && r1.port === 443,
       JSON.stringify(r1))
 check('and rebuilds to itself',
-      buildRoute(r1) === '/projects/ACME/targets/web01.corp.com/services/tcp/443',
+      buildRoute(r1) === '/projects/ACME/targets/web01.corp.example/services/tcp/443',
       buildRoute(r1))
 check('/ lands on the project list, not targets-across-everything',
       eq(parseRoute('/'), { view: 'projects', project: null }))
@@ -470,8 +470,8 @@ check('a typo at the root falls back to the project list',
 check('a hostname with dots survives',
       parseRoute('/projects/X/targets/a.b.c.d').host === 'a.b.c.d')
 check('a percent-encoded host is decoded',
-      parseRoute('/projects/X/targets/a%2Eb.com').host === 'a.b.com',
-      parseRoute('/projects/X/targets/a%2Eb.com').host)
+      parseRoute('/projects/X/targets/a%2Eb.example').host === 'a.b.example',
+      parseRoute('/projects/X/targets/a%2Eb.example').host)
 check('a non-numeric port is ignored rather than becoming NaN',
       parseRoute('/projects/X/targets/h/services/tcp/abc').port === undefined)
 check('switching view drops the host from the path',
@@ -611,9 +611,9 @@ const SAFE = (raw: string): boolean =>
   && !raw.includes('://') && !raw.includes('\\')
 
 check('a normal path is accepted', SAFE('/projects/ACME/vulns'))
-check('a protocol-relative URL is not', !SAFE('//evil.com'))
-check('an absolute URL is not', !SAFE('https://evil.com/x'))
-check('a backslash path is not', !SAFE('/\\evil.com'))
+check('a protocol-relative URL is not', !SAFE('//evil.example'))
+check('an absolute URL is not', !SAFE('https://evil.example/x'))
+check('a backslash path is not', !SAFE('/\\evil.example'))
 check('a bare path with a query is accepted', SAFE('/targets?q=web'))
 check('the remembered path parses back to its route',
       eq(parseRoute('/projects/ACME/vulns'), { view: 'vulns', project: 'ACME' }))
@@ -815,17 +815,17 @@ console.log('== the Country cell keeps three kinds of blank apart ==')
 // them turns our own unfinished work into an assertion about the
 // client's estate.
 check('an address nobody looked up is OUR gap',
-      countryCell({ kind: 'host', ip_addresses: ['1.2.3.4'], geo_pending: 1 })
+      countryCell({ kind: 'host', ip_addresses: ['192.0.2.4'], geo_pending: 1 })
         .state === 'unasked')
 check('an address that WAS looked up and answered nothing is not that gap',
-      countryCell({ kind: 'host', ip_addresses: ['93.184.216.34'], geo_pending: 0 })
+      countryCell({ kind: 'host', ip_addresses: ['192.0.2.34'], geo_pending: 0 })
         .state === 'unknown')
 check('no addresses at all is neither',
       countryCell({ kind: 'host', ip_addresses: [] }).state === 'none')
 check('a mobile app has nowhere to be',
       countryCell({ kind: 'mobile', ip_addresses: [] }).state === 'na')
 
-const known = countryCell({ kind: 'host', ip_addresses: ['1.2.3.4'],
+const known = countryCell({ kind: 'host', ip_addresses: ['192.0.2.4'],
                             geo_country: 'JP', geo_country_name: 'Japan',
                             geo_countries: ['JP'], geo_pending: 0 })
 check('a located address reports its country',
@@ -833,7 +833,7 @@ check('a located address reports its country',
 // A host still carrying an unlooked-up second address is already
 // located for the purposes of the cell: it has an answer to show, and
 // the `+N` chip is what says there is more.
-const cdn = countryCell({ kind: 'host', ip_addresses: ['1.2.3.4', '5.6.7.8'],
+const cdn = countryCell({ kind: 'host', ip_addresses: ['192.0.2.4', '198.51.100.8'],
                           geo_country: 'JP', geo_countries: ['JP', 'SG'],
                           geo_pending: 1 })
 check('a country already known wins over a pending sibling',
@@ -844,10 +844,10 @@ check('a country already known wins over a pending sibling',
 // An ABSENT count must not read as a zero one. "We asked and found
 // nothing" is the flattering reading of a thing we cannot determine,
 // and the one that would quietly turn a stale cache into a result.
-const old = countryCell({ kind: 'host', ip_addresses: ['1.2.3.4'] })
+const old = countryCell({ kind: 'host', ip_addresses: ['192.0.2.4'] })
 check('missing geo fields do not throw, and claim nothing rather than '
       + 'claiming we asked', old.state === 'unasked')
-const solo = countryCell({ kind: 'host', ip_addresses: ['1.2.3.4'],
+const solo = countryCell({ kind: 'host', ip_addresses: ['192.0.2.4'],
                            geo_country: 'US' })
 check('a country with no list still lists itself',
       solo.state === 'known' && eq(solo.all, ['US']))
@@ -870,7 +870,7 @@ check('a mix of private addresses is still internal',
 // A host with one public and one private address is NOT fully internal —
 // it has a public presence, so the country lookup still applies.
 check('one public address among privates is not internal',
-      countryCell({ kind: 'host', ip_addresses: ['10.0.0.1', '1.2.3.4'] })
+      countryCell({ kind: 'host', ip_addresses: ['10.0.0.1', '192.0.2.4'] })
         .state !== 'internal')
 // 172.15.x and 172.32.x are just outside the 172.16/12 range.
 check('172.15.x is not internal',
@@ -1419,9 +1419,9 @@ console.log('\n== a rollup expansion shows each thing once ==')
         dropEcho('whoami\n', 'whoami') === '')
 
   // End to end, on the shape a real session produced.
-  const out = `ls\r\naitf.md\r\nDesktop\r\n${ESC}[Ksh-3.2$ `
+  const out = `ls\r\nnotes.txt\r\nDesktop\r\n${ESC}[Ksh-3.2$ `
   check('a real PTY exchange renders as just its output',
-        render(out, 'ls') === 'aitf.md\nDesktop\nsh-3.2$ ',
+        render(out, 'ls') === 'notes.txt\nDesktop\nsh-3.2$ ',
         JSON.stringify(render(out, 'ls')))
   check('nothing stored means nothing shown', render(null, 'ls') === '')
 }

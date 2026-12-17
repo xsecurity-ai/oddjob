@@ -148,8 +148,8 @@ _ENCODED_MARKUP = re.compile(r"%3[ceCE]")
 #:
 #: Judged per segment: twelve or more characters mixing upper, lower
 #: and digits with no separator is a token, not a word somebody
-#: typed. `SessionTimeServlet` survives (no digits);
-#: `0aiqGemfFwpl8` does not.
+#: typed. `SessionStatusServlet` survives (no digits);
+#: `AbcDef012345` does not.
 _TOKENISH = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9]{12,}$")
 
 

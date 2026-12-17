@@ -4198,8 +4198,8 @@ async def _auto_decisions(session: AsyncSession, pr: Project, text: str,
     and comes back as a survey rather than being written or dropped.
 
     This is what makes an engagement that started from IP ranges work at
-    all. A masscan over `155.109.0.0/16` reports the hosts it found as
-    bare addresses — `155.109.3.4`, no name — and a project whose scope
+    all. A masscan over `203.0.113.0/24` reports the hosts it found as
+    bare addresses — `203.0.113.4`, no name — and a project whose scope
     is that CIDR has never "seen" any of them, so strict mode surveyed
     every one and wrote nothing. The estate sat in `output` with zero
     targets. Answering the in-scope ones here creates exactly what the
