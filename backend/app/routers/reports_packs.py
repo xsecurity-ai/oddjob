@@ -427,7 +427,8 @@ async def archive_pack(pack_id: int,
     if not await _may_manage(session, user, pack):
         raise HTTPException(403, "this report type is read-only for you")
     pack = await _pack(session, pack.id, lock=True)
-    usage = await session.scalar(select(func.count()).select_from(_pins(Report, pack.id).subquery()))
+    usage = await session.scalar(
+        select(func.count()).select_from(_pins(Report, pack.id).subquery()))
     if usage:
         raise HTTPException(
             409, {"error": "reports are still pinned to this report type",

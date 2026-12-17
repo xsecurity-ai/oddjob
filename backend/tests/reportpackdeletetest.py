@@ -120,7 +120,7 @@ def main():
         raced = clone(f"Raced report type {i}")
         barrier = Barrier(2)
 
-        def concurrent(fn, *args):
+        def concurrent(fn, *args, barrier=barrier):
             barrier.wait(timeout=10)
             return fn(*args)
 

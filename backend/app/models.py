@@ -3481,7 +3481,8 @@ class ReportRevision(Base):
     #: The pack revision this text was written under, pinned. A referenced
     #: revision cannot be deleted, even after a report upgrades or is archived.
     pack_revision_id: Mapped[int | None] = mapped_column(
-        ForeignKey("report_pack_revisions.id", name="fk_report_revisions_pack_revision_id"), index=True)
+        ForeignKey("report_pack_revisions.id", name="fk_report_revisions_pack_revision_id"),
+        index=True)
     author: Mapped[str | None] = mapped_column(String(200))
     #: Where the text came from: "create" | "edit" | "restore" | "import".
     source: Mapped[str] = mapped_column(String(16), default="edit",
