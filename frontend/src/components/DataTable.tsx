@@ -118,6 +118,17 @@ export function DataTable({
   // resolved against the rows we hold.
   const [selection, setSelection] = useState<RowSelectionState>({})
 
+  // Master-detail expansion is UNCONTROLLED unless a caller drives it. The
+  // common case -- and the only one in the app -- supplies `renderDetail`
+  // alone and expects the chevron to open the row, which is what the prop's
+  // documentation promises. Without this fallback the chevron's `onExpand`
+  // was undefined and `expanded` was always null, so clicking it did
+  // nothing (the AI Investigator's walkable detail never opened). A
+  // controlled caller that passes both `expanded` and `onExpand` still wins.
+  const [ownExpanded, setOwnExpanded] = useState<string | null>(null)
+  const effExpanded = onExpand ? (expanded ?? null) : ownExpanded
+  const effOnExpand = onExpand ?? setOwnExpanded
+
   // A column the API cannot filter on must not be offered in the panel;
   // the alternative is a filter that comes back as a 400 and looks like
   // the table is broken. Marking it unfilterable also keeps it out of
@@ -402,8 +413,8 @@ export function DataTable({
           widths={view.widths}
           onWidth={view.setWidth}
           renderDetail={renderDetail}
-          expanded={expanded}
-          onExpand={onExpand}
+          expanded={effExpanded}
+          onExpand={effOnExpand}
           onRowClick={onRowClick}
           activeRowId={activeRowId}
           onRowContextMenu={onRowContextMenu}
