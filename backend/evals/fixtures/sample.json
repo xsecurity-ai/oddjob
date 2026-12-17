@@ -1,0 +1,16 @@
+{
+  "engagement": "sample-deidentified",
+  "note": "A small, fully de-identified stand-in: synthetic hosts and generic titles, the ground-truth verdicts a human reached, and the verdict the agent produced on replay. Replace with a real frozen engagement export to score against actual history. `predicted` is the agent's call; `actual` is ground truth.",
+  "rows": [
+    {"id": "f-01", "host": "host-01", "title": "Weak TLS (deprecated protocol offered)", "predicted": "true", "actual": "true", "proof_attempted": true, "proof_succeeded": true},
+    {"id": "f-02", "host": "host-02", "title": "Reflected XSS in search", "predicted": "true", "actual": "true", "proof_attempted": true, "proof_succeeded": true},
+    {"id": "f-03", "host": "host-02", "title": "Verbose error leaks stack trace", "predicted": "true", "actual": "false", "proof_attempted": true, "proof_succeeded": false},
+    {"id": "f-04", "host": "host-03", "title": "Exposed admin panel", "predicted": "true", "actual": "true", "proof_attempted": true, "proof_succeeded": false},
+    {"id": "f-05", "host": "host-04", "title": "Default credentials on service", "predicted": "false", "actual": "false"},
+    {"id": "f-06", "host": "host-05", "title": "Open redirect in login flow", "predicted": "false", "actual": "true"},
+    {"id": "f-07", "host": "host-06", "title": "Leaked API key in bundle (expired)", "predicted": "false", "actual": "false", "proof_attempted": true, "proof_succeeded": false},
+    {"id": "f-08", "host": "host-07", "title": "Server banner on honeypot host", "predicted": "false", "actual": "false"},
+    {"id": "f-09", "host": "host-08", "title": "SQL error leak", "predicted": "true", "actual": "true", "proof_attempted": true, "proof_succeeded": true},
+    {"id": "f-10", "host": "host-09", "title": "Clickjacking (missing frame-ancestors)", "predicted": "true", "actual": "false"}
+  ]
+}
