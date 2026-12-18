@@ -50,6 +50,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from .. import (
@@ -4456,14 +4457,28 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
                 AgentTask.status.in_(_IN_FLIGHT),
                 AgentTask.cancel_requested_at.is_not(None)))).scalars().all()):
         await session.commit()
+    # The table lists hundreds of done tasks, and `output`/`stderr` can
+    # be megabytes each (nmap XML, crawl bodies). None of them are on
+    # TaskRow -- it carries a `has_output` flag, not the text -- but a
+    # plain `select(AgentTask)` loads every column anyway, which is what
+    # pulled gigabytes of TOASTed result bodies into the app to build a
+    # lean row on a big engagement. Defer the heavy text and the two
+    # other long columns TaskRow does not use, and derive `has_output`
+    # in SQL (octet_length reads the stored length, so the body itself
+    # does not have to come back to the app).
+    heavy = (defer(AgentTask.output), defer(AgentTask.stderr),
+             defer(AgentTask.summary), defer(AgentTask.import_result))
+    has_out = (func.octet_length(
+        func.coalesce(AgentTask.output, "")) > 0).label("has_output")
     rows = (await session.execute(
-        select(AgentTask).where(AgentTask.project_id == pr.id)
-        .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
+        select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
+        .options(*heavy)
+        .order_by(AgentTask.id.desc()).limit(limit))).all()
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
     who = {u.id: u.username for u in (await session.execute(
         select(User).where(User.id.in_(
-            {t.requested_by for t in rows if t.requested_by})))).scalars()} \
+            {t.requested_by for t, _ in rows if t.requested_by})))).scalars()} \
         if rows else {}
     # Where each waiting task sits, from the dispatcher's own ordering.
     # Over the whole queue, not just the rows on this page: "top of its
@@ -4471,7 +4486,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     place = {o[0]: (*o[1:], n) for n, o in enumerate(
         await taskqueue.queue_order(session, pr.id), 1)}
     out = []
-    for t in rows:
+    for t, has_output in rows:
         args = json.loads(t.args) if t.args else {}
         qrank, brank, bsize, qorder = place.get(t.id, (None,) * 4)
         out.append(TaskRow(
@@ -4489,7 +4504,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             notes=(browserkinds.task_note(t.status, t.error)
                    if t.kind == browserkinds.REPLAY else t.error),
             requested_by=who.get(t.requested_by),
-            has_output=bool((t.output or "").strip()),
+            has_output=has_output,
             import_as=t.import_as))
     return out
 
@@ -5214,9 +5229,13 @@ async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
                      pr: Project = Depends(require_project("readonly")),
                      _: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
+    # TaskOut carries `summary`/`import_result` but never the raw
+    # `output` or `stderr`, which can each be megabytes -- defer them so
+    # this per-agent list does not detoast a result body it will not send.
     rows = (await session.execute(
         select(AgentTask).where(AgentTask.agent_id == agent_id,
                                 AgentTask.project_id == pr.id)
+        .options(defer(AgentTask.output), defer(AgentTask.stderr))
         .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
     return [_task_out(t, pr.code) for t in rows]
 
