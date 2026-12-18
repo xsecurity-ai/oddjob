@@ -626,11 +626,18 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
     """
     rows = {r.name_key: r for r in (await session.scalars(select(KnownSoftware).where(
         KnownSoftware.project_id == project_id))).all()}
-    docs = {key: Dossier.model_validate_json(row.document) for key, row in rows.items()}
+    # Parse each existing dossier only when an observation first references
+    # it, not all of them up front. A refresh is driven by an import and
+    # touches the handful of products that import mentioned; parsing every
+    # product's document into a Dossier each cycle -- the whole inventory
+    # resident at once -- is what pinned the software-refresh loop's memory
+    # on a large project. A product with no observation this cycle is never
+    # in `changed` and never read below, so it need never be parsed.
+    docs: dict[str, Dossier] = {}
     changed: set[str] = set()
     observations = 0
-    # O(1) dedup indexes per dossier, built lazily from what each already
-    # holds: without them add_observation rescans the whole evidence list
+    # O(1) dedup indexes per dossier, built once when the dossier is first
+    # loaded: without them add_observation rescans the whole evidence list
     # on every call, so a product observed on many endpoints turns one
     # import into O(observations * evidence) -- quadratic, and it pinned
     # the software-refresh loop's event-loop thread at 100% on a large
@@ -640,9 +647,13 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
     async for name, endpoint, version, source, observed, detail in inventory(session, project_id):
         key = name_key(name)
         if key not in docs:
-            docs[key] = Dossier(name=name.strip())
-        if key not in ev_seen:
-            d = docs[key]
+            # Existing product: parse its stored document now. New one:
+            # start an empty dossier. Either way, build its dedup indexes
+            # the once, here, so the loop below stays O(1) per observation.
+            row = rows.get(key)
+            d = (Dossier.model_validate_json(row.document) if row is not None
+                 else Dossier(name=name.strip()))
+            docs[key] = d
             ev_seen[key] = {e.id for e in d.evidence}
             dep_by_ep[key] = {dep.endpoint: dep for dep in d.deployments}
         if add_observation(docs[key], endpoint, version, source, observed, detail,
