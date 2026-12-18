@@ -449,5 +449,83 @@ st, _ = call(f"/api/ghosts/tasks/{TASK_ID}/secret", key=GKEY)
 check("and once the task is finished the key is not re-fetchable",
       st == 409, f"status={st}")
 
+print("\n--- a proof links to its finding, same-target only (create + edit) ---")
+# A finding to link to on one.acme.example, with a finding on the OTHER
+# host already present so the same-target guard has something to refuse.
+call("/api/vulns?project=PRQ", "POST",
+     {"host": "one.acme.example", "title": "Link me", "severity": "high"},
+     token=admin)
+
+
+async def link_fixtures():
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "PRQ"))).scalar_one()
+        [vid_one] = await ids_for(s, pr, "Link me")
+        two = (await s.execute(
+            select(Target).where(Target.project_id == pr.id,
+                                 Target.host == "two.acme.example"))).scalar_one()
+        vid_two = (await s.execute(
+            select(Vuln.id).where(Vuln.target_id == two.id))).scalars().first()
+        return vid_one, vid_two
+
+
+VID_ONE, VID_TWO = asyncio.run(link_fixtures())
+
+st, _ = call("/api/pocs?project=PRQ", "POST",
+             {"host": "one.acme.example", "title": "p", "vuln_id": 10_000_000},
+             token=admin)
+check("linking a new proof to a finding that does not exist is 404", st == 404, st)
+
+st, _ = call("/api/pocs?project=PRQ", "POST",
+             {"host": "one.acme.example", "title": "p", "vuln_id": VID_TWO},
+             token=admin)
+check("a proof cannot be linked to a finding on a different target", st == 422, st)
+
+st, created = call("/api/pocs?project=PRQ", "POST",
+                   {"host": "one.acme.example", "title": "linked at create",
+                    "vuln_id": VID_ONE}, token=admin)
+check("a proof links to a same-target finding at create",
+      st == 201 and (created or {}).get("vuln_id") == VID_ONE,
+      f"status={st} vuln_id={(created or {}).get('vuln_id')}")
+
+# The gap that was fixed: the single-finding DETAIL now reads the link,
+# which the list already did.
+_, det = call(f"/api/vulns/{VID_ONE}?project=PRQ", token=admin)
+check("and the single-finding detail reads poc_id, not None",
+      (det or {}).get("poc_id") == (created or {}).get("id"),
+      (det or {}).get("poc_id"))
+
+
+async def confirmed_unlinked_poc():
+    """A confirmed proof with no finding -- the 12/25/28 case."""
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "PRQ"))).scalar_one()
+        [vid] = await ids_for(s, pr, "Link me")
+        tid = (await s.execute(
+            select(Vuln.target_id).where(Vuln.id == vid))).scalar_one()
+        p = Poc(target_id=tid, title="confirmed, unlinked",
+                status="confirmed", exit_code=0, verdict="reproduced")
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+PID = asyncio.run(confirmed_unlinked_poc())
+st, edited = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+                  {"vuln_id": VID_ONE}, token=admin)
+check("a confirmed proof can be linked by edit without a template",
+      st == 200 and (edited or {}).get("vuln_id") == VID_ONE,
+      f"status={st} vuln_id={(edited or {}).get('vuln_id')}")
+check("...and linking it did NOT clear its confirmed verdict",
+      (edited or {}).get("verdict") == "reproduced"
+      and (edited or {}).get("exit_code") == 0,
+      f"verdict={(edited or {}).get('verdict')} exit={(edited or {}).get('exit_code')}")
+
+st, _ = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+             {"vuln_id": VID_TWO}, token=admin)
+check("edit-linking to a finding on a different target is refused", st == 422, st)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

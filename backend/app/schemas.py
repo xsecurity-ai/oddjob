@@ -1260,6 +1260,13 @@ class PocCreate(_PocFields):
     #: The proof itself. Optional: a proof can be recorded first and
     #: written later in the editor.
     template: str | None = Field(default=None, max_length=200_000)
+    #: The finding this proof proves, when known. Optional -- a proof
+    #: often predates the finding being filed. Validated on the server
+    #: to be a finding ON THE SAME TARGET, so a proof for one
+    #: engagement's finding can never be filed against another's asset.
+    #: The findings "proven" rollup reads `pocs.vuln_id`, so setting it
+    #: here is what makes the proof show against its finding.
+    vuln_id: int | None = None
 
     @field_validator("host")
     @classmethod
@@ -1274,6 +1281,8 @@ class PocIn(_PocFields):
 class PocOut(_PocFields):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    #: The finding this proof proves, or null when it stands alone.
+    vuln_id: int | None = None
     language: str = "nuclei"
     target_id: int
     host: str
