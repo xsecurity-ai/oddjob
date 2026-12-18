@@ -2574,6 +2574,21 @@ check("...and opengrep is NOT exempted",
       if "TRUFFLEHOG" in _src else False)
 
 
+print("\n== asset list is metadata-only (body is deferred) ==")
+# The list query defers WebAsset.body so it does not detoast every asset's
+# bytes to build a response that never carried them. The response must be
+# unchanged: items present, a fetched asset's metadata intact, and no `body`
+# key. (If someone later reads a.body in this handler, the deferred column
+# would lazy-load -- which raises under async -- so this also guards that.)
+st, al = call("/api/web/assets?project=ASSET", token=admin)
+_items = (al or {}).get("items") or []
+check("the asset list returns items", st == 200 and len(_items) > 0, f"{st} n={len(_items)}")
+check("no list item carries the body", all("body" not in it for it in _items))
+_fetched = [it for it in _items if it.get("sha256")]
+check("a fetched asset still shows its metadata (sha256 + bytes)",
+      bool(_fetched) and _fetched[0].get("bytes") is not None,
+      _fetched[0] if _fetched else None)
+
 srv.shutdown()
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
