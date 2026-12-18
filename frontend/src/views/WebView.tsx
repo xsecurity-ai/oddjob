@@ -520,6 +520,12 @@ export function WebView({ project }: { project: string | null }) {
         <Tab value="assets" label="Assets" sx={TAB_SX} />
         <Tab value="takeovers" label="Subdomain Takeovers" sx={TAB_SX} />
         <Tab value="identitydiff" label="Identity Diff" sx={TAB_SX} />
+        {/* The "logins" tab renders this same URL table narrowed to pages
+            with a login form, so it lives on THIS block, not only the
+            panel block above. Without it here the tab vanished from the
+            bar the moment it was selected, and MUI showed nothing active
+            because `value="logins"` matched no Tab. */}
+        <Tab value="logins" label="Login Forms" sx={TAB_SX} />
       </Tabs>
       {/* The packet view hands straight to the editor. It closes as the
           editor opens, so the two are never stacked: they show the same
