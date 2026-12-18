@@ -631,7 +631,7 @@ export default function App() {
             slotProps={{ paper: { sx: { backgroundImage: 'none', border: 0 } } }}>{nav}</Drawer>
         : <Box sx={{ flexShrink: 0 }}>{nav}</Box>}
 
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {/* The header is about the PROJECT — which one, and how big it is.
             Navigation lives in the rail, so the two do not compete. */}
         <AppBar position="static" elevation={0}>
@@ -747,7 +747,26 @@ export default function App() {
           </Toolbar>
         </AppBar>
 
-        {body}
+        {/* The page frame. Every view renders into this one bounded,
+            fixed-height column: it takes exactly the space left under
+            the header (flex: 1), is allowed to shrink below its content
+            (minHeight: 0) and clips rather than growing (overflow:
+            hidden). So the window itself never scrolls and the layout
+            re-fits on resize; a view that is too tall must scroll
+            something INSIDE here — in practice its DataTable, which is
+            already built as a flex child (flex: 1; minHeight: 0; its
+            grid does the scrolling). A view that instead returns a tall
+            block will clip at this frame, which is the visible signal
+            that it needs its own internal scroll region rather than a
+            second page scrollbar. The view's own elements are the flex
+            items of this column, exactly as they were of the column
+            above before this frame existed, so a correct table view is
+            unchanged; what is new is that an incorrect one can no longer
+            push the whole page. */}
+        <Box sx={{ flex: 1, minHeight: 0, display: 'flex',
+                   flexDirection: 'column', overflow: 'hidden' }}>
+          {body}
+        </Box>
       </Box>
 
       <SlackHandlePrompt project={scope} />
