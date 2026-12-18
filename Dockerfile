@@ -319,8 +319,19 @@ FROM cgr.dev/chainguard/python:latest@sha256:8c6e0d0a587455e8a8d145e20234d5ef5a5
 # `--chown` on each COPY rather than a chown afterwards, for the same
 # reason as before — chowning after the fact writes a second copy of
 # the whole virtualenv into a new layer, 228 MB of it.
+# MALLOC_ARENA_MAX caps glibc's per-thread malloc arenas. The default
+# scales arenas with CPU count (8 x cores on 64-bit), and a threaded
+# Python server -- uvicorn's event loop plus the asyncio default
+# thread-pool that every `run_in_executor` and sync-DB call lands on --
+# touches many of them, so freed memory is held per-arena and RSS
+# climbs and never comes back. Under a burst of ghost result imports
+# that is a real contributor to the OOM in #470 (the process reached
+# ~15 GB anon RSS); 2 arenas trade a little allocator contention for an
+# RSS that actually falls again. Cheap, reversible, and ships with the
+# image so it reaches the deployment without a compose change.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    MALLOC_ARENA_MAX=2 \
     VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 

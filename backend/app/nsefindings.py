@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import lifecycle, manifest
 from .models import Service, Target, Vuln
 from .targetshare import in_project
+from .vulnquery import existing_vuln
 
 #: How these findings are attributed, and what a sweep of them is
 #: matched against. NOT `nmap`: a run without the script arguments
@@ -648,9 +649,9 @@ async def record(session: AsyncSession, target_id: int, port: int | None,
     """
     seen_at = seen_at or datetime.now(UTC)
     eid = external_id(port, protocol, f.script)
-    row = (await session.execute(select(Vuln).where(
-        Vuln.target_id == target_id,
-        Vuln.external_id == eid))).scalar_one_or_none()
+    # Oldest-wins on a duplicated external_id (#441) so the backlog sweep
+    # cannot crash-loop the worker on it (#470); see app/vulnquery.
+    row = await existing_vuln(session, target_id, eid)
     body = (f"nmap's {f.script} script reported:\n\n{f.evidence}\n\n"
             f"Found by NSE during service detection — no additional "
             f"traffic was sent to confirm it.")
