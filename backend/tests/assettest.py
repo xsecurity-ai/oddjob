@@ -613,6 +613,38 @@ else:
     check("skipped: no subprocess scanner present to fail", True,
           "(the binary lives in the image, not in this suite)")
 
+
+# The worker must COMMIT its endpoint/cloud writes before running the scanner
+# subprocess. A transaction held open across scan_batch (seconds to minutes of
+# opengrep/trufflehog) sits idle-in-transaction, which pins the oldest xmin and
+# stops autovacuum reclaiming dead rows across the WHOLE database. Checked by
+# capturing, at the moment scan_batch is invoked, whether the worker's own
+# session still has a transaction open -- it must not.
+async def _no_tx_across_scan():
+    async with SessionLocal() as s:
+        rows = (await s.execute(select(WebAssetFile).limit(3))).scalars().all()
+        for r in rows:
+            r.scanned_at = None
+        await s.commit()
+        state: dict = {}
+        _real = _aw.scan_batch
+
+        async def _spy(items):
+            state["in_tx"] = s.in_transaction()
+            return {}, False   # short-circuit: no scanners, no findings
+
+        _aw.scan_batch = _spy
+        try:
+            await _aw.scan_project(s, pid, limit=10)
+        finally:
+            _aw.scan_batch = _real
+        return state.get("in_tx")
+
+
+_in_tx = asyncio.run(_no_tx_across_scan())
+check("the scan worker holds no transaction open across the scanner subprocess",
+      _in_tx is False, f"in_transaction={_in_tx}")
+
 print("\n== secret precision ==")
 # Every case here is a REAL false positive from the estate. The
 # first production run produced 60 secret findings and an operator
