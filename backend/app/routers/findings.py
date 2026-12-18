@@ -308,8 +308,8 @@ def _poc_out(row) -> PocOut:
     p = row[0]
     return PocOut(
         **{k: getattr(p, k) for k in
-           ("id", "target_id", "title", "status", "path", "exit_code", "notes",
-            "language", "created_at", "updated_at")},
+           ("id", "vuln_id", "target_id", "title", "status", "path",
+            "exit_code", "notes", "language", "created_at", "updated_at")},
         host=row[1], project_code=row[2])
 
 
@@ -321,6 +321,24 @@ async def _target_for(session, project: str, host: str) -> Target:
     if not t:
         raise HTTPException(404, f"no target {host!r} in {pr.code} — create it, or use /api/bulk")
     return t
+
+
+async def _vuln_on_target(session, vuln_id: int, target_id: int) -> None:
+    """A proof links to a finding ON THE SAME TARGET, or not at all.
+
+    Same target means same project — a target carries `project_id` — so
+    this is `app/merge.py`'s guard in miniature: a proof for one
+    engagement's finding can never be attached to another engagement's
+    asset, which is exactly what filing it against a different target
+    would do. Raises rather than returning a flag so every caller fails
+    the same way.
+    """
+    v = await session.get(Vuln, vuln_id)
+    if v is None:
+        raise HTTPException(404, f"no finding {vuln_id}")
+    if v.target_id != target_id:
+        raise HTTPException(
+            422, f"finding {vuln_id} is on a different target than this proof")
 
 
 @router.get("/vulns", response_model=Page[VulnOut])
@@ -954,8 +972,13 @@ async def get_vuln(vuln_id: int,
         select(FindingSecret.id).where(
             FindingSecret.vuln_id == vuln.id))).scalar_one_or_none() is not None
 
+    # The pocs map is loaded for this one finding the same way the list
+    # does for a page. Without it the detail read poc_id=None / "Not
+    # Available" even for a finding that carries a proof -- the list got
+    # this right and the single-finding detail did not.
     out = _vuln_out(row, await lifecycle.sweeps_for_targets(
-        session, [vuln.target_id]))
+        session, [vuln.target_id]),
+        await _pocs_for(session, [vuln.id]))
     # Only looked up when the verdict actually turned on it. Two
     # extra rows per finding detail for a case that does not arise on
     # most of them.
@@ -2472,6 +2495,8 @@ async def create_poc(body: PocCreate, project: str = Query(...),
                      _: Project = Depends(require_project("user")),
                      session: AsyncSession = Depends(get_session)):
     t = await _target_for(session, project, body.host)
+    if body.vuln_id is not None:
+        await _vuln_on_target(session, body.vuln_id, t.id)
     if body.template:
         # The same checks an edit gets. A script created here is NOT
         # approved: whoever (or whatever) wrote it, a person approves
@@ -2488,6 +2513,11 @@ async def create_poc(body: PocCreate, project: str = Query(...),
     session.add(p)
     await session.commit()
     await broker.publish("pocs", action="create", host=t.host, project=project)
+    if p.vuln_id is not None:
+        # The findings "proven" rollup reads pocs.vuln_id, so it has to
+        # hear that a finding just gained a proof.
+        await broker.publish("vulns", action="update", host=t.host,
+                             project=project)
     return _poc_out((await session.execute(_base(Poc).where(Poc.id == p.id))).first())
 
 
@@ -2827,16 +2857,26 @@ async def _last_poc_run(session: AsyncSession, project_id: int,
 class PocEdit(BaseModel):
     """What an operator may change about a proof by hand.
 
-    The template, and nothing that would make the row claim a result.
-    `exit_code`, `validated_at` and `verdict` are what a RUN produced
-    and are not editable: a proof whose verdict can be typed in is
-    not evidence of anything.
+    The template, the title, the target, and the finding it proves --
+    nothing that would make the row claim a RESULT. `exit_code`,
+    `validated_at` and `verdict` are what a RUN produced and are not
+    editable: a proof whose verdict can be typed in is not evidence of
+    anything.
+
+    `template` is optional so a proof can be LINKED to its finding (or
+    re-titled) WITHOUT resubmitting its script. That matters because
+    rewriting the script clears the verdict (below), and a confirmed
+    proof has to be able to gain a `vuln_id` without losing its
+    confirmation.
     """
-    template: str = Field(min_length=1, max_length=200_000)
+    template: str | None = Field(default=None, min_length=1, max_length=200_000)
     title: str | None = Field(default=None, max_length=500)
     target_url: str | None = Field(default=None, max_length=2000)
-    #: Switch what the proof is written in. Omitted, it stays as it is.
+    #: Switch what the proof is written in. Ignored without a template.
     language: Literal["nuclei", "python", "bash"] | None = None
+    #: The finding this proof proves, on the SAME target. Send null to
+    #: unlink; omit to leave the link unchanged. Validated server-side.
+    vuln_id: int | None = None
 
 
 async def _poc_for(session: AsyncSession, poc_id: int,
@@ -2897,46 +2937,58 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
                    pr: Project = Depends(require_project("user")),
                    user: User = Depends(get_current_user),
                    session: AsyncSession = Depends(get_session)):
-    """Save an edited script.
+    """Save an edited proof, and/or link it to its finding.
 
-    Checked by the same `pocbuild.check` a model's answer goes
-    through, and refused the same way. The check is not about trusting
-    the operator -- it is about what a Ghost will run: the agent image
-    has no interpreter, nuclei's `code` protocol is never enabled, and
-    a template with no matcher matches nothing and would read as
-    FIXED. An operator who hand-writes one of those gets told here
-    rather than discovering it from a verdict.
+    The script is checked by the same `pocbuild.check` a model's answer
+    goes through, and refused the same way: the agent image has no
+    interpreter, nuclei's `code` protocol is never enabled, and a
+    template with no matcher matches nothing and would read as FIXED.
 
-    **Editing clears the verdict.** What the last run said was about
-    the script that ran, and keeping it against a changed one would
-    show a confirmation for code that was never confirmed -- which is
-    the single most misleading thing this table could do.
+    **Editing the SCRIPT clears the verdict.** What the last run said
+    was about the script that ran, and keeping it against a changed one
+    would show a confirmation for code that was never confirmed. But
+    `template` is optional: linking a proof to its finding, or
+    re-titling it, is not editing the script and does NOT clear the
+    verdict -- so a confirmed proof can gain a `vuln_id` and keep its
+    confirmation.
     """
     from ..agent.pocbuild import Rejected, check
 
     poc, target = await _poc_for(session, poc_id, pr)
-    language = body.language or poc.language or "nuclei"
-    try:
-        if pocscript.is_script(language):
-            template = pocscript.check(language, body.template)
-        else:
-            template = check(body.template)
-    except (Rejected, pocscript.ScriptRejected) as e:
-        raise HTTPException(422, f"this will not run: {e}") from e
-
-    changed = ((poc.template or "") != template
-               or (poc.language or "nuclei") != language)
-    poc.template = template
-    poc.language = language
-    if changed:
-        # A changed script is not the script anybody approved.
-        poc.approved_by_id = None
-        poc.approved_at = None
-        poc.approved_sha256 = None
+    changed = False
+    if body.template is not None:
+        language = body.language or poc.language or "nuclei"
+        try:
+            if pocscript.is_script(language):
+                template = pocscript.check(language, body.template)
+            else:
+                template = check(body.template)
+        except (Rejected, pocscript.ScriptRejected) as e:
+            raise HTTPException(422, f"this will not run: {e}") from e
+        changed = ((poc.template or "") != template
+                   or (poc.language or "nuclei") != language)
+        poc.template = template
+        poc.language = language
+        if changed:
+            # A changed script is not the script anybody approved.
+            poc.approved_by_id = None
+            poc.approved_at = None
+            poc.approved_sha256 = None
     if body.title is not None:
         poc.title = body.title.strip()[:500] or poc.title
     if body.target_url is not None:
         poc.target_url = body.target_url.strip()[:2000] or None
+    # Linking is not a script edit. `model_fields_set` tells an explicit
+    # null (unlink) from an omitted field (leave as is), and a link to a
+    # finding on another target is refused the same way create is. This
+    # path never clears the verdict, which is the whole point of letting
+    # a confirmed proof gain a `vuln_id`.
+    linked = ("vuln_id" in body.model_fields_set
+              and body.vuln_id != poc.vuln_id)
+    if linked:
+        if body.vuln_id is not None:
+            await _vuln_on_target(session, body.vuln_id, poc.target_id)
+        poc.vuln_id = body.vuln_id
     if changed:
         poc.exit_code = None
         poc.validated_at = None
@@ -2948,9 +3000,10 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
                        detail=f"edited the proof for {target.host} "
                               f"(proof {poc_id})")
     await broker.publish("pocs", action="update", project=pr.code, id=poc.id)
-    if poc.vuln_id:
-        # The findings table carries the state, so it has to hear
-        # that an edit un-confirmed it.
+    if poc.vuln_id or changed or linked:
+        # The findings table carries proven-state (pocs.vuln_id) and the
+        # confirmation state, so it has to hear when either moves -- a
+        # script edit that un-confirms, or a link added or cleared.
         await broker.publish("vulns", action="update", project=pr.code,
                              host=target.host)
     return await _poc_detail(session, poc, target, pr.code)
