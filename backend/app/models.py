@@ -5281,6 +5281,15 @@ class AgentTask(Base, TimestampMixin):
     import_as: Mapped[str | None] = mapped_column(String(32))
     #: The ImportResult once the output has been ingested.
     import_result: Mapped[str | None] = mapped_column(Text)
+    #: Deferred-import state. NULL for the ordinary path (imported inline
+    #: in the result handler, or nothing to import). "pending" means a
+    #: scan import was shed under load because another import was already
+    #: running — the single `importwork` worker drains these one at a
+    #: time so a fleet reporting at once cannot hold N large crawl
+    #: documents in memory concurrently. "error" is a deferred import that
+    #: failed unexpectedly, left set so a poison result cannot be retried
+    #: forever. Indexed because the worker selects on it every cycle.
+    import_state: Mapped[str | None] = mapped_column(String(16), index=True)
 
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
