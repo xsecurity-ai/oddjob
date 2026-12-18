@@ -34,6 +34,15 @@ Short = Annotated[str, Field(max_length=255)]
 Note = Annotated[str, Field(max_length=65536)]
 FileText = Annotated[str, StringConstraints(strip_whitespace=False), Field(max_length=65536)]
 Identifier = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[\w.-]+$")]
+# A dossier's observation lists (evidence, deployments, attempts, fingerprints,
+# and the per-deployment evidence_ids) are each capped at this many entries.
+# add_observation enforces it so a product observed past the cap on a large or
+# flooded project cannot grow a list beyond the model's limit -- an over-cap
+# list fails Dossier.model_validate on the next refresh and blocks that whole
+# project's software inventory from updating (observed in production: a product
+# whose evidence reached 11000 against this 10000 cap). One constant keeps the
+# model's declared maxima and the add_observation guard in lockstep.
+_OBSERVATION_LIST_CAP = 10000
 README_GUIDANCE = (
     "Start with README.md. Keep it high level: summarize what is known and link to "
     "the files containing detailed research, evidence, and next steps. Use progressive "
@@ -262,7 +271,7 @@ class Deployment(Record):
     unknowns: Note = ""
     assessed_by: Short = ""
     assessed_at: datetime = Field(default_factory=utcnow)
-    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=10000)
+    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
     intelligence: RowIntelligence = Field(default_factory=RowIntelligence)
     documentation: Documentation = Field(default_factory=Documentation)
 
@@ -301,7 +310,7 @@ class Attempt(Record):
     result: Note = ""
     source: Short = ""
     recorded_at: datetime = Field(default_factory=utcnow)
-    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=10000)
+    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
 
 
 class Fingerprint(Record):
@@ -315,7 +324,7 @@ class Fingerprint(Record):
     gaps: Note = ""
     history: Note = ""
     owner: Short = ""
-    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=10000)
+    evidence_ids: list[Identifier] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
 
 
 class Dossier(Record):
@@ -327,10 +336,10 @@ class Dossier(Record):
     references: Note = ""
     completion_criteria: Note = ""
     sample: bool = False
-    deployments: list[Deployment] = Field(default_factory=list, max_length=10000)
-    evidence: list[Evidence] = Field(default_factory=list, max_length=10000)
-    attempts: list[Attempt] = Field(default_factory=list, max_length=10000)
-    fingerprints: list[Fingerprint] = Field(default_factory=list, max_length=10000)
+    deployments: list[Deployment] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
+    attempts: list[Attempt] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
+    fingerprints: list[Fingerprint] = Field(default_factory=list, max_length=_OBSERVATION_LIST_CAP)
 
     @model_validator(mode="after")
     def references_exist(self):
@@ -583,6 +592,18 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
     duplicate = (eid in seen_ev if seen_ev is not None
                  else any(e.id == eid for e in doc.evidence))
     if duplicate:
+        return False
+    if len(doc.evidence) >= _OBSERVATION_LIST_CAP:
+        # Dossier saturated: the model caps evidence (and the deployments and
+        # per-deployment evidence_ids this method also grows) at
+        # _OBSERVATION_LIST_CAP, and an over-cap list fails the Dossier
+        # re-validation import_inventory runs before persisting, which would
+        # block the whole project's software inventory from updating. Evidence
+        # grows at least as fast as deployments and evidence_ids -- every
+        # observation adds one evidence, only a new endpoint adds a deployment
+        # -- so stopping here bounds all three. The first cap-many observations
+        # are kept; a further near-duplicate observation of an already-saturated
+        # product adds little, so it is dropped rather than overflow the list.
         return False
     doc.evidence.append(Evidence(
         id=eid, title=source, source=source, applies_to=endpoint,
