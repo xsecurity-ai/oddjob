@@ -2327,6 +2327,74 @@ if _items:
 st, r = imp("KSEC", KCRAWL, fmt="crawl")
 check("re-importing the crawl does not duplicate the secret",
       (r or {}).get("vulns_created") == 0, str(r)[:200])
+
+# -- secret finding quality: severity by validation state, public-by-design
+#    keys, and Cloudflare challenge-page noise (issues #438, #442, #443) ----
+_SECQ = json.dumps({"urls": ["https://app.acme.example/"], "secrets": [
+    # an unvalidated vendor match -- the default, validate_secrets off --
+    # must be capped at low and labelled, not filed at its critical
+    {"rule": "kingfisher.ibm.1", "kind": "IBM Cloud API Key",
+     "secret": "RAWibmkey000000000000000000000000000000000a",
+     "url": "https://app.acme.example/main.js", "severity": "critical"},
+    # a Ghost-confirmed live key keeps high, and a scanner critical
+    {"rule": "np.github.1", "kind": "GitHub PAT",
+     # built from pieces so no literal ghp_<30+ chars> trips check-secrets.sh
+     "secret": "ghp_live" + "0" * 26 + "ab",
+     "url": "https://app.acme.example/live.js", "severity": "critical",
+     "validation": {"status": "valid", "validator": "github"}},
+    # a rejected key: found but dead -> low, labelled found-not-live
+    {"rule": "np.github.1", "kind": "GitHub PAT",
+     "secret": "ghp_dead" + "0" * 26 + "cd",
+     "url": "https://app.acme.example/dead.js", "severity": "critical",
+     "validation": {"status": "invalid"}},
+    # public-by-design: a PostHog PROJECT key -> info
+    {"rule": "posthog.project", "kind": "PostHog Project Key",
+     "secret": "phc_" + "0" * 40 + "abc",   # built from pieces: vendor-shaped
+     "url": "https://app.acme.example/app.js", "severity": "medium"},
+    # its secret sibling (phx_) must NOT be downgraded to info
+    {"rule": "posthog.personal", "kind": "PostHog Personal Key",
+     "secret": "phx_" + "0" * 40 + "abc",   # (push protection flags a literal phx_)
+     "url": "https://app.acme.example/app.js", "severity": "medium"},
+    # two Cloudflare challenge URLs -> not filed at all
+    {"rule": "kingfisher.supabase.1", "kind": "Supabase Token",
+     "secret": "sbp_" + "0" * 34 + "ef",
+     "url": "https://www.acme.example/?__cf_chl_rt_tk=abc123",
+     "severity": "critical"},
+    {"rule": "kingfisher.ibm.1", "kind": "IBM Cloud API Key",
+     "secret": "RAWibmkey111111111111111111111111111111111b",
+     "url": "https://www.acme.example/cdn-cgi/challenge-platform/h/g/v1",
+     "severity": "critical"},
+]})
+_sq = REGISTRY["crawl"][1](_SECQ)
+check("challenge-page secrets (cdn-cgi + __cf_chl) are dropped, the rest filed",
+      len(_sq.vulns) == 5
+      and all("cf_chl" not in (v.secret_url or "")
+              and "/cdn-cgi/" not in (v.secret_url or "") for v in _sq.vulns),
+      [v.title for v in _sq.vulns])
+_ibm = next((v for v in _sq.vulns if v.secret.startswith("RAWibm")), None)
+check("an unvalidated vendor match is capped at low, not its critical",
+      _ibm is not None and _ibm.severity == "low" and "(unvalidated)" in _ibm.title,
+      (_ibm.severity, _ibm.title) if _ibm else None)
+_live = next((v for v in _sq.vulns if v.secret.startswith("ghp_live")), None)
+check("a Ghost-confirmed key stays high/critical and is labelled confirmed live",
+      _live is not None and _live.severity in ("high", "critical")
+      and "(confirmed live)" in _live.title,
+      (_live.severity, _live.title) if _live else None)
+_dead = next((v for v in _sq.vulns if v.secret.startswith("ghp_dead")), None)
+check("a rejected key is low and labelled found-not-live",
+      _dead is not None and _dead.severity == "low"
+      and "(found, not live)" in _dead.title,
+      (_dead.severity, _dead.title) if _dead else None)
+_phc = next((v for v in _sq.vulns if v.secret.startswith("phc_")), None)
+check("a public-by-design project key is info, with the public note",
+      _phc is not None and _phc.severity == "info"
+      and "(public by design)" in _phc.title
+      and "public by design" in (_phc.description or ""),
+      (_phc.severity, _phc.title) if _phc else None)
+_phx = next((v for v in _sq.vulns if v.secret.startswith("phx_")), None)
+check("...but its secret sibling (phx_) is NOT downgraded to info",
+      _phx is not None and _phx.severity != "info",
+      (_phx.severity, _phx.title) if _phx else None)
 # ======================================================== testssl (TLS posture)
 print("== testssl ==")
 from app.importers import testssl as _tls  # noqa: E402
