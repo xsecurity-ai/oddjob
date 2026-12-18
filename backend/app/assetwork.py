@@ -71,6 +71,7 @@ from .models import (
 from .scope import BARRED
 from .scopegate import as_host, index_for
 from .targetshare import in_project
+from .vulnquery import existing_vuln
 from .weburl import origin_key
 
 log = logging.getLogger("oddjob.assetwork")
@@ -949,9 +950,9 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     copy of every finding.
     """
     eid = f"{f.scanner}:{f.fingerprint}"
-    existing = (await session.execute(
-        select(Vuln).where(Vuln.target_id == target_id,
-                           Vuln.external_id == eid))).scalar_one_or_none()
+    # Tolerant of a duplicated external_id (#441) rather than raising and
+    # crash-looping the worker (#470); see app/vulnquery.
+    existing = await existing_vuln(session, target_id, eid)
 
     async def _keep_secret(vuln_id: int) -> None:
         """Store the credential beside the finding, never inside it.
@@ -1965,9 +1966,7 @@ async def lockfile_leads(session: AsyncSession, project_id: int,
 
         # 1. The file is reachable. Certain, and said first.
         eid = exposed_manifest_id(asset.url)
-        if (await session.execute(select(Vuln).where(
-                Vuln.target_id == tid,
-                Vuln.external_id == eid))).scalar_one_or_none() is None:
+        if await existing_vuln(session, tid, eid) is None:
             session.add(Vuln(
                 target_id=tid,
                 title=f"Dependency manifest served to the internet: "
@@ -1994,9 +1993,7 @@ async def lockfile_leads(session: AsyncSession, project_id: int,
             out["with_cves"] += 1
             for c in triage_order(cves):
                 cid = lockfile_external_id(path, name, version, c["cve"])
-                dup = (await session.execute(select(Vuln).where(
-                    Vuln.target_id == tid,
-                    Vuln.external_id == cid))).scalar_one_or_none()
+                dup = await existing_vuln(session, tid, cid)
                 b = _lockfile_body(name, version, c, asset.url, path)
                 if dup is not None:
                     dup.description = b[:8000]
