@@ -232,6 +232,9 @@ SUITES = [
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.
     "tests/cloudtest.py",
+    # The deferred-import lock and worker: drives both in-process against
+    # the server's database, with the server's own import worker off.
+    "tests/importworktest.py",
 ]
 
 
@@ -250,6 +253,10 @@ SUITE_ENV = {
     # correct: a value that cannot be sealed is not stored in the clear.
     # 32 bytes of a fixed key, for this suite's throwaway database only.
     "tests/desktoprecorderhttp.py": {"ODDJOB_REPORT_KEY": "6b" * 32},
+    # This suite drives the import worker's `_cycle()` itself against the
+    # server's database. The server's own import worker would race it to
+    # drain the `pending` task, so it is left unstarted here.
+    "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
 }
 
 

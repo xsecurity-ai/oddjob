@@ -7126,6 +7126,69 @@ async def _log_cancelled_poc(session: AsyncSession, t: AgentTask,
         url=poc.target_url or None)
 
 
+async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
+                             *, actor: str) -> dict | None:
+    """Parse a finished scan's output and ingest it, as its own step.
+
+    Factored out of `submit_result` so the same import runs from two
+    places with identical behaviour: inline in the result handler on the
+    ordinary low-load path, and from the `importwork` worker when the
+    handler shed the work under load. The caller owns concurrency (the
+    import lock); this function only does the parse-and-write, commits
+    its own result, and never raises on a rejected import — a scan that
+    ran and could not be filed is still evidence and is kept on the task.
+    """
+    from .scans import _run
+    try:
+        # Strict mode with no decisions surveys every unknown host and
+        # writes nothing — which is right for a file from the wrong
+        # project, but wrong for an estate scoped by CIDR whose scan
+        # reports bare addresses the project has never "seen". The scope
+        # list answers for the operator here: in-scope hosts are added,
+        # out-of-scope ones still come back as a survey. See
+        # `_auto_decisions` for the argument.
+        res = await _run(session, pr, t.output, t.import_as,
+                         actor, mode="strict",
+                         decisions=await _auto_decisions(
+                             session, pr, t.output, t.import_as,
+                             target_host=_task_subject(t)),
+                         target_host=_task_subject(t))
+        imported = json.loads(res.model_dump_json())
+        # Said in the log as well as carried in the result. This
+        # is the unattended path -- a nuclei template release
+        # changes the JSON shape, the tool still exits 0, the
+        # import still succeeds, and the standing order goes on
+        # reporting a clean estate to nobody in particular. The
+        # result object is only read by somebody who opens that
+        # task.
+        if res.parsed_nothing:
+            log.warning("task %s: %s", t.id, res.parsed_nothing)
+        t.import_result = json.dumps(imported)
+        if t.import_as == "screenshot":
+            # The pictures are in `web_screenshots` now, so the
+            # base64 copy sitting on this row is a SECOND copy of
+            # every one of them -- the larger one, because base64
+            # is 4/3 of the bytes, and the one nothing reads.
+            # Across an estate photographed a page at a time it
+            # would be the biggest thing in the database.
+            #
+            # Only the payload goes. The URLs, statuses, titles,
+            # digests and the list of pages that could not be
+            # photographed all stay, so the task still says
+            # exactly what it did.
+            from ..importers import screenshot as _shot
+            t.output = _shot.without_images(t.output)
+        await session.commit()
+        return imported
+    except HTTPException as e:
+        # The result is kept either way. A scan that ran and could
+        # not be imported is still evidence; losing it because the
+        # importer disagreed would be the worse outcome.
+        t.import_result = json.dumps({"error": str(e.detail)[:500]})
+        await session.commit()
+        return None
+
+
 @router.post("/tasks/{task_id}/result", response_model=dict)
 async def submit_result(task_id: int, body: ResultIn,
                         a: Agent = Depends(agent_from_key),
@@ -7516,53 +7579,33 @@ async def submit_result(task_id: int, body: ResultIn,
 
     if t.status == "done" and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
-        from .scans import _run
-        try:
-            # Strict mode with no decisions surveys every unknown host and
-            # writes nothing — which is right for a file from the wrong
-            # project, but wrong for an estate scoped by CIDR whose scan
-            # reports bare addresses the project has never "seen". The scope
-            # list answers for the operator here: in-scope hosts are added,
-            # out-of-scope ones still come back as a survey. See
-            # `_auto_decisions` for the argument.
-            res = await _run(session, pr, t.output, t.import_as,
-                             f"ghost:{a.name}", mode="strict",
-                             decisions=await _auto_decisions(
-                                 session, pr, t.output, t.import_as,
-                                 target_host=_task_subject(t)),
-                             target_host=_task_subject(t))
-            imported = json.loads(res.model_dump_json())
-            # Said in the log as well as carried in the result. This
-            # is the unattended path -- a nuclei template release
-            # changes the JSON shape, the tool still exits 0, the
-            # import still succeeds, and the standing order goes on
-            # reporting a clean estate to nobody in particular. The
-            # result object is only read by somebody who opens that
-            # task.
-            if res.parsed_nothing:
-                log.warning("task %s: %s", t.id, res.parsed_nothing)
-            t.import_result = json.dumps(imported)
-            if t.import_as == "screenshot":
-                # The pictures are in `web_screenshots` now, so the
-                # base64 copy sitting on this row is a SECOND copy of
-                # every one of them -- the larger one, because base64
-                # is 4/3 of the bytes, and the one nothing reads.
-                # Across an estate photographed a page at a time it
-                # would be the biggest thing in the database.
-                #
-                # Only the payload goes. The URLs, statuses, titles,
-                # digests and the list of pages that could not be
-                # photographed all stay, so the task still says
-                # exactly what it did.
-                from ..importers import screenshot as _shot
-                t.output = _shot.without_images(t.output)
+        from .. import importwork
+        # Parsing a scan file is the expensive, memory-heavy part of this
+        # handler: the body arrives as one string and `_run` +
+        # `_auto_decisions` expand it into a document several times its
+        # size (and `_auto_decisions` parses it a second time to scope
+        # it). One at a time that is fine. But a whole fleet reporting
+        # large crawls at once put N of those documents in resident
+        # memory together, and the single-worker uvicorn process climbed
+        # from ~100 MB to the OOM killer in minutes — see
+        # app/importwork.py. So: import inline only when no other import
+        # is already running (`begin_if_free` takes the global import
+        # lock without waiting on it). Under concurrency, shed the work —
+        # mark the task and let the one import worker drain it — rather
+        # than hold a second document beside the first. The lock is free
+        # on the ordinary low-load path, so a result posted on its own
+        # (every test does this) still imports synchronously here.
+        if await importwork.begin_if_free():
+            try:
+                imported = await import_scan_result(
+                    session, pr, t, actor=f"ghost:{a.name}")
+            finally:
+                importwork.end()
+        else:
+            t.import_state = "pending"
             await session.commit()
-        except HTTPException as e:
-            # The result is kept either way. A scan that ran and could
-            # not be imported is still evidence; losing it because the
-            # importer disagreed would be the worse outcome.
-            t.import_result = json.dumps({"error": str(e.detail)[:500]})
-            await session.commit()
+            importwork.worker.wake()
+            imported = {"deferred": True}
 
     code = await _project_code(session, t.project_id)
     await broker.publish("agents", action="result", project=code)

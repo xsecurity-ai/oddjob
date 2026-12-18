@@ -155,6 +155,17 @@ async def lifespan(app: FastAPI):
     from .assetwork import worker as asset_worker
     asset_worker.start()
 
+    # Drains scan imports that the result handler shed under load, one at
+    # a time, so a fleet of ghosts reporting large crawls at once cannot
+    # hold a parsed document per in-flight request in memory and OOM the
+    # box. Inert until a result is actually deferred. See app/importwork.py.
+    # `ODDJOB_IMPORT_WORKER=0` leaves it unstarted so a suite can drive its
+    # `_cycle()` by hand against the same database without the server
+    # draining a `pending` task first — importworktest does exactly that.
+    if os.environ.get("ODDJOB_IMPORT_WORKER", "1") != "0":
+        from .importwork import worker as import_worker
+        import_worker.start()
+
     # Known Software, kept current: Oddjob's fingerprint rules over new
     # exchanges, then the same inventory import the button runs. Driven
     # by the change events every import already publishes, debounced per
