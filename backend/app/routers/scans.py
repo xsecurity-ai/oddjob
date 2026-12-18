@@ -24,6 +24,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
@@ -538,23 +539,43 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
                  scanner=scanner, first_seen_at=seen_at,
                  last_seen_at=seen_at,
                  found_by_manifest=run_manifest)
-        session.add(v)
-        res.vulns_created += 1
-        if pv.secret:
-            # Flushed for the id the secret hangs off.
-            await session.flush()
-            await _keep_secret(session, v.id, pv)
-        # Findings are one of only two things that reach Slack. Gathered
-        # here and posted after the commit: a finding announced and then
-        # rolled back is worse than one announced late. The id in the
-        # tuple is pending until that same commit flushes it.
-        if announce is not None:
-            announce.append((pv.severity, target.host, pv.title, pv.port,
-                             pv.protocol, pv.description, v.id))
-        await record(session, target.id, "vuln",
-                     f"{pv.severity.upper()}: {pv.title}"[:400],
-                     detail=pv.description, actor=scan.tool, source=source)
-        return
+        try:
+            # Inside a SAVEPOINT and flushed now, not at commit: the
+            # (target_id, external_id) unique index means a retried submit
+            # that raced an in-flight one (the duplicate this comment block
+            # warned about, #441) makes this INSERT raise rather than fork a
+            # second row. The savepoint keeps that from poisoning the rest
+            # of the import.
+            async with session.begin_nested():
+                session.add(v)
+                await session.flush()
+        except IntegrityError:
+            # Only (target_id, external_id) is unique, so a conflict can
+            # only mean the external_id raced. Reload the winner and fall
+            # through to the amend path below.
+            if not pv.external_id:
+                raise
+            row = (await session.execute(
+                select(Vuln).where(Vuln.target_id == target.id,
+                                   Vuln.external_id == pv.external_id)
+                .order_by(Vuln.id).limit(1))).scalars().first()
+            if row is None:
+                raise
+        else:
+            res.vulns_created += 1
+            if pv.secret:
+                await _keep_secret(session, v.id, pv)
+            # Findings are one of only two things that reach Slack. Gathered
+            # here and posted after the commit: a finding announced and then
+            # rolled back is worse than one announced late. The id in the
+            # tuple is pending until that same commit flushes it.
+            if announce is not None:
+                announce.append((pv.severity, target.host, pv.title, pv.port,
+                                 pv.protocol, pv.description, v.id))
+            await record(session, target.id, "vuln",
+                         f"{pv.severity.upper()}: {pv.title}"[:400],
+                         detail=pv.description, actor=scan.tool, source=source)
+            return
     # Seen again. Recorded before anything else, and whether or not
     # a single field changed: an unchanged finding reported by
     # today's scan is still there, and that is the fact the lifecycle

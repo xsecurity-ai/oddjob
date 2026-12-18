@@ -937,6 +937,7 @@ async def _sync_vulns(session, project_id: int,
     from sqlalchemy import select as _select
 
     from .models import Vuln
+    from .vulnquery import upsert_vuln
 
     wanted = {h: c for h, (_, c) in decided.items()
               if c.verdict in RAISE_VERDICTS}
@@ -951,14 +952,8 @@ async def _sync_vulns(session, project_id: int,
         tid = decided[host][0]
         key = f"{VULN_PREFIX}{host}"
         sev = severity_for(c)
-        v = existing.get(key)
-        if v is None:
-            session.add(Vuln(
-                target_id=tid, title=vuln_title(c), severity=sev,
-                status="open", description=vuln_description(c),
-                remediation=REMEDIATION, remediation_source="scanner",
-                external_id=key))
-        else:
+
+        def _amend(v, tid=tid, c=c, sev=sev) -> None:
             # Facts about DNS are refreshed. `triage` and `status` are
             # not: those are the operator's.
             v.target_id = tid
@@ -966,6 +961,21 @@ async def _sync_vulns(session, project_id: int,
             v.severity = sev
             v.description = vuln_description(c)
             v.remediation = REMEDIATION
+
+        v = existing.get(key)
+        if v is not None:
+            _amend(v)
+        else:
+            # A row this sync did not load is a new finding -- upsert it so
+            # two concurrent takeover syncs cannot both insert the same
+            # (target_id, external_id) row (#441).
+            def _build(tid=tid, c=c, sev=sev, key=key) -> Vuln:
+                return Vuln(
+                    target_id=tid, title=vuln_title(c), severity=sev,
+                    status="open", description=vuln_description(c),
+                    remediation=REMEDIATION, remediation_source="scanner",
+                    external_id=key)
+            await upsert_vuln(session, tid, key, _build, _amend)
         open_now += 1
 
     # Gone from DNS: close, do not delete.

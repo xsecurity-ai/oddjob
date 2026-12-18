@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import lifecycle, manifest
 from .models import Service, Target, Vuln
 from .targetshare import in_project
-from .vulnquery import existing_vuln
+from .vulnquery import upsert_vuln
 
 #: How these findings are attributed, and what a sweep of them is
 #: matched against. NOT `nmap`: a run without the script arguments
@@ -649,13 +649,11 @@ async def record(session: AsyncSession, target_id: int, port: int | None,
     """
     seen_at = seen_at or datetime.now(UTC)
     eid = external_id(port, protocol, f.script)
-    # Oldest-wins on a duplicated external_id (#441) so the backlog sweep
-    # cannot crash-loop the worker on it (#470); see app/vulnquery.
-    row = await existing_vuln(session, target_id, eid)
     body = (f"nmap's {f.script} script reported:\n\n{f.evidence}\n\n"
             f"Found by NSE during service detection — no additional "
             f"traffic was sent to confirm it.")
-    if row is not None:
+
+    def _amend(row: Vuln) -> None:
         row.title, row.severity, row.description = (
             f.title[:1000], f.severity, body[:8000])
         row.last_seen_at = seen_at
@@ -674,14 +672,20 @@ async def record(session: AsyncSession, target_id: int, port: int | None,
         # every later `resolved` to the weaker kind.
         if run_manifest:
             row.found_by_manifest = run_manifest
-        return False
-    session.add(Vuln(
-        target_id=target_id, title=f.title[:1000], severity=f.severity,
-        status="open", port=port, protocol=protocol,
-        description=body[:8000], external_id=eid,
-        scanner=SCANNER, first_seen_at=seen_at, last_seen_at=seen_at,
-        found_by_manifest=run_manifest))
-    return True
+
+    def _build() -> Vuln:
+        return Vuln(
+            target_id=target_id, title=f.title[:1000], severity=f.severity,
+            status="open", port=port, protocol=protocol,
+            description=body[:8000], external_id=eid,
+            scanner=SCANNER, first_seen_at=seen_at, last_seen_at=seen_at,
+            found_by_manifest=run_manifest)
+
+    # upsert so the backlog sweep and a live import racing on the same
+    # script finding amend one row rather than duplicating it (#441); that
+    # duplicate is what used to crash-loop the sweep (#470).
+    _, created = await upsert_vuln(session, target_id, eid, _build, _amend)
+    return created
 
 
 def manifest_detail(args: str | None) -> dict:

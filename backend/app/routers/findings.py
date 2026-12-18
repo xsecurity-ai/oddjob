@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
@@ -2248,8 +2249,18 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
                       session: AsyncSession = Depends(get_session)):
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id, **body.model_dump(exclude={"host"}))
-    session.add(v)
-    await session.flush()
+    try:
+        # Inside a savepoint so the unique (target_id, external_id) index
+        # (#441) turns a duplicate into a clean 409 rather than a 500 at
+        # commit. Only hit when a caller supplies an external_id that is
+        # already on this host; a null external_id is exempt.
+        async with session.begin_nested():
+            session.add(v)
+            await session.flush()
+    except IntegrityError:
+        raise HTTPException(
+            409, "a finding with this external_id already exists on this "
+                 "host; update it instead") from None
     # The exploration graph: a hand-filed finding becomes a `finding` node
     # anchored to its host, so coverage reads it as a finding and the
     # lineage/frontier views can walk it. Additive and best-effort -- it
@@ -2369,8 +2380,15 @@ async def create_secret_finding(body: SecretFindingCreate,
                         path=body.path[:2000] if body.path else None, line=body.line)
     # Sealed when a key is configured, plaintext as before when it is not.
     secretcrypto.apply(sec, body.secret[:8000])
-    session.add(v)
-    await session.flush()                    # the id, so the secret can name it
+    try:
+        # Savepoint so a duplicate external_id (#441) is a 409, not a 500.
+        async with session.begin_nested():
+            session.add(v)
+            await session.flush()            # the id, so the secret can name it
+    except IntegrityError:
+        raise HTTPException(
+            409, "a finding with this external_id already exists on this "
+                 "host; update it instead") from None
     sec.vuln_id = v.id
     session.add(sec)
     await session.flush()                    # before the lineage savepoint,
