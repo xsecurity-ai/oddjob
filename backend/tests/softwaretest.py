@@ -700,5 +700,35 @@ async def in_product():
     await engine.dispose()
 
 run(in_product())
+
+# --- deployments: paging is consistent, and a write is seen at once ---
+# list_deployments caches the built list across the pages of one inventory load
+# (a large project was re-scanning every dossier per page). The cache must slice
+# the pages correctly and must not outlive a write.
+full = call("/api/software/deployments?project=ACME&limit=10000", token=admin).json()
+total = full["total"]
+check("deployments reports a total and returns every row in one page",
+      total > 0 and len(full["items"]) == total and full["next_offset"] is None)
+
+paged, off = [], 0
+while off is not None:
+    pg = call(f"/api/software/deployments?project=ACME&limit=1&offset={off}", token=admin).json()
+    paged += pg["items"]
+    check(f"page at offset {off} reports the same total", pg["total"] == total)
+    off = pg["next_offset"]
+check("paging in ones reassembles the whole list exactly once (cached slices are correct)",
+      sorted(r["id"] for r in paged) == sorted(r["id"] for r in full["items"]))
+
+# A newly registered deployment must appear on the very next read -- the write
+# path invalidates the cache rather than leaving it stale for the TTL.
+call("/api/software/deployments?project=ACME", token=admin)   # warm the cache
+call("/api/targets?project=ACME", "POST", {"host": "cache.acme.example"}, admin)
+call("/api/software/register?project=ACME", "POST", {
+    "name": "Cache-buster", "endpoint": "cache.acme.example:443/tcp"}, admin)
+after = call("/api/software/deployments?project=ACME&limit=10000", token=admin).json()
+check("a registered deployment is visible immediately (write invalidates the cache)",
+      after["total"] == total + 1
+      and any(r["software"] == "Cache-buster" for r in after["items"]))
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
