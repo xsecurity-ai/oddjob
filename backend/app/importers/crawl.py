@@ -371,6 +371,26 @@ def _is_challenge_url(u: str) -> bool:
     return "/cdn-cgi/" in low or "__cf_chl" in low
 
 
+#: Case-insensitive titus rules whose vendor prefix is a fixed case. A
+#: rule written `(?xi)` matches "sbp_", "SBP_" and "Sbp_" alike, but only
+#: one spelling is a real key of that vendor -- the others are
+#: coincidental base64 that happens to start the right way. The Ghost
+#: drops these at the source (ghost/internal/tasks/secretfilter.go,
+#: vendorPrefixes); mirror it here so an older Ghost or an imported crawl
+#: cannot reintroduce them. (issue #439)
+_VENDOR_PREFIX = {
+    "kingfisher.alibabacloud.1": "LTAI",
+    "kingfisher.supabase.1": "sbp_",
+    "kingfisher.confluent.3": "cflt",
+}
+
+
+def _wrong_vendor_case(rule: str, value: str) -> bool:
+    """True when a fixed-case vendor rule matched the wrong-case prefix."""
+    want = _VENDOR_PREFIX.get(rule)
+    return bool(want) and not value.startswith(want)
+
+
 #: Keys that are MEANT to ship to the browser. Filing them as leaks adds
 #: noise to every web engagement, so they go to `info` with a note to
 #: check their restrictions instead of treating them as a breach. Matched
@@ -432,6 +452,10 @@ def _secrets(scan: ParsedScan, raw) -> None:
         if _is_challenge_url(u):
             # A challenge/block page, not the client's content. Drop it
             # rather than file random base64 as a vendor key. (issue #438)
+            continue
+        if _wrong_vendor_case(rule, value):
+            # A case-insensitive vendor rule matched coincidental base64;
+            # only the exact-case prefix is a real key. (issue #439)
             continue
         try:
             host = parse_url(u).host

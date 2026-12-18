@@ -13,6 +13,8 @@ import (
 	titus "github.com/praetorian-inc/titus"
 	ttypes "github.com/praetorian-inc/titus/pkg/types"
 	"github.com/praetorian-inc/titus/pkg/validator"
+
+	"github.com/xsecurity-ai/oddjob/ghost/internal/browserfetch"
 )
 
 // Secret detection over every response the crawl read.
@@ -109,8 +111,16 @@ func (k *katanaSecrets) Close() error {
 	return k.scanner.Close()
 }
 
-func (k *katanaSecrets) Extract(body string, req *http.Request, _ *http.Response) map[string]any {
+func (k *katanaSecrets) Extract(body string, req *http.Request, resp *http.Response) map[string]any {
 	if body == "" || req == nil || req.URL == nil {
+		return nil
+	}
+	// A block or challenge page is the filter's content, not the
+	// client's: scanning it files per-request interstitial base64 as
+	// vendor keys. The URL shape is caught in scan(); a refusing status
+	// with a block signature is caught here, where the response is.
+	// (issue #438)
+	if resp != nil && browserfetch.Blocked(resp.StatusCode, resp.Header, []byte(body)) != "" {
 		return nil
 	}
 	k.scan(body, req.URL.String())
@@ -118,6 +128,12 @@ func (k *katanaSecrets) Extract(body string, req *http.Request, _ *http.Response
 }
 
 func (k *katanaSecrets) scan(body, pageURL string) {
+	// A bot-challenge / block interstitial is not the client's content;
+	// its random base64 body trips the vendor-prefix rules constantly.
+	// (issue #438)
+	if isChallengeURL(pageURL) {
+		return
+	}
 	findings, err := k.scanner.ScanStringWithFindings(context.Background(), body)
 	if err != nil {
 		return
@@ -131,6 +147,18 @@ func (k *katanaSecrets) scan(body, pageURL string) {
 		m := f.Matches[0]
 		val := string(secretValue(m))
 		if val == "" || len(val) > secretMaxLen {
+			continue
+		}
+		// A case-insensitive vendor rule that matched the wrong-case
+		// prefix found coincidental base64, not that vendor's key.
+		// (issue #439)
+		if !prefixCaseOK(m.RuleID, val) {
+			continue
+		}
+		// A match sliced out of a longer run of credential characters
+		// (a challenge token, a base64 blob) is not a credential,
+		// however well its shape fits. (issue #440)
+		if !boundaryOK(m.Snippet.Before, m.Snippet.After) {
 			continue
 		}
 		key := m.RuleID + "\x00" + val
