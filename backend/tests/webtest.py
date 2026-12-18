@@ -2284,4 +2284,22 @@ st, m = call(f"/api/web/mark-login?project={_L}", "POST",
 check("marking a URL the project does not have is a 404", st == 404, str(st))
 
 
+# The three URL listings defer the request/response bodies (the ~8 GB of
+# TOAST on this table) because none of them return a body -- a plain
+# select(WebAddress) detoasted megabytes per row only to drop them (#486).
+# The single-row packet and replay paths deliberately do NOT defer, so the
+# count is exactly three; a fourth would mean a body-serving path lost its
+# bytes, a second-to-none would mean a listing started detoasting again.
+import inspect as _pyinspect  # noqa: E402
+
+from app.routers import web as _webmod  # noqa: E402
+
+_websrc = _pyinspect.getsource(_webmod)
+check("exactly the three URL listings defer the bodies",
+      _websrc.count(".options(*_light())") == 3,
+      f"{_websrc.count('.options(*_light())')} sites")
+check("_light defers four columns (request/response and both sealed forms)",
+      len(_webmod._light()) == 4, str(len(_webmod._light())))
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

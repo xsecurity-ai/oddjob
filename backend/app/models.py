@@ -1892,6 +1892,12 @@ class WebAddress(Base, TimestampMixin):
         # -- see migration 9c2e1f4ab7d3.
         Index("ix_web_addresses_unscanned", "id",
               postgresql_where=text("scanned_at IS NULL")),
+        # The Web -> URLs tab collapses exchanges with GROUP BY
+        # (target_id, url_hash). The separate ix_web_addresses_target_id
+        # and ix_..._url_hash do not serve the pair, so the aggregate was
+        # a full seq-scan + hash-aggregate -- ~21s on 1.39M rows (#486).
+        # Built CONCURRENTLY; see the migration.
+        Index("ix_web_addresses_target_url_hash", "target_id", "url_hash"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

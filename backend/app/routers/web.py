@@ -149,6 +149,21 @@ def _base():
             .join(Project, Project.id == Target.project_id))
 
 
+def _light():
+    """Defer the big bodies for a LISTING query.
+
+    `request`/`response` (and their sealed `*_enc` forms) are the ~8 GB of
+    TOAST on this table, and no listing returns them -- `WebAddressOut` has
+    no body field. A plain `select(WebAddress)` ORM-loads them anyway, so a
+    page detoasted megabytes per row only to drop them (~20s on a large
+    project). The packet and replay endpoints, which DO serve a body, call
+    `_base()` without this and load it the ordinary way.
+    """
+    from sqlalchemy.orm import defer
+    return (defer(WebAddress.request), defer(WebAddress.response),
+            defer(WebAddress.request_enc), defer(WebAddress.response_enc))
+
+
 _HAS_PARAMS_DOC = ("true = only URLs with a query string (input a DAST "
                    "scanner can fuzz); false = only URLs without one")
 _PARAM_DOC = ("only URLs whose query string has this parameter name, "
@@ -218,7 +233,7 @@ async def _scoped(session, user, project, host, q, status_code, status_in,
     # rows stored before that are still in the table, and they are
     # client data -- hidden here rather than deleted by a migration.
     # Nothing that looks like `/OOPU<BS><TAB>**IS` was ever a page.
-    stmt = _base().where(~WebAddress.url.regexp_match(CONTROL_SQL))
+    stmt = _base().options(*_light()).where(~WebAddress.url.regexp_match(CONTROL_SQL))
     vis = await visible_project_ids(session, user)
     if vis is not None:
         stmt = stmt.where(in_projects(vis))
@@ -364,7 +379,7 @@ async def list_web_grouped(
 
     reps = dict(pairs)
     rows = {r[0].id: r for r in (await session.execute(
-        _base().where(WebAddress.id.in_(list(reps))))).all()}
+        _base().options(*_light()).where(WebAddress.id.in_(list(reps))))).all()}
 
     # Distinct verbs and codes per group, in one more query rather than
     # one per row.
@@ -497,8 +512,8 @@ async def web_by_url(
     vis = await visible_project_ids(session, user)
     if vis is not None and not await visible_to(session, t, vis):
         raise HTTPException(404, "no such target")
-    stmt = (_base().where(WebAddress.target_id == target_id,
-                          WebAddress.url_hash == url_key(url))
+    stmt = (_base().options(*_light()).where(WebAddress.target_id == target_id,
+                                             WebAddress.url_hash == url_key(url))
             .order_by(WebAddress.id))
     total = int((await session.execute(
         select(func.count()).select_from(stmt.subquery()))).scalar_one())
