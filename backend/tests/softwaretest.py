@@ -623,6 +623,35 @@ check("the duplicate observations were deduped under the index",
       f"ev={len(_p0.evidence)} dep={len(_p0.deployments)}")
 
 
+# A dossier must never grow an observation list past the model's cap.
+# add_observation appended without bound, so a product observed past the cap on
+# a large or flooded project overflowed Dossier.evidence and then failed the
+# re-validation import_inventory runs before persisting -- which blocked that
+# whole project's software inventory from updating (seen in production: a
+# product whose evidence reached 11000 against the 10000 cap). Fill a
+# dossier exactly to the cap, then prove a further observation is refused and
+# the dossier still re-validates the way import_inventory's persist step does.
+from app.software import _OBSERVATION_LIST_CAP as _CAP  # noqa: E402
+
+_sat = _Dossier(name="saturated")
+_sat_seen: set = set()
+_sat_deps: dict = {}
+_all_added = True
+for _j in range(_CAP):
+    if not _add_obs(_sat, f"https://e{_j}.acme.example/", "v1", "scan",
+                    _dt(2026, 1, 1, tzinfo=_UTC), f"obs {_j}",
+                    seen_ev=_sat_seen, dep_by_ep=_sat_deps):
+        _all_added = False
+check("a dossier fills exactly to the observation cap", _all_added and len(_sat.evidence) == _CAP)
+_overflow = _add_obs(_sat, "https://overflow.acme.example/", "v1", "scan",
+                     _dt(2026, 1, 2, tzinfo=_UTC), "one past the cap",
+                     seen_ev=_sat_seen, dep_by_ep=_sat_deps)
+check("add_observation refuses to overflow a saturated dossier",
+      _overflow is False and len(_sat.evidence) == _CAP)
+check("a cap-sized dossier still re-validates (import_inventory's persist step)",
+      len(_Dossier.model_validate(_sat.model_dump()).evidence) == _CAP)
+
+
 async def in_product():
     from sqlalchemy import select
 
