@@ -71,7 +71,7 @@ from .models import (
 from .scope import BARRED
 from .scopegate import as_host, index_for
 from .targetshare import in_project
-from .vulnquery import existing_vuln
+from .vulnquery import upsert_vuln
 from .weburl import origin_key
 
 log = logging.getLogger("oddjob.assetwork")
@@ -949,10 +949,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     an unchanged file therefore amends rather than growing a second
     copy of every finding.
     """
-    eid = f"{f.scanner}:{f.fingerprint}"
-    # Tolerant of a duplicated external_id (#441) rather than raising and
-    # crash-looping the worker (#470); see app/vulnquery.
-    existing = await existing_vuln(session, target_id, eid)
+    eid = f"{f.scanner}:{f.fingerprint}"[:128]
 
     async def _keep_secret(vuln_id: int) -> None:
         """Store the credential beside the finding, never inside it.
@@ -985,34 +982,38 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     # static-analysis finding is still there, and a shared name would
     # let either resolve the other's work.
     now = datetime.now(UTC)
-    if existing is not None:
-        existing.description = body[:8000]
-        existing.severity = _severity_floor(f.severity)
-        existing.last_seen_at = now
-        if existing.first_seen_at is None:
-            existing.first_seen_at = now
-        if not existing.scanner:
-            existing.scanner = f.scanner[:64]
-        existing.found_by_manifest = manifest.build(f.scanner)[0]
-        if asset_id and not existing.asset_id:
-            existing.asset_id = asset_id
-        await _keep_secret(existing.id)
-        return False
-    v = Vuln(target_id=target_id, title=f.title[:1000],
-             severity=_severity_floor(f.severity), status="open",
-             description=body[:8000], external_id=eid[:128],
-             scanner=f.scanner[:64], first_seen_at=now, last_seen_at=now,
-             found_by_manifest=manifest.build(f.scanner)[0],
-             # Which bundle it came out of, where there is one. NULL
-             # for a page finding: a page is not an asset, and the
-             # two being indistinguishable is what made the secret
-             # source viewer claim deleted evidence.
-             asset_id=asset_id)
-    session.add(v)
-    # Flushed so the row has an id to hang the secret off.
-    await session.flush()
+
+    def _amend(v: Vuln) -> None:
+        v.description = body[:8000]
+        v.severity = _severity_floor(f.severity)
+        v.last_seen_at = now
+        if v.first_seen_at is None:
+            v.first_seen_at = now
+        if not v.scanner:
+            v.scanner = f.scanner[:64]
+        v.found_by_manifest = manifest.build(f.scanner)[0]
+        if asset_id and not v.asset_id:
+            v.asset_id = asset_id
+
+    def _build() -> Vuln:
+        return Vuln(
+            target_id=target_id, title=f.title[:1000],
+            severity=_severity_floor(f.severity), status="open",
+            description=body[:8000], external_id=eid,
+            scanner=f.scanner[:64], first_seen_at=now, last_seen_at=now,
+            found_by_manifest=manifest.build(f.scanner)[0],
+            # Which bundle it came out of, where there is one. NULL
+            # for a page finding: a page is not an asset, and the
+            # two being indistinguishable is what made the secret
+            # source viewer claim deleted evidence.
+            asset_id=asset_id)
+
+    # upsert so a concurrent import of the same finding (#441) amends the
+    # existing row instead of racing past the check and duplicating it;
+    # the returned vuln is flushed, so its id is ready for the secret.
+    v, created = await upsert_vuln(session, target_id, eid, _build, _amend)
     await _keep_secret(v.id)
-    return True
+    return created
 
 
 # ------------------------------------------------------------- pages
@@ -1680,24 +1681,28 @@ async def library_leads(session: AsyncSession, project_id: int,
                     out["unattributable"] += 1
                     continue
                 eid = library_external_id(name, version, c["cve"])
-                dup = (await session.execute(
-                    select(Vuln).where(Vuln.target_id == tid,
-                                       Vuln.external_id == eid))
-                ).scalar_one_or_none()
                 body = _library_body(name, version, c, a.url)
-                if dup is not None:
-                    dup.description = body[:8000]
-                    continue
-                session.add(Vuln(
-                    target_id=tid,
-                    title=f"{name} {version} — {c['cve']}"[:1000],
-                    severity=_severity_floor(c.get("severity") or "info"),
-                    # `unconfirmed`, deliberately: a backported fix
-                    # leaves the version string alone, and nothing
-                    # here has tested the library is reachable in a
-                    # way that matters.
-                    status="open", external_id=eid, description=body[:8000]))
-                out["findings"] += 1
+
+                def _build_lib(tid=tid, eid=eid, name=name, version=version,
+                               c=c, body=body) -> Vuln:
+                    return Vuln(
+                        target_id=tid,
+                        title=f"{name} {version} — {c['cve']}"[:1000],
+                        severity=_severity_floor(c.get("severity") or "info"),
+                        # `unconfirmed`, deliberately: a backported fix
+                        # leaves the version string alone, and nothing
+                        # here has tested the library is reachable in a
+                        # way that matters.
+                        status="open", external_id=eid,
+                        description=body[:8000])
+
+                # upsert: a concurrent correlation pass amends rather than
+                # racing past the check and duplicating the CVE row (#441).
+                _, created = await upsert_vuln(
+                    session, tid, eid, _build_lib,
+                    lambda v, body=body: setattr(v, "description", body[:8000]))
+                if created:
+                    out["findings"] += 1
     await session.commit()
     return out
 
@@ -1966,15 +1971,23 @@ async def lockfile_leads(session: AsyncSession, project_id: int,
 
         # 1. The file is reachable. Certain, and said first.
         eid = exposed_manifest_id(asset.url)
-        if await existing_vuln(session, tid, eid) is None:
-            session.add(Vuln(
+
+        def _build_exposed(tid=tid, eid=eid, path=path, asset=asset,
+                           pairs=pairs) -> Vuln:
+            return Vuln(
                 target_id=tid,
                 title=f"Dependency manifest served to the internet: "
                       f"{path.rsplit('/', 1)[-1]}"[:1000],
                 severity="low", status="open", external_id=eid,
                 scanner=LOCKFILE_SCANNER,
                 first_seen_at=datetime.now(UTC), last_seen_at=datetime.now(UTC),
-                description=_exposed_body(asset.url, path, pairs)[:8000]))
+                description=_exposed_body(asset.url, path, pairs)[:8000])
+
+        # Insert-once: a re-exposure of the same file amends nothing, but
+        # upsert keeps two concurrent passes from both inserting (#441).
+        _, created = await upsert_vuln(
+            session, tid, eid, _build_exposed, lambda v: None)
+        if created:
             out["exposed"] += 1
 
         # 2. What it pins.
@@ -1993,25 +2006,29 @@ async def lockfile_leads(session: AsyncSession, project_id: int,
             out["with_cves"] += 1
             for c in triage_order(cves):
                 cid = lockfile_external_id(path, name, version, c["cve"])
-                dup = await existing_vuln(session, tid, cid)
                 b = _lockfile_body(name, version, c, asset.url, path)
-                if dup is not None:
-                    dup.description = b[:8000]
-                    continue
-                session.add(Vuln(
-                    target_id=tid,
-                    title=f"{name} {version} pinned by "
-                          f"{path.rsplit('/', 1)[-1]} — {c['cve']}"[:1000],
-                    # One step below what `library_leads` would give
-                    # the same CVE. A build-time dependency is not a
-                    # running one, and the body says so.
-                    severity=_one_below(c.get("severity") or "info"),
-                    status="open", external_id=cid,
-                    scanner=LOCKFILE_SCANNER,
-                    first_seen_at=datetime.now(UTC),
-                    last_seen_at=datetime.now(UTC),
-                    description=b[:8000]))
-                out["findings"] += 1
+
+                def _build_lock(tid=tid, cid=cid, name=name, version=version,
+                                path=path, c=c, b=b) -> Vuln:
+                    return Vuln(
+                        target_id=tid,
+                        title=f"{name} {version} pinned by "
+                              f"{path.rsplit('/', 1)[-1]} — {c['cve']}"[:1000],
+                        # One step below what `library_leads` would give
+                        # the same CVE. A build-time dependency is not a
+                        # running one, and the body says so.
+                        severity=_one_below(c.get("severity") or "info"),
+                        status="open", external_id=cid,
+                        scanner=LOCKFILE_SCANNER,
+                        first_seen_at=datetime.now(UTC),
+                        last_seen_at=datetime.now(UTC),
+                        description=b[:8000])
+
+                _, created = await upsert_vuln(
+                    session, tid, cid, _build_lock,
+                    lambda v, b=b: setattr(v, "description", b[:8000]))
+                if created:
+                    out["findings"] += 1
     await session.commit()
     return out
 

@@ -1084,7 +1084,20 @@ class PortScanCoverage(Base):
 
 class Vuln(Base, TimestampMixin):
     __tablename__ = "vulns"
-    __table_args__ = (Index("ix_vulns_target_sev", "target_id", "severity"),)
+    __table_args__ = (
+        Index("ix_vulns_target_sev", "target_id", "severity"),
+        # The finding de-duplication key, enforced at the database so the
+        # concurrent-import race can no longer leave two rows sharing it
+        # (#441). Partial -- NULL external_id (manual/agent findings) is not
+        # de-duplicated, so those rows are exempt. Write through
+        # `app.vulnquery.upsert_vuln`, which turns the losing INSERT's
+        # IntegrityError back into an amend. Mirrored by migration
+        # 791305112fc6; keep the two in step.
+        Index("uq_vulns_target_external_id", "target_id", "external_id",
+              unique=True,
+              sqlite_where=text("external_id IS NOT NULL"),
+              postgresql_where=text("external_id IS NOT NULL")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     target_id: Mapped[int] = mapped_column(

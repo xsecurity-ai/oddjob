@@ -60,6 +60,7 @@ from ..scope import BARRED
 from ..scopegate import index_for
 from ..security import effective_role, get_current_user, is_site_admin_member
 from ..targetshare import in_project
+from ..vulnquery import upsert_vuln
 
 router = APIRouter(prefix="/api/bulk", tags=["bulk"])
 
@@ -328,11 +329,30 @@ async def bulk_import(payload: BulkPayload,
                 cur = by_ext.get(data["external_id"])
             else:
                 cur = by_title.get((t_id, data["title"]))
-            if cur is None:
+            if cur is None and data.get("external_id"):
+                # A new row WITH an external_id: upsert, so a second bulk
+                # request racing this one amends rather than tripping the
+                # unique index (#441). The title-only path below has no
+                # such index and stays a plain insert.
+                ext = data["external_id"]
+
+                def _build(t_id=t_id, data=data) -> Vuln:
+                    return Vuln(target_id=t_id, **data)
+
+                def _amend(v, data=data) -> None:
+                    _set_if_given(v, data, VULN_FIELDS)
+
+                cur, was_created = await upsert_vuln(
+                    session, t_id, ext, _build, _amend)
+                by_ext[ext] = cur
+                by_title[(t_id, data["title"])] = cur
+                if was_created:
+                    created["vulns"] += 1
+                else:
+                    updated["vulns"] += 1
+            elif cur is None:
                 cur = Vuln(target_id=t_id, **data)
                 session.add(cur)
-                if data.get("external_id"):
-                    by_ext[data["external_id"]] = cur
                 by_title[(t_id, data["title"])] = cur
                 created["vulns"] += 1
             else:

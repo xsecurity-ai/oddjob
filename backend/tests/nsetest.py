@@ -456,15 +456,19 @@ check("the sweep read the services carrying script output", _seen >= 2, _seen)
 check("...and found nothing new, because the import already had it",
       _new == 0, _new)
 
-# -- a duplicated external_id must not crash the lookup (issues #441, #470) --
-# external_id is a soft upsert key, not a DB unique constraint, so a
-# concurrent import race can leave two rows sharing it. The workers' old
-# scalar_one_or_none() then RAISED MultipleResultsFound and crash-looped;
-# existing_vuln() returns the oldest instead so the worker survives.
+# -- existing_vuln stays tolerant of a LEGACY duplicated external_id --
+# The unique index from migration 791305112fc6 means a duplicate can no
+# longer be created (that is tested in vulndedupetest). But a row pair
+# that predates the index could still be in an old database, and
+# existing_vuln must not crash on it -- it returns the oldest. To make a
+# pair the index would now refuse, drop the index inside this
+# transaction (Postgres DDL is transactional) and roll the whole thing
+# back, which restores it.
 from datetime import UTC as _UTC  # noqa: E402
 from datetime import datetime as _dt
 
 from sqlalchemy import select as _sa_select  # noqa: E402
+from sqlalchemy import text as _sa_text
 
 from app.models import Target as _Target  # noqa: E402
 from app.models import Vuln as _Vuln
@@ -473,6 +477,7 @@ from app.vulnquery import existing_vuln as _existing_vuln  # noqa: E402
 
 async def _dup_tolerance():
     async with SessionLocal() as s:
+        await s.execute(_sa_text("DROP INDEX uq_vulns_target_external_id"))
         tid = (await s.execute(_sa_select(_Target.id).limit(1))).scalar_one()
         eid, now = "dup-test:same-external-id", _dt.now(_UTC)
         rows = [_Vuln(target_id=tid, title=f"dup {n}", severity="low",
@@ -487,12 +492,12 @@ async def _dup_tolerance():
         except Exception:  # noqa: BLE001 -- the whole point is it must not
             got, raised = None, True
         ids = sorted(r.id for r in rows)
-        await s.rollback()   # leave the test DB as we found it
+        await s.rollback()   # restores the index and discards the pair
         return raised, (got.id if got else None), ids
 
 
 _raised, _gotid, _dupids = asyncio.run(_dup_tolerance())
-check("a duplicated external_id does not raise -- the worker survives it",
+check("a legacy duplicated external_id does not raise the lookup",
       not _raised)
 check("...and the lookup returns the OLDEST of the duplicates",
       _gotid == _dupids[0], (_gotid, _dupids))
