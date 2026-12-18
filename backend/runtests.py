@@ -67,6 +67,7 @@ SUITES = [
     "tests/authtest.py",
     "tests/featuretest.py",
     "tests/settingstest.py",
+    "tests/retentiontest.py",
     "tests/magictest.py",
     # No server and no database: it calls `app.hosts` directly, because
     # the harness sets ODDJOB_ALLOW_LOOPBACK_TARGETS and this is what

@@ -229,20 +229,34 @@ async def lifespan(app: FastAPI):
                     # larger: 13 GB of scanner stdout against 262 MB
                     # of audit rows.
                     from .tasking import (
-                        DEFAULT_OUTPUT_RETAIN_DAYS,
+                        output_retain_days,
                         prune_task_output,
                     )
-                    rows, freed = await prune_task_output(s)
+                    out_days = await output_retain_days(s)
+                    rows, freed = await prune_task_output(s, out_days)
                     if rows:
-                        print(f"tasks: dropped raw output from {rows} "
+                        print(f"tasks: dropped raw bodies from {rows} "
                               f"finished task(s), {freed // 1048576} MB")
                         await _audit.record(
                             s, "backend", "task.output.prune",
-                            detail=f"dropped the raw output of {rows} "
+                            detail=f"dropped the raw bodies of {rows} "
                                    f"task(s) finished more than "
-                                   f"{DEFAULT_OUTPUT_RETAIN_DAYS} days "
+                                   f"{out_days} days "
                                    f"ago, freeing {freed // 1048576} MB",
                             commit=True)
+
+                    # The opt-in telemetry sweeps: events, ghost debug
+                    # logs, per-task resource samples. Each is off until a
+                    # window is set in settings (see app/retention.py), so
+                    # this does nothing on a default install.
+                    from . import retention
+                    for key, n in (await retention.sweep(s)).items():
+                        table = key.rsplit(".", 1)[0]
+                        print(f"retention: pruned {n} row(s) from {table}")
+                        await _audit.record(
+                            s, "backend", "retention.prune",
+                            detail=f"pruned {n} row(s) from {table} past "
+                                   "its configured window", commit=True)
             except asyncio.CancelledError:
                 raise
             except Exception as e:               # noqa: BLE001
