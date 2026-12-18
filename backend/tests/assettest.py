@@ -2529,8 +2529,8 @@ check("a VERIFIED credential is critical",
       _th[0].severity == "critical", _th[0].severity)
 check("...and says the provider accepted it",
       "ACCEPTED" in _th[0].detail, _th[0].detail[:80])
-check("an UNVERIFIED one is not critical",
-      _th[1].severity == "medium", _th[1].severity)
+check("an UNVERIFIED one is capped at low",
+      _th[1].severity == "low", _th[1].severity)
 # The two must never be reported alike: that is the whole point of
 # running trufflehog beside detect-secrets.
 check("...so verified and unverified never share a severity",

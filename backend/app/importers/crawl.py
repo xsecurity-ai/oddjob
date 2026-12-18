@@ -347,8 +347,54 @@ def _references(scan: ParsedScan, pages: list, specs) -> None:
                              "(headless crawl)"))
 
 
-#: A secret the crawl found, by how far it was confirmed.
-_LIVE = {"valid": "high", "invalid": "low"}
+#: Severity rank, lowest to highest, for flooring a validated secret.
+_SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _at_least(sev: str, floor: str) -> str:
+    """Whichever of `sev` and `floor` ranks higher."""
+    return sev if _SEV_RANK.get(sev, 0) >= _SEV_RANK.get(floor, 0) else floor
+
+
+def _is_challenge_url(u: str) -> bool:
+    """A bot-challenge / block page, not the client's content.
+
+    Its body is per-request random base64, so the vendor-prefix rules
+    hit it constantly -- 72 of 74 un-triaged false positives on one
+    engagement came from Cloudflare challenge responses. `app/blocked.py`
+    classifies them by status + headers + body; here, at import time, all
+    we have is the URL, so match the two URL shapes the challenge flow
+    produces: the `/cdn-cgi/` service path and the `__cf_chl_*` query
+    tokens. (issue #438, server side)
+    """
+    low = u.lower()
+    return "/cdn-cgi/" in low or "__cf_chl" in low
+
+
+#: Keys that are MEANT to ship to the browser. Filing them as leaks adds
+#: noise to every web engagement, so they go to `info` with a note to
+#: check their restrictions instead of treating them as a breach. Matched
+#: on the value's own prefix in its canonical case -- a real key always
+#: carries it -- which also keeps a differently-cased collision in random
+#: base64 from mattering. The secret siblings are excluded first so a real
+#: credential is never downgraded. (issue #442)
+_PUBLIC_VALUE_PREFIXES = ("phc_", "pk_live_", "pk_test_", "NRJS-", "AIza")
+_SECRET_SIBLING_PREFIXES = ("phx_", "sk_", "rk_")
+_PUBLIC_NOTE = ("Client-side key, public by design: it is shipped to the "
+                "browser deliberately. Check its restrictions (allowed "
+                "referrers / APIs, quota abuse) rather than treating it as "
+                "a leak.")
+
+
+def _public_by_design(value: str) -> bool:
+    v = value.strip()
+    if any(v.startswith(p) for p in _SECRET_SIBLING_PREFIXES):
+        return False
+    if any(v.startswith(p) for p in _PUBLIC_VALUE_PREFIXES):
+        return True
+    # A Sentry DSN carries only the public key half, in a URL.
+    vl = v.lower()
+    return vl.startswith("http") and "sentry.io" in vl
 
 
 def _secrets(scan: ParsedScan, raw) -> None:
@@ -361,10 +407,17 @@ def _secrets(scan: ParsedScan, raw) -> None:
     already read it; the description carries a redaction and never
     the value.
 
-    Severity is the scanner's own suggestion, raised to high when the
-    Ghost confirmed the key live and lowered to low when the issuer
-    rejected it -- "this key was found and is dead" is still worth
-    recording, since it was published, but it is not urgent.
+    Severity says how far the match was confirmed, which is the only
+    honest thing a regex hit can claim. A key the Ghost confirmed live
+    is high, or critical where the scanner already said so for a
+    cloud/admin kind. Everything else is capped at `low`: a rejected
+    key ("found, not live" -- still worth recording, it was published,
+    but not urgent) and, crucially, an UNVALIDATED one, which is the
+    default since `validate_secrets` is usually off. An unchecked
+    vendor-prefix match is "found, not checked", not a live credential;
+    filing it at the scanner's suggested critical is what buried a vuln
+    list under Cloudflare noise. A key that is public by design goes to
+    `info`. (issues #442, #443)
     """
     if not isinstance(raw, list):
         return
@@ -376,6 +429,10 @@ def _secrets(scan: ParsedScan, raw) -> None:
         rule = str(rec.get("rule") or "")[:120]
         if not value or not u or not rule:
             continue
+        if _is_challenge_url(u):
+            # A challenge/block page, not the client's content. Drop it
+            # rather than file random base64 as a vendor key. (issue #438)
+            continue
         try:
             host = parse_url(u).host
         except BadUrl:
@@ -385,8 +442,17 @@ def _secrets(scan: ParsedScan, raw) -> None:
         kind = str(rec.get("kind") or rule)[:200]
         val = rec.get("validation") if isinstance(rec.get("validation"), dict) else {}
         status = str(val.get("status") or "")
-        sev = _LIVE.get(status) or norm_severity(rec.get("severity"),
-                                                 default="medium")
+        public = _public_by_design(value)
+        if public:
+            sev = "info"
+        elif status == "valid":
+            # Only a Ghost-confirmed live key goes high/critical; keep a
+            # scanner-assigned critical for a cloud/admin kind, floor at high.
+            sev = _at_least(norm_severity(rec.get("severity"), default="high"),
+                            "high")
+        else:
+            # Unvalidated or rejected: capped at low. (issue #443)
+            sev = "low"
         also = [str(x) for x in (rec.get("also_at") or [])][:20]
         line = rec.get("line") if isinstance(rec.get("line"), int) else None
         desc = [f"Detector: {kind} ({rule}), found by the crawler's "
@@ -395,6 +461,8 @@ def _secrets(scan: ParsedScan, raw) -> None:
                 f"Value: {redact(value)}. The full value is stored against "
                 "this finding and is shown by the Reveal button, which is "
                 "recorded in the audit log."]
+        if public:
+            desc.append(_PUBLIC_NOTE)
         if also:
             desc.append("Also served by: " + ", ".join(also))
         if status:
@@ -405,7 +473,17 @@ def _secrets(scan: ParsedScan, raw) -> None:
                 + (f", contacting {contacted}" if contacted else "")
                 + (f" -- {str(val.get('message'))[:300]}"
                    if val.get("message") else ""))
-        title = f"{kind} in {u}" + (" (confirmed live)" if status == "valid" else "")
+        # The list must say which of three answers this is: found and
+        # confirmed, found and dead, or found but never checked.
+        if public:
+            state = " (public by design)"
+        elif status == "valid":
+            state = " (confirmed live)"
+        elif status == "invalid":
+            state = " (found, not live)"
+        else:
+            state = " (unvalidated)"
+        title = f"{kind} in {u}" + state
         scan.vulns.append(ParsedVuln(
             host=host, title=title[:1000], severity=sev,
             description="\n\n".join(desc)[:8000],

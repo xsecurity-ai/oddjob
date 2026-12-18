@@ -714,8 +714,10 @@ def parse_trufflehog(raw: str) -> list[Finding]:
     a string looks like an AWS key; trufflehog can say it IS one,
     because it asked AWS. That is the difference between a finding and
     a morning spent on an example key from a README, so a verified
-    result is `critical` and an unverified one is `medium` -- never
-    the same severity, whatever the detector.
+    result is `critical` and an unverified one is `low` -- never
+    the same severity, whatever the detector. An unverified match is
+    "found, not checked", not a live credential, and capping it at low
+    keeps it off the top of a list it has not earned. (issue #443)
     """
     out: list[Finding] = []
     for line in (raw or "").splitlines():
@@ -745,8 +747,9 @@ def parse_trufflehog(raw: str) -> list[Finding]:
             title=(f"{det} credential"
                    + (" (verified live)" if verified else " (unverified)")),
             # Verified means the provider accepted it. Nothing else
-            # this codebase reports gets to be critical on its own.
-            severity="critical" if verified else "medium",
+            # this codebase reports gets to be critical on its own, and
+            # an unverified match is capped at low. (issue #443)
+            severity="critical" if verified else "low",
             path=path,
             line=line_no,
             detail=(f"trufflehog detector {det!r}. "
