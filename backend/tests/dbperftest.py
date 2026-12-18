@@ -364,7 +364,10 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
 )
 
 from app.models import Target, WebAddress  # noqa: E402
-from app.webtargets import discoverable  # noqa: E402
+from app.webtargets import (  # noqa: E402
+    discoverable,
+    invalidate_discoverable,
+)
 
 
 async def shared_origin():
@@ -461,7 +464,79 @@ async def shared_origin():
     await eng.dispose()
 
 
+# `discoverable` is on the hot /probe-pending path: every ghost poll used
+# to re-scan the whole project's services and web rows -- on production
+# ~8s of total_exec_time across ~72k calls, two of the three heaviest
+# reads on the database. It now caches per project, and `scans.ingest`
+# drops that cache when an import lands so a just-found host is offered
+# for probing on the very next poll rather than after the TTL.
+async def discoverable_cache():
+    import hashlib
+
+    from app.webtargets import _disc_cache
+
+    # The cache is keyed by project id, so the section above left project
+    # 1 in it. The no-argument form clears every project.
+    invalidate_discoverable()
+    check("clearing drops every cached project", not _disc_cache)
+
+    eng = await emptied_engine()
+    mk = async_sessionmaker(eng, expire_on_commit=False)
+
+    def web(target, url):
+        return WebAddress(
+            target_id=target.id, url=url,
+            url_hash=hashlib.sha256(url.encode()).hexdigest(),
+            exchange_hash=hashlib.sha256(
+                f"{target.id}{url}".encode()).hexdigest())
+
+    async with mk() as s:
+        s.add(Project(code="CACHE", name="Cache"))
+        await s.flush()
+        t1 = Target(project_id=1, host="one.acme.example", kind="host")
+        s.add(t1)
+        await s.flush()
+        s.add(web(t1, "https://one.acme.example/"))
+        await s.commit()
+
+        first = await discoverable(s, 1)
+        check("the one origin is found",
+              set(first) == {"https://one.acme.example/"}, sorted(first))
+
+        # A SECOND host appears and commits, but nothing invalidates.
+        t2 = Target(project_id=1, host="two.acme.example", kind="host")
+        s.add(t2)
+        await s.flush()
+        s.add(web(t2, "https://two.acme.example/"))
+        await s.commit()
+
+        cached = await discoverable(s, 1)
+        check("within the TTL the cached map is served, the new host absent",
+              set(cached) == {"https://one.acme.example/"}, sorted(cached))
+
+        # A caller that mutates what a hit returns must not corrupt the
+        # shared cached map that the next hit copies from.
+        cached["https://one.acme.example/"].append("tampered")
+        cached["injected"] = ["x"]
+        again = await discoverable(s, 1)
+        check("a caller mutating the result cannot corrupt the cache",
+              set(again) == {"https://one.acme.example/"}
+              and again["https://one.acme.example/"] == ["one.acme.example"],
+              again)
+
+        # Invalidation forces the recompute that now sees both -- this is
+        # what `scans.ingest` does after an import.
+        invalidate_discoverable(1)
+        fresh = await discoverable(s, 1)
+        check("after invalidation both origins are present",
+              set(fresh) == {"https://one.acme.example/",
+                             "https://two.acme.example/"}, sorted(fresh))
+    await eng.dispose()
+    invalidate_discoverable()
+
+
 _aio.run(shared_origin())
+_aio.run(discoverable_cache())
 
 
 

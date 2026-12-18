@@ -74,6 +74,7 @@ from ..scopegate import index_for
 from ..security import get_current_user, require_project
 from ..targetshare import in_project
 from ..timeline import record
+from ..webtargets import invalidate_discoverable
 from ..weburl import BadUrl, exchange_key, merge_sources, url_key
 from ..weburl import parse as parse_url
 
@@ -1248,6 +1249,13 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
     await session.commit()
     for ch in ("targets", "services", "vulns", "credentials", "web"):
         await broker.publish(ch, action="import", project=project.code)
+    # This import may have added services or web rows, so the origin map
+    # that `webtargets.discoverable` caches for probe/crawl planning is now
+    # stale. Drop it rather than wait out its TTL, so a host this scan just
+    # found is offered for probing on the very next /probe-pending poll.
+    # Every bulk importer funnels through `ingest`, so this one call covers
+    # the HTTP import, the ghost-result path and the nmap/report imports.
+    invalidate_discoverable(project.id)
 
     # After the commit, so nothing is announced that did not land. An
     # import of a large scan can create thousands of findings and
