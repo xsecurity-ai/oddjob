@@ -1138,6 +1138,22 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
         creds=creds_by_host)
 
 
+async def _has_live_fleet(session: AsyncSession, project_id: int) -> bool:
+    """Whether the project has a ghost that could actually run a task now.
+
+    `status = online` is the link state, and a paused agent keeps it; but
+    dispatch skips a paused agent, so an online-but-paused fleet can run
+    nothing. Both conditions together, so "live" means "could pick up a
+    task" rather than merely "has reported in recently". Cheap (one
+    indexed lookup), so the worker can ask it before the snapshot that
+    plans the work rather than after.
+    """
+    return (await session.execute(
+        select(Agent.id).where(Agent.project_id == project_id,
+                               Agent.status == "online",
+                               Agent.paused_at.is_(None)).limit(1))).first() is not None
+
+
 async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
     """Evaluate one project's policies and queue what the gate allows.
 
@@ -1236,19 +1252,33 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         await session.rollback()
         log.warning("scope materialisation: %s", e)
 
-    snap = await snapshot(session, pr)
-    want = plan(snap)
-    if not want:
-        return {}
-
     # Nothing is queued at all with no ghost to run it. The tasks would
     # sit in the queue and be perfectly valid, but "25 queued" against
     # an empty fleet every minute is a queue nobody asked for by the
     # time anyone brings an agent up.
-    live = (await session.execute(
-        select(Agent.id).where(Agent.project_id == pr.id,
-                               Agent.status == "online").limit(1))).first()
-    if live is None:
+    #
+    # Checked BEFORE the snapshot, not after: `snapshot` builds the whole
+    # crawl-seed/tasked-subject view of the estate, which on a large
+    # project is hundreds of megabytes a cycle, and a project with no
+    # live ghost has nothing to do with it. Building it first and then
+    # discovering there is no fleet was pure cost -- a reporting fleet
+    # that was all paused drove the single-worker process to the OOM
+    # killer here, one bloated snapshot per cycle, for work nothing could
+    # run.
+    #
+    # And "live" means `paused_at IS NULL`, not just `status = online`: a
+    # paused agent still reports `online` (that is its link state) but
+    # dispatch skips it (see the paused guard in routers/agents), so a
+    # fleet that is online-but-paused can run nothing. Treating it as live
+    # queued auto-tasks nobody could pick up AND paid for the snapshot to
+    # plan them -- the same "queue nobody asked for", now also true when
+    # the fleet is paused rather than offline.
+    if not await _has_live_fleet(session, pr.id):
+        return {}
+
+    snap = await snapshot(session, pr)
+    want = plan(snap)
+    if not want:
         return {}
 
     # The gate the snapshot already loaded. One per cycle, and the
@@ -1448,7 +1478,14 @@ class Worker:
                 # that somebody stops checking, so it has to be able
                 # to answer "is it actually done". Derived from the
                 # estate rather than from whether the worker ran.
-                if pr.kitchen_sink:
+                #
+                # But only while a ghost could act on the answer: the
+                # "still owed" line is a worker status prompt, and
+                # building the whole-estate snapshot to compute it every
+                # cycle for a project whose fleet is offline or paused is
+                # the same unbounded cost the run_once guard above now
+                # avoids -- it recomputes the moment a ghost comes live.
+                if pr.kitchen_sink and await _has_live_fleet(session, pr.id):
                     g = gaps(await snapshot(session, pr))
                     if g:
                         outstanding.append(

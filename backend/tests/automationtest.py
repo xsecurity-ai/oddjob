@@ -606,6 +606,39 @@ async def drive():
 
 asyncio.run(drive())
 
+
+async def paused_fleet():
+    # A paused fleet is not a live one. The worker gates the planning
+    # snapshot and the queueing behind "is there a ghost that could run
+    # this", and a paused agent -- online as a link state, but skipped by
+    # dispatch -- must not pass that gate. Building the whole-estate
+    # snapshot every cycle for a fleet that can run nothing is what drove
+    # the box to OOM when a reporting fleet was paused.
+    from datetime import UTC, datetime
+
+    from app.automation import _has_live_fleet
+    async with SessionLocal() as s:
+        pr = (await s.execute(
+            select(Project).where(Project.code == "AUTO2"))).scalar_one()
+        a = (await s.execute(select(Agent).where(
+            Agent.project_id == pr.id,
+            Agent.name == "auto-test"))).scalar_one()
+        check("an online, unpaused agent is a live fleet",
+              await _has_live_fleet(s, pr.id) is True)
+        a.paused_at = datetime.now(UTC)
+        await s.commit()
+        check("a paused agent is NOT a live fleet, though it stays online",
+              await _has_live_fleet(s, pr.id) is False)
+        check("and run_once queues nothing while the only ghost is paused",
+              await run_once(s, pr) == {})
+        a.paused_at = None
+        await s.commit()
+        check("unpausing makes the fleet live again",
+              await _has_live_fleet(s, pr.id) is True)
+
+
+asyncio.run(paused_fleet())
+
 print("\n--- the amass policy asks about a ZONE, the others about a host ---")
 # `*.X` authorises enumerating X and does not authorise touching it.
 # A standing order must honour that difference per candidate, or the
