@@ -1380,7 +1380,15 @@ async def assets(project: str = Query(...),
     if pr is None or (vis is not None and pr.id not in vis):
         raise HTTPException(404, "no such project")
 
-    q = select(WebAsset).where(WebAsset.project_id == pr.id)
+    # `body` is the largest text this database holds, and this list never
+    # returns it (the response below carries no `body` key). But a plain
+    # `select(WebAsset)` ORM-loads every column, so it was detoasting every
+    # asset's bytes -- gigabytes on a large project -- only to drop them.
+    # Defer it so the list reads metadata only; the endpoints that DO want
+    # the body (asset search, single-asset read) still load it the ordinary
+    # way, and a `contains=` filter below matches it in SQL without fetching.
+    from sqlalchemy.orm import defer
+    q = select(WebAsset).options(defer(WebAsset.body)).where(WebAsset.project_id == pr.id)
     if third_party is not None:
         q = q.where(WebAsset.third_party == third_party)
     # Searching the FILE from the table, without the file ever being

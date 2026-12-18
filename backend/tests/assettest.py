@@ -613,6 +613,38 @@ else:
     check("skipped: no subprocess scanner present to fail", True,
           "(the binary lives in the image, not in this suite)")
 
+
+# The worker must COMMIT its endpoint/cloud writes before running the scanner
+# subprocess. A transaction held open across scan_batch (seconds to minutes of
+# opengrep/trufflehog) sits idle-in-transaction, which pins the oldest xmin and
+# stops autovacuum reclaiming dead rows across the WHOLE database. Checked by
+# capturing, at the moment scan_batch is invoked, whether the worker's own
+# session still has a transaction open -- it must not.
+async def _no_tx_across_scan():
+    async with SessionLocal() as s:
+        rows = (await s.execute(select(WebAssetFile).limit(3))).scalars().all()
+        for r in rows:
+            r.scanned_at = None
+        await s.commit()
+        state: dict = {}
+        _real = _aw.scan_batch
+
+        async def _spy(items):
+            state["in_tx"] = s.in_transaction()
+            return {}, False   # short-circuit: no scanners, no findings
+
+        _aw.scan_batch = _spy
+        try:
+            await _aw.scan_project(s, pid, limit=10)
+        finally:
+            _aw.scan_batch = _real
+        return state.get("in_tx")
+
+
+_in_tx = asyncio.run(_no_tx_across_scan())
+check("the scan worker holds no transaction open across the scanner subprocess",
+      _in_tx is False, f"in_transaction={_in_tx}")
+
 print("\n== secret precision ==")
 # Every case here is a REAL false positive from the estate. The
 # first production run produced 60 secret findings and an operator
@@ -2573,6 +2605,21 @@ check("...and opengrep is NOT exempted",
       "bound_memory=False" not in _src[:_src.index("TRUFFLEHOG")]
       if "TRUFFLEHOG" in _src else False)
 
+
+print("\n== asset list is metadata-only (body is deferred) ==")
+# The list query defers WebAsset.body so it does not detoast every asset's
+# bytes to build a response that never carried them. The response must be
+# unchanged: items present, a fetched asset's metadata intact, and no `body`
+# key. (If someone later reads a.body in this handler, the deferred column
+# would lazy-load -- which raises under async -- so this also guards that.)
+st, al = call("/api/web/assets?project=ASSET", token=admin)
+_items = (al or {}).get("items") or []
+check("the asset list returns items", st == 200 and len(_items) > 0, f"{st} n={len(_items)}")
+check("no list item carries the body", all("body" not in it for it in _items))
+_fetched = [it for it in _items if it.get("sha256")]
+check("a fetched asset still shows its metadata (sha256 + bytes)",
+      bool(_fetched) and _fetched[0].get("bytes") is not None,
+      _fetched[0] if _fetched else None)
 
 srv.shutdown()
 print(f"\n{passed} passed, {failed} failed")
