@@ -662,7 +662,9 @@ class Target(Base, TimestampMixin):
     #: because the list does not end at the big three — Oracle,
     #: DigitalOcean, Cloudflare and a dozen others turn up in scope —
     #: and an unrecognised provider must be recordable, not rejected.
-    provider: Mapped[str | None] = mapped_column(String(32), index=True)
+    # Not indexed: nothing filters targets by provider (the cloud views
+    # key off CloudAccount, a different table), so the index was dead.
+    provider: Mapped[str | None] = mapped_column(String(32))
     # Three-state on purpose. NULL means "not probed yet", which is not the
     # same claim as "did not respond" -- collapsing the two would record a gap
     # in our coverage as a fact about the asset.
@@ -953,7 +955,7 @@ class TargetAddress(Base, TimestampMixin):
     #: answers with 20. Without this the two are identical and a map
     #: pins Google's resolvers to a field in Kansas.
     geo_accuracy_km: Mapped[int | None] = mapped_column(Integer)
-    geo_asn: Mapped[int | None] = mapped_column(Integer, index=True)
+    geo_asn: Mapped[int | None] = mapped_column(Integer)  # not filtered on
     geo_org: Mapped[str | None] = mapped_column(String(160))
     #: When the lookup ran. Distinguishes "no data for this address"
     #: from "never asked", which otherwise look the same and lead to
@@ -1231,8 +1233,11 @@ class Vuln(Base, TimestampMixin):
     #: being written, a severity edit.
     first_seen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
+    # Not indexed: it is only ever compared per-row against a joined
+    # sweep time in a CASE (resolution logic), never a WHERE/ORDER a
+    # btree on it could serve, so the index saw zero lifetime scans.
     last_seen_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), index=True)
+        DateTime(timezone=True))
     #: The manifest of the run that last REPORTED it, so a later
     #: sweep can be checked for being able to find the same thing.
     found_by_manifest: Mapped[str | None] = mapped_column(String(32))
@@ -1921,10 +1926,17 @@ class WebAddress(Base, TimestampMixin):
     #: so the UI can group the hits back together under it.
     exchange_hash: Mapped[str] = mapped_column(String(64), index=True)
     scheme: Mapped[str] = mapped_column(String(8), default="http")
-    port: Mapped[int | None] = mapped_column(Integer, index=True)
-    path: Mapped[str] = mapped_column(String(1024), default="/", index=True)
+    # port/path/method were each indexed on their own, but nothing filters
+    # or orders by them alone -- `path` is only read in a SELECT case(),
+    # `method` is filtered via .in_() alongside the far more selective
+    # target_id/url_hash, and `port` only appears in a group_by(scheme,
+    # port) a single-column index cannot serve. The path index alone was
+    # 458 MB for 28 lifetime scans. Dropped (see the drop-dead-indexes
+    # migration); status_code stays (it is genuinely filtered).
+    port: Mapped[int | None] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(String(1024), default="/")
     method: Mapped[str] = mapped_column(
-        String(12), nullable=False, server_default="", default="", index=True)
+        String(12), nullable=False, server_default="", default="")
     status_code: Mapped[int | None] = mapped_column(Integer, index=True)
     title: Mapped[str | None] = mapped_column(String(512))
     content_type: Mapped[str | None] = mapped_column(String(128))
@@ -5522,12 +5534,16 @@ class CveRecord(Base):
     #: CVE-2021-41773. The natural key, for the same reason as above.
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     published: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # modified/severity were indexed but nothing filters or orders the
+    # CVE feed by them -- the importer upserts by cve_id and exposure
+    # ranking reads `products` -- so both indexes were dead (0 lifetime
+    # scans, ~45 MB together). Dropped in the drop-dead-indexes migration.
     modified: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), index=True)
+        DateTime(timezone=True))
     summary: Mapped[str | None] = mapped_column(Text)
     cvss_score: Mapped[float | None] = mapped_column(Float)
     cvss_vector: Mapped[str | None] = mapped_column(String(128))
-    severity: Mapped[str | None] = mapped_column(String(16), index=True)
+    severity: Mapped[str | None] = mapped_column(String(16))
     #: JSON list of CPE match strings. What makes version matching
     #: possible at all, and the reason a CVE row is worth storing rather
     #: than looked up by id on demand.
