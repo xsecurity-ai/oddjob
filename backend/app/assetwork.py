@@ -592,6 +592,15 @@ async def scan_project(session: AsyncSession, project_id: int, *,
         out.cloud += _added
         out.cloud_refused += _refused
 
+    # Commit the endpoint/cloud writes BEFORE the scanners run. scan_batch
+    # shells out to opengrep/trufflehog and takes seconds to minutes; a
+    # transaction held open across it sits idle-in-transaction, which pins the
+    # oldest xmin and stops autovacuum reclaiming dead rows across the WHOLE
+    # database until it commits -- a slow scan batch was holding it for minutes.
+    # These writes stand on their own anyway: endpoints are worth recording even
+    # when the scanners are missing or time out (see the note above).
+    await session.commit()
+
     found, ok = await scan_batch([(f.id, f.path, f.body or "") for f in rows])
     if not ok:
         # Do NOT mark these scanned. A scanner that timed out has
@@ -1300,6 +1309,14 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
         base = os.path.basename(urlparse(w.url or "").path) or "index"
         items.append((w.id, f"{base}{ext}"
                       if not base.endswith(ext) else base, body))
+
+    # Same reason as the asset-file sweep: release the transaction before the
+    # scanner subprocess runs. Otherwise the SELECT's snapshot -- and the
+    # scanned_at marks set above for pages with nothing to read -- sits
+    # idle-in-transaction across the whole scan, pinning xmin and blocking
+    # autovacuum database-wide. The marks above are finished answers, safe to
+    # persist now; the per-page findings get their own commit after the scan.
+    await session.commit()
 
     found, ok = await scan_batch(items)
     if not ok:
