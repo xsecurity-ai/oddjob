@@ -2395,6 +2395,30 @@ _phx = next((v for v in _sq.vulns if v.secret.startswith("phx_")), None)
 check("...but its secret sibling (phx_) is NOT downgraded to info",
       _phx is not None and _phx.severity != "info",
       (_phx.severity, _phx.title) if _phx else None)
+
+# -- server mirror of the Ghost's case-sensitive vendor-prefix guard: a
+#    (?xi) rule that matched the wrong-case prefix found coincidental
+#    base64, not a real key, and must not be filed. (issue #439) -------
+_CASEQ = json.dumps({"urls": ["https://app.acme.example/"], "secrets": [
+    # wrong-case Supabase + Alibaba + Confluent prefixes -> dropped
+    {"rule": "kingfisher.supabase.1", "kind": "Supabase Token",
+     "secret": "SBP_" + "0" * 34 + "ef", "url": "https://app.acme.example/a.js",
+     "severity": "critical"},
+    {"rule": "kingfisher.alibabacloud.1", "kind": "Alibaba AccessKey ID",
+     "secret": "ltai" + "0" * 18, "url": "https://app.acme.example/b.js",
+     "severity": "high"},
+    {"rule": "kingfisher.confluent.3", "kind": "Confluent Key",
+     "secret": "cFlT" + "A1b2" * 15, "url": "https://app.acme.example/c.js",
+     "severity": "high"},
+    # a correct-case Supabase key -> still filed (guard is case-exact)
+    {"rule": "kingfisher.supabase.1", "kind": "Supabase Token",
+     "secret": "sbp_" + "0" * 34 + "ef", "url": "https://app.acme.example/d.js",
+     "severity": "critical"},
+]})
+_cq = REGISTRY["crawl"][1](_CASEQ)
+check("wrong-case vendor-prefix matches are dropped, the right-case one filed",
+      len(_cq.vulns) == 1 and _cq.vulns[0].secret.startswith("sbp_"),
+      [(v.secret[:8], v.title) for v in _cq.vulns])
 # ======================================================== testssl (TLS posture)
 print("== testssl ==")
 from app.importers import testssl as _tls  # noqa: E402
