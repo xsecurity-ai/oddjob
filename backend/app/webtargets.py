@@ -28,6 +28,8 @@ reports.
 """
 from __future__ import annotations
 
+import time
+
 from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -289,6 +291,40 @@ def origin_of(url: str) -> str | None:
     return f"{u.scheme}://{netloc}/".lower()
 
 
+#: discoverable() scans every open web service and every recorded URL in
+#: a project to build its origin->hosts map -- 100-350 ms on a large
+#: estate. It backs owed()/probe_owed(), which answer /probe-pending, an
+#: endpoint every ghost polls, so the SAME project-wide scan ran on every
+#: poll: on the production instance this was ~8 s of total_exec_time
+#: across ~72k calls (measured with pg_stat_statements), two of the three
+#: heaviest reads on the database. The map changes only when a service or
+#: web row is added, so a short TTL collapses the repeats while keeping
+#: probe selection fresh within the window -- probing is a background
+#: activity, not latency-critical. Single-worker async, so a bare dict is
+#: coherent (no await between reading and using it); a concurrent miss
+#: just recomputes once more, which is what happened on every call before.
+_DISC_TTL = 30.0
+_disc_cache: dict[int, tuple[float, dict[str, list[str]]]] = {}
+
+
+def invalidate_discoverable(project_id: int | None = None) -> None:
+    """Drop the discoverable() cache for one project, or all of it.
+
+    A TTL bounds staleness on its own; this is for a caller that has just
+    changed a project's services or web rows and wants the next probe
+    poll to see them at once, and for tests."""
+    if project_id is None:
+        _disc_cache.clear()
+    else:
+        _disc_cache.pop(project_id, None)
+
+
+def _disc_copy(m: dict[str, list[str]]) -> dict[str, list[str]]:
+    # Hand back a copy: callers sort and iterate the result, and one that
+    # mutated the shared cached map would corrupt every later cache hit.
+    return {origin: list(hosts) for origin, hosts in m.items()}
+
+
 async def discoverable(session: AsyncSession, project_id: int,
                        ) -> dict[str, list[str]]:
     """-> {origin: every host it belongs to}, for the whole project.
@@ -308,7 +344,14 @@ async def discoverable(session: AsyncSession, project_id: int,
 
     Sorted, so the answer is the same twice running. It used to depend
     on the order of an unordered scan.
+
+    Cached per project for `_DISC_TTL` seconds: see the note on the cache
+    above. `invalidate_discoverable(project_id)` forces a recompute.
     """
+    hit = _disc_cache.get(project_id)
+    if hit is not None and hit[0] > time.monotonic():
+        return _disc_copy(hit[1])
+
     out: dict[str, list[str]] = {}
 
     def add(origin: str, host: str | None) -> None:
@@ -363,7 +406,8 @@ async def discoverable(session: AsyncSession, project_id: int,
         if url and (o := origin_of(url)):
             add(o, host)
 
-    return out
+    _disc_cache[project_id] = (time.monotonic() + _DISC_TTL, out)
+    return _disc_copy(out)
 
 
 async def owed(session: AsyncSession, project_id: int, mode: str,
