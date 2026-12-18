@@ -278,6 +278,33 @@ SPEC = [
              "startup and once a day. 0 or less is treated as the default "
              "rather than as 'keep nothing' — a window of zero would "
              "delete the entry recording the change that set it."},
+    {"key": "tasks.output_retain_days", "group": "Site",
+     "label": "Task output retention (days)", "type": "number", "default": 14,
+     "help": "How long a finished task keeps its raw body — the scanner "
+             "stdout, stderr and the parsed import result. These TOAST into "
+             "gigabytes (the largest thing in the database), so they are "
+             "dropped from done/cancelled tasks past this window; the task "
+             "row, its status and summary stay. Failed tasks are exempt — "
+             "their output is the only account of how they failed. Swept at "
+             "startup and once a day. 0 or less is treated as the default "
+             "(14) rather than 'keep nothing'."},
+    {"key": "events.retain_days", "group": "Site",
+     "label": "Activity event retention (days)", "type": "number",
+     "default": 0,
+     "help": "The per-target activity feed grows with traffic, not with the "
+             "engagement. Set a window to prune events older than it. "
+             "0 (the default) keeps them for ever — deleting activity "
+             "history is a deliberate choice, not something a deploy makes."},
+    {"key": "agent_debug_logs.retain_days", "group": "Site",
+     "label": "Ghost debug-log retention (days)", "type": "number",
+     "default": 0,
+     "help": "Ghost debug lines accumulate a row per event. Set a window to "
+             "prune older ones; 0 (the default) keeps them for ever."},
+    {"key": "task_resource_samples.retain_days", "group": "Site",
+     "label": "Task resource-sample retention (days)", "type": "number",
+     "default": 0,
+     "help": "Per-task CPU/RAM samples. Set a window to prune older ones; "
+             "0 (the default) keeps them for ever."},
 
     # ------------------------------------------------------------ identity
     {"key": "auth.allow_self_registration", "group": "Identity",

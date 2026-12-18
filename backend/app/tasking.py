@@ -210,8 +210,30 @@ async def amass_mode_history(
 DEFAULT_OUTPUT_RETAIN_DAYS = 14
 
 
+async def output_retain_days(session) -> int:
+    """The configured task-output window, falling back to the default.
+
+    Mirrors `audit.retain_days`: the UI exposes `tasks.output_retain_days`
+    (see settings_spec), and a value of 0 or less is treated as the
+    default rather than as "keep nothing".
+    """
+    from .routers.settings import load_all
+    try:
+        raw = (await load_all(session)).get("tasks.output_retain_days")
+        d = int(raw)                             # type: ignore[arg-type]
+        return d if d > 0 else DEFAULT_OUTPUT_RETAIN_DAYS
+    except (TypeError, ValueError):
+        return DEFAULT_OUTPUT_RETAIN_DAYS
+
+
 async def prune_task_output(session, days: int | None = None) -> tuple[int, int]:
-    """Drop the raw output of long-finished tasks. -> (rows, bytes).
+    """Drop the raw bodies of long-finished tasks. -> (rows, bytes).
+
+    Nulls `output`, `stderr` and `import_result` -- all three are the
+    "what came back" of a task and all three TOAST into gigabytes (the
+    parsed `import_result` is often as large as the raw `output`). The
+    task row, its status, timing and `summary` are kept: what a Ghost
+    was asked and what became of it is engagement history.
 
     Only `done` and `cancelled` tasks, and only past the window.
 
@@ -233,14 +255,19 @@ async def prune_task_output(session, days: int | None = None) -> tuple[int, int]
     cutoff = datetime.now(UTC) - timedelta(days=d)
     stale = (AgentTask.status.in_(("done", "cancelled")),
              AgentTask.created_at < cutoff,
-             AgentTask.output.is_not(None))
+             or_(AgentTask.output.is_not(None),
+                 AgentTask.stderr.is_not(None),
+                 AgentTask.import_result.is_not(None)))
+    _len = lambda c: func.coalesce(func.length(c), 0)  # noqa: E731
     try:
         freed = int((await session.execute(
-            select(func.coalesce(func.sum(func.length(AgentTask.output)), 0))
+            select(func.coalesce(func.sum(
+                _len(AgentTask.output) + _len(AgentTask.stderr)
+                + _len(AgentTask.import_result)), 0))
             .where(*stale))).scalar() or 0)
         res = await session.execute(
             update(AgentTask).where(*stale)
-            .values(output=None,
+            .values(output=None, stderr=None, import_result=None,
                     # Said in the row itself. An operator opening a
                     # task to read its output needs to know the
                     # difference between "it produced none" and "it
