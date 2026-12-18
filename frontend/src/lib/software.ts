@@ -111,7 +111,13 @@ export const softwareApi = {
     { method: 'POST', body: JSON.stringify({ kind: task.kind, args: task.args, priority: 'high' }) }),
   deployments: async (project: string | null) => {
     const items: SoftwareDeploymentRow[] = []
-    const params = new URLSearchParams({ limit: '1000' })
+    // Page at the endpoint's maximum, not 1000. The inventory view needs every
+    // row, and each page request rebuilds the whole project's list server-side,
+    // so a small page size multiplied the server work by the page count -- a
+    // project with 17k deployments made ~18 round trips and the table sat on a
+    // loading state until the last one landed. At 10000 that is 2 requests, and
+    // the second is a cache hit (see list_deployments).
+    const params = new URLSearchParams({ limit: '10000' })
     if (project) params.set('project', project)
     let offset: number | null = 0
     do {

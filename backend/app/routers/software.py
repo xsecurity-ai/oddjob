@@ -1,6 +1,7 @@
 """Project-scoped software dossiers, inventory intake, and agent handoffs."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -72,6 +73,34 @@ async def _visible_rows(session: AsyncSession, user: User, project: str | None):
     return await session.execute(stmt.order_by(KnownSoftware.name, KnownSoftware.id))
 
 
+#: list_deployments rebuilt the whole project's flattened deployment list on
+#: EVERY page request -- loading and JSON-parsing every KnownSoftware.document
+#: each time -- then sliced out one page. The inventory view pages through the
+#: lot, so a large project parsed all of its dossiers once per page:
+#: O(pages x all deployments). A project with ~17k deployments sat on a loading
+#: state while ~18 pages each re-did the whole scan. A short TTL collapses the
+#: repeats while keeping the list fresh within the window; a software write
+#: clears it at once (invalidate_deployments). Keyed by the caller's VISIBILITY
+#: and the search string so one user's page cannot be served from another whose
+#: visible_project_ids differ, nor a search from a different one. Single-worker
+#: async, so a bare dict is coherent -- there is no await between reading the
+#: entry and slicing it, and a concurrent miss just rebuilds once more, which is
+#: what happened on every call before. See webtargets._disc_cache for the twin.
+_DEPLOYMENTS_TTL = 30.0
+_deployments_cache: dict[tuple, tuple[float, list[dict]]] = {}
+
+
+def invalidate_deployments() -> None:
+    """Drop the cached deployment lists after a software write.
+
+    The TTL bounds staleness on its own; this is so an operator who has just
+    imported or edited an inventory sees it on the next load rather than waiting
+    out the window. The key is visibility-based rather than per-project, so this
+    clears the whole cache -- software writes are rare next to inventory reads,
+    and a rebuilt entry is one scan."""
+    _deployments_cache.clear()
+
+
 @router.get("")
 async def list_software(project: str | None = None,
                         user: User = Depends(get_current_user),
@@ -103,18 +132,34 @@ async def list_deployments(project: str | None = None,
                            user: User = Depends(get_current_user),
                            session: AsyncSession = Depends(get_session)):
     """Software deployments and stable IDs; search software or endpoint, then read row Intel."""
-    items = []
-    for row, code in await _visible_rows(session, user, project):
-        doc = Dossier.model_validate_json(row.document)
-        for deployment in doc.deployments:
-            label = (doc.name + " " + deployment.endpoint).casefold()
-            if search and search.casefold() not in label:
-                continue
-            items.append({"id": f"{row.id}:{deployment.id}", "software": doc.name,
-                          "software_id": row.id, "deployment_id": deployment.id,
-                          **deployment_summary(deployment),
-                          "target": deployment.endpoint,
-                          "project_code": code})
+    # Cache the built list across the pages of one inventory load. The key is
+    # the caller's visibility plus the search, so a hit is only ever served to a
+    # caller who would have built the same list. An invalid or invisible project
+    # never reaches a cached entry: it would have raised 404 in _visible_rows on
+    # the build that would have created the key, so there is none to hit, and the
+    # miss path raises it as before.
+    vis = await visible_project_ids(session, user)
+    key = ("ALL" if vis is None else frozenset(vis),
+           (project or "").upper(), search.casefold())
+    hit = _deployments_cache.get(key)
+    if hit is not None and hit[0] > time.monotonic():
+        items = hit[1]
+    else:
+        items = []
+        for row, code in await _visible_rows(session, user, project):
+            doc = Dossier.model_validate_json(row.document)
+            for deployment in doc.deployments:
+                label = (doc.name + " " + deployment.endpoint).casefold()
+                if search and search.casefold() not in label:
+                    continue
+                items.append({"id": f"{row.id}:{deployment.id}", "software": doc.name,
+                              "software_id": row.id, "deployment_id": deployment.id,
+                              **deployment_summary(deployment),
+                              "target": deployment.endpoint,
+                              "project_code": code})
+        _deployments_cache[key] = (time.monotonic() + _DEPLOYMENTS_TTL, items)
+    # Slice only -- never mutate the cached list. A slice is a fresh list and the
+    # dicts inside are read-only to the response serializer.
     page = items[offset:offset + limit]
     return {"items": page, "total": len(items), "returned": len(page),
             "next_offset": offset + len(page) if offset + len(page) < len(items) else None}
@@ -155,6 +200,7 @@ async def create_software(body: Dossier, project: str = Query(...),
                         document=body.model_dump_json())
     session.add(row)
     await _commit(session)
+    invalidate_deployments()
     await broker.publish("software", action="create", project=pr.code)
     return _out(row, pr.code)
 
@@ -168,6 +214,7 @@ async def import_inventory(project: str = Query(...),
     except InventoryConflict as e:
         raise HTTPException(409, str(e)) from e
     if result["observations"]:
+        invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result
 
@@ -216,6 +263,7 @@ async def run_fingerprint_rules(project: str = Query(...),
         # The labels are written either way; the next refresh merges them.
         result["inventory"] = {"error": str(e), "status": 409}
     if (result["inventory"] or {}).get("observations"):
+        invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result
 
@@ -272,6 +320,7 @@ async def register_software(body: SoftwareRegistration,
         session.add(row)
     await _commit(session)
     await session.refresh(row)
+    invalidate_deployments()
     await broker.publish("software", action="register", project=pr.code)
     return intel_summary(row.id, pr.code, row.revision, doc, deployment)
 
@@ -363,6 +412,7 @@ async def update_software_intel(software_id: int, body: SoftwareIntelWrite,
     if result.rowcount != 1:
         raise HTTPException(409, "Software changed; reread Intel and retry your intended change.")
     await _commit(session)
+    invalidate_deployments()
     await broker.publish("software", action="update", project=code)
     return intel_summary(row.id, code, body.revision + 1, doc,
                          _deployment(doc, body.deployment_id))
@@ -398,6 +448,7 @@ async def update_software(software_id: int, body: SoftwareWrite,
         raise HTTPException(409, "This dossier has changed. Close the editor and review it again.")
     await _commit(session)
     await session.refresh(row)
+    invalidate_deployments()
     await broker.publish("software", action="update", project=code)
     return _out(row, code)
 
@@ -412,6 +463,7 @@ async def delete_software(software_id: int, revision: int = Query(..., ge=1),
     if result.rowcount != 1:
         raise HTTPException(409, "This dossier has changed; refresh before deleting.")
     await session.commit()
+    invalidate_deployments()
     await broker.publish("software", action="delete", project=code)
 
 
