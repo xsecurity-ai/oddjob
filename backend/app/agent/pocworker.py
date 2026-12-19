@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from sqlalchemy import case, func, or_, select
@@ -220,42 +221,125 @@ def _secret_brief(sec: FindingSecret) -> list[str]:
     ]
 
 
-async def _ask(session: AsyncSession, project: Project, vuln: Vuln,
-               host: str, secret: FindingSecret | None = None,
-               mode: str | None = None) -> str:
-    """Put one finding to the model and return the raw reply."""
+@dataclass(frozen=True)
+class _SecretRef:
+    """Where a credential was seen -- never its value.
+
+    The four fields `_secret_brief` / `_auth_brief` / `_target_url`
+    read, copied off the `FindingSecret` row so the prompt can be built
+    with no session open. `secret` itself is deliberately not one of
+    them: it was never in the prompt, and a plain copy of it would be
+    one more place for it to leak from.
+    """
+    asset_url: str | None
+    path: str | None
+    line: int | None
+    detector: str | None
+
+
+@dataclass(frozen=True)
+class _Brief:
+    """One finding, its credential location and the model to ask, as
+    plain values.
+
+    Exists so no transaction is held across the model call (#522). That
+    call takes tens of seconds and can time out; a session open across
+    it is a connection `idle in transaction` the whole time, pinning
+    the xmin horizon so vacuum reclaims nothing anywhere, and since
+    #512 Postgres kills it at `idle_in_transaction_session_timeout`.
+    Everything the prompt and the stored proof need is read into this,
+    the read transaction ends, and only then is the model asked.
+    """
+    vuln_id: int
+    target_id: int
+    project_id: int
+    project_code: str
+    title: str
+    severity: str
+    port: int | None
+    external_id: str | None
+    description: str | None
+    scanner: str | None
+    asset_id: int | None
+    host: str
+    mode: str | None
+    secret: _SecretRef | None
+    provider: str = ""
+    token: str = ""
+    model: str = ""
+    base_url: str | None = None
+
+    @property
+    def auth(self) -> bool:
+        # `auth` only means anything when there IS a credential to
+        # present. Asked for on an ordinary finding it falls back to the
+        # normal proof rather than refusing: the operator asked for the
+        # finding to be proved, and there is a way to do that.
+        return self.mode == AUTH and self.secret is not None
+
+
+async def _brief(session: AsyncSession, vuln: Vuln, project: Project,
+                 host: str, mode: str | None) -> _Brief:
+    """Read one finding into a `_Brief`. No model configuration yet --
+    a TLS finding never needs one (see `_with_model`)."""
+    sec = await _secret_for(session, vuln)
+    return _Brief(
+        vuln_id=vuln.id, target_id=vuln.target_id, project_id=project.id,
+        project_code=project.code, title=vuln.title or "",
+        severity=vuln.severity or "", port=vuln.port,
+        external_id=vuln.external_id, description=vuln.description,
+        scanner=vuln.scanner, asset_id=vuln.asset_id, host=host, mode=mode,
+        secret=None if sec is None else _SecretRef(
+            asset_url=sec.asset_url, path=sec.path, line=sec.line,
+            detector=sec.detector))
+
+
+async def _with_model(session: AsyncSession, project: Project,
+                      b: _Brief) -> _Brief:
+    """Resolve the provider configuration into the brief."""
     from ..routers.agent import _resolve
     from . import modelroute
-    from .accounting import llm_call_from_reply
-    from .providers import anthropic_chat, openai_chat
 
     provider, token, model, _src, base_url, cfg = await _resolve(
         session, project)
     # Drafting a PoC template is cheap work; route it to the model an operator
     # configured for it, falling back to the resolved default (Phase 0.2).
     model = modelroute.route(cfg, modelroute.POC, model)
+    return replace(b, provider=provider, token=token, model=model,
+                   base_url=base_url)
+
+
+async def _ask(b: _Brief):
+    """Put one finding to the model. -> (raw reply, usage row to store).
+
+    Takes no session, deliberately: nothing here may run inside a
+    transaction (see `_Brief`). The usage row is built, not added; the
+    caller's post-call session stores it.
+    """
+    from .accounting import llm_call_from_reply
+    from .providers import anthropic_chat, openai_chat
+
     body = "\n".join(x for x in [
-        f"Title: {vuln.title}",
-        f"Severity: {vuln.severity}",
-        f"Host: {host}" + (f":{vuln.port}" if vuln.port else ""),
-        f"Reference: {vuln.external_id}" if vuln.external_id else None,
+        f"Title: {b.title}",
+        f"Severity: {b.severity}",
+        f"Host: {b.host}" + (f":{b.port}" if b.port else ""),
+        f"Reference: {b.external_id}" if b.external_id else None,
         "",
-        (vuln.description or "(no description was recorded)")[:8000],
-        *([] if secret is None else
-           _auth_brief(secret) if mode == AUTH else _secret_brief(secret)),
+        (b.description or "(no description was recorded)")[:8000],
+        *([] if b.secret is None else
+           _auth_brief(b.secret) if b.mode == AUTH else _secret_brief(b.secret)),
     ] if x is not None)
 
-    args = (token, model, SYSTEM, [{"role": "user", "content": body}],
+    args = (b.token, b.model, SYSTEM, [{"role": "user", "content": body}],
             [], _no_tools, 0)
     started = datetime.now(UTC)
-    reply = (await anthropic_chat(*args) if provider == "anthropic"
-             else await openai_chat(*args, base_url=base_url))
-    # Committed by `build_one`'s caller (`_one`) alongside the proof.
-    session.add(llm_call_from_reply(
-        reply, provider=provider, model=model, project_id=project.id,
-        kind="poc", label=f"vuln:{vuln.id}",
-        started_at=started, finished_at=datetime.now(UTC)))
-    return (reply.text or "").strip()
+    reply = (await anthropic_chat(*args) if b.provider == "anthropic"
+             else await openai_chat(*args, base_url=b.base_url))
+    call = llm_call_from_reply(
+        reply, provider=b.provider, model=b.model, project_id=b.project_id,
+        kind="poc", label=f"vuln:{b.vuln_id}",
+        started_at=started, finished_at=datetime.now(UTC))
+    return (reply.text or "").strip(), call
 
 
 async def _no_tools(_tool, _args):      # writing a template gets no tools
@@ -278,8 +362,8 @@ def _url_for(vuln: Vuln, host: str) -> str:
     return f"{scheme}://{url_host(host)}"
 
 
-async def _queue_testssl(session: AsyncSession, vuln: Vuln, project: Project,
-                         host: str, plan: proofselect.Plan) -> Poc:
+async def _queue_testssl(session: AsyncSession, b: _Brief,
+                         plan: proofselect.Plan) -> Poc:
     """Prove a transport-crypto finding with a Ghost `testssl` probe.
 
     A weak-TLS / POODLE / weak-cipher finding is not an HTTP check: a
@@ -293,65 +377,53 @@ async def _queue_testssl(session: AsyncSession, vuln: Vuln, project: Project,
     # RECORD that a TLS probe was queued, not a runnable script. Its presence
     # stops the forward worker re-picking the finding (`has_poc`); retest only
     # re-runs PoCs already validated (`validated_at`), so it is left alone.
-    target = f"{host}:{vuln.port}" if vuln.port else host
-    poc = Poc(target_id=vuln.target_id, vuln_id=vuln.id,
-              title=f"Proof: {vuln.title}"[:500],
+    target = f"{b.host}:{b.port}" if b.port else b.host
+    poc = Poc(target_id=b.target_id, vuln_id=b.vuln_id,
+              title=f"Proof: {b.title}"[:500],
               status="unconfirmed", target_url=target,
               verdict=(f"queued a TLS-posture probe (testssl) against "
                        f"{target} — {plan.reason}")[:4000])
     session.add(poc)
     await session.flush()
     session.add(AgentTask(
-        agent_id=None, project_id=project.id, requested_by=None,
+        agent_id=None, project_id=b.project_id, requested_by=None,
         kind="testssl", import_as="testssl", priority=PRIORITY,
         status="queued",
         args=json.dumps({"targets": [target], "poc_id": poc.id})))
     return poc
 
 
-async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
-                    host: str, mode: str | None = None) -> Poc:
-    """Write a proof for one finding and queue its validation.
+def _tls_plan(b: _Brief) -> proofselect.Plan | None:
+    """The `testssl` plan when the finding is transport crypto, else None.
 
-    Raises `Rejected` when the model's answer must not be stored, and
-    the caller records that against the finding rather than retrying
-    forever -- a finding that cannot be expressed as an HTTP check
-    will not become expressible on the third attempt.
+    Pick the proof method from what the finding IS. A transport-crypto
+    finding routes to a Ghost `testssl` probe instead of a nuclei
+    template (proofselect.py). An explicit auth-replay request still
+    takes the template path; everything else falls through unchanged.
     """
+    if b.auth:
+        return None
+    plan = proofselect.choose(
+        title=b.title, severity=b.severity, port=b.port, scanner=b.scanner,
+        has_secret=b.secret is not None, has_request=b.asset_id is not None)
+    return plan if plan.task_kind == "testssl" else None
+
+
+async def _store(session: AsyncSession, b: _Brief, template: str) -> Poc:
+    """Store a checked template as a Poc and queue its validation."""
     # The credential's own asset, not the bare host. A secret found
     # in a JS bundle is not provable at `https://host/` -- the check
     # has to fetch the file it is in, and pointing it anywhere else
     # produces a proof that reports "could not test" for ever.
-    secret = await _secret_for(session, vuln)
-    # `auth` only means anything when there IS a credential to
-    # present. Asked for on an ordinary finding it falls back to the
-    # normal proof rather than refusing: the operator asked for the
-    # finding to be proved, and there is a way to do that.
-    auth = mode == AUTH and secret is not None
-
-    # Pick the proof method from what the finding IS. A transport-crypto
-    # finding routes to a Ghost `testssl` probe instead of a nuclei
-    # template (proofselect.py). An explicit auth-replay request still
-    # takes the template path; everything else falls through unchanged.
-    if not auth:
-        plan = proofselect.choose(
-            title=vuln.title or "", severity=vuln.severity or "",
-            port=vuln.port, scanner=vuln.scanner,
-            has_secret=secret is not None,
-            has_request=vuln.asset_id is not None)
-        if plan.task_kind == "testssl":
-            return await _queue_testssl(session, vuln, project, host, plan)
-    template = check(
-        await _ask(session, project, vuln, host, secret, mode),
-        carries_secret=auth)
+    #
     # An authenticating proof goes at the SERVICE, not at the file the
     # key was found in: you present a credential to something that
     # checks it, and a JS bundle does not.
-    url = _url_for(vuln, host) if auth else _target_url(vuln, host, secret)
-    poc = Poc(target_id=vuln.target_id, vuln_id=vuln.id,
-              title=f"Proof: {vuln.title}"[:500],
+    url = _url_for(b, b.host) if b.auth else _target_url(b, b.host, b.secret)
+    poc = Poc(target_id=b.target_id, vuln_id=b.vuln_id,
+              title=f"Proof: {b.title}"[:500],
               status="unconfirmed", template=template, target_url=url,
-              needs_secret=auth)
+              needs_secret=b.auth)
     session.add(poc)
     await session.flush()
 
@@ -364,15 +436,52 @@ async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
     # which is the whole thing `FindingSecret` exists to prevent. The
     # agent fetches it over its own route when it runs the task.
     session.add(AgentTask(
-        agent_id=None, project_id=project.id, requested_by=None,
+        agent_id=None, project_id=b.project_id, requested_by=None,
         kind="poc", priority=PRIORITY, status="queued",
         args=json.dumps({"poc_id": poc.id, "url": url,
-                         "template": template, "needs_secret": auth})))
+                         "template": template, "needs_secret": b.auth})))
     return poc
 
 
+async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
+                    host: str, mode: str | None = None) -> Poc:
+    """Write a proof for one finding and queue its validation.
+
+    The single-finding route's entry point (the worker composes the same
+    pieces itself, see `_one`). Raises `Rejected` when the model's answer
+    must not be stored, and the caller records that against the finding
+    rather than retrying forever -- a finding that cannot be expressed as
+    an HTTP check will not become expressible on the third attempt.
+
+    **Commits the caller's session before the model call.** Everything
+    the caller did on it up to here was reads, and ending that
+    transaction is the only way not to sit `idle in transaction` for
+    the whole round-trip (#522). The session stays usable: the writes
+    below begin a fresh transaction, which the caller commits as before.
+    """
+    b = await _brief(session, vuln, project, host, mode)
+    plan = _tls_plan(b)
+    if plan is not None:
+        return await _queue_testssl(session, b, plan)
+    b = await _with_model(session, project, b)
+    await session.commit()
+    raw, call = await _ask(b)
+    session.add(call)
+    return await _store(session, b, check(raw, carries_secret=b.auth))
+
+
+def _has_poc(vuln_id: int):
+    return select(Poc.id).where(Poc.vuln_id == vuln_id).exists()
+
+
 async def _one(project_id: int, severities: tuple[str, ...]) -> str:
-    """One finding. -> 'done' | 'skipped' | 'empty' | 'error'."""
+    """One finding. -> 'done' | 'skipped' | 'empty' | 'error'.
+
+    No transaction spans the model call (#522): read into a `_Brief`
+    and close the session; ask the model holding none; then a NEW
+    short session re-checks that the finding still wants a proof,
+    writes, and commits.
+    """
     async with SessionLocal() as session:
         vuln = await _next(session, project_id, severities)
         if vuln is None:
@@ -383,30 +492,68 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             return "empty"
 
         try:
-            poc = await build_one(session, vuln, project, target.host,
-                                  vuln.poc_request_mode)
+            b = await _brief(session, vuln, project, target.host,
+                             vuln.poc_request_mode)
+            plan = _tls_plan(b)
+            if plan is not None:
+                # No model involved: queue it in this same short session.
+                poc = await _queue_testssl(session, b, plan)
+                await session.commit()
+                await broker.publish("pocs", action="create",
+                                     project=project.code, id=poc.id)
+                await broker.publish("agents", action="task",
+                                     project=project.code)
+                return "done"
+            b = await _with_model(session, project, b)
+        except Exception as e:                   # noqa: BLE001
+            log.warning("poc for vuln %s failed: %s", vuln.id, e)
+            return "error"
+    # The read session is closed here, BEFORE the model is asked.
+
+    try:
+        raw, call = await _ask(b)
+    except Exception as e:                       # noqa: BLE001
+        log.warning("poc for vuln %s failed: %s", b.vuln_id, e)
+        return "error"
+
+    async with SessionLocal() as session:
+        # Spend is spend whether or not the answer is kept.
+        session.add(call)
+        # The call was long. In that time an operator may have asked for
+        # this proof by hand, or the finding may have gone. A second
+        # proof for one finding is a second check fired at the client
+        # for a question already being answered, so whatever arrived
+        # first wins.
+        vuln = await session.get(Vuln, b.vuln_id)
+        if vuln is None or (await session.execute(
+                select(_has_poc(b.vuln_id)))).scalar():
+            await session.commit()
+            log.info("poc for vuln %s arrived meanwhile; agent's template "
+                     "discarded", b.vuln_id)
+            return "skipped"
+
+        try:
+            template = check(raw, carries_secret=b.auth)
         except Rejected as e:
             # A real answer, recorded as one. "We could not write a
             # check for this" is not "we wrote one and it failed",
             # and a row saying so is what stops the worker picking
             # the same finding up on every cycle for ever.
             session.add(Poc(
-                target_id=vuln.target_id, vuln_id=vuln.id,
-                title=f"Proof: {vuln.title}"[:500],
+                target_id=b.target_id, vuln_id=b.vuln_id,
+                title=f"Proof: {b.title}"[:500],
                 status="unconfirmed", exit_code=None,
                 verdict=f"no proof was written — {e}"[:4000]))
             await session.commit()
-            log.info("poc for vuln %s not written: %s", vuln.id, e)
+            log.info("poc for vuln %s not written: %s", b.vuln_id, e)
             return "skipped"
-        except Exception as e:                   # noqa: BLE001
-            log.warning("poc for vuln %s failed: %s", vuln.id, e)
-            return "error"
 
+        poc = await _store(session, b, template)
         await session.commit()
-        await broker.publish("pocs", action="create", project=project.code,
-                             id=poc.id)
-        await broker.publish("agents", action="task", project=project.code)
-        return "done"
+    await broker.publish("pocs", action="create", project=b.project_code,
+                         id=poc.id)
+    await broker.publish("agents", action="task", project=b.project_code)
+    return "done"
 
 
 async def _projects() -> list[tuple[int, str, tuple[str, ...]]]:

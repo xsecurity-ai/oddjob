@@ -223,6 +223,9 @@ SUITES = [
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
+    # Server + DB: the remediation and PoC workers hold no transaction
+    # across a model call (#522) -- pg_stat_activity during a slow fake model.
+    "tests/workertxtest.py",
     # Server + DB: on-demand validation of one secret finding (#444) --
     # the ROE/confirmation gate, the release to the Ghost, the verdict,
     # the re-score and the filter.
