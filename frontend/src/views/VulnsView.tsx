@@ -12,6 +12,8 @@ import { VulnModal } from '../components/VulnModal'
 import { PocModal } from '../components/PocModal'
 import { SEVERITY_COLOR as SEV_COLOR } from '../lib/severity'
 import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
+import { SECRET_VALIDATION, SECRET_VALIDATION_COLOR,
+         SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import {
   VERIFICATION, VERIFICATION_COLOR, VERIFICATION_LABEL,
 } from '../lib/verification'
@@ -87,7 +89,8 @@ export function VulnsView({ project }: { project: string | null }) {
     filterable: ['host', 'project_code', 'title', 'severity', 'status',
                  'port', 'updated_at', 'created_at', 'triage',
                  'external_id', 'poc_state', 'description',
-                 'severity_name', 'verification_status'],
+                 'severity_name', 'verification_status',
+                 'secret_validation'],
   })
 
   const { data, isLoading, error } = useQuery({
@@ -405,6 +408,32 @@ export function VulnsView({ project }: { project: string | null }) {
                 '&:hover': { bgcolor: alpha(c, 0.26) },
               }} />
           </Tooltip>
+        )
+      },
+    },
+    {
+      // A secret finding's live-validation state (issue #444): "show me
+      // only confirmed-live secrets" is one filter. Blank for a finding
+      // that carries no credential -- that is not "not validated".
+      field: 'secret_validation', headerName: 'Secret', width: 128,
+      // Filterable, not sortable: the server filters on it (FILTERABLE)
+      // and there is no meaningful order of "live" against "no validator".
+      sortable: false,
+      type: 'singleSelect',
+      valueOptions: SECRET_VALIDATION.map((v) => v.value),
+      valueGetter: (v) => v ?? '',
+      renderCell: (p) => {
+        if (!p.value) return null
+        const c = SECRET_VALIDATION_COLOR[p.value] ?? neon.muted
+        return (
+          <Chip size="small"
+            label={SECRET_VALIDATION_LABEL[p.value] ?? p.value}
+            onClick={(e) => { e.stopPropagation(); setDetail(p.row.id) }}
+            sx={{
+              height: 20, fontSize: 10, letterSpacing: '0.04em',
+              bgcolor: alpha(c, 0.14), color: c,
+              border: `1px solid ${alpha(c, 0.55)}`, cursor: 'pointer',
+            }} />
         )
       },
     },

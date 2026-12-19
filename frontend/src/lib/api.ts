@@ -456,6 +456,20 @@ export interface Vuln {
   /** The POE level as a titled label, shown beside the status as the
    *  finding's proof strength. */
   proof_strength: string
+  /** For a secret finding: valid | invalid | undetermined | skipped |
+   *  pending | not_run. Null when the finding carries no credential. */
+  secret_validation?: string | null
+}
+
+/** What validating a secret found. Never carries the value. */
+export interface SecretValidationDetail {
+  status: string
+  validator: string | null
+  contacted: string[]
+  message: string | null
+  validated_at: string | null
+  requested_at: string | null
+  requested_by: string | null
 }
 
 /** One evidence quote and whether it was found verbatim in the bound
@@ -751,6 +765,10 @@ export interface SecretRow {
   /** Asked for, not yet written. Distinct from "no proof": one is
    *  nobody asked, the other is a queue. */
   poc_requested: boolean
+  /** valid | invalid | undetermined | skipped | pending | not_run. */
+  validation?: string | null
+  validator?: string | null
+  validation_contacted?: string[]
 }
 
 /** A finding in full, with every host it was found on. */
@@ -818,6 +836,7 @@ export interface VulnsByTitleRow {
 
 export interface VulnDetail extends Vuln {
   has_secret?: boolean
+  secret_validation_detail?: SecretValidationDetail | null
   occurrences: VulnOccurrence[]
   /** Whether the hosts were grouped by identifier or by title. */
   grouped_by: string
@@ -3750,6 +3769,16 @@ export const api = {
   revealSecret: (vulnId: number) =>
     req<{ secret: string; detector: string | null }>(
       `/api/vulns/${vulnId}/secret`),
+
+  /** Ask a Ghost to check whether this finding's credential is live.
+   *  `confirm` is the operator's statement that the client permits it,
+   *  needed only when the engagement's ROE does not; it is recorded in
+   *  the audit log with the caller's name. Returns no value, ever. */
+  validateSecret: (vulnId: number, confirm = false) =>
+    req<{ vuln_id: number; task_id: number; status: string; basis: string;
+          already_queued: boolean }>(
+      `/api/vulns/${vulnId}/secret/validate`,
+      { method: 'POST', body: JSON.stringify({ confirm }) }),
 
   /** Store or replace the credential on a finding by hand. */
   storeSecret: (vulnId: number, body: {

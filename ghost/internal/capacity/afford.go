@@ -115,6 +115,9 @@ var kindMemMB = map[string]int{
 	"replay":     32,
 	"nslookup":   32,
 	"reverse_ip": 32,
+	// One provider GET, plus a titus scanner built to re-match the
+	// stored value -- the rule set, compiled, is most of this.
+	"secret_validate": 64,
 }
 
 // inProcessKinds are the kinds that run inside the agent's own
@@ -130,6 +133,7 @@ var inProcessKinds = map[string]bool{
 	"katana": true, "httpx": true, "gobuster": true, "vhost": true,
 	"amass": true, "dnsx": true, "testssl": true, "portscan": true,
 	"replay": true, "nslookup": true, "reverse_ip": true,
+	"secret_validate": true,
 }
 
 // KindMemMB is what one task of `kind` is assumed to want resident.

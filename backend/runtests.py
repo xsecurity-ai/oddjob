@@ -195,6 +195,10 @@ SUITES = [
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
+    # Server + DB: on-demand validation of one secret finding (#444) --
+    # the ROE/confirmation gate, the release to the Ghost, the verdict,
+    # the re-score and the filter.
+    "tests/secretvalidatetest.py",
     "tests/verificationtest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",

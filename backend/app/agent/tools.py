@@ -2324,6 +2324,30 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return reads
 
     # ----------------------------------------------------------- writes
+    async def validate_finding_secret(finding_id: int) -> dict:
+        """Queue a live check of one secret finding's credential (#444).
+
+        The same route the UI's Validate button calls, so the same guards
+        apply: `user` role, the finding visible to the caller, the
+        engagement's dates and ceiling. **Never with an operator
+        confirmation**: when the rules of engagement do not permit secret
+        validation, sending a client's key to its issuer is a decision a
+        person makes with a click that records their name, not something
+        a sentence to the assistant can assert. The refusal says so.
+
+        Returns what was queued and never the value; the verdict lands on
+        the finding (`get_finding` -> secret_validation_detail).
+        """
+        from ..routers.findings import SecretValidateIn, validate_secret
+        own = (await session.execute(
+            select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id == int(finding_id), tscoped()))).first()
+        if own is None:
+            return {"error": f"no finding {finding_id} in this engagement"}
+        return await _via(validate_secret, vuln_id=int(finding_id),
+                          body=SecretValidateIn(confirm=False),
+                          user=user, session=session)
+
     async def mark_login_page(url: str, is_login: bool = True) -> dict:
         """Flag (or unflag) a URL as a login page, for the Login Forms view.
 
@@ -2680,6 +2704,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if kind not in TASK_KINDS:
             return {"error": f"unknown task {kind!r}. Known: "
                              f"{', '.join(sorted(TASK_KINDS))}"}
+        from ..routers.agents import OWN_ROUTE_KINDS
+        if kind in OWN_ROUTE_KINDS:
+            return {"error": OWN_ROUTE_KINDS[kind]}
         if kind in ("install", "shell"):
             # Installing software on, or running commands on, a
             # privileged process inside a client network is not
@@ -3611,6 +3638,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
                                  "description": "evidence notes; '' clears"}},
                   ["host"]),
              set_target_flags, writes=True),
+        Tool("validate_finding_secret",
+             "Ask a Ghost to check whether one secret finding's credential "
+             "is live, using the allow-listed GET-only validator for its "
+             "kind against that provider's fixed host. Only when the "
+             "engagement's rules of engagement permit secret validation; "
+             "otherwise it is refused and a person must confirm it in the "
+             "UI. Returns the queued task, never the value; the verdict "
+             "(valid/invalid/undetermined/skipped) and the re-scored "
+             "severity land on the finding.",
+             _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
+             validate_finding_secret, writes=True),
         Tool("mark_login_page",
              "Flag a URL as a login page so it shows in the Login Forms "
              "view, or clear the flag with `is_login=false`. Use it when "
