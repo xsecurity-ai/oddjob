@@ -1754,51 +1754,61 @@ async def library_leads(session: AsyncSession, project_id: int,
     out = {"libraries": len(rows), "with_cves": 0, "findings": 0,
            "unattributable": 0, "unidentified": 0}
     for name, version in rows:
-        # Every asset carrying this exact (name, version), so the
-        # finding lands on each host that serves it rather than on one
-        # arbitrary page.
-        #
-        # Read ONCE per library, and without the file.
-        #
-        # This used to sit inside the CVE loop and select whole
-        # `WebAsset` rows, which meant re-reading every copy of jQuery
-        # on the estate once per CVE, every worker cycle, for ever --
-        # and `body` is on that table, averaging 145 KB a row, so a
-        # library with ten CVEs and twenty copies moved ~29 MB of
-        # JavaScript into the process to use `url` and `target_id`.
-        # Measured on the live instance at 3 GB resident with nothing
-        # large having been imported: the allocator keeps the
-        # high-water mark, so churn this size never comes back down.
-        assets = (await session.execute(
-            select(WebAsset.id, WebAsset.target_id, WebAsset.url).where(
-                WebAsset.project_id == project_id,
-                WebAsset.name == name,
-                WebAsset.version == version))).all()
-        # What product each copy actually is. For a real library name
-        # that is the name, once; for a filename like `all` it is
-        # whatever the asset's PATH says, per asset, because `all.css`
-        # on one host is Font Awesome and on another is a site's own
-        # sheet. A copy whose path names nothing is never matched --
-        # see PLACEHOLDER_NAMES for what that saves (#472).
-        groups: dict[str, list] = {}
         if not is_placeholder_name(name):
-            groups[name] = list(assets)
-        else:
-            for a in assets:
-                ident = library_identity(name, version, a.url)
-                if ident is None:
-                    out["unidentified"] += 1
-                else:
-                    groups.setdefault(ident, []).append(a)
+            # The common case: the name is the product. The copies are
+            # read only once a CVE is known to apply -- most libraries
+            # have none, and reading their rows anyway would be one
+            # wasted query per library per cycle.
+            await _library_findings(session, project_id, name, version,
+                                    None, out)
+            continue
+        # A filename like `all`: what product each copy actually is
+        # depends on the asset's PATH, per asset, because `all.css` on
+        # one host is Font Awesome and on another is a site's own sheet.
+        # A copy whose path names nothing is never matched -- see
+        # PLACEHOLDER_NAMES for what that saves (#472).
+        groups: dict[str, list] = {}
+        for a in await _library_assets(session, project_id, name, version):
+            ident = library_identity(name, version, a.url)
+            if ident is None:
+                out["unidentified"] += 1
+            else:
+                groups.setdefault(ident, []).append(a)
         for ident, members in groups.items():
-            await _library_findings(session, ident, version, members, out)
+            await _library_findings(session, project_id, ident, version,
+                                    members, out)
     await session.commit()
     return out
 
 
-async def _library_findings(session: AsyncSession, name: str, version: str,
-                            assets: list, out: dict) -> None:
-    """One identified library at one version: a finding per CVE per host."""
+async def _library_assets(session: AsyncSession, project_id: int,
+                         name: str, version: str) -> list:
+    """Every asset recorded as (name, version): id, target and URL only.
+
+    Every copy, so the finding lands on each host that serves it rather
+    than on one arbitrary page -- and WITHOUT the file. This used to
+    select whole `WebAsset` rows once per CVE, and `body` averages
+    145 KB a row, so a library with ten CVEs and twenty copies moved
+    ~29 MB of JavaScript into the process to use `url` and `target_id`.
+    Measured on the live instance at 3 GB resident with nothing large
+    having been imported: the allocator keeps the high-water mark, so
+    churn this size never comes back down.
+    """
+    return list((await session.execute(
+        select(WebAsset.id, WebAsset.target_id, WebAsset.url).where(
+            WebAsset.project_id == project_id,
+            WebAsset.name == name,
+            WebAsset.version == version))).all())
+
+
+async def _library_findings(session: AsyncSession, project_id: int,
+                            name: str, version: str, assets: list | None,
+                            out: dict) -> None:
+    """One identified library at one version: a finding per CVE per host.
+
+    `assets` None means "every copy recorded under this name", read
+    only after a CVE is found to apply.
+    """
     from .models import Vuln
     from .vulnfeed import leads_for_service, triage_order
 
@@ -1813,6 +1823,8 @@ async def _library_findings(session: AsyncSession, name: str, version: str,
             if str(c.get("version_match", "")).startswith("exact")]
     if not cves:
         return
+    if assets is None:
+        assets = await _library_assets(session, project_id, name, version)
     out["with_cves"] += 1
     # Worst first, now that "is it being exploited" is knowable.
     for c in triage_order(cves):

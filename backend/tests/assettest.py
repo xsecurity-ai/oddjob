@@ -2698,7 +2698,17 @@ async def _plant_fa():
             cpes=json.dumps(["cpe:2.3:a:fontawesome:font_awesome:5.3.1:"
                              "*:*:*:*:*:*:*"]),
             products="fontawesome font awesome"))
-        for u in (_FA, "https://portal.acme.example/css/all.css"):
+        # A vendor other than the product, spelled with an underscore:
+        # the products index reads "acme icons font awesome", so the
+        # prefilter has to ask for `font awesome`, not `font-awesome`.
+        s.add(CveRecord(
+            id="CVE-0000-47203", summary="Icon font flaw, other vendor.",
+            cvss_score=5.0, severity="medium",
+            cpes=json.dumps(["cpe:2.3:a:acme_icons:font_awesome:5.3.1:"
+                             "*:*:*:*:*:*:*"]),
+            products="acme icons font awesome"))
+        for u in (_FA, "https://portal.acme.example/css/all.css",
+                  "https://portal.acme.example/font-awesome/5.3.1/all.css"):
             s.add(WebAsset(project_id=pr.id, target_id=t.id, url=u,
                            kind="stylesheet", host="portal.acme.example",
                            name="all", version="5.3.1"))
@@ -2725,6 +2735,9 @@ check("the unrelated product's CVE is not matched on version alone",
       [e for e in _eids if e.startswith("library:")])
 check("...and Font Awesome's own CVE is, under its real name",
       "library:fontawesome:5.3.1:CVE-0000-47202" in _eids,
+      [e for e in _eids if e.startswith("library:")])
+check("...and a hyphenated product finds a CPE that spells it with `_`",
+      "library:font-awesome:5.3.1:CVE-0000-47203" in _eids,
       [e for e in _eids if e.startswith("library:")])
 
 

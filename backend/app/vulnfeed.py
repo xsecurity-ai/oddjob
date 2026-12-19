@@ -1104,6 +1104,18 @@ async def leads_for_service(session: AsyncSession, product: str | None,
     seen_cve: set[str] = set()
     for term in terms:
         rows: list[CveRecord] = []
+        # The products index is "vendor product" with `_` turned into a
+        # space, so `font-awesome` read off a path would never LIKE
+        # `font awesome`. Asking for the spaced spelling too keeps the
+        # prefilter in step with `cpe_names_term`, which accepts both.
+        # (A name run together -- `fontawesome` against a CPE that only
+        # says `font_awesome` -- cannot be found this way without an
+        # index over the de-spaced column; most libraries' CPE vendor
+        # is the joined name, which is what the LIKE then finds.)
+        spaced = " ".join(_name_tokens(term))
+        like = [CveRecord.products.like(f"%{term}%")]
+        if spaced and spaced != term:
+            like.append(CveRecord.products.like(f"%{spaced}%"))
         if versions:
             # Fetch the version-specific ones FIRST, and by name.
             #
@@ -1121,15 +1133,14 @@ async def leads_for_service(session: AsyncSession, product: str | None,
             rows += (await session.execute(
                 select(CveRecord)
                 .where(CveRecord.products.is_not(None),
-                       CveRecord.products.like(f"%{term}%"),
+                       or_(*like),
                        or_(*[CveRecord.cpes.like(f"%:{v}:%")
                              for v in versions]))
                 .order_by(CveRecord.cvss_score.desc().nullslast())
                 .limit(limit * 2))).scalars().all()
         rows += (await session.execute(
             select(CveRecord)
-            .where(CveRecord.products.is_not(None),
-                   CveRecord.products.like(f"%{term}%"))
+            .where(CveRecord.products.is_not(None), or_(*like))
             .order_by(CveRecord.cvss_score.desc().nullslast())
             .limit(limit * 4))).scalars().all()
         for c in rows:
