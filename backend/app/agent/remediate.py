@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import case, func, or_, select
@@ -126,37 +127,83 @@ async def _next(session: AsyncSession, min_severity: str) -> Vuln | None:
         .limit(1))).scalar_one_or_none()
 
 
-async def _ask(session: AsyncSession, project: Project, vuln: Vuln,
-               host: str) -> str:
+@dataclass(frozen=True)
+class _Job:
+    """Everything one model call needs, as plain values.
+
+    The point of this type is what it does NOT hold: an ORM object or a
+    session. The model call takes tens of seconds and can time out, and a
+    session held across it is a connection `idle in transaction` for that
+    whole time -- pinning the xmin horizon so vacuum reclaims nothing on
+    any table, keeping the attempts bump uncommitted, and since #512 being
+    killed by Postgres at `idle_in_transaction_session_timeout` so the
+    iteration fails on commit even though the model answered (#522).
+    So the database is read into this, the session is committed and
+    closed, and only then is the model asked.
+    """
+    vuln_id: int
+    project_id: int
+    project_code: str
+    title: str
+    severity: str
+    port: int | None
+    external_id: str | None
+    description: str | None
+    host: str
+    provider: str
+    token: str
+    model: str
+    base_url: str | None
+
+
+async def _job(session: AsyncSession, project: Project, vuln: Vuln,
+               host: str) -> _Job:
+    """Read the finding and the provider configuration into a `_Job`."""
     from ..routers.agent import _resolve
     from . import modelroute
-    from .accounting import llm_call_from_reply
-    from .providers import anthropic_chat, openai_chat
 
     provider, token, model, _src, base_url, cfg = await _resolve(session, project)
     # Remediation drafting is cheap work; route it to its configured model,
     # falling back to the resolved default (Phase 0.2).
     model = modelroute.route(cfg, modelroute.REMEDIATION, model)
+    return _Job(vuln_id=vuln.id, project_id=project.id,
+                project_code=project.code, title=vuln.title,
+                severity=vuln.severity, port=vuln.port,
+                external_id=vuln.external_id, description=vuln.description,
+                host=host, provider=provider, token=token, model=model,
+                base_url=base_url)
+
+
+async def _ask(job: _Job):
+    """Put one finding to the model. -> (text, usage row to store).
+
+    Takes no session, deliberately: nothing here may run inside a
+    transaction (see `_Job`). The usage row is built but not added; the
+    caller's post-call session stores it.
+    """
+    from .accounting import llm_call_from_reply
+    from .providers import anthropic_chat, openai_chat
+
     body = "\n".join(x for x in [
-        f"Title: {vuln.title}",
-        f"Severity: {vuln.severity}",
-        f"Host: {host}" + (f":{vuln.port}" if vuln.port else ""),
-        f"Reference: {vuln.external_id}" if vuln.external_id else None,
+        f"Title: {job.title}",
+        f"Severity: {job.severity}",
+        f"Host: {job.host}" + (f":{job.port}" if job.port else ""),
+        f"Reference: {job.external_id}" if job.external_id else None,
         "",
-        (vuln.description or "(no description was recorded)")[:8000],
+        (job.description or "(no description was recorded)")[:8000],
     ] if x is not None)
 
-    args = (token, model, SYSTEM, [{"role": "user", "content": body}],
+    args = (job.token, job.model, SYSTEM, [{"role": "user", "content": body}],
             [], _no_tools, 0)
     started = datetime.now(UTC)
-    reply = (await anthropic_chat(*args) if provider == "anthropic"
-             else await openai_chat(*args, base_url=base_url))
-    # The worker's own commit (see `_one`) carries this to disk.
-    session.add(llm_call_from_reply(
-        reply, provider=provider, model=model, project_id=project.id,
-        kind="remediation", label=f"vuln:{vuln.id}",
-        started_at=started, finished_at=datetime.now(UTC)))
-    return (reply.text or "").strip()
+    reply = (await anthropic_chat(*args) if job.provider == "anthropic"
+             else await openai_chat(*args, base_url=job.base_url))
+    call = llm_call_from_reply(
+        reply, provider=job.provider, model=job.model,
+        project_id=job.project_id, kind="remediation",
+        label=f"vuln:{job.vuln_id}",
+        started_at=started, finished_at=datetime.now(UTC))
+    return (reply.text or "").strip(), call
 
 
 async def _no_tools(_tool, _args):      # remediation writing gets no tools
@@ -182,8 +229,13 @@ def _clean(text: str) -> str | None:
     return t[:MAX_OUTPUT]
 
 
-async def _one(min_severity: str) -> str:
-    """Handle a single finding. -> 'done' | 'skipped' | 'empty' | 'error'."""
+async def _claim(min_severity: str) -> str | _Job:
+    """Pick the next finding and count the attempt. -> outcome or a job.
+
+    Its own short transaction, committed BEFORE the model is asked: a
+    crash or a timeout mid-call still counts as an attempt, which is what
+    keeps one finding that always errors from occupying the queue.
+    """
     async with SessionLocal() as session:
         vuln = await _next(session, min_severity)
         if vuln is None:
@@ -199,14 +251,64 @@ async def _one(min_severity: str) -> str:
 
         vuln.remediation_attempts = (vuln.remediation_attempts or 0) + 1
         try:
-            raw = await _ask(session, project, vuln, target.host)
+            job = await _job(session, project, vuln, target.host)
         except Exception as e:
             vuln.remediation_error = f"{type(e).__name__}: {e}"[:500]
             await session.commit()
             log.warning("remediation for vuln %s failed: %s", vuln.id, e)
             return "error"
+        await session.commit()
+        return job
 
-        text = _clean(raw)
+
+def _still_wanted(vuln: Vuln | None) -> bool:
+    """Does this finding still need what the model just wrote?
+
+    Re-asked after the call because the call is long: in that time an
+    operator may have typed remediation in, an import may have brought a
+    scanner's, or the finding may have been deleted. Whatever arrived
+    meanwhile wins -- the agent never overwrites remediation it did not
+    write, and that rule does not lapse because the agent was mid-call.
+    """
+    return vuln is not None and not (vuln.remediation or "").strip()
+
+
+async def _one(min_severity: str) -> str:
+    """Handle a single finding. -> 'done' | 'skipped' | 'empty' | 'error'.
+
+    Three phases and no transaction spans the model call (#522):
+
+      1. `_claim`   short transaction: pick, bump attempts, read into a job
+      2. `_ask`     the model call, holding no session at all
+      3. below      a NEW short transaction: re-load by id, re-check that
+                    the finding still wants an answer, write, commit
+    """
+    job = await _claim(min_severity)
+    if isinstance(job, str):
+        return job
+
+    try:
+        raw, call = await _ask(job)
+    except Exception as e:
+        async with SessionLocal() as session:
+            vuln = await session.get(Vuln, job.vuln_id)
+            if _still_wanted(vuln):
+                vuln.remediation_error = f"{type(e).__name__}: {e}"[:500]
+                await session.commit()
+        log.warning("remediation for vuln %s failed: %s", job.vuln_id, e)
+        return "error"
+
+    text = _clean(raw)
+    async with SessionLocal() as session:
+        # Spend is spend whether or not the answer is kept.
+        session.add(call)
+        vuln = await session.get(Vuln, job.vuln_id)
+        if not _still_wanted(vuln):
+            await session.commit()
+            log.info("remediation for vuln %s arrived meanwhile; agent's "
+                     "answer discarded", job.vuln_id)
+            return "skipped"
+
         if text is None:
             # The model judged it needs none, or said nothing usable. Mark
             # it done rather than retrying forever on a coverage record.
@@ -219,9 +321,9 @@ async def _one(min_severity: str) -> str:
         vuln.remediation_source = "agent"
         vuln.remediation_error = None
         await session.commit()
-        await broker.publish("vulns", action="remediation", id=vuln.id,
-                             project=project.code)
-        return "done"
+    await broker.publish("vulns", action="remediation", id=job.vuln_id,
+                         project=job.project_code)
+    return "done"
 
 
 class Worker:
