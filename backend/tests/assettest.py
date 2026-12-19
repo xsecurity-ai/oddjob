@@ -2790,8 +2790,9 @@ check("a jQuery build served by the client is NOT filed",
       "lib" not in _ogot, _ogot)
 check("third-party skips are counted, not silent",
       _osw.third_party_skipped == 2, _osw.third_party_skipped)
-check("...with the reason", any("msftauth.net" in k
-                                for k in _osw.third_party_by_reason),
+check("...with the reason",
+      _osw.third_party_by_reason.get(
+          "third-party vendor origin aadcdn.msftauth.net (msftauth.net)") == 1,
       _osw.third_party_by_reason)
 check("vendored skips are counted", _osw.vendored_skipped == 2,
       _osw.vendored_skipped)
