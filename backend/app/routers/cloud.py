@@ -649,6 +649,22 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     own.autoscale_enabled = body.enabled
     own.autoscale_min = body.min
     own.autoscale_max = body.max
+    # A Max above the account's hard cap LIFTS the cap to match. The sweep's
+    # ceiling is min(max_instances, autoscale_max), and this panel never shows
+    # max_instances -- it holds Max only to free Elastic IPs. So without this,
+    # a project override cloned from a site account at the default cap of 10
+    # took "Max 20", read it back as 20, and then sat at 10 Ghosts for ever:
+    # no error, no log line, the panel saying 20. Seen on a live engagement.
+    #
+    # Only ever RAISED, never lowered: max_instances also caps hand launches,
+    # and lowering Max already drains the fleet through the sweep's ceiling
+    # pass without touching it. And only on `own`, which is always this
+    # project's account (cloned above if it inherited the site's), so no
+    # other project's ceiling moves. Elastic-IP headroom still applies at
+    # launch; this only stops a number nobody can see from winning.
+    lifted_from = None
+    if body.max is not None and body.max > own.max_instances:
+        lifted_from, own.max_instances = own.max_instances, body.max
     regions = [r.strip() for r in body.regions if r.strip()]
     own.autoscale_regions = ",".join(regions) or None
     it = body.instance_type.strip()
@@ -667,7 +683,9 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
                 + (" (created project override from the site account)"
                    if cloned else "")
                 + (f" (pinned server_url={own.server_url} for unattended launch)"
-                   if pinned else "")))
+                   if pinned else "")
+                + (f" (raised max_instances {lifted_from} -> {own.max_instances} "
+                   f"to match)" if lifted_from is not None else "")))
     await session.commit()
     await session.refresh(own)
     await broker.publish("agents", action="cloud", project=pr.code)
