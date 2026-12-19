@@ -3908,6 +3908,19 @@ async def autoscale_panel_section():
                 fake_request(), project=pr.code, pr=pr, user=root, session=s)
             await s.refresh(acct)
             out["cap_after_4"] = acct.max_instances
+            # An account that stored a Max above 100 before that bound existed
+            # must still be switchable OFF: the panel resubmits the stored Max
+            # when it disables. Accepted, and switching off lifts nothing.
+            try:
+                legacy = cloud_router.AutoscaleIn(enabled=False, min=1, max=500,
+                                                  regions=[], instance_type="")
+                out["off"] = await cloud_router.set_autoscale(
+                    legacy, fake_request(), project=pr.code, pr=pr, user=root,
+                    session=s)
+            except Exception as e:                      # noqa: BLE001
+                out["off"] = e
+            await s.refresh(acct)
+            out["cap_after_off"] = acct.max_instances
 
             # The unattended floor needs a server_url to dial; the background
             # sweep has no request to infer one from. Enabling autoscale pins
@@ -4022,6 +4035,11 @@ check("autoscale Max of exactly 100 is accepted", _at == 100, str(_at))
 check("lowering autoscale Max leaves the hard cap where it was",
       r["cap_after_4"] == 12 and r["lower"].autoscale_max == 4,
       f"cap={r['cap_after_4']} max={r['lower'].autoscale_max}")
+check("switching autoscale OFF with a legacy stored Max above 100 is accepted "
+      "(else autoscaling could never be turned off) and lifts no cap",
+      getattr(r["off"], "autoscale_enabled", None) is False
+      and r["cap_after_off"] == 12,
+      f"off={r['off']!r:.160} cap={r['cap_after_off']}")
 check("autoscale PUT: /effective reads the same back",
       r["eff"].autoscale_enabled is True and r["eff"].autoscale_min == 2
       and r["eff"].autoscale_max == 12, str(r["eff"]))

@@ -47,6 +47,13 @@ class CloudMemoryLimitIn(BaseModel):
     ghost_memory_limit_mib: GhostMemoryLimit | None
 
 
+#: The largest an account's `max_instances` may be -- and so the largest
+#: autoscale Max that may be ENABLED, since enabling a Max above the cap
+#: lifts the cap to it (see set_autoscale). One number, so the two bounds
+#: cannot drift apart again.
+MAX_INSTANCES_CAP = 100
+
+
 class CloudAccountIn(BaseModel):
     access_key_id: str | None = None
     #: Write-only. Omit to leave the stored secret untouched; send a value to
@@ -68,7 +75,7 @@ class CloudAccountIn(BaseModel):
     #: our instances, so the docker-socket grant it needs is on our own box.
     ghost_auto_update: bool = True
     ghost_memory_limit_mib: GhostMemoryLimit | None = None
-    max_instances: int = Field(default=10, ge=1, le=100)
+    max_instances: int = Field(default=10, ge=1, le=MAX_INSTANCES_CAP)
     #: Minutes between automatic IP rotations of each running Ghost; 0
     #: turns scheduled rotation off (an on-demand cycle on a block still
     #: works). Default 10.
@@ -178,12 +185,16 @@ class AutoscaleIn(BaseModel):
     headroom and max_instances still cap it); when set it must exceed `min`."""
     enabled: bool = False
     min: int = Field(default=1, ge=1, le=100)
-    #: At most 100 -- the same bound as `CloudAccountIn.max_instances`,
-    #: because a Max above the account's cap LIFTS that cap (see
-    #: set_autoscale). A larger Max would store a max_instances the account
-    #: form then refuses, and every later account edit -- a credential
-    #: rotation included -- would 422 until someone lowered it by hand.
-    max: int | None = Field(default=None, ge=2, le=100)
+    #: While ENABLING, at most 100 -- the same bound as
+    #: `CloudAccountIn.max_instances`, because a Max above the account's cap
+    #: LIFTS that cap (see set_autoscale). A larger Max would store a
+    #: max_instances the account form then refuses, and every later account
+    #: edit -- a credential rotation included -- would 422 until someone
+    #: lowered it by hand. Enforced in `_bounds`, not here, so that turning
+    #: autoscaling OFF still works on an account that stored a larger Max
+    #: before this bound existed: the panel resubmits the stored Max when it
+    #: disables, and refusing that would leave autoscaling stuck on.
+    max: int | None = Field(default=None, ge=2, le=10000)
     regions: list[str] = Field(default_factory=list)
     #: Blank leaves the stored instance type as it is.
     instance_type: str = ""
@@ -192,6 +203,9 @@ class AutoscaleIn(BaseModel):
     def _bounds(self) -> AutoscaleIn:
         if self.max is not None and self.max <= self.min:
             raise ValueError("autoscale max must be greater than min")
+        if self.enabled and self.max is not None and self.max > MAX_INSTANCES_CAP:
+            raise ValueError(f"autoscale max must be at most {MAX_INSTANCES_CAP} "
+                             f"(the account's instance cap's own limit)")
         return self
 
 
@@ -667,8 +681,11 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     # project's account (cloned above if it inherited the site's), so no
     # other project's ceiling moves. Elastic-IP headroom still applies at
     # launch; this only stops a number nobody can see from winning.
+    # Only while ENABLING: switching autoscaling off resubmits whatever Max was
+    # stored (possibly one from before MAX_INSTANCES_CAP existed), and turning
+    # the fleet off is no reason to widen anything.
     lifted_from = None
-    if body.max is not None and body.max > own.max_instances:
+    if body.enabled and body.max is not None and body.max > own.max_instances:
         lifted_from, own.max_instances = own.max_instances, body.max
     regions = [r.strip() for r in body.regions if r.strip()]
     own.autoscale_regions = ",".join(regions) or None
