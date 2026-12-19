@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .cooperate import Slicer
 from .models import AgentTask
 
 log = logging.getLogger("oddjob.tasking")
@@ -88,11 +89,15 @@ async def tasked_subjects(
     would quietly re-scan what the other considered finished.
     """
     out: set[tuple[str, str]] = set()
+    # Sliced: one JSON parse per task, and a long engagement has hundreds
+    # of thousands of them (#511).
+    slicer = Slicer()
     for kind, raw in (await session.execute(
             select(AgentTask.kind, AgentTask.args).where(
                 AgentTask.project_id == project_id,
                 AgentTask.kind.in_(kinds),
                 was_sent()))).all():
+        await slicer.tick()
         try:
             a = json.loads(raw or "{}")
         except ValueError:
@@ -127,11 +132,15 @@ async def outstanding_subjects(
     queued copies of the same URL.
     """
     out: set[tuple[str, str]] = set()
+    # Sliced: one JSON parse per task, and a long engagement has hundreds
+    # of thousands of them (#511).
+    slicer = Slicer()
     for kind, raw in (await session.execute(
             select(AgentTask.kind, AgentTask.args).where(
                 AgentTask.project_id == project_id,
                 AgentTask.kind.in_(kinds),
                 AgentTask.status.in_(OUTSTANDING)))).all():
+        await slicer.tick()
         try:
             a = json.loads(raw or "{}")
         except ValueError:
@@ -172,10 +181,12 @@ async def amass_mode_history(
     """
     where = AgentTask.status.in_(OUTSTANDING) if in_flight else was_sent()
     out: set[tuple[str, str]] = set()
+    slicer = Slicer()
     for (raw,) in (await session.execute(
             select(AgentTask.args).where(
                 AgentTask.project_id == project_id,
                 AgentTask.kind == "amass", where))).all():
+        await slicer.tick()
         try:
             a = json.loads(raw or "{}")
         except ValueError:

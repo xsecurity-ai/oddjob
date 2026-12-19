@@ -88,6 +88,13 @@ CLOUD_SWEEP_TIMEOUT = 180       # seconds; one account's EIP/ENI sweep
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # The stall watchdog, first: it costs a float store four times a
+    # second and a sleeping thread, it needs no OTel, and when anything
+    # below or after holds the event loop for more than a couple of
+    # seconds it logs WHERE (one line, the loop thread's stack). Always
+    # on; ODDJOB_STALL_LOG_S=0 turns it off. See app/stallwatch.py.
+    from .stallwatch import watchdog as stall_watchdog
+    stall_watchdog.start()
     await init_db()
     # The built-in report packs, cloned into rows so a report can pin a
     # revision of them. Idempotent: a restart appends nothing unless the
@@ -638,6 +645,7 @@ async def lifespan(app: FastAPI):
     # queue thrown away at shutdown is a gap in the trail that nothing
     # explains.
     await _audit.spool.stop()
+    await stall_watchdog.stop()
 
 
 app = FastAPI(

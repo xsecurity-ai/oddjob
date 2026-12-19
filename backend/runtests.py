@@ -90,6 +90,11 @@ SUITES = [
     # per-origin TLS setting against a real database.
     "tests/recordertracetest.py",
     "tests/metricstest.py",
+    # Also no server: the stall watchdog against a loop blocked on purpose.
+    "tests/stallwatchtest.py",
+    # The background passes that held the event loop (issue #511), each
+    # run beside a lag ticker over a large synthetic estate.
+    "tests/loopblocktest.py",
     # Also no server (its own in-process FastAPI app): the lean metrics
     # profile's series budget, label hygiene and the traces-off switch,
     # measured through an InMemoryMetricReader. Needs the tracing extra.
@@ -268,6 +273,10 @@ SUITE_ENV = {
     # queue it before either transaction sees the other's task. Other
     # suites (including the worker health check) keep the normal startup.
     "tests/automationtest.py": {"ODDJOB_STANDING_ORDERS": "0"},
+    # Drives the standing-orders cycle itself and times it; the server's
+    # own cycle over the same seeded project would race it for the loop's
+    # CPU and for the queue.
+    "tests/loopblocktest.py": {"ODDJOB_STANDING_ORDERS": "0"},
     # One second of quiet, so the suite can watch an import reach Known
     # Software on its own without waiting out the production default.
     "tests/fingerprinttest.py": {"ODDJOB_SOFTWARE_REFRESH": "1"},

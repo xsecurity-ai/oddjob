@@ -28,11 +28,13 @@ reports.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 
 from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .cooperate import Slicer
 from .hosts import host_port
 from .models import Service, Target, WebAddress
 from .targetshare import in_project
@@ -359,6 +361,10 @@ async def discoverable(session: AsyncSession, project_id: int,
         if host and host not in seen:
             seen.append(host)
 
+    # Sliced: a URL parse per open web service and per recorded origin,
+    # tens of thousands on a large project. Run whole it held the event
+    # loop for over a second each time the 30 s cache refilled (#511).
+    slicer = Slicer()
     rows = (await session.execute(
         select(Target.host, Service.port, Service.name, Service.tunnel)
         .join(Service, Service.target_id == Target.id)
@@ -366,6 +372,7 @@ async def discoverable(session: AsyncSession, project_id: int,
                Service.state == "open",
                web_service_clause()))).all()
     for host, port, name, tunnel in rows:
+        await slicer.tick()
         if not host:
             continue
         u = derive_url(host, int(port), name, tunnel)
@@ -403,6 +410,7 @@ async def discoverable(session: AsyncSession, project_id: int,
         .distinct()
         .order_by(prefix, Target.host))).all()
     for url, host in recorded:
+        await slicer.tick()
         if url and (o := origin_of(url)):
             add(o, host)
 
@@ -584,7 +592,10 @@ async def crawl_seeds(session: AsyncSession, project_id: int,
     # with a real web estate has tens of thousands of both.
     crawled = {s for k, s in await tasked_subjects(
         session, project_id, ("katana",)) if k == "katana"}
-    return group_seeds(rows, crawled)
+    # Pure CPU over plain strings (a URL parse per gobuster row, hundreds
+    # of thousands on a large estate), so in a worker thread rather than
+    # on the event loop (#511). Nothing here is shared with the loop.
+    return await asyncio.to_thread(group_seeds, rows, crawled)
 
 
 def group_seeds(urls: list[str] | tuple[str, ...],

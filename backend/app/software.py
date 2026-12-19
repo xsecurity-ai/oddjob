@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
 from .targetshare import in_project
 
@@ -481,7 +483,14 @@ async def observations(session: AsyncSession, project_id: int):
     The one reader of the inventory: `inventory` (the dossier import)
     and the exposure rollup both come through here, so the two cannot
     disagree about what has been observed.
+
+    Time-sliced: on a large project the web pass alone is hundreds of
+    thousands of rows of JSON and URL parsing, and yielding to the
+    consumer does not give the EVENT LOOP back. Run whole, it held the
+    single worker for 5-28 s every software refresh (issue #511), so
+    every loop below ticks a `Slicer`, which suspends every ~50 ms.
     """
+    slicer = Slicer()
     rows = await session.execute(select(
         Service.id, Target.host, Service.port, Service.protocol, Service.product,
         Service.version, Service.method, Service.updated_at, Service.cpe,
@@ -489,6 +498,7 @@ async def observations(session: AsyncSession, project_id: int):
     ).join(Target).where(in_project(project_id), Service.product.is_not(None)))
     for (sid, host, port, protocol, product, version, method, observed, cpe,
          banner, sname, tunnel) in rows:
+        await slicer.tick()
         if product and product.strip():
             endpoint = f"{host}:{port}/{protocol}"
             yield Observation(
@@ -514,6 +524,7 @@ async def observations(session: AsyncSession, project_id: int):
             WebAddress.extra.contains('"fingerprints"'),
             WebAddress.extra.contains('"nuclei"'))))
     for wid, url, raw, sources, observed, extra in rows:
+        await slicer.tick()
         # Rule matches and nuclei detections first, with the evidence
         # that explains them. Their labels are also in `tech` so the web
         # view shows them; those copies are skipped below rather than
@@ -549,6 +560,7 @@ async def observations(session: AsyncSession, project_id: int):
         WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version, WebAsset.updated_at,
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
     for aid, url, name, version, observed in rows:
+        await slicer.tick()
         if name and name.strip():
             host, port = url_host_port(url)
             yield Observation(name, url, version, f"Web asset {aid}", observed, (
@@ -636,6 +648,16 @@ class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
 
 
+def _revalidate(d: Dossier) -> tuple[Dossier, str]:
+    """Re-validate a dossier built up in place, and serialise it.
+
+    Pure CPU on an object only the calling import holds; run in a worker
+    thread so a large dossier does not hold the event loop (#511).
+    """
+    doc = Dossier.model_validate(d.model_dump())
+    return doc, doc.model_dump_json()
+
+
 async def import_inventory(session: AsyncSession, project_id: int) -> dict:
     """Merge stored observations into the project's dossiers; commit.
 
@@ -672,8 +694,13 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
             # start an empty dossier. Either way, build its dedup indexes
             # the once, here, so the loop below stays O(1) per observation.
             row = rows.get(key)
-            d = (Dossier.model_validate_json(row.document) if row is not None
-                 else Dossier(name=name.strip()))
+            # In a worker thread: a saturated dossier is thousands of
+            # evidence entries and parsing one took ~0.7 s of pure CPU,
+            # once per product per refresh, on the event loop (#511). The
+            # input is a plain string and the result a fresh pydantic
+            # object nothing else holds, so nothing is shared.
+            d = (await asyncio.to_thread(Dossier.model_validate_json, row.document)
+                 if row is not None else Dossier(name=name.strip()))
             docs[key] = d
             ev_seen[key] = {e.id for e in d.evidence}
             dep_by_ep[key] = {dep.endpoint: dep for dep in d.deployments}
@@ -682,17 +709,21 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
             changed.add(key)
             observations += 1
     created = 0
+    slicer = Slicer()
     for key in changed:
-        doc = Dossier.model_validate(docs[key].model_dump())
+        # A dossier can hold thousands of evidence entries; re-validating
+        # and serialising each is real CPU, so the loop is sliced too.
+        await slicer.tick()
+        doc, document = await asyncio.to_thread(_revalidate, docs[key])
         if key not in rows:
             session.add(KnownSoftware(project_id=project_id, name=doc.name, name_key=key,
-                                      document=doc.model_dump_json()))
+                                      document=document))
             created += 1
         else:
             row = rows[key]
             result = await session.execute(update(KnownSoftware).where(
                 KnownSoftware.id == row.id, KnownSoftware.revision == row.revision).values(
-                    document=doc.model_dump_json(), revision=row.revision + 1,
+                    document=document, revision=row.revision + 1,
                     updated_at=utcnow()))
             if result.rowcount != 1:
                 await session.rollback()
