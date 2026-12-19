@@ -2050,6 +2050,18 @@ class WebAddress(Base, TimestampMixin):
     fingerprint_rev: Mapped[str | None] = mapped_column(String(16))
     fingerprinted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
+    #: When this exchange's response headers were last copied into
+    #: `web_response_headers` (`app/webheaders.py`), by the same paced
+    #: sweep that fingerprints it (`app/softwarework.py`). NULL means
+    #: "not indexed yet" -- the estate-wide header search reports how
+    #: many in scope are still owed, so its zero is never read as
+    #: "nobody sends that header" while the backlog is being worked.
+    #:
+    #: Nullable with no default, so adding it to a table of millions of
+    #: rows is a catalogue change and not a rewrite, and the backfill is
+    #: the sweep's ordinary batching rather than a giant UPDATE.
+    headers_indexed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
     #: WHICH engagement's own tools captured THIS EXCHANGE, when a writer
     #: that knows does. NULL means "no writer that records attribution
@@ -2083,6 +2095,51 @@ class WebAddress(Base, TimestampMixin):
         index=True)
 
     target: Mapped[Target] = relationship(back_populates="web_addresses")
+
+
+class WebResponseHeader(Base):
+    """One response header of one captured exchange, for estate-wide search.
+
+    Derived, never authoritative: the exchange's stored response is the
+    evidence and `GET /api/web/{id}/headers` parses it directly. This
+    table exists only so "which hosts answer `WWW-Authenticate: NTLM`"
+    is one indexed query rather than a re-parse of every stored response
+    -- gigabytes of TOAST -- on each question. Written by the fingerprint
+    sweep (`app/softwarework.py` via `app/webheaders.py`), which already
+    reads each response once and is already paced; every writer of web
+    rows is covered without touching any of them.
+
+    `name` is lowercased (HTTP header names are case-insensitive). `value`
+    is capped and deliberately NOT indexed: a btree entry caps near
+    2.7 KB, a CSP routinely exceeds that, and the question asked of a
+    value is a substring, which a btree cannot answer anyway. A
+    `Set-Cookie` value is stored with the cookie's VALUE redacted (name
+    and attributes kept): the flags are the finding, and a second copy of
+    every session token in a table built for broad search is not.
+
+    A handful of headers that carry no finding (`Date`, `Content-Length`,
+    `ETag`...) are not copied at all -- they are most of the rows and
+    none of the questions -- and the search refuses to answer for them
+    rather than reporting a false "absent". See `webheaders.NOT_INDEXED`.
+    """
+    __tablename__ = "web_response_headers"
+    __table_args__ = (
+        # The search: one header name, within the targets in scope.
+        # Leading `target_id` also serves the FK (rows are deleted through
+        # it when a target goes).
+        Index("ix_web_response_headers_target_name", "target_id", "name"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    #: Indexed: rows are deleted through it (re-indexing an exchange, and
+    #: the cascade when an exchange is removed).
+    web_address_id: Mapped[int] = mapped_column(
+        ForeignKey("web_addresses.id", ondelete="CASCADE"), index=True)
+    #: Denormalised from the exchange so the scope join is one hop.
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(128))
+    value: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 #: What a `TargetWafObservation` is made of. Three sources, three

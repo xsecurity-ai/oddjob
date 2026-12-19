@@ -44,7 +44,7 @@ import time
 
 from sqlalchemy import bindparam, or_, select, update
 
-from . import fingerprints, skillhints, trafficcrypto, traps
+from . import fingerprints, skillhints, trafficcrypto, traps, webheaders
 from .db import SessionLocal
 from .events import broker
 from .loginforms import looks_like_login
@@ -126,10 +126,22 @@ def _keep(raw: str | None, value) -> str | None:
 
 
 def _due():
-    """Rows the current rules have not read, or that changed since."""
+    """Rows the current rules have not read, or that changed since --
+    or whose response headers have not been indexed (`app/webheaders.py`).
+
+    The header index rides on this sweep because the sweep already reads
+    each response once, already pages by id, and is already paced per
+    project. That makes the backfill of every exchange stored before the
+    index existed this loop's ordinary batching, rather than a migration
+    reading gigabytes of TOAST in one statement. A row due ONLY for its
+    headers skips rule evaluation (see `run_fingerprints`), so the
+    backfill costs a parse of the head, not a fingerprint run.
+    """
     return or_(WebAddress.fingerprint_rev.is_distinct_from(fingerprints.REVISION),
                WebAddress.fingerprinted_at.is_(None),
-               WebAddress.updated_at > WebAddress.fingerprinted_at)
+               WebAddress.updated_at > WebAddress.fingerprinted_at,
+               WebAddress.headers_indexed_at.is_(None),
+               WebAddress.updated_at > WebAddress.headers_indexed_at)
 
 
 _T = WebAddress.__table__
@@ -147,6 +159,7 @@ _WRITE = (update(_T)
                   has_login=bindparam("b_login"),
                   fingerprint_rev=bindparam("b_rev"),
                   fingerprinted_at=bindparam("b_at"),
+                  headers_indexed_at=bindparam("b_hat"),
                   updated_at=bindparam("b_seen")))
 
 
@@ -159,7 +172,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     Otherwise: read up to `limit` exchanges that are due, write labels
     and evidence, mark them evaluated, commit.
     """
-    evaluated = matched = changed = 0
+    evaluated = matched = changed = headers_indexed = 0
     report: list[dict] = []
     #: Targets whose labels changed this sweep — the skill-hint reconcile
     #: in `refresh` fires only on these, so a fingerprint appearing OR
@@ -174,7 +187,9 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
                     # is fingerprinted too (`app/trafficcrypto.py`). All NULL
                     # with no key set -- same data, same work, as before.
                     WebAddress.response_enc, WebAddress.enc_alg,
-                    WebAddress.enc_key_id, WebAddress.target_id)
+                    WebAddress.enc_key_id, WebAddress.target_id,
+                    WebAddress.has_login, WebAddress.fingerprint_rev,
+                    WebAddress.fingerprinted_at, WebAddress.headers_indexed_at)
              .join(Target, Target.id == WebAddress.target_id)
              .where(in_project(project_id), WebAddress.id > last_id)
              .order_by(WebAddress.id).limit(n))
@@ -185,8 +200,12 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         rows = (await session.execute(rows_after(size))).all()
         now = utcnow()
         writes = []
+        #: Exchanges whose header rows are replaced this batch, and the rows.
+        hdr_ids: list[int] = []
+        hdr_rows: list[dict] = []
         for (wid, url, title, response, tech, extra, seen,
-             response_enc, enc_alg, enc_key_id, tgt_id) in rows:
+             response_enc, enc_alg, enc_key_id, tgt_id,
+             login, fp_rev, fp_at, hdr_at) in rows:
             last_id = wid
             evaluated += 1
             try:
@@ -196,6 +215,27 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
                 # Sealed under a key this instance no longer holds: fingerprint
                 # from metadata only, rather than failing the sweep.
                 response = None
+            # Which of the two jobs this row is actually due for. A dry run
+            # evaluates everything and writes nothing, as it always has.
+            fp_due = dry_run or (fp_rev != fingerprints.REVISION or fp_at is None
+                                 or seen > fp_at)
+            hdr_due = not dry_run and (hdr_at is None or seen > hdr_at)
+            if hdr_due:
+                # A response sealed under a lost key reads as None and is
+                # marked indexed with no rows: it cannot be read, and
+                # leaving it due would re-read it on every pass for ever.
+                # With no header rows it is outside the search's "absent"
+                # universe, so it is never reported as missing a header.
+                hdr_ids.append(wid)
+                hdr_rows.extend(webheaders.index_rows(wid, tgt_id, response))
+                headers_indexed += 1
+            if not fp_due:
+                # Due only for its headers: carry the labels as they are.
+                writes.append({"b_id": wid, "b_seen": seen, "b_tech": tech,
+                               "b_extra": extra, "b_login": login,
+                               "b_rev": fp_rev, "b_at": fp_at,
+                               "b_hat": now if hdr_due else hdr_at})
+                continue
             found = fingerprints.evaluate(fingerprints.exchange(url, title, response))
             if found:
                 matched += 1
@@ -216,9 +256,13 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
             writes.append({"b_id": wid, "b_seen": seen, "b_tech": new_tech,
                            "b_extra": new_extra,
                            "b_login": looks_like_login(response),
-                           "b_rev": fingerprints.REVISION, "b_at": now})
+                           "b_rev": fingerprints.REVISION, "b_at": now,
+                           "b_hat": now if hdr_due else hdr_at})
+        if hdr_ids:
+            await webheaders.reindex(session, hdr_ids, hdr_rows)
         if writes:
             await session.execute(_WRITE, writes)
+        if writes or hdr_ids:
             await session.commit()
         if len(rows) < size:
             break
@@ -229,6 +273,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     return {"rules_revision": fingerprints.REVISION, "dry_run": dry_run,
             "evaluated": evaluated, "matched_exchanges": matched,
             "labels_changed": changed, "more": more,
+            "headers_indexed": headers_indexed,
             "touched_targets": sorted(touched),
             "matches": report, "matches_truncated": len(report) >= REPORT_CAP}
 

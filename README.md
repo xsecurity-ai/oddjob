@@ -710,7 +710,7 @@ project" may mean "not yours".
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
-| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `list_credentials` |
+| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` |
