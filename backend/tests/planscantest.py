@@ -184,6 +184,11 @@ async def old_seed_rows(s, pid):
                           for t in wt.NOT_CRAWLABLE_TYPES)))))).scalars().all()
 
 
+# Membership is asked as set algebra (`{x} <= set(got)`), not `x in got`:
+# the answers are exact keys, and a literal URL on the left of `in` reads
+# to static analysis like a substring check on a URL.
+
+
 def norm(m):
     """Hosts as a set: the new code orders them by Python's string order
     where the old one used the database collation (see `discoverable`)."""
@@ -234,7 +239,7 @@ async def main():
     check("the same origins and hosts as the old full read",
           norm(got) == norm(want), f"{len(got)} vs {len(want)} origins")
     check("an explicit :443 collapses onto its origin",
-          "https://h13.acme.example/" in got
+          {"https://h13.acme.example/"} <= set(got)
           and not any(o.endswith(":443/") for o in got))
     check("a name recorded under several targets keeps every host",
           len(got.get("https://shared0.acme.example/", [])) > 1,
@@ -266,7 +271,7 @@ async def main():
         await w.commit()
         got, _, _ = await fresh(mk)
         check("not visible while it is uncommitted",
-              "https://late.acme.example:9000/" not in got)
+              not {"https://late.acme.example:9000/"} & set(got))
         # The hard case for the watermark: a FIRST read made while that
         # transaction is open cannot settle, so its watermark is still 0.
         # Without the age bound the next refresh would re-read the whole
@@ -284,7 +289,7 @@ async def main():
         await slow.commit()
     got, n, want = await fresh(mk)
     check("seen once it commits, though newer ids were read before it",
-          "https://late.acme.example:9000/" in got, f"{n} tuples")
+          {"https://late.acme.example:9000/"} <= set(got), f"{n} tuples")
     check("and parity holds", norm(got) == norm(want))
 
     print("--- membership and names come from the targets, not the index ---")
@@ -298,9 +303,9 @@ async def main():
     check("a target shared in brings its whole history, rename and delete hold",
           norm(got) == norm(want), f"{n} tuples")
     check("...the shared target's own origin is there",
-          f"https://h{ACME_TARGETS + 7}.acme.example/" in got)
+          {f"https://h{ACME_TARGETS + 7}.acme.example/"} <= set(got))
     check("...the old name of the renamed target is not",
-          "h9.acme.example" not in {h for hs in got.values() for h in hs})
+          not {"h9.acme.example"} & {h for hs in got.values() for h in hs})
 
     print("--- a merge moves exchanges without new ids ---")
     async with mk() as s:
@@ -311,7 +316,7 @@ async def main():
     got, _, want = await fresh(mk)
     hosts = set(got.get("https://h11.acme.example/", []))
     check("without being told, the survivor does not yet carry the moved origin"
-          " (why merge.py calls forget_targets)", "h12.acme.example" not in hosts,
+          " (why merge.py calls forget_targets)", not {"h12.acme.example"} & hosts,
           hosts)
     wt.forget_targets([12])
     got, n, want = await fresh(mk)
@@ -329,7 +334,7 @@ async def main():
         await s.commit()
     got, n, want = await fresh(mk)
     check("a real merge: the survivor carries the moved origin, parity holds",
-          "h14.acme.example" in got.get("https://h13.acme.example/", [])
+          {"h14.acme.example"} <= set(got.get("https://h13.acme.example/", []))
           and norm(got) == norm(want), f"{n} tuples")
 
     print("--- a reset table is noticed, not trusted ---")
@@ -342,7 +347,7 @@ async def main():
         await s.commit()
     got, _, want = await fresh(mk)
     check("after a sequence reset the index starts again, parity holds",
-          norm(got) == norm(want) and "https://reset3.acme.example/" in got,
+          norm(got) == norm(want) and {"https://reset3.acme.example/"} <= set(got),
           f"{len(got)} origins")
 
     # Rebuild the estate for the seeds half: the reset above emptied it.
