@@ -27,6 +27,7 @@ from .. import (
     pocscript,
     pocwork,
     secretcrypto,
+    secretdetector,
     secretvalidate,
     slack,
     timeline,
@@ -1573,6 +1574,8 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
 
 
 class SecretOut(BaseModel):
+    #: `detector` is the display name (app/secretdetector.py); the stored
+    #: rule id, where there is one, is `detector_rule` on the list.
     """The credential behind a finding, when someone asks for it."""
     secret: str
     detector: str | None = None
@@ -1668,7 +1671,7 @@ async def reveal_secret(vuln_id: int,
         detail=(f"revealed the credential on finding {vuln_id} "
                 f"({sec.detector or 'unknown detector'}) on "
                 f"{target.host or target.id}"))
-    return SecretOut(secret=plain, detector=sec.detector)
+    return SecretOut(secret=plain, detector=secretdetector.canonical_detector(sec.detector))
 
 
 class SecretIn(BaseModel):
@@ -1714,7 +1717,7 @@ async def store_secret(vuln_id: int, body: SecretIn,
         session.add(sec)
     # Sealed when a key is configured, plaintext as before when it is not.
     secretcrypto.apply(sec, body.secret[:8000])
-    sec.detector = body.detector[:128] if body.detector else "manual"
+    sec.detector = secretdetector.stored_detector(body.detector) or "manual"
     sec.asset_url = body.asset_url[:2000] if body.asset_url else None
     sec.path = body.path[:2000] if body.path else None
     sec.line = body.line
@@ -1732,7 +1735,8 @@ async def store_secret(vuln_id: int, body: SecretIn,
                 f"({sec.detector}) on {target.host or target.id}"))
     # Echo the value just stored; when sealed, `sec.secret` is the empty
     # placeholder, so return what the caller gave rather than re-reading.
-    return SecretOut(secret=body.secret[:8000], detector=sec.detector)
+    return SecretOut(secret=body.secret[:8000],
+                     detector=secretdetector.canonical_detector(sec.detector))
 
 
 class SecretValidateIn(BaseModel):
@@ -2253,7 +2257,13 @@ class SecretRow(BaseModel):
     """One stored credential, with where it came from."""
     vuln_id: int
     secret: str
+    #: The display name -- one per kind of credential, whichever scanner
+    #: found it (app/secretdetector.py). Grouping "by type" keys on this.
     detector: str | None = None
+    #: What the scanner actually said, when it differs from `detector`
+    #: (`np.jwt.1` behind "JSON Web Token"): the rule id is the precise
+    #: provenance and what the validator keys on, so it is shown, not lost.
+    detector_rule: str | None = None
     #: NULL means the origin was never recorded in columns -- a row
     #: written before they existed whose description did not parse.
     #: Distinct from "no URL", and rendered as such.
@@ -2305,6 +2315,26 @@ _SECRETS_FILTERABLE = {
     "validation": func.coalesce(FindingSecret.validation_status,
                                 secretvalidate.NOT_RUN),
 }
+
+
+async def _secrets_filterable(session: AsyncSession) -> dict:
+    """`_SECRETS_FILTERABLE` with `detector` filtering on the DISPLAY name.
+
+    The list shows "JSON Web Token" for rows stored as `JWT` and
+    `np.jwt.1`; a filter on what is shown has to match all three, or
+    filtering on a group returns a third of it. The stored values are
+    few (finding_secrets is hundreds of rows), so the mapping is read
+    once per request and pushed into SQL as a CASE over literals --
+    every filter operator then works on the display name unchanged.
+    """
+    raws = (await session.execute(
+        select(FindingSecret.detector).distinct())).scalars().all()
+    mapping = secretdetector.canonical_map(raws)
+    if not mapping:
+        return _SECRETS_FILTERABLE
+    expr = case(mapping, value=FindingSecret.detector,
+                else_=FindingSecret.detector)
+    return {**_SECRETS_FILTERABLE, "detector": expr}
 
 
 @router.get("/secrets", response_model=list[SecretRow])
@@ -2368,7 +2398,8 @@ async def list_secrets(project: str | None = Query(None),
     # question about the finding. Applied here, before the role filter
     # below, so a readonly account that cannot see the value still gets
     # the same row set as one that can.
-    stmt = apply_filters(stmt, filters, _SECRETS_FILTERABLE, logic)
+    stmt = apply_filters(stmt, filters, await _secrets_filterable(session),
+                         logic)
     # Newest first: the reason to open this list is almost always a
     # sweep that just finished.
     stmt = stmt.order_by(FindingSecret.id.desc()).limit(limit).offset(offset)
@@ -2391,7 +2422,11 @@ async def list_secrets(project: str | None = Query(None),
         if not allowed[pid]:
             continue
         out.append(SecretRow(
-            vuln_id=vuln.id, secret=_reveal_display(sec), detector=sec.detector,
+            vuln_id=vuln.id, secret=_reveal_display(sec),
+            detector=secretdetector.canonical_detector(sec.detector),
+            detector_rule=(sec.detector if sec.detector
+                           != secretdetector.canonical_detector(sec.detector)
+                           else None),
             asset_url=sec.asset_url, path=sec.path, line=sec.line,
             host=host, project_code=code, severity=vuln.severity,
             triage=vuln.triage, title=vuln.title,
@@ -2546,7 +2581,8 @@ async def create_secret_finding(body: SecretFindingCreate,
              remediation=body.remediation, external_id=body.external_id,
              file_path=body.file_path, line_number=body.line_number)
     sec = FindingSecret(vuln_id=None,
-                        detector=(body.detector or "manual")[:128],
+                        detector=(secretdetector.stored_detector(body.detector)
+                                  or "manual"),
                         asset_url=body.asset_url[:2000] if body.asset_url else None,
                         path=body.path[:2000] if body.path else None, line=body.line)
     # Sealed when a key is configured, plaintext as before when it is not.
@@ -2586,7 +2622,9 @@ async def create_secret_finding(body: SecretFindingCreate,
     row = (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first()
     return SecretFindingOut(
         finding=_vuln_out(row),
-        secret=SecretOut(secret=body.secret[:8000], detector=sec.detector))
+        secret=SecretOut(
+            secret=body.secret[:8000],
+            detector=secretdetector.canonical_detector(sec.detector)))
 
 
 @router.delete("/vulns/{vuln_id}", status_code=204)

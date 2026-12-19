@@ -822,8 +822,10 @@ check("the finding itself never carries the value", st == 200
 st, sec = call(f"/api/vulns/{_vid}/secret", token=admin)
 check("the reveal endpoint returns it", st == 200
       and (sec or {}).get("secret") == PLANTED, st)
+# By its display name: one per kind of credential, whichever scanner's
+# spelling is stored (app/secretdetector.py).
 check("...and names the detector",
-      (sec or {}).get("detector") == "AWS Access Key", sec)
+      (sec or {}).get("detector") == "AWS", sec)
 
 st, _ = call("/api/vulns/999999/secret", token=admin)
 check("an unknown finding is 404", st == 404, st)

@@ -403,11 +403,17 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
       renderCell: (p) => {
         const r = p.row as Row
         if (r.kind !== 'secret') return null
-        return (
+        const name = (
           <Box sx={{ color: alpha(neon.muted, 0.9), fontSize: 11 }}>
             {r.row.detector || <Unrecorded why="No detector recorded." />}
           </Box>
         )
+        // `detector` is one name per kind of credential, whichever
+        // scanner found it; the rule that actually fired (`np.jwt.1`)
+        // is kept on hover rather than lost.
+        return r.row.detector_rule
+          ? <Tooltip title={`Scanner rule: ${r.row.detector_rule}`}>{name}</Tooltip>
+          : name
       },
     },
     {

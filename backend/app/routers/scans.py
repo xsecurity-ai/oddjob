@@ -37,6 +37,7 @@ from .. import (
     manifest,
     nsefindings,
     secretcrypto,
+    secretdetector,
     secretvalidate,
     slack,
     trafficcrypto,
@@ -541,7 +542,9 @@ async def _keep_secret(session: AsyncSession, vuln_id: int,
     row = (await session.execute(select(FindingSecret).where(
         FindingSecret.vuln_id == vuln_id))).scalar_one_or_none()
     secret = (pv.secret or "")[:8000]
-    detector = (pv.secret_detector or "")[:128] or None
+    # Rule ids verbatim (the Ghost's validator keys on them), free-text
+    # spellings canonical -- see app/secretdetector.py.
+    detector = secretdetector.stored_detector(pv.secret_detector)
     url = (pv.secret_url or "")[:2000] or None
     if row is None:
         row = FindingSecret(vuln_id=vuln_id, detector=detector, asset_url=url,

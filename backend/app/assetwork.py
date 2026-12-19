@@ -63,6 +63,7 @@ from . import (
     manifest,
     noise,
     secretcrypto,
+    secretdetector,
     trafficcrypto,
 )
 from .hosts import InvalidHost, normalise_host
@@ -1046,11 +1047,12 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         # credentials came from without parsing prose.
         url, where, line = asset_url[:2000], f.path[:2000], f.line
         if row is None:
-            row = FindingSecret(vuln_id=vuln_id, detector=f.rule[:128],
+            row = FindingSecret(vuln_id=vuln_id,
+                                detector=secretdetector.stored_detector(f.rule),
                                 asset_url=url, path=where, line=line)
             session.add(row)
         else:
-            row.detector = f.rule[:128]
+            row.detector = secretdetector.stored_detector(f.rule)
             row.asset_url, row.path, row.line = url, where, line
         # Sealed when a key is configured, plaintext as before when it is not.
         secretcrypto.apply(row, f.secret[:8000])

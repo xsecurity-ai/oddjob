@@ -311,5 +311,99 @@ check("an unvalidated re-import keeps the verdict's severity", stands is True)
 check("a re-import that validated again wins", newer is False)
 check("no verdict, nothing to keep", none is False)
 
+print("\n--- one display name per kind of credential (secretdetector) ---")
+from app import secretdetector as sd  # noqa: E402
+
+C = sd.canonical_detector
+check("the JWT trio collapse to one name",
+      {C("JSON Web Token"), C("JWT"), C("np.jwt.1"), C("jwt"),
+       C("JsonWebToken"), C("kingfisher.jwt.3")} == {"JSON Web Token"})
+check("rule ids read as products",
+      (C("kingfisher.alibabacloud.1"), C("kingfisher.openweather.1"),
+       C("np.zendesk.1"), C("np.linkedin.3"), C("np.generic.17"))
+      == ("Alibaba Cloud", "OpenWeather", "Zendesk", "LinkedIn", "Generic Secret"))
+check("an unknown rule id is title-cased, not dropped",
+      C("np.some_new-thing.4") == "Some New Thing", C("np.some_new-thing.4"))
+check("case/space/hyphen-insensitive aliases",
+      C("github_pat") == C("GitHub-PAT") == C("Github") == "GitHub"
+      and C("AWS Access Key") == C("aws") == "AWS")
+check("unknown free text passes through as stored",
+      C("Box") == "Box" and C("Privacy") == "Privacy" and C("manual") == "manual")
+check("the entropy names stay exact (assetscan + the UI key on them)",
+      C("Base64 High Entropy String") == "Base64 High Entropy String"
+      and C("Hex High Entropy String") == "Hex High Entropy String")
+check("None and blank stay None", C(None) is None and C("  ") is None)
+check("stored: rule ids verbatim, free text canonical",
+      sd.stored_detector("np.zendesk.1") == "np.zendesk.1"
+      and sd.stored_detector("JWT") == "JSON Web Token"
+      and sd.stored_detector(None) is None)
+check("a live key stored under its display name still re-scores critical",
+      R("low", "valid", "AWS") == "critical"
+      and R("low", "valid", "Google Cloud") == "critical")
+
+call("/api/targets?project=SVQ", "POST", {"host": "two.acme.example"}, token=admin)
+for t in ("JwtA", "JwtB", "JwtC", "Zd"):
+    call("/api/vulns?project=SVQ", "POST",
+         {"host": "two.acme.example", "title": f"{t} token", "severity": "low"},
+         token=admin)
+
+
+async def plant_aliases():
+    from app.importers.model import ParsedVuln
+    from app.routers.scans import _keep_secret
+    async with SessionLocal() as s:
+        rows = (await s.execute(select(Vuln).where(
+            Vuln.title.like("% token")))).scalars().all()
+        by = {v.title.split(" ")[0]: v.id for v in rows}
+        # Two planted as legacy rows hold them (verbatim), two through
+        # the real write path.
+        s.add(FindingSecret(vuln_id=by["JwtA"], secret=FAKE, detector="JWT"))
+        s.add(FindingSecret(vuln_id=by["JwtB"], secret=FAKE, detector="np.jwt.1"))
+        await _keep_secret(s, by["JwtC"], ParsedVuln(
+            host="two.acme.example", title="x", secret=FAKE,
+            secret_detector="JWT"))
+        await _keep_secret(s, by["Zd"], ParsedVuln(
+            host="two.acme.example", title="x", secret=FAKE,
+            secret_detector="np.zendesk.1"))
+        await s.commit()
+        stored = {r.vuln_id: r.detector for r in (await s.execute(
+            select(FindingSecret).where(FindingSecret.vuln_id.in_(
+                list(by.values()))))).scalars()}
+        return by, stored
+
+
+BY, STORED = asyncio.run(plant_aliases())
+check("the write path stores free text canonical",
+      STORED[BY["JwtC"]] == "JSON Web Token", STORED[BY["JwtC"]])
+check("...and a rule id verbatim, for the validator",
+      STORED[BY["Zd"]] == "np.zendesk.1", STORED[BY["Zd"]])
+st, rows = call("/api/secrets?project=SVQ", token=admin)
+mine = {r["vuln_id"]: r for r in (rows or []) if r["vuln_id"] in BY.values()}
+jwt_ids = {BY["JwtA"], BY["JwtB"], BY["JwtC"]}
+check("the secrets list shows the JWT trio as ONE type",
+      {mine[i]["detector"] for i in jwt_ids if i in mine} == {"JSON Web Token"}
+      and len([i for i in jwt_ids if i in mine]) == 3,
+      sorted((mine.get(i) or {}).get("detector") or "?" for i in jwt_ids))
+check("a rule id shows its product, and keeps the rule beside it",
+      mine.get(BY["Zd"], {}).get("detector") == "Zendesk"
+      and mine.get(BY["Zd"], {}).get("detector_rule") == "np.zendesk.1")
+check("no rule shown when the stored value IS the display name",
+      mine.get(BY["JwtC"], {}).get("detector_rule") is None)
+st, rows = call("/api/secrets?project=SVQ&filters=" + urllib.request.quote(
+    json.dumps([{"field": "detector", "op": "equals",
+                 "value": "JSON Web Token"}])), token=admin)
+check("filtering on the shown name finds every spelling of it",
+      st == 200 and {r["vuln_id"] for r in rows or []} == jwt_ids,
+      f"{st} {sorted(r['vuln_id'] for r in rows or [])}")
+
+call("/api/projects/SVQ", "PATCH", {"validate_secrets": True}, token=admin)
+st, body = call(f"/api/vulns/{BY['Zd']}/secret/validate", "POST", {}, token=admin)
+TASK_Z = (body or {}).get("task_id")
+asyncio.run(assign(TASK_Z))
+st, rel = call(f"/api/ghosts/tasks/{TASK_Z}/secret", key=GKEY)
+check("the Ghost still gets the RULE ID its validator keys on, not the "
+      "display name", st == 200 and rel.get("detector") == "np.zendesk.1",
+      f"{st} {(rel or {}).get('detector')}")
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
