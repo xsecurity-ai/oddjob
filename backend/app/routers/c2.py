@@ -760,6 +760,16 @@ async def terminal(ws: WebSocket, sid: int, project: str = Query(...),
         await ws.close(code=1008, reason=f"no session {sid} in {project}")
         return
 
+    # The setup reads above (auth, project, session lookup) opened a
+    # transaction, and this socket now blocks on receive_bytes for the life
+    # of the terminal -- minutes to hours. Holding that transaction open the
+    # whole time leaves the connection idle-in-transaction, which pins the
+    # oldest xmin and stalls autovacuum across the whole database (the same
+    # failure the asset scanner had). Commit to release it -- there is
+    # nothing to write, and expire_on_commit=False keeps `user`/`pr` usable.
+    # record_typing opens its own short transactions when something is typed.
+    await session.commit()
+
     await ws.accept()
 
     async def push(data: bytes) -> None:

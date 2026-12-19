@@ -7727,6 +7727,14 @@ async def shell_tunnel(ws: WebSocket,
         await ws.close(code=1008, reason="this agent is disabled")
         return
 
+    # The auth above opened a read-only transaction; this socket then blocks
+    # for the tunnel's whole lifetime. Left open, that transaction sits
+    # idle-in-transaction and pins the oldest xmin, stalling autovacuum
+    # database-wide. Commit to release it (nothing to write;
+    # expire_on_commit=False keeps `agent` usable). on_frame and mark_lost
+    # open their own short transactions as frames arrive.
+    await session.commit()
+
     await ws.accept()
     shell_connection = shellhub.hub.register(agent.id, ws.send_bytes)
     # The same socket carries live browsers for recordings, which are not
@@ -7807,6 +7815,12 @@ async def proxy_tunnel(ws: WebSocket,
         await ws.accept()
         await ws.close(code=1008, reason="proxying is not enabled for this ghost")
         return
+
+    # The auth above opened a read-only transaction and this socket never
+    # touches the session again, so without this it sits idle-in-transaction
+    # for the tunnel's whole lifetime, pinning xmin and stalling autovacuum
+    # database-wide. Commit to release it before the blocking loop.
+    await session.commit()
 
     await ws.accept()
     tunnel = proxyhub.hub.register(agent.id, ws.send_bytes)

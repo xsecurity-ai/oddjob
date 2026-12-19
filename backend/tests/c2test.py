@@ -1201,5 +1201,23 @@ check("a ghost will not open more host shells than the cap at once",
       st == 409 and "max" in (r.get("detail") or ""), f"{st} {r}")
 
 
+# A long-lived websocket must COMMIT its setup transaction before it blocks on
+# receive_bytes. Held open, that transaction sits idle-in-transaction for the
+# whole connection -- pinning the oldest xmin and stalling autovacuum across the
+# database, the same failure #490 fixed in the asset scanner. Guard that the
+# release stays ahead of the blocking read in every long-lived socket handler.
+import inspect as _pyinspect  # noqa: E402
+
+from app.routers.agents import proxy_tunnel as _pt  # noqa: E402
+from app.routers.agents import shell_tunnel as _stun  # noqa: E402
+from app.routers.c2 import terminal as _term  # noqa: E402
+
+for _name, _fn in (("terminal", _term), ("shell_tunnel", _stun), ("proxy_tunnel", _pt)):
+    _src = _pyinspect.getsource(_fn)
+    _c, _r = _src.find("session.commit()"), _src.find("ws.receive_bytes()")
+    check(f"{_name} releases its transaction before blocking on the socket",
+          0 <= _c < _r, f"commit@{_c} receive@{_r}")
+
+
 print(f"\n{'=' * 56}\n  {ok} passed, {fail} failed\n{'=' * 56}")
 raise SystemExit(1 if fail else 0)
