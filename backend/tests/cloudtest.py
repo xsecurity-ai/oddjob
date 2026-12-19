@@ -592,6 +592,7 @@ check("unicode survives", cloudcrypto.open_secret(cloudcrypto.seal_secret("clé-
 
 # =====================================================================
 print("\n== provision / cycle / terminate against a fake fleet ==")
+from pydantic import ValidationError  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
@@ -3894,6 +3895,32 @@ async def autoscale_panel_section():
                 fake_request(), project=pr.code, pr=pr, user=root, session=s)
             out["eff"] = await cloud_router.effective(
                 fake_request(), project=pr.code, pr=pr, session=s)
+            # Max 12 over the account's hard cap: the cap is lifted, or
+            # the sweep's min(max_instances, max) would sit at the cap for ever.
+            await s.refresh(acct)
+            out["cap_after_12"] = acct.max_instances
+            # Lowering Max never lowers the cap (it also bounds hand launches;
+            # the sweep's ceiling pass does the draining).
+            out["lower"] = await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=2, max=4,
+                                         regions=["us-east-1", "us-west-2"],
+                                         instance_type=""),
+                fake_request(), project=pr.code, pr=pr, user=root, session=s)
+            await s.refresh(acct)
+            out["cap_after_4"] = acct.max_instances
+            # An account that stored a Max above 100 before that bound existed
+            # must still be switchable OFF: the panel resubmits the stored Max
+            # when it disables. Accepted, and switching off lifts nothing.
+            try:
+                legacy = cloud_router.AutoscaleIn(enabled=False, min=1, max=500,
+                                                  regions=[], instance_type="")
+                out["off"] = await cloud_router.set_autoscale(
+                    legacy, fake_request(), project=pr.code, pr=pr, user=root,
+                    session=s)
+            except Exception as e:                      # noqa: BLE001
+                out["off"] = e
+            await s.refresh(acct)
+            out["cap_after_off"] = acct.max_instances
 
             # The unattended floor needs a server_url to dial; the background
             # sweep has no request to infer one from. Enabling autoscale pins
@@ -3946,8 +3973,17 @@ async def autoscale_panel_section():
                 "secret_ok": cloudcrypto.open_secret(own.secret_key_sealed)
                 == "site-secret-not-real-0001",
                 "autoscale": (own.autoscale_enabled, own.autoscale_min,
-                              own.autoscale_max)}
+                              own.autoscale_max),
+                "cap": own.max_instances}
+            # Now over the cloned cap: only the project's override is lifted.
+            await cloud_router.set_autoscale(
+                cloud_router.AutoscaleIn(enabled=True, min=1, max=25, regions=[],
+                                         instance_type=""),
+                fake_request(), project=prx.code, pr=prx, user=root, session=s)
+            await s.refresh(own)
+            out["clone_cap_25"] = own.max_instances
             site2 = await cloudaws.site_account(s)
+            out["site_cap"] = None if site2 is None else site2.max_instances
             out["site_untouched"] = (site2 is not None
                                      and site2.autoscale_enabled is False
                                      and site2.id == site.id)
@@ -3979,6 +4015,31 @@ check("autoscale PUT: effective comes back with the new settings",
       and put.autoscale_enabled is True and put.autoscale_min == 2
       and put.autoscale_max == 12 and put.instance_type == "c6i.xlarge"
       and put.autoscale_regions == ["us-east-1", "us-west-2"], str(put))
+check("autoscale Max above the account's hard cap lifts max_instances to "
+      "match (else the sweep's min(cap, max) silently stops at the cap)",
+      r["cap_after_12"] == 12 and r["put"].max_instances == 12,
+      f"cap={r['cap_after_12']} eff={r['put'].max_instances}")
+try:
+    cloud_router.AutoscaleIn(enabled=True, min=1, max=101)
+    _over = None
+except ValidationError as e:
+    _over = str(e)
+check("autoscale Max above 100 is refused: a lifted cap must stay one the "
+      "account form (max_instances <= 100) can still save",
+      _over is not None and "100" in _over, str(_over)[:200])
+try:
+    _at = cloud_router.AutoscaleIn(enabled=True, min=1, max=100).max
+except ValidationError as e:
+    _at = str(e)
+check("autoscale Max of exactly 100 is accepted", _at == 100, str(_at))
+check("lowering autoscale Max leaves the hard cap where it was",
+      r["cap_after_4"] == 12 and r["lower"].autoscale_max == 4,
+      f"cap={r['cap_after_4']} max={r['lower'].autoscale_max}")
+check("switching autoscale OFF with a legacy stored Max above 100 is accepted "
+      "(else autoscaling could never be turned off) and lifts no cap",
+      getattr(r["off"], "autoscale_enabled", None) is False
+      and r["cap_after_off"] == 12,
+      f"off={r['off']!r:.160} cap={r['cap_after_off']}")
 check("autoscale PUT: /effective reads the same back",
       r["eff"].autoscale_enabled is True and r["eff"].autoscale_min == 2
       and r["eff"].autoscale_max == 12, str(r["eff"]))
@@ -4001,6 +4062,11 @@ check("clone: the sealed secret is carried over (openable), creds not re-typed",
 check("clone: the autoscale settings are applied to the override",
       bool(_own) and _own["autoscale"] == (True, 1, 6), str(_own))
 check("clone: the shared site account is left untouched", r["site_untouched"] is True)
+check("clone: a Max of 6 under the cloned cap leaves it at the site's 10",
+      (r["own"] or {}).get("cap") == 10, str(r["own"]))
+check("clone: Max 25 lifts ONLY the project override's cap; the site's stays 10",
+      r["clone_cap_25"] == 25 and r["site_cap"] == 10,
+      f"project={r['clone_cap_25']} site={r['site_cap']}")
 
 
 # A failed offerings read must NOT be cached: a transient AccessDenied (an IAM

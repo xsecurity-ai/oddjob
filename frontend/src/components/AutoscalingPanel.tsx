@@ -89,8 +89,10 @@ export function AutoscalingPanel({ project, effective }:
   const minErr = min.trim() === '' || !(Number.isInteger(mn) && mn >= 1 && mn <= 100)
     ? 'Whole number 1–100.' : ''
   let maxErr = ''
-  if (max.trim() === '' || !(Number.isInteger(mx) && mx >= 2)) {
-    maxErr = 'Whole number, at least 2.'
+  // 2-100: the server's bound, which is the account's instance cap's bound
+  // too, since a Max above the cap lifts it (see cloud.py set_autoscale).
+  if (max.trim() === '' || !(Number.isInteger(mx) && mx >= 2 && mx <= 100)) {
+    maxErr = 'Whole number 2–100.'
   } else if (!minErr && mx <= mn) {
     maxErr = 'Must be greater than the minimum.'
   } else if (headroom != null && mx > headroom) {
