@@ -1,7 +1,8 @@
 """OpenTelemetry tracing, off unless an OTLP endpoint is configured.
 
 Nothing here runs by default. `setup_tracing` returns immediately unless
-OTEL_EXPORTER_OTLP_ENDPOINT is set, so an install that does not want
+OTEL_EXPORTER_OTLP_ENDPOINT is set (and, with it set, OTEL_TRACES_EXPORTER=none
+turns traces back off while metrics stay on), so an install that does not want
 tracing pays nothing and behaves exactly as before. The exporter packages
 are an optional extra (`uv sync --extra tracing`); without them the import
 below fails and tracing stays off rather than taking the app down with it.
@@ -86,9 +87,24 @@ def _sqlalchemy_instrumentable() -> bool:
         return False
     return (major, minor) < (2, 1)
 
-def setup_tracing(app) -> bool:
-    """Instrument `app` and return whether tracing was actually enabled."""
+def setup_tracing(app, metrics_enabled: bool = False) -> bool:
+    """Instrument `app` and return whether TRACING was actually enabled.
+
+    Two signals share one HTTP instrumentor. FastAPIInstrumentor makes the
+    request spans AND the http.server.* metrics, so it is attached when
+    either signal is on: with OTEL_TRACES_EXPORTER=none and metrics on, no
+    tracer provider is installed (the API's default is a no-op, so the
+    spans it starts are non-recording and go nowhere) and the instrumentor
+    still records request metrics into the meter provider metrics.py set.
+    `metrics_enabled` is setup_metrics' return value, which is why that has
+    to run first.
+    """
     if not ENDPOINT:
+        return False
+    from .metrics import exporter_disabled
+
+    traces = not exporter_disabled("OTEL_TRACES_EXPORTER")
+    if not traces and not metrics_enabled:
         return False
 
     try:
@@ -110,22 +126,33 @@ def setup_tracing(app) -> bool:
         )
         return False
 
-    # OTEL_SERVICE_NAME is read by Resource.create() along with
-    # OTEL_RESOURCE_ATTRIBUTES; naming the service here only supplies a
-    # default for the deployment that sets neither.
-    resource = Resource.create({"service.name": os.environ.get("OTEL_SERVICE_NAME", "oddjob")})
+    if traces:
+        # OTEL_SERVICE_NAME is read by Resource.create() along with
+        # OTEL_RESOURCE_ATTRIBUTES; naming the service here only supplies a
+        # default for the deployment that sets neither.
+        resource = Resource.create({"service.name": os.environ.get("OTEL_SERVICE_NAME", "oddjob")})
 
-    provider = TracerProvider(resource=resource)
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
-    trace.set_tracer_provider(provider)
+        provider = TracerProvider(resource=resource)
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+        trace.set_tracer_provider(provider)
 
     # instrument_app, not the global instrumentor: this attaches middleware
     # to THIS app rather than patching FastAPI itself, so the test suite can
     # build other apps without inheriting a tracer pointed at a collector
     # that is not there.
     # URL spans can contain query parameters (including a curated file path).
+    # The exclusions also keep the polled endpoints out of the request
+    # metrics, which is series budget as much as noise.
     exclusions = ",".join(filter(None, (EXCLUDED_URLS, _INTEL_URLS)))
     FastAPIInstrumentor.instrument_app(app, excluded_urls=exclusions)
+
+    if not traces:
+        # Metrics only. The asyncpg/httpx/sqlalchemy instrumentors exist for
+        # child SPANS; with traces off they would add per-call overhead for
+        # nothing (and httpx's client metrics name upstream hosts, which the
+        # lean metric profile drops anyway).
+        log.info("traces off (OTEL_TRACES_EXPORTER=none); HTTP metrics instrumented")
+        return False
 
     # SQLAlchemyInstrumentor pins itself to sqlalchemy < 2.1.0 and, on
     # anything newer, logs an ERROR and then instruments nothing. This

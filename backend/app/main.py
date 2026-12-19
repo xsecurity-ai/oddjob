@@ -769,15 +769,17 @@ app.add_middleware(DesktopView)
 app.add_middleware(LiveDrive)
 # Metrics BEFORE tracing: FastAPIInstrumentor (attached by setup_tracing)
 # reads the global meter provider when it runs, so the http.server.* metrics
-# only flow if the provider is already set. Both no-op unless
+# only flow if the provider is already set -- and setup_tracing attaches that
+# instrumentor for metrics' sake even when OTEL_TRACES_EXPORTER=none, which
+# is why it is told whether metrics are on. Both no-op unless
 # OTEL_EXPORTER_OTLP_ENDPOINT is set -- see metrics.py / tracing.py.
-setup_metrics(app)
+_metrics_on = setup_metrics(app)
 # Last, so it is OUTERMOST: a span should cover the whole request, including
 # the ones SecurityHeaders and Gatekeeper short-circuit. A trace that stops
 # at the gate cannot tell you why the gate refused. No-op unless
 # OTEL_EXPORTER_OTLP_ENDPOINT is set -- see tracing.py.
 redact_intel_urls()
-setup_tracing(app)
+setup_tracing(app, metrics_enabled=_metrics_on)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,

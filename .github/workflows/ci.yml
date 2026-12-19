@@ -149,9 +149,13 @@ jobs:
         working-directory: frontend
         run: npm ci && npm run build
 
+      # --extra tracing: otelleantest measures the lean metrics profile
+      # through the real OTel SDK, and fails in CI without it rather than
+      # skipping. The image builds with the same extra, so this is also
+      # the dependency set production actually runs.
       - name: Install
         working-directory: backend
-        run: uv sync --locked
+        run: uv sync --locked --extra tracing
 
       # This shard's quarter of the suites. runtests.py creates a database
       # per suite on the server, runs it against its own uvicorn on its own
