@@ -157,6 +157,12 @@ the high end, and watch the tenant's active-series panel the first day.
   (`ODDJOB_POOL_SIZE` + `ODDJOB_POOL_OVERFLOW`, default 10 + 20) is pool
   exhaustion — requests queueing for a connection, which the lag gauge does
   not show.
+- A connection left `idle in transaction` is ended by Postgres after
+  `ODDJOB_IDLE_IN_TX_TIMEOUT_S` (default 300 s; `0` disables), logged as
+  "terminating connection due to idle-in-transaction timeout". That line in
+  the database log is a leak in the app — a transaction held across
+  something slow — not a database fault: find the code path, do not raise
+  the timeout.
 - `oddjob.ghost_tasks` is sampled **once per export interval**
   (`OTEL_METRIC_EXPORT_INTERVAL`, default 60 s) by one indexed `COUNT … GROUP BY
   status` over the three live states, awaited on the loop with a 5 s statement

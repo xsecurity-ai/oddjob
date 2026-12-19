@@ -85,7 +85,8 @@ async def stats(project: str | None = None,
 
 
 @router.get("/events")
-async def events(user: User = Depends(get_current_user)):
+async def events(user: User = Depends(get_current_user),
+                 session: AsyncSession = Depends(get_session)):
     """SSE stream. The UI subscribes once and refetches whatever changed.
 
     Authenticated: the events name hosts and project codes, so an open stream
@@ -102,9 +103,26 @@ async def events(user: User = Depends(get_current_user)):
     X-Accel-Buffering:no matters: behind nginx, the default proxy_buffering on
     holds the stream in a buffer and events arrive late and in bursts, which
     looks exactly like the feature being broken.
+
+    The session is released BEFORE the stream starts, and that is not
+    tidiness. `get_current_user` loads the user (and, selectin, its groups)
+    on the request's session, which autobegins a transaction -- and a
+    `yield` dependency's teardown runs only once the response has been
+    SENT, which for this response is when the browser tab closes. So the
+    connection sat `idle in transaction` for the life of every open tab:
+    hours, pinning the xmin horizon so autovacuum reclaimed nothing
+    anywhere, holding locks the next migration queued behind, and keeping
+    one pooled connection per tab (#510). `session` here is the same
+    object `get_current_user` used (FastAPI caches a dependency per
+    request); closing it rolls the read-only transaction back and returns
+    the connection to the pool. The stream's own reads -- the access
+    re-check on every heartbeat -- open short sessions of their own in
+    `events.visible_codes`.
     """
+    user_id = user.id
+    await session.close()
     return StreamingResponse(
-        event_stream(user.id),
+        event_stream(user_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

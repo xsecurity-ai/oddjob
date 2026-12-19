@@ -64,6 +64,52 @@ def display_url() -> str:
     return mask(DATABASE_URL)
 
 
+def _idle_in_tx_timeout_ms() -> int:
+    """`idle_in_transaction_session_timeout` for the app's connections, in ms.
+
+    ODDJOB_IDLE_IN_TX_TIMEOUT_S, default 300; 0 (or a negative number)
+    turns it off. Anything that does not parse is the default, not an
+    error: a typo here should not stop the server starting.
+    """
+    raw = os.environ.get("ODDJOB_IDLE_IN_TX_TIMEOUT_S", "").strip()
+    try:
+        secs = float(raw) if raw else 300.0
+    except ValueError:
+        secs = 300.0
+    return max(0, int(secs * 1000))
+
+
+def connect_args() -> dict:
+    """asyncpg connect arguments for every connection the app opens.
+
+    The guard rail for one bug class, which has now shipped four times
+    (#490 a subprocess, #494 websockets, #503 an import, #510 the SSE
+    stream): a request or worker opens a transaction -- often just by
+    reading, since the session autobegins -- and then awaits something
+    slow while still holding it. The connection sits `idle in
+    transaction`, which pins the database's xmin horizon (autovacuum
+    reclaims nothing ANYWHERE while it is open), holds AccessShare locks
+    that make the next image's `alembic upgrade head` queue behind a
+    browser tab, and keeps one pooled connection out of the pool.
+
+    Nothing about that is visible from the app. With this set, Postgres
+    ends such a session after the timeout and the leak becomes an error
+    in the log ("terminating connection due to idle-in-transaction
+    timeout") instead of a slow bloat nobody can attribute. pre_ping
+    replaces the dead connection on its next checkout.
+
+    Legitimate long transactions are not affected: a migration or a bulk
+    import is ACTIVE while it works, and the clock only runs while the
+    session is idle between statements. Migrations run from the CLI
+    (the image's entrypoint) build their own engine in alembic/env.py and
+    do not get this setting at all.
+    """
+    ms = _idle_in_tx_timeout_ms()
+    if not ms:
+        return {}
+    return {"server_settings": {"idle_in_transaction_session_timeout": str(ms)}}
+
+
 if os.environ.get("ODDJOB_DB_NULLPOOL") == "1":
     # For a process that calls asyncio.run() more than once -- the test
     # suites that drive `app` in-process, a one-off script. An asyncpg
@@ -72,7 +118,7 @@ if os.environ.get("ODDJOB_DB_NULLPOOL") == "1":
     # loop". The server never sets this.
     from sqlalchemy.pool import NullPool
     engine = create_async_engine(DATABASE_URL, echo=False, future=True,
-                                 poolclass=NullPool)
+                                 poolclass=NullPool, connect_args=connect_args())
 else:
     # pre_ping because a customer's database sits behind a network that
     # will silently drop an idle connection and hand back a dead socket.
@@ -80,7 +126,8 @@ else:
         DATABASE_URL, echo=False, future=True,
         pool_size=int(os.environ.get("ODDJOB_POOL_SIZE", "10")),
         max_overflow=int(os.environ.get("ODDJOB_POOL_OVERFLOW", "20")),
-        pool_pre_ping=True, pool_recycle=1800)
+        pool_pre_ping=True, pool_recycle=1800,
+        connect_args=connect_args())
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 

@@ -288,5 +288,81 @@ check("the watcher received NOTHING for EVB",
 check("...and never saw its hostname",
       not any("secret.evb.example" in json.dumps(e) for e in payloads))
 
+
+# =====================================================================
+# Part 4 — an open stream holds no transaction (#510)
+# =====================================================================
+# `get_current_user` read the user on the request's session, and a yield
+# dependency is torn down only after the response is SENT -- for this one,
+# when the tab closes. So every open tab held a connection `idle in
+# transaction` for hours: the oldest xmin in the database, pinned, and
+# autovacuum reclaiming nothing anywhere. Measured from the outside, the way
+# it was found: pg_stat_activity on the suite's own database while streams
+# are held open, with the server otherwise quiet.
+print("\n--- an open event stream holds no transaction ---")
+
+from _pg import connect  # noqa: E402
+
+HOLD = 4.0
+
+
+def idle_in_tx(con, older_than: float) -> list[tuple]:
+    """Backends on this database idle in a transaction for > older_than s."""
+    return con.execute(
+        "SELECT pid, now() - xact_start, left(query, 120) "
+        "FROM pg_stat_activity "
+        "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+        "AND state = 'idle in transaction' "
+        "AND state_change < now() - make_interval(secs => %s)",
+        (older_than,)).fetchall()
+
+
+holders = []
+for tok in (ROOT_TOKEN, WATCH_TOKEN, ROOT_TOKEN):
+    th = threading.Thread(target=listen, args=(tok, []), daemon=True)
+    th.start()
+    holders.append(th)
+time.sleep(HOLD)
+with connect() as con:
+    check("the streams are actually open while we look",
+          all(th.is_alive() for th in holders))
+    leaked = idle_in_tx(con, HOLD / 2)
+    check("no backend sits idle in transaction behind an open /api/events",
+          not leaked, leaked)
+
+    # The guard rail: every connection the app opens carries
+    # idle_in_transaction_session_timeout, so a future leak of the same
+    # shape is ended by Postgres and logged rather than pinning the horizon.
+    # Read off a live backend of the SERVER under test, not computed from
+    # our own configuration.
+    from app import db as _db  # noqa: E402
+
+    async def _setting():
+        from sqlalchemy import text
+        async with _db.engine.connect() as c:
+            return (await c.execute(
+                text("SHOW idle_in_transaction_session_timeout"))).scalar_one()
+    shown = asyncio.run(_setting())
+    check("the app engine sets idle_in_transaction_session_timeout (300 s default)",
+          shown in ("5min", "300s", "300000ms"), shown)
+
+# The knob: seconds from the environment, 0 turns it off.
+_saved = os.environ.get("ODDJOB_IDLE_IN_TX_TIMEOUT_S")
+try:
+    os.environ["ODDJOB_IDLE_IN_TX_TIMEOUT_S"] = "45"
+    check("ODDJOB_IDLE_IN_TX_TIMEOUT_S is seconds",
+          _db.connect_args() == {"server_settings": {
+              "idle_in_transaction_session_timeout": "45000"}}, _db.connect_args())
+    os.environ["ODDJOB_IDLE_IN_TX_TIMEOUT_S"] = "0"
+    check("0 disables it", _db.connect_args() == {}, _db.connect_args())
+    os.environ["ODDJOB_IDLE_IN_TX_TIMEOUT_S"] = "five minutes"
+    check("an unparseable value falls back to the default, not a crash",
+          _db._idle_in_tx_timeout_ms() == 300_000, _db._idle_in_tx_timeout_ms())
+finally:
+    if _saved is None:
+        os.environ.pop("ODDJOB_IDLE_IN_TX_TIMEOUT_S", None)
+    else:
+        os.environ["ODDJOB_IDLE_IN_TX_TIMEOUT_S"] = _saved
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
