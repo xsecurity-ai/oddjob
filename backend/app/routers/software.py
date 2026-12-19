@@ -88,23 +88,42 @@ async def _visible_rows(session: AsyncSession, user: User, project: str | None):
 #: what happened on every call before. See webtargets._disc_cache for the twin.
 _DEPLOYMENTS_TTL = 30.0
 _deployments_cache: dict[tuple, tuple[float, list[dict]]] = {}
+#: The catalog list (list_software) has exactly the same cost as the deployments
+#: list -- both go through _visible_rows, which loads and JSON-parses every
+#: KnownSoftware.document -- and the inventory view polls the two together. On
+#: prod this query was ~1.6s and >1% of all DB time, uncached, while its twin
+#: was already cached (#488). Same key shape and the same coherence reasoning.
+_catalog_cache: dict[tuple, tuple[float, list[dict]]] = {}
 
 
 def invalidate_deployments() -> None:
-    """Drop the cached deployment lists after a software write.
+    """Drop the cached catalog and deployment lists after a software write.
 
     The TTL bounds staleness on its own; this is so an operator who has just
     imported or edited an inventory sees it on the next load rather than waiting
     out the window. The key is visibility-based rather than per-project, so this
     clears the whole cache -- software writes are rare next to inventory reads,
-    and a rebuilt entry is one scan."""
+    and a rebuilt entry is one scan. Both views are cleared together: a write
+    changes what each would show, and they are rebuilt from the same rows."""
     _deployments_cache.clear()
+    _catalog_cache.clear()
 
 
 @router.get("")
 async def list_software(project: str | None = None,
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
+    # Cache the built catalog across repeated polls, keyed by the caller's
+    # visibility and project, exactly as list_deployments does. An invalid or
+    # invisible project never reaches a cached entry: the build that would have
+    # created the key raises 404 in _visible_rows first, so a miss re-runs it
+    # and raises as before. Single-worker async: no await between the get and
+    # the slice, so a bare dict is coherent.
+    vis = await visible_project_ids(session, user)
+    key = ("ALL" if vis is None else frozenset(vis), (project or "").upper())
+    hit = _catalog_cache.get(key)
+    if hit is not None and hit[0] > time.monotonic():
+        return {"items": hit[1], "total": len(hit[1])}
     items = []
     for row, code in await _visible_rows(session, user, project):
         doc = Dossier.model_validate_json(row.document)
@@ -122,6 +141,7 @@ async def list_software(project: str | None = None,
                           "version_assessments": "; ".join(dict.fromkeys(versions)),
                           "research_question": doc.research_question,
                           "sample": doc.sample, "updated_at": row.updated_at})
+    _catalog_cache[key] = (time.monotonic() + _DEPLOYMENTS_TTL, items)
     return {"items": items, "total": len(items)}
 
 
