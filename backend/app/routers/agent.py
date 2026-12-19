@@ -52,7 +52,7 @@ from ..agent.budget import fit as budget_fit
 from ..agent.inteltools import LOCAL_INTEL_TOOLS
 from ..agent.providers import anthropic_chat, openai_chat
 from ..agent.taskbudget import Budget as TaskBudget
-from ..db import get_session
+from ..db import get_session, release
 from ..models import AgentSession, AgentTurn, LlmCall, Project, Target, User
 from ..security import (
     effective_role,
@@ -1222,12 +1222,46 @@ async def chat(body: ChatRequest, project: str = Query(...),
     last_error = None
     intel_in_context = False
 
+    # No transaction is held while the model is asked (#524). The model
+    # round-trip is tens of seconds, and a multi-round turn is several of
+    # them; a transaction open across it leaves the connection `idle in
+    # transaction` the whole time -- the xmin horizon pinned, a pooled
+    # connection held, and since #512 the backend killed past the idle
+    # timeout so the turn fails on its first statement after the model
+    # answered. So the transaction is ended before the first round and
+    # again after every tool call: each tool runs in its own short
+    # transaction, on this same session with the same ACL closure it was
+    # built with, and nothing is open while the next round runs.
+    #
+    # Ended by COMMIT, because this route commits at the end anyway:
+    # whatever a tool leaves pending is exactly what the final commit
+    # would have written, only sooner. (The one new row that can land
+    # this way is the thread `_current` creates for a project's first
+    # question, which now persists even if every provider then fails.)
+    # `expire_on_commit=False` keeps `pr`, `user`, `sess` and its turns,
+    # and `bound` readable. A commit that fails -- a tool's error left the
+    # transaction aborted -- is rolled back instead, which expires them,
+    # so they are re-read here before the next round.
+    async def _reload():
+        await session.refresh(user)
+        if pr is not None:
+            await session.refresh(pr)
+        if sess is not None:
+            await session.refresh(sess)
+            await session.refresh(sess, ["turns"])
+        if bound is not None:
+            await session.refresh(bound)
+
     async def run_chat_tool(tool, args):
         nonlocal intel_in_context
         if tool.name in INTEL_TRACE_TOOLS:
             intel_in_context = True
-        return await run(tool, args)
+        try:
+            return await run(tool, args)
+        finally:
+            await release(session, reload=_reload)
 
+    await release(session, reload=_reload)
     for prov, tok, mdl, _src, burl, _cfg in chain:
         try:
             with gate.active(gate_ctx):
