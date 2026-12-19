@@ -2741,6 +2741,182 @@ check("...and a hyphenated product finds a CPE that spells it with `_`",
       [e for e in _eids if e.startswith("library:")])
 
 
+print("\n== attribution follows the asset's origin, not the page ==")
+# A sign-in page that federates to an identity provider loads the
+# provider's hosted bundle. The page authorises FETCHING it; it does
+# not make the provider's code the client's. Every name here is
+# synthetic -- the vendor CDN hosts are public, named in the code.
+from app import assetorigin as _ao  # noqa: E402
+from app.scope import ScopeIndex as _SI  # noqa: E402
+
+# --- pure rules, no database
+check("a vendor sign-in CDN is on the denylist",
+      _ao.vendor_origin("aadcdn.msftauth.net") == "msftauth.net")
+check("...matched on a label boundary, not a substring",
+      _ao.vendor_origin("notmsftauth.net") is None)
+for _h in ("cdnjs.cloudflare.com", "ajax.googleapis.com", "unpkg.com",
+           "cdn.jsdelivr.net", "code.jquery.com", "x.msauth.net",
+           "login.microsoftonline.com"):
+    check(f"{_h} is a vendor origin", _ao.vendor_origin(_h) is not None)
+check("a client host is not a vendor origin",
+      _ao.vendor_origin("login.acme.example") is None)
+
+check("node_modules inside a source map is vendored",
+      _ao.vendored_path("webpack:///node_modules/knockout/dist/ko.js")
+      is not None)
+check("a versioned jQuery build is vendored",
+      _ao.vendored_path("jquery-3.6.0.min.js") is not None)
+check("json2.js is vendored", _ao.vendored_path("static/json2.js") is not None)
+check("...and so is a library named only in the asset URL",
+      _ao.vendored_path("app.js",
+                        "https://login.acme.example/lib/knockout-3.5.1.js")
+      is not None)
+check("the application's own bundle is NOT vendored",
+      _ao.vendored_path("src/auth/session.ts",
+                        "https://login.acme.example/static/main.3f9a.js")
+      is None)
+check("a file merely mentioning a library name is not vendored",
+      _ao.vendored_path("app.jquery-helpers.js") is None)
+check("an app entry point called bootstrap.js is not vendored",
+      _ao.vendored_path("src/bootstrap.js") is None)
+
+_open = _SI()                                   # no scope list at all
+_scoped = _SI()
+_scoped.add("wildcard", "*.acme.example", True)
+_scoped.add("fqdn", "barred.acme.example", False)
+_T = 7
+for label, args, want in [
+    ("same host as the target is filed there",
+     ("login.acme.example", _open, None), 7),
+    ("a vendor origin is skipped",
+     ("aadcdn.msftauth.net", _open, None), None),
+    ("a vendor origin is skipped even when no scope list exists",
+     ("cdnjs.cloudflare.com", _open, None), None),
+    ("a vendor origin is skipped even if it somehow became a target",
+     ("aadcdn.msftauth.net", _open, 99), None),
+    ("an unknown third party is skipped",
+     ("static.othervendor.example", _open, None), None),
+    ("the same registrable domain is the same party",
+     ("static.acme.example", _open, None), 7),
+    ("an asset host that is its own target is filed on IT",
+     ("api.partner.example", _open, 42), 42),
+    ("an in-scope wildcard covers a sibling host",
+     ("cdn.acme.example", _scoped, None), 7),
+    ("a barred asset host is never filed",
+     ("barred.acme.example", _scoped, None), None),
+    ("a per-tenant cloud distribution is the page owner's build",
+     ("d1a2b3c4.cloudfront.net", _open, None), 7),
+]:
+    _r = _ao.attribute(args[0], _T, "login.acme.example", args[1], args[2])
+    check(label, _r.target_id == want, _r)
+
+_vendor_scope = _SI()
+_vendor_scope.add("fqdn", "aadcdn.msftauth.net", True)
+check("a vendor origin the scope document NAMES is filed",
+      _ao.attribute("aadcdn.msftauth.net", _T, "login.acme.example",
+                    _vendor_scope).target_id == _T)
+check("no-scope does not make the scope index 'list' a vendor",
+      _open.lists("aadcdn.msftauth.net") is None)
+
+
+# --- end to end through scan_project, scanners replaced by a stub
+async def _plant_origins():
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "ASSET"))).scalar_one()
+        t = Target(project_id=pr.id, host="login.acme.example")
+        s.add(t)
+        await s.flush()
+        page = "https://login.acme.example/signin"
+        ids = {}
+        for tag, url, host, path in [
+            ("vendor", "https://aadcdn.msftauth.net/shared/1.0/content/js/"
+                       "ConvergedLogin_PCore_x1.js",
+             "aadcdn.msftauth.net", "ConvergedLogin_PCore_x1.js"),
+            ("own", "https://login.acme.example/static/main.3f9a.js",
+             "login.acme.example", "main.3f9a.js"),
+            ("own_vendored", "https://login.acme.example/static/main.3f9a.js",
+             None, "node_modules/knockout/build/knockout.js"),
+            ("lib", "https://login.acme.example/static/jquery-3.6.0.min.js",
+             "login.acme.example", "jquery-3.6.0.min.js"),
+            ("sibling", "https://static.acme.example/app.js",
+             "static.acme.example", "app.js"),
+            ("stranger", "https://static.othervendor.example/w.js",
+             "static.othervendor.example", "w.js"),
+        ]:
+            a = (await s.execute(select(WebAsset).where(
+                WebAsset.project_id == pr.id,
+                WebAsset.url == url))).scalar_one_or_none()
+            if a is None:
+                a = WebAsset(project_id=pr.id, target_id=t.id, url=url,
+                             host=host, kind="script", first_page=page,
+                             seen_on=1)
+                s.add(a)
+                await s.flush()
+            f = WebAssetFile(asset_id=a.id, project_id=pr.id,
+                             origin="raw" if host else "source", path=path,
+                             body="var x = 1;\n")
+            s.add(f)
+            await s.flush()
+            ids[f.id] = tag
+        await s.commit()
+        return pr.id, t.id, ids
+
+
+_opid, _otid, _ofiles = asyncio.run(_plant_origins())
+
+
+async def _scan_origins():
+    from app.assetscan import Finding as _F
+
+    async def _stub(items):
+        out = {}
+        for fid, path, _body in items:
+            tag = _ofiles.get(fid)
+            out[fid] = ([_F(scanner="opengrep", rule="dom-sink",
+                            title=f"dom-sink in {path}", severity="medium",
+                            path=path, line=1, detail="synthetic",
+                            fingerprint=f"origin-test-{tag}")]
+                        if tag else [])
+        return out, True
+
+    _real = _aw.scan_batch
+    _aw.scan_batch = _stub
+    try:
+        async with SessionLocal() as s:
+            sw = await _aw.scan_project(s, _opid, limit=500)
+        async with SessionLocal() as s:
+            got = {v.external_id.rsplit("-", 1)[-1]: v.target_id
+                   for v in (await s.execute(select(Vuln).where(
+                       Vuln.external_id.like("opengrep:origin-test-%"))
+                   )).scalars().all()}
+        return sw, got
+    finally:
+        _aw.scan_batch = _real
+
+
+_osw, _ogot = asyncio.run(_scan_origins())
+check("the target host's own bundle is filed on it",
+      _ogot.get("own") == _otid, _ogot)
+check("a same-registrable-domain asset is filed on the page's target",
+      _ogot.get("sibling") == _otid, _ogot)
+check("the vendor sign-in bundle is NOT filed on the client host",
+      "vendor" not in _ogot, _ogot)
+check("an unknown third-party origin is NOT filed",
+      "stranger" not in _ogot, _ogot)
+check("node_modules recovered from the client's own map is NOT filed",
+      "own_vendored" not in _ogot, _ogot)
+check("a jQuery build served by the client is NOT filed",
+      "lib" not in _ogot, _ogot)
+check("third-party skips are counted, not silent",
+      _osw.third_party_skipped == 2, _osw.third_party_skipped)
+check("...with the reason",
+      _osw.third_party_by_reason.get(
+          "third-party vendor origin aadcdn.msftauth.net (msftauth.net)") == 1,
+      _osw.third_party_by_reason)
+check("vendored skips are counted", _osw.vendored_skipped == 2,
+      _osw.vendored_skipped)
+
 srv.shutdown()
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

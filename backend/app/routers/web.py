@@ -1643,6 +1643,11 @@ class SweepOut(BaseModel):
     #: assetwork.scan_pages. Visible so "we found nothing" and "we
     #: discarded 118 of them on purpose" are different answers.
     entropy_skipped: int = 0
+    #: Findings in third-party-origin assets and vendored libraries,
+    #: not filed -- see app/assetorigin.py.
+    third_party_skipped: int = 0
+    third_party_by_reason: dict[str, int] = {}
+    vendored_skipped: int = 0
     notes: list[str] = []
     unfetched: int = 0
     unscanned: int = 0

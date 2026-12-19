@@ -19,6 +19,13 @@ skip exactly the bundles worth reading. An asset with no
 identifiable in-scope page is skipped and counted, never fetched on
 the strength of its own hostname.
 
+**Attribution comes from the asset's origin, not the page.** The page
+authorises the FETCH; it does not make the file the page's code. A
+finding is filed on a host only when the asset is served from that
+host or plausibly the same party's, and never from a public vendor
+origin or a vendored library path -- `assetorigin` holds the rules
+and says why each exists.
+
 **A finding needs a target.** `Vuln.target_id` is NOT NULL and an
 asset's target is nullable, so an asset nothing can attribute to a
 host is reported as unattributable rather than filed against a
@@ -47,6 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import (
     assetfetch,
     assetlinks,
+    assetorigin,
     assetscan,
     collateral,
     heap,
@@ -179,6 +187,15 @@ class Swept:
     #: indistinguishable from a scanner that found nothing, which is
     #: the mistake trufflehog made here for weeks.
     entropy_skipped: int = 0
+    #: Findings in an asset served from somebody else's origin -- a
+    #: vendor's hosted sign-in bundle, a library CDN -- and therefore
+    #: NOT filed on the page that loaded it. Counted, with the reason,
+    #: for the same reason `entropy_skipped` is.
+    third_party_skipped: int = 0
+    third_party_by_reason: dict[str, int] = field(default_factory=dict)
+    #: Findings in a vendored dependency (`node_modules/`, a
+    #: `jquery-3.6.0.min.js`) that were not filed.
+    vendored_skipped: int = 0
     notes: list[str] = field(default_factory=list)
 
 
@@ -407,6 +424,32 @@ async def _target_for(session: AsyncSession,
     return row[0] if row else None
 
 
+async def _attribution(session: AsyncSession, project_id: int, idx,
+                       asset: WebAsset, tid: int,
+                       hosts: dict[int, str | None],
+                       owners: dict[str, int | None]
+                       ) -> assetorigin.Attribution:
+    """Look up what `assetorigin.attribute` needs, then ask it.
+
+    `hosts` (target id -> host) and `owners` (asset host -> the
+    project's target with that host) are caches the caller keeps for
+    one batch.
+    """
+    ah = (asset.host or _url_host(asset.url) or "").lower()
+    if tid not in hosts:
+        hosts[tid] = (await session.execute(
+            select(Target.host).where(Target.id == tid))).scalar_one_or_none()
+    own = None
+    if ah and ah != (hosts[tid] or "").lower():
+        if ah not in owners:
+            owners[ah] = (await session.execute(
+                select(Target.id).where(in_project(project_id),
+                                        Target.host == ah)
+                .limit(1))).scalar_one_or_none()
+        own = owners[ah]
+    return assetorigin.attribute(ah, tid, hosts[tid], idx, own)
+
+
 async def _record_cloud(session: AsyncSession, project_id: int, idx,
                         f) -> tuple[int, int]:
     """Cloud resources named in one file, as targets.
@@ -576,6 +619,11 @@ async def scan_project(session: AsyncSession, project_id: int, *,
     # because it is a SELECT over the project's scope rows and the
     # batch is a hundred files.
     _idx = await index_for(session, project_id)
+    # Per-batch caches for attribution: a batch is up to 200 files
+    # from a handful of assets on fewer hosts, and each answer is a
+    # query.
+    _hosts: dict[int, str | None] = {}
+    _owners: dict[str, int | None] = {}
 
     # Endpoints first: this is text extraction, it cannot fail, and
     # it is worth having even on a sweep where the scanners are
@@ -626,9 +674,31 @@ async def scan_project(session: AsyncSession, project_id: int, *,
         if tid is None:
             out.unattributable += len(findings)
             continue
+        # The page that loaded this asset is not, by that fact alone,
+        # where its code lives. A sign-in page federating to an
+        # identity provider loads the provider's bundle; filing that
+        # bundle's sinks and "secrets" on the client's host is how 82
+        # findings in a vendor's code reached one target. See
+        # `assetorigin.attribute` for the order of the rules.
+        place = await _attribution(session, project_id, _idx, asset, tid,
+                                   _hosts, _owners)
+        if not place.keep:
+            out.third_party_skipped += len(findings)
+            if findings:
+                why = place.reason
+                out.third_party_by_reason[why] = (
+                    out.third_party_by_reason.get(why, 0) + len(findings))
+            continue
+        tid = place.target_id
         if ok:
             swept.add(tid)
         for fi in findings:
+            # A library's own code, wherever it is served from. Its
+            # sinks and test fixtures are the library's; whether the
+            # VERSION is vulnerable is the CVE matcher's question.
+            if assetorigin.vendored_path(fi.path, asset.url):
+                out.vendored_skipped += 1
+                continue
             if await _file_vuln(session, tid, fi, asset.url, asset.id):
                 out.findings += 1
 

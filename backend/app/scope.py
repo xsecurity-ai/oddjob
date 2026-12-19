@@ -482,6 +482,24 @@ class ScopeIndex:
         self.links.setdefault(h, set()).add(a)
         self.links.setdefault(a, set()).add(h)
 
+    def lists(self, host: str) -> str | None:
+        """The in-scope entry that names this host DIRECTLY, or None.
+
+        Narrower than `check(...).allowed`, on purpose. `check` admits
+        every host when no in-scope list exists, and admits a host via
+        an observed name/address link; both are right for "may we
+        touch it" and wrong for "did the scope document claim it". The
+        asset attribution in `assetorigin` needs the second question:
+        a vendor CDN is not the client's merely because nobody wrote
+        an allowlist.
+        """
+        h = normalise_host(host)
+        if not h:
+            return None
+        addr = _parse_host(h)
+        return (self.inc.match_name(h) if addr is None
+                else self.inc.match_ip(addr))
+
     @property
     def defined(self) -> bool:
         """Is there anything here that could refuse anything?"""
