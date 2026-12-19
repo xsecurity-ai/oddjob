@@ -1934,6 +1934,11 @@ class WebAddress(Base, TimestampMixin):
         # cycle (#516). See GOBUSTER_SOURCES_SQL.
         Index("ix_web_addresses_gobuster", "target_id",
               postgresql_where=text(GOBUSTER_SOURCES_SQL)),
+        # When an exchange last changed in a way Known Software can see:
+        # the import reads only rows past its last position in this (#520).
+        # `software.WEB_CHANGED` is the same expression; see the migration.
+        Index("ix_web_addresses_changed",
+              text("GREATEST(updated_at, fingerprinted_at)")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -46,7 +46,8 @@ from sqlalchemy import (
     text,
     union_all,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from .cooperate import Slicer
 from .hosts import host_port
@@ -407,7 +408,7 @@ class _Recorded:
         #: refilled -- which is the one thing that invalidates everything.
         self.seq = 0
         #: Reads not yet settled: (highest id in the table as that read
-        #: saw it, the read's snapshot xmax, when it was made).
+        #: saw it, its `fence()`, when it was made).
         self.pending: list[tuple[int, int, float]] = []
         self.built = now
 
@@ -449,7 +450,7 @@ async def _recorded(session: AsyncSession, project_id: int,
     a slow import can commit id 100 after id 101 was read. A read's
     highest id becomes the watermark only once a LATER snapshot shows
     every transaction that was running during it has finished
-    (`pg_snapshot_xmin` has passed the snapshot's `xmax`); until then the
+    (`pg_snapshot_xmin` has passed the read's `fence()`); until then the
     next pass re-reads from the last settled point, which costs a few
     seconds' worth of rows, not the table -- or, if that point is the
     start of the table or a long transaction keeps it from moving, from
@@ -475,15 +476,13 @@ async def _recorded(session: AsyncSession, project_id: int,
                    literal(None, Text).label("prefix"),
                    func.max(WebAddress.id).label("top"),
                    text("pg_snapshot_xmin(pg_current_snapshot())::text::bigint"),
-                   text("pg_snapshot_xmax(pg_current_snapshot())::text::bigint"),
                    text("pg_sequence_last_value("
                         "pg_get_serial_sequence('web_addresses', 'id')::regclass)"))
 
     def grouped(*where):
         return (select(WebAddress.target_id.label("tid"), prefix.label("prefix"),
                        func.max(WebAddress.id).label("top"),
-                       literal(None, BigInteger), literal(None, BigInteger),
-                       literal(None, BigInteger))
+                       literal(None, BigInteger), literal(None, BigInteger))
                 .join(Target, Target.id == WebAddress.target_id)
                 .where(*where).group_by(WebAddress.target_id, prefix))
 
@@ -514,13 +513,14 @@ async def _recorded(session: AsyncSession, project_id: int,
     # the rows read are consistent with each other, which is what makes
     # "everything up to `top`" a true statement once it settles.
     rows = (await session.execute(union_all(top_q, *parts))).all()
+    xmax = await fence(session)
 
-    top = xmin = xmax = seq = 0
+    top = xmin = seq = 0
     slicer = Slicer()
-    for tid, pfx, mx, snap_xmin, snap_xmax, last in rows:
+    for tid, pfx, mx, snap_xmin, last in rows:
         await slicer.tick()
         if tid is None:
-            top, xmin, xmax = int(mx or 0), int(snap_xmin), int(snap_xmax)
+            top, xmin = int(mx or 0), int(snap_xmin)
             seq = int(last or 0)
             continue
         if tid in targets and pfx:
@@ -536,22 +536,98 @@ async def _recorded(session: AsyncSession, project_id: int,
     st.loaded |= targets.keys()
     st.seq = seq
     # Settle, against THIS read's snapshot. A read leaves unseen only rows
-    # of transactions still running at its snapshot -- those with ids below
-    # its `xmax` and at or above its `xmin`. Once a LATER read's `xmin` is
-    # past an earlier read's `xmax`, every one of those has ended, so this
-    # read (which covered everything above the watermark) saw whatever they
+    # of transactions still running at its snapshot, every one of which has
+    # an xid below the read's `fence`. Once a LATER read's `xmin` is past an
+    # earlier read's fence, every one of those has ended, so this read
+    # (which covered everything above the watermark) saw whatever they
     # committed; the earlier read's highest id is then fully reflected.
     # Settling against a separate probe is NOT enough: a transaction that
     # commits between two reads has finished, but nobody has read its rows.
-    st.pending.append((top, xmax, time.monotonic()))
-    keep = []
-    for p_top, p_xmax, p_at in st.pending:
-        if p_xmax <= xmin:
-            st.watermark = max(st.watermark, p_top)
-        else:
-            keep.append((p_top, p_xmax, p_at))
-    st.pending = keep
+    st.watermark, st.pending = settle(st.watermark, st.pending,
+                                      (top, xmax, time.monotonic()), xmin)
     return {tid: st.prefixes.get(tid, set()) for tid in targets}
+
+
+#: Public name for the index, for the other readers of "which hosts has
+#: this project recorded URLs for" -- `roots.known_hosts` (#520). One index,
+#: kept once, rather than a second full read of the same rows beside it.
+recorded_prefixes = _recorded
+
+
+async def fence(session: AsyncSession) -> int:
+    """-> an xid bound for "every transaction running at my last read".
+
+    Call it straight AFTER a read. It is one more than an xid assigned now,
+    in a transaction of its own that has already committed, so every
+    transaction that was running when the read's snapshot was taken has an
+    xid below it -- and, because that xid has COMPLETED, any later
+    snapshot's `xmin` counts every one of them that is still running.
+
+    Not the read's own `pg_snapshot_xmax`, which is what `_recorded` used at
+    first. That is one past the latest COMPLETED xid, not the next one to be
+    assigned, and a snapshot leaves running xids at or above it out of its
+    `xmin` as well as its in-progress list. So with one writer open and
+    nothing newer finishing, `xmin == xmax` on every read, the read looks
+    settled, and the writer's rows -- committed later, below the mark --
+    were never read (#520's tests found it). Costs one xid and one short
+    connection per call; xids are consumed at the rate of refreshes, which
+    is noise beside the writers'.
+
+    Its own connection, NOT one from the app's pool. The caller is holding
+    a pooled connection while it asks, and every Ghost's /probe-pending can
+    miss the discoverable() cache at once: thirty callers each holding one
+    and waiting for a second is the whole pool, deadlocked until the pool
+    timeout. Nor in the caller's transaction: an xid assigned there would
+    pin the database's xmin horizon until the request ended (see
+    `db.connect_args`), and hold every other read unsettled with it.
+    """
+    async with _fence_engine(session).connect() as c:
+        n = (await c.execute(text(
+            "SELECT pg_current_xact_id()::text::bigint"))).scalar_one()
+        await c.commit()
+    return int(n) + 1
+
+
+_fence_engines: dict[str, AsyncEngine] = {}
+
+
+def _fence_engine(session: AsyncSession) -> AsyncEngine:
+    """A pool-less engine on the session's database, one per URL."""
+    bind = session.bind
+    eng = bind if isinstance(bind, AsyncEngine) else bind.engine
+    key = eng.url.render_as_string(hide_password=False)
+    fe = _fence_engines.get(key)
+    if fe is None:
+        # NullPool: nothing is held between calls, so no connection outlives
+        # the event loop that opened it (the in-process suites run several).
+        fe = _fence_engines[key] = create_async_engine(eng.url, poolclass=NullPool)
+    return fe
+
+
+def settle(mark, pending: list, read: tuple, xmin: int):
+    """Advance a high-water mark past reads that can no longer be missing rows.
+
+    -> (mark, still-pending). `read` is `(value, fence, monotonic time)`
+    for the read just made: `value` is how far it read (the highest id, or
+    the database clock -- anything `max()` orders), `fence` what `fence()`
+    returned after it. `xmin` is the snapshot xmin of a read made no
+    earlier than it.
+
+    A pending read becomes the mark only once `xmin` has reached its fence:
+    every transaction that was still running when it was taken has then
+    ended, so everything at or below its value is visible to any later
+    read. That is the whole of `_recorded`'s argument, factored out so the
+    software observations read (#520) settles the same way rather than by
+    a second, subtly different rule. `mark` may be None (nothing settled
+    yet)."""
+    pending = [*pending, read]
+    keep = []
+    for value, p_xmax, at in pending:
+        if p_xmax <= xmin:
+            mark = value if mark is None else max(mark, value)
+        else:
+            keep.append((value, p_xmax, at))
+    return mark, keep
 
 
 @lru_cache(maxsize=1 << 16)
