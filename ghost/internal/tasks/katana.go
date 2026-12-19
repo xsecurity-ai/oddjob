@@ -942,10 +942,77 @@ func nameVersion(path, query string) (string, string) {
 		}
 	}
 	stem = strings.Trim(stem, "-_.@")
+	// `fontawesome-5.3.1/css/all.css` is Font Awesome, not a product
+	// called `all`. A filename that names no product is replaced by the
+	// one its path names at the same version, and left as it is when the
+	// path names nothing -- the server refuses to match CVEs against a
+	// placeholder either way (#472), so the honest name is what an
+	// operator reads in the asset list.
+	if ver != "" && placeholderName(stem) {
+		if p := productFromPath(path, ver); p != "" {
+			stem = p
+		}
+	}
 	if len(stem) > 64 {
 		stem = stem[:64]
 	}
 	return stem, ver
+}
+
+// placeholderNames are asset filenames (and the directories a versioned
+// segment sits under) that do not name a product. Mirrors
+// PLACEHOLDER_NAMES in backend/app/assetwork.py, which is the gate that
+// matters: this side only makes the recorded name more useful.
+var placeholderNames = map[string]bool{
+	"all": true, "app": true, "application": true, "base": true, "build": true,
+	"bundle": true, "bundles": true, "chunk": true, "chunks": true,
+	"common": true, "components": true, "core": true, "css": true,
+	"custom": true, "default": true, "dist": true, "font": true, "fonts": true,
+	"framework": true, "global": true, "globals": true, "index": true,
+	"init": true, "js": true, "layout": true, "lib": true, "libs": true,
+	"main": true, "master": true, "min": true, "plugin": true, "plugins": true,
+	"polyfill": true, "polyfills": true, "print": true, "public": true,
+	"runtime": true, "script": true, "scripts": true, "shared": true,
+	"site": true, "src": true, "static": true, "assets": true, "style": true,
+	"styles": true, "stylesheet": true, "stylesheets": true, "theme": true,
+	"util": true, "utils": true, "vendor": true, "vendors": true, "web": true,
+	"www": true, "npm": true, "ajax": true, "cdn": true, "resources": true,
+	"content": true, "include": true, "includes": true,
+}
+
+func placeholderName(s string) bool {
+	s = strings.ToLower(s)
+	if s == "" || placeholderNames[s] {
+		return true
+	}
+	if i := strings.Index(s, "."); i > 0 {
+		return placeholderNames[s[:i]]
+	}
+	return false
+}
+
+// productFromPath finds the directory that names a product at version
+// ver: `fontawesome-5.3.1/` or `fontawesome/5.3.1/`. "" when none does.
+func productFromPath(path, ver string) string {
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segs) > 0 {
+		segs = segs[:len(segs)-1] // the last one is the file itself
+	}
+	for i, seg := range segs {
+		cand := ""
+		if m := verRe.FindStringSubmatch("/" + seg); m != nil && strings.EqualFold(m[1], ver) {
+			cand = strings.TrimSuffix("/"+seg, m[0])
+			cand = strings.TrimPrefix(cand, "/")
+			if cand == "" && i > 0 {
+				cand = segs[i-1]
+			}
+		}
+		cand = strings.Trim(cand, "-_.@")
+		if cand != "" && !placeholderName(cand) && verRe.FindString("/"+cand) == "" {
+			return strings.ToLower(cand)
+		}
+	}
+	return ""
 }
 
 // : Most asset URLs in one `held` question. The server caps this at

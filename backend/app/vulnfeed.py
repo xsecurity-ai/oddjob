@@ -935,6 +935,48 @@ def version_matches(cpe: str, version: str | None) -> bool:
     return match_kind(cpe, version) is not None
 
 
+def _name_tokens(s: str) -> list[str]:
+    """`font_awesome`, `Font-Awesome`, `font awesome` -> [font, awesome]."""
+    return [t for t in re.split(r"[^a-z0-9]+", (s or "").lower()) if t]
+
+
+def cpe_names_term(cpe: str, term: str) -> bool:
+    """Does this CPE's vendor or product actually NAME the searched term?
+
+    `leads_for_service` finds its candidates with `products LIKE
+    '%term%'`, which is a substring test over a "vendor product | ..."
+    index -- fast, and only a first pass. Taken as the answer it is a
+    collision engine: the term `all` (an asset served as `all.css`) is
+    inside `firewall`, `install`, `small`, and an "exact" version match
+    was then decided against EVERY CPE on the CVE, whichever product it
+    named. That is how a Font Awesome 5.3.1 stylesheet came to carry
+    nineteen Cisco CVEs that name some Cisco release 5.3.1 (#472): the
+    version agreed, and nothing ever asked whether the product did.
+
+    So the second pass asks. The term must be a whole word run of the
+    CPE's vendor or product (`jquery` in `jquery_ui`, `apache` as a
+    vendor), or the same name spelled without separators (`fontawesome`
+    is `font_awesome`). A substring inside another word is not a match.
+    """
+    bits = cpe.split(":")
+    if len(bits) < 6:
+        return False
+    want = _name_tokens(term)
+    if not want:
+        return False
+    joined = "".join(want)
+    n = len(want)
+    for field in (bits[3], bits[4]):
+        have = _name_tokens(field)
+        if not have:
+            continue
+        if "".join(have) == joined:
+            return True
+        if any(have[i:i + n] == want for i in range(len(have) - n + 1)):
+            return True
+    return False
+
+
 def version_candidates(version: str | None) -> list[str]:
     """The forms of a version worth comparing a CPE against.
 
@@ -1097,6 +1139,15 @@ async def leads_for_service(session: AsyncSession, product: str | None,
                 cpes = json.loads(c.cpes) if c.cpes else []
             except ValueError:
                 cpes = []
+            # Only the CPEs that name the product asked about count
+            # (see `cpe_names_term`). A CVE that reached here through
+            # a substring of some OTHER product's name is not a lead
+            # about this one at any version, so it is dropped rather
+            # than listed as "product only".
+            if cpes:
+                cpes = [x for x in cpes if cpe_names_term(x, term)]
+                if not cpes:
+                    continue
             kinds = {match_kind(x, version) for x in cpes} - {None}
             if version and cpes and not kinds:
                 continue
