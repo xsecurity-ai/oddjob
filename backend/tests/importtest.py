@@ -2510,8 +2510,11 @@ check("an IPv6 URL input is the whole address, not `https` or `2001`",
 check("_host_of strips scheme, port, path and brackets",
       [_host_of(v) for v in ("https://A.acme.example:8443/p",
                              "a.acme.example:80", "[2001:db8::1]:443",
-                             "203.0.113.9", "", None)]
+                             "203.0.113.9", "203.0.113.9:443", "", None)]
       == ["a.acme.example", "a.acme.example", "2001:db8::1",
-          "203.0.113.9", "", ""])
+          "203.0.113.9", "203.0.113.9", "", ""])
+_h = _hx_hosts({**_base, "host": "203.0.113.9:8443", "input": ""})
+check("an ip:port `host` merges with the bare IP (port stripped)",
+      set(_h) == {"203.0.113.9"}, str(sorted(_h)))
 
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

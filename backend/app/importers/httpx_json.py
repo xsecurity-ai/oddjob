@@ -410,11 +410,17 @@ def _host_of(v) -> str:
     scheme and path. An IPv6 literal keeps its colons -- splitting on ':'
     would make `2001:db8::1` into `2001` -- and loses its brackets.
     """
+    import ipaddress
     s = str(v or "").strip().lower()
     if not s:
         return ""
-    if _is_ip(s.strip("[]")):
-        return s.strip("[]")
+    # A BARE literal only. Not `_is_ip`, which also accepts `203.0.113.9:443`
+    # and would hand the port back as part of the host -- a separate target
+    # per port. `host:port` falls through to urlsplit, which strips it.
+    try:
+        return str(ipaddress.ip_address(s.strip("[]")))
+    except ValueError:
+        pass
     try:
         h = urlsplit(s if "://" in s else "//" + s).hostname
     except ValueError:
