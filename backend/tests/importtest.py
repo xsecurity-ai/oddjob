@@ -2468,4 +2468,50 @@ check("findings reached the database",
       bool(_d) and len(_d.get("vulns") or []) >= 2,
       len(_d.get("vulns") or []) if _d else "no detail")
 
+# --- httpx: `input` is a URL and `host` the IP ------------------------
+# The Ghost hands httpx URLs, so its line carries host=<ip> and
+# input=https://<ip>:<port>/. The parser used to compare the raw strings,
+# decide the URL was "the name", and take input.split(":")[0] -- `https`
+# -- creating a target literally called `https` beside every IP with a
+# web port. Pure parse, no server.
+print("\n== httpx (URL input against an IP) ==")
+from app.importers.httpx_json import _host_of  # noqa: E402
+from app.importers.httpx_json import parse as _hx_parse  # noqa: E402
+
+
+def _hx_hosts(line: dict) -> dict:
+    sc = _hx_parse(json.dumps(line))
+    return {h.host: h for h in sc.hosts}
+
+
+_base = {"port": "8443", "scheme": "https", "status_code": 200,
+         "title": "Example", "webserver": "nginx",
+         "url": "https://203.0.113.9:8443/", "host": "203.0.113.9",
+         "host_ip": "203.0.113.9", "input": "https://203.0.113.9:8443/"}
+_h = _hx_hosts(_base)
+check("a URL input against an IP host names the IP, not `https`",
+      set(_h) == {"203.0.113.9"}, str(sorted(_h)))
+_h = _hx_hosts({**_base, "url": "http://203.0.113.9:8081/",
+                "input": "http://203.0.113.9:8081/", "scheme": "http",
+                "port": "8081"})
+check("same for http:// (no `http` target either)",
+      set(_h) == {"203.0.113.9"}, str(sorted(_h)))
+_h = _hx_hosts({**_base, "url": "https://www.acme.example:8443/",
+                "input": "https://www.acme.example:8443/x/y"})
+check("a URL input naming a host still wins over the IP, and keeps the IP",
+      set(_h) == {"www.acme.example"}
+      and _h["www.acme.example"].ip_address == "203.0.113.9",
+      str({k: v.ip_address for k, v in _h.items()}))
+_h = _hx_hosts({**_base, "url": "https://[2001:db8::7]:8443/",
+                "host": "2001:db8::7", "host_ip": "2001:db8::7",
+                "input": "https://[2001:db8::7]:8443/"})
+check("an IPv6 URL input is the whole address, not `https` or `2001`",
+      set(_h) == {"2001:db8::7"}, str(sorted(_h)))
+check("_host_of strips scheme, port, path and brackets",
+      [_host_of(v) for v in ("https://A.acme.example:8443/p",
+                             "a.acme.example:80", "[2001:db8::1]:443",
+                             "203.0.113.9", "", None)]
+      == ["a.acme.example", "a.acme.example", "2001:db8::1",
+          "203.0.113.9", "", ""])
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

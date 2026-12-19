@@ -76,19 +76,27 @@ def parse(text: str) -> ParsedScan:
     scan = ParsedScan(tool="httpx")
     seen = False
     for o in iter_json(text):
-        name = str(o.get("host") or o.get("input") or "").strip().lower()
+        # Both reduced to a bare host FIRST, then compared. `input` is
+        # whatever httpx was handed, and the Ghost hands it a URL
+        # (`https://203.0.113.9:8443/`). The old code compared the raw
+        # strings: `host` was the IP, a URL is not an IP, so it "preferred
+        # the name" and took `input.split(":")[0]` -- which is `https`.
+        # Every IP target with a web port then grew a sibling target
+        # literally called `https` carrying that IP, and automation queued
+        # katana/gobuster/vhost at `https://https:8443/`. Seen on a live
+        # engagement under kitchen sink.
+        name = _host_of(o.get("host") or o.get("input"))
         # httpx's `host` is sometimes the resolved IP and `input` the name;
         # prefer whichever is not an address so targets merge with DNS-named
         # ones from other tools.
-        inp = str(o.get("input") or "").strip().lower()
+        inp = _host_of(o.get("input"))
         if inp and _is_ip(name) and not _is_ip(inp):
-            name, ip_guess = inp.split(":")[0], name
+            name, ip_guess = inp, name
         else:
             # `host_ip` is httpx v1.x's name for it; `ip` is older builds
             # and naabu. Reading only `ip` left every v1.12 line with no
             # address unless `a` happened to be present.
             ip_guess = str(o.get("host_ip") or o.get("ip") or "") or None
-        name = name.split("://")[-1].split("/")[0].split(":")[0]
         if not name:
             continue
         seen = True
@@ -395,8 +403,36 @@ def _int(v) -> int | None:
         return None
 
 
+def _host_of(v) -> str:
+    """The bare host in an httpx `host`/`input` value, lowercased, or "".
+
+    The value may be a name, an address, `host:port`, or a whole URL with
+    scheme and path. An IPv6 literal keeps its colons -- splitting on ':'
+    would make `2001:db8::1` into `2001` -- and loses its brackets.
+    """
+    s = str(v or "").strip().lower()
+    if not s:
+        return ""
+    if _is_ip(s.strip("[]")):
+        return s.strip("[]")
+    try:
+        h = urlsplit(s if "://" in s else "//" + s).hostname
+    except ValueError:
+        h = None
+    return (h or "").rstrip(".")
+
+
 def _is_ip(v: str) -> bool:
     import ipaddress
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        pass
+    # `203.0.113.9:443` -- an IPv4 address with a port. Not applied to a
+    # value with more than one colon, which is IPv6 and already answered.
+    if v.count(":") != 1:
+        return False
     try:
         ipaddress.ip_address(v.split(":")[0])
         return True
