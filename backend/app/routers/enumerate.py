@@ -509,8 +509,17 @@ async def _decide_others(session: AsyncSession, pr: Project, user: User,
 
 
 async def _take_name(session: AsyncSession, pr: Project, user: User | None,
-                     t: Target, name: str, who: str | None = None) -> str:
+                     t: Target, name: str, who: str | None = None, *,
+                     wait: bool = False) -> str:
     """Give the address-named target `t` the name `name`. -> what happened.
+
+    "renamed" or "merged" when it did; "busy" or "refused" when it did
+    not, and in neither case was anything written. "busy" means a row
+    the merge needed was locked and `wait` was False -- the automatic
+    callers re-derive this decision on their next pass, so it is simply
+    left for then rather than queued behind somebody's import (#495).
+    "refused" is `merge`'s engagement guard, which is a question for a
+    person and not something to retry.
 
     Two outcomes, and which one it is depends only on whether the
     project already holds that name.
@@ -553,8 +562,18 @@ async def _take_name(session: AsyncSession, pr: Project, user: User | None,
                      actor=user or who, source="ghost:reverse_ip")
         return "renamed"
 
-    done = await merge_mod.merge(
-        session, t, clash, actor=who or (user.username if user else "system"))
+    try:
+        done = await merge_mod.merge(
+            session, t, clash, actor=who or (user.username if user else "system"),
+            wait=wait)
+    except merge_mod.Busy:
+        return "busy"
+    if merge_mod.refused(done):
+        # Nothing moved. Recording "folded in automatically" here, as
+        # this used to, put a merge that never happened on the timeline
+        # -- and told the apply loop it had made progress, so it went
+        # round again and asked the same question up to five times.
+        return "refused"
     summary = merge_mod.describe(done)
     await record(
         session, clash.id, "change", summary.split("\n")[0],
@@ -647,6 +666,9 @@ async def adopt_cert_names(session: AsyncSession, pr: Project,
         name = ok[0]
         was = t.host
         outcome = await _take_name(session, pr, None, t, name, who)
+        if outcome in ("busy", "refused"):
+            # Nothing happened to this row; the next cycle looks again.
+            continue
         await record(
             session,
             (await session.execute(select(Target.id).where(
@@ -818,7 +840,15 @@ async def resolve(body: ResolveIn, project: str = Query(...),
         added, refused, denied = await _decide_others(
             session, pr, user, body, others)
 
-        outcome = await _take_name(session, pr, user, t, name)
+        # A person is waiting on this answer, so this one waits for the
+        # locks like a Merge click does.
+        outcome = await _take_name(session, pr, user, t, name, wait=True)
+        if outcome == "refused":
+            raise HTTPException(
+                409, f"{was} cannot be merged into {pr.code}'s {name}: they "
+                     f"belong to different engagements (share or unshare one "
+                     f"so both belong to the same projects), or one of them "
+                     f"is no longer there. Reload and retry.")
         if outcome == "merged":
             surviving = (await session.execute(
                 select(Target).where(in_project(pr.id),
@@ -1158,6 +1188,19 @@ async def apply_auto(session: AsyncSession, pr: Project, *,
             was = t.host
             name = d.takeover
             outcome = await _take_name(session, pr, user, t, name, who)
+            if outcome == "busy":
+                # Another transaction holds one of the two rows (usually
+                # a ghost's import into it). Not progress, and not a
+                # failure: the next apply re-derives this decision.
+                report.deferred.setdefault(
+                    key, f"{was} -> {name}: target busy, will retry")
+                continue
+            if outcome == "refused":
+                report.deferred.setdefault(
+                    key, f"{was} -> {name}: merge refused (the two belong "
+                         f"to different engagements, or one is gone); a "
+                         f"person must decide")
+                continue
             (report.merged if outcome == "merged" else report.renamed)[was] = name
             surviving = (await session.execute(
                 select(Target).where(in_project(pr.id),

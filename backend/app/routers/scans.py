@@ -232,6 +232,68 @@ def _j(v) -> str | None:
     return json.dumps(v) if v else None
 
 
+# ------------------------------------------------ deferred target writes
+#: `session.info` key for the column writes `ingest` owes the targets it
+#: touched, applied in one go just before its commit. See `_defer`.
+_DEFERRED = "oddjob.deferred_target_writes"
+
+
+def _pending(session: AsyncSession) -> dict[int, tuple[Target, dict]]:
+    return session.info.setdefault(_DEFERRED, {})
+
+
+def _defer(session: AsyncSession, target: Target, key: str, value) -> None:
+    """Owe `target.<key> = value`, written at the END of this import.
+
+    An UPDATE takes the target's row lock and keeps it until COMMIT. The
+    host-level writes here (`alive`, `extra`, `hostnames`, `hacked`, ...)
+    happen while the FIRST host of a scan is read, and the transaction
+    then goes on to insert every service, finding, web exchange and
+    screenshot in the file before it commits. Setting the attribute
+    inline meant the first autoflush issued `UPDATE targets ... WHERE
+    id = ...` within milliseconds of the import starting, and the row
+    stayed locked for the whole import: every other writer of that row
+    -- a second ghost reporting on the same host, the standing orders,
+    a merge -- queued behind it. Measured in production as
+    `UPDATE targets` averaging 3.7 s and `SELECT ... FOR UPDATE` 12 s,
+    two thirds of all database time, for statements that do
+    microseconds of work (#495).
+
+    Deferring the write to just before the commit makes the lock last
+    for the commit and nothing else. Nothing inside an import reads
+    these columns back from the database, and the few places that read
+    them in Python go through `_current`, so the import still decides
+    on the value it is about to write.
+    """
+    _pending(session).setdefault(target.id, (target, {}))[1][key] = value
+
+
+def _current(session: AsyncSession, target: Target, key: str):
+    """`target.<key>` as this import will leave it, owed writes included."""
+    owed = _pending(session).get(target.id)
+    if owed is not None and key in owed[1]:
+        return owed[1][key]
+    return getattr(target, key)
+
+
+def _apply_deferred(session: AsyncSession) -> None:
+    """Make the owed writes; the caller's commit follows immediately.
+
+    In target-id order, so two imports touching an overlapping set of
+    hosts take the row locks in the same order and cannot deadlock on
+    each other. A value equal to what the row already holds is not
+    written at all: an UPDATE that changes nothing still takes the row
+    lock and still writes a new tuple (SQLAlchemy skips a no-op set,
+    but being explicit costs nothing and survives a mutable type).
+    """
+    owed = session.info.pop(_DEFERRED, None) or {}
+    for tid in sorted(owed):
+        target, values = owed[tid]
+        for key, value in values.items():
+            if getattr(target, key) != value:
+                setattr(target, key, value)
+
+
 # --------------------------------------------------------------- services
 async def _service(session: AsyncSession, target: Target, ps: ParsedService,
                    res: ImportResult,
@@ -266,8 +328,9 @@ async def _service(session: AsyncSession, target: Target, ps: ParsedService,
     # record says. Scanners routinely report ports without ever setting a
     # liveness flag — the Faraday import left 1,185 hosts marked "never
     # probed" while carrying 1,509 of their services.
-    if implies_alive(ps.state) and target.alive is not True:
-        target.alive = True
+    # Deferred, like every host-level write in an import: see `_defer`.
+    if implies_alive(ps.state) and _current(session, target, "alive") is not True:
+        _defer(session, target, "alive", True)
 
     if row is None:
         session.add(Service(target_id=target.id, port=ps.port,
@@ -341,14 +404,16 @@ async def _host(session: AsyncSession, project: Project, ph: ParsedHost,
         await addresses.attach(session, target, found_addrs)
     else:
         changed = []
+        # Owed, not written: an UPDATE here would hold this target's row
+        # lock until the whole import commits. See `_defer`.
         for key, new in fields.items():
-            old = getattr(target, key)
+            old = _current(session, target, key)
             if new is None and old is not None:
                 continue
             if old != new:
                 if key in ("alive", "os"):
                     changed.append(f"{key}: {old if old is not None else 'none'} → {new}")
-                setattr(target, key, new)
+                _defer(session, target, key, new)
         # ADD, never replace. This is where IPv6 used to be lost: the
         # column held one string, so `ip_address or ipv6_address` kept
         # the v4 and threw the v6 away, and a later IPv4-only scan of a
@@ -361,8 +426,8 @@ async def _host(session: AsyncSession, project: Project, ph: ParsedHost,
             changed.append("addresses added: " + ", ".join(gained))
         # Compromise is one-way here. Losing a beacon, or a later scan that
         # saw nothing, is not evidence the access is gone.
-        if ph.hacked and not target.hacked:
-            target.hacked = True
+        if ph.hacked and not _current(session, target, "hacked"):
+            _defer(session, target, "hacked", True)
             res.hosts_flagged += 1
             changed.append("hacked: no → yes")
         if changed:
@@ -1096,6 +1161,10 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
                        command=scan.args, hosts_seen=len(scan.hosts),
                        errors=list(scan.errors))
 
+    # Writes owed by an earlier import on this session that raised
+    # before its commit were rolled back with it; they are not this
+    # import's to make.
+    session.info.pop(_DEFERRED, None)
     targets: dict[str, Target] = {}
     #: Scanned this import, for the co-tenancy pass below. Deferred
     #: rather than done inline because the services are written by
@@ -1246,6 +1315,9 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
     res.barred_hosts = dict(policy.barred)
     res.mapped_hosts = dict(policy.mapped)
     res.created_hosts = list(policy.created)
+    # Last, so the target row locks these writes take are held for the
+    # commit and not for the import. See `_defer`.
+    _apply_deferred(session)
     await session.commit()
     for ch in ("targets", "services", "vulns", "credentials", "web"):
         await broker.publish(ch, action="import", project=project.code)

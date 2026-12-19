@@ -180,6 +180,10 @@ SUITES = [
     "tests/scopetest.py",
     "tests/collateraltest.py",
     "tests/mergetest.py",
+    # #495: no `targets` row lock held across an import, and automatic
+    # merges that give up on a busy row instead of queueing behind it.
+    # Postgres locks, asserted against Postgres.
+    "tests/rowlocktest.py",
     "tests/sharetest.py",
     "tests/ipv6test.py",
     "tests/colortest.py",
