@@ -527,5 +527,31 @@ st, _ = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
              {"vuln_id": VID_TWO}, token=admin)
 check("edit-linking to a finding on a different target is refused", st == 422, st)
 
+# Issue #493: `path` and `notes` are editable columns that no write path
+# reached. Omit leaves them; a value sets them; null clears; none of it
+# is a script edit, so the confirmed verdict survives.
+st, e = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+             {"path": "  pocs/renamed.py ", "notes": "moved"}, token=admin)
+check("PATCH sets path and notes",
+      st == 200 and (e or {}).get("path") == "pocs/renamed.py"
+      and (e or {}).get("notes") == "moved", f"{st} {e}")
+check("...and does not clear the verdict",
+      (e or {}).get("verdict") == "reproduced", (e or {}).get("verdict"))
+st, e = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+             {"title": "retitled"}, token=admin)
+check("an edit that omits path/notes leaves them",
+      st == 200 and (e or {}).get("path") == "pocs/renamed.py"
+      and (e or {}).get("notes") == "moved"
+      and (e or {}).get("vuln_id") == VID_ONE, f"{st} {e}")
+st, e = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+             {"path": None, "notes": ""}, token=admin)
+check("null / empty string clears them",
+      st == 200 and (e or {}).get("path") is None
+      and (e or {}).get("notes") is None, f"{st} {e}")
+st, _ = call(f"/api/pocs/{PID}?project=PRQ", "PATCH",
+             {"path": "x" * 1001}, token=admin)
+check("a path longer than the column is refused, not truncated silently",
+      st == 422, st)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

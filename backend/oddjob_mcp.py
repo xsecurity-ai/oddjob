@@ -542,7 +542,8 @@ async def create_poc(project: str, host: str, title: str,
                      exit_code: int | None = None,
                      notes: str | None = None,
                      language: str = "nuclei",
-                     template: str | None = None) -> Any:
+                     template: str | None = None,
+                     vuln_id: int | None = None) -> Any:
     """Record a proof of concept against a host.
 
     Defaults to `unconfirmed`, deliberately: claiming something was
@@ -557,12 +558,71 @@ async def create_poc(project: str, host: str, title: str,
     Scripts read the target from $POC_TARGET / $POC_URL and a stored
     credential, if any, from $POC_SECRET; exit 0 = reproduced, 1 = not
     reproduced, anything else = could not test.
+
+    `vuln_id` links the proof to the finding it proves (an id from
+    list_vulns). It must be a finding on the SAME host -- the server
+    refuses one on another target (422) or that does not exist (404).
+    Without it the proof is recorded unlinked and does not show against
+    any finding; link it later with edit_poc.
     """
     return await _req("POST", "/api/pocs", params={"project": project},
                       json={"host": host, "title": title, "status": status,
                             "path": path, "exit_code": exit_code,
                             "notes": notes, "language": language,
-                            "template": template})
+                            "template": template, "vuln_id": vuln_id})
+
+
+@tool(writes=True, agent_equivalent=None)
+async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
+                   unlink: bool = False, title: str | None = None,
+                   path: str | None = None, notes: str | None = None,
+                   target_url: str | None = None,
+                   template: str | None = None,
+                   language: str | None = None) -> Any:
+    """Amend an existing proof: link it to its finding, re-title it, etc.
+
+    PATCH /api/pocs/{poc_id}. Only the arguments you pass are sent;
+    everything left out stays as it is.
+
+    - `vuln_id` links the proof to a finding on the SAME host (422 if
+      the finding is on another target, 404 if it does not exist).
+      `unlink=True` clears the link instead; passing both is refused.
+    - `title`, `path`, `notes`, `target_url` are descriptive. An empty
+      string clears `path`, `notes` or `target_url`.
+    - `template` (with optional `language`: nuclei, python, bash)
+      REPLACES the script. That is checked like create_poc's, and if the
+      text changed it CLEARS the verdict (status back to unconfirmed)
+      and any script approval -- the last run proved the old script,
+      not this one. Linking, re-titling and path/notes edits never touch
+      the verdict, so a confirmed proof keeps its confirmation.
+
+    exit_code, status and verdict are what a RUN produced and cannot be
+    edited here. Returns the proof as poc_status shows it. Example:
+
+        edit_poc("ACME", 87, vuln_id=1203)
+        edit_poc("ACME", 87, path="pocs/admin_panel.py",
+                 notes="renamed from check.py")
+    """
+    if unlink and vuln_id is not None:
+        return {"error": "pass vuln_id OR unlink=True, not both"}
+    body: dict[str, Any] = {k: v for k, v in (
+        ("title", title), ("path", path), ("notes", notes),
+        ("target_url", target_url), ("template", template),
+        ("language", language), ("vuln_id", vuln_id)) if v is not None}
+    if unlink:
+        # An explicit null is how PocEdit tells "unlink" from "leave the
+        # link alone", so it has to be sent, not omitted.
+        body["vuln_id"] = None
+    if not body:
+        return {"error": "nothing to change: pass at least one field"}
+    r = await _req("PATCH", f"/api/pocs/{int(poc_id)}",
+                   params={"project": project}, json=body)
+    if _failed(r):
+        return r
+    return {k: r.get(k) for k in (
+        "id", "vuln_id", "host", "project_code", "title", "language",
+        "state", "detail", "approved", "target_url", "path", "notes",
+        "exit_code", "verdict", "validated_at", "updated_at")}
 
 
 @tool(writes=True, agent_equivalent=None)
@@ -638,9 +698,9 @@ async def poc_status(project: str, poc_id: int) -> Any:
     if _failed(r):
         return r
     return {k: r.get(k) for k in (
-        "id", "host", "project_code", "title", "language", "state", "detail",
-        "approved", "target_url", "exit_code", "verdict", "validated_at",
-        "updated_at", "last_run")}
+        "id", "vuln_id", "host", "project_code", "title", "language",
+        "state", "detail", "approved", "target_url", "path", "notes",
+        "exit_code", "verdict", "validated_at", "updated_at", "last_run")}
 
 
 # ================================================================== reports
@@ -870,6 +930,14 @@ MCP_ONLY: dict[str, str] = {
         "it would put a 'reproduced' claim in the report from a template "
         "the operator never saw, which is the thing create_poc's waiver "
         "exists to stop.",
+    "edit_poc":
+        "Amends a proof record -- links it to a finding, renames its "
+        "script, or replaces the script. The in-product assistant may not "
+        "record a PoC at all (see create_poc above), and amending one is "
+        "the same claim made after the fact: linking a proof to a finding "
+        "is what makes that finding read 'proven' in the report. It reads "
+        "proofs with `list_pocs`; linking is an operator's call in the UI "
+        "or from their own MCP client.",
     "poc_status":
         "The read half of run_poc_template, and only useful to a caller "
         "that can make one. The assistant reads proofs with `list_pocs`, "
