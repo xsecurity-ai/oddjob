@@ -1438,6 +1438,9 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
             res.notes_recorded += 1
 
     res.rejected_hosts = dict(policy.rejected)
+    # A host refused by name on an address-less row and then admitted on
+    # its host row's address is not barred; it was written (#513).
+    policy.reconcile()
     res.barred_hosts = dict(policy.barred)
     res.mapped_hosts = dict(policy.mapped)
     res.created_hosts = list(policy.created)
@@ -1545,15 +1548,21 @@ async def _run_stream(session: AsyncSession, project: Project, path: str,
                                for k, v in (decisions or {}).items()})
 
     if policy.mode == "strict":
+        #: host -> every address the file recorded for it (`<host ip=...>`)
+        addrs: dict[str, set[str]] = {}
         try:
-            counts = hosts_fn(path)
+            counts = hosts_fn(path, addrs)
         except ImportError_ as e:
             raise HTTPException(422, str(e)) from e
         # A host scope will refuse is not offered as a decision; see
-        # policy.survey for why asking about one is worse than not.
+        # policy.survey for why asking about one is worse than not. Asked
+        # with the addresses, as `Policy.resolve` will ask when it writes:
+        # on the name alone a project scoped by address had its hosts
+        # reported barred here and then created by the write (#513).
         unknown = [UnknownHostOut(host=h, web=c, total=c)
                    for h, c in sorted(counts.items(), key=lambda kv: -kv[1])
-                   if h not in known and policy.scope_allows_new(h)]
+                   if h not in known
+                   and policy.scope_allows_new(h, sorted(addrs.get(h, ())) or None)]
         if [u for u in unknown if u.host not in policy.decisions]:
             return ImportResult(
                 project=project.code, format=detected, tool="burp-history",
@@ -1589,7 +1598,14 @@ async def _run_stream(session: AsyncSession, project: Project, path: str,
     # those reasons are not in any part result. Carried over here, or a
     # streamed import would silently drop the one thing it most needs to
     # say.
-    agg.barred_hosts.update(policy.barred)
+    #
+    # Replaced rather than merged, after reconciling: the policy lives
+    # across every chunk, so its `barred` is already the union of what the
+    # parts reported, and a host an early chunk reported barred by name
+    # that a later one wrote by address must come OFF the list (#513).
+    policy.reconcile()
+    agg.barred_hosts = dict(policy.barred)
+    agg.created_hosts = list(policy.created)
     return agg
 
 

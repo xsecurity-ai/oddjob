@@ -240,7 +240,8 @@ def stream(path: str, chunk: int = CHUNK):
         raise ImportError_("no <item> entries in this export")
 
 
-def hosts_in(path: str) -> dict[str, int]:
+def hosts_in(path: str,
+             addrs: dict[str, set[str]] | None = None) -> dict[str, int]:
     """`{hostname: transactions}` without decoding a single body.
 
     Strict mode has to know which hosts a file names before it writes
@@ -259,6 +260,11 @@ def hosts_in(path: str) -> dict[str, int]:
                 h = (urlsplit(u).hostname or "").lower()
             if h:
                 out[h] = out.get(h, 0) + 1
+                # The address Burp recorded, for a caller that asks scope
+                # about the host the way the write will (#513).
+                ip = el.get("ip") if (addrs is not None and el is not None) else None
+                if ip:
+                    addrs.setdefault(h, set()).add(ip.strip())
             item.clear()
             root.clear()
     except ParseError as e:

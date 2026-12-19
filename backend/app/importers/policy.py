@@ -87,9 +87,46 @@ class Policy:
     #: the two are different answers: rejected means nobody asked for
     #: this host, barred means they may not have it.
     barred: dict[str, str] = field(default_factory=dict)
+    #: Hosts in `barred` only because the in-scope list did not ADMIT
+    #: them (verdict OUTSIDE), as opposed to the out-list or a provider
+    #: zone naming them. Only these can be contradicted later by a check
+    #: that knew more -- see `reconcile`.
+    _not_admitted: set[str] = field(default_factory=set)
+    #: Every host name, as the file spells it (normalised), that `resolve`
+    #: let through to a write -- in open mode as well as strict, where
+    #: `created` stays empty because nothing was asked.
+    _written: set[str] = field(default_factory=set)
 
-    def _refuse(self, host: str, reason: str) -> None:
-        self.barred.setdefault(host, reason)
+    def _refuse(self, host: str, reason: str, *,
+                not_admitted: bool = False) -> None:
+        if host not in self.barred:
+            self.barred[host] = reason
+            if not_admitted:
+                self._not_admitted.add(host)
+
+    def reconcile(self) -> None:
+        """Drop from `barred` any host this import went on to write.
+
+        Two checks ask about scope in one import and they do not always
+        hold the same facts. A child row (a URL, a finding) carries no
+        address, so it is judged on the name alone; the host row for the
+        same name carries the address the scan saw it at, and a project
+        scoped by address admits it on that (#513). Without this the
+        result named one host under both `barred_hosts` and
+        `created_hosts`, and an operator reading it could only conclude
+        the gate had let a barred host in -- it had not, the report was
+        simply holding the first answer as well as the right one.
+
+        Only "not admitted" refusals are withdrawn. A host the out-list
+        or a provider zone refused was refused on a ruling no address can
+        overturn, and it stays reported even if some other row reached a
+        write: hiding that would be the gate's report lying the other way.
+        """
+        done = self._written | set(self.created)
+        for h in list(self.barred):
+            if h in self._not_admitted and h in done:
+                del self.barred[h]
+                self._not_admitted.discard(h)
 
     def scope_bars(self, host: str, ip=None) -> bool:
         """Is this host on the out-of-scope list?
@@ -128,7 +165,8 @@ class Policy:
         ruling = self.scope.check(host, ip)
         if ruling.allowed:
             return True
-        self._refuse(host, ruling.reason)
+        self._refuse(host, ruling.reason,
+                     not_admitted=(ruling.verdict != BARRED))
         return False
 
     def resolve(self, host: str | None, ip=None) -> str | None:
@@ -138,6 +176,14 @@ class Policy:
         allowed it", and the caller must discard the row rather than
         inventing somewhere to put it.
         """
+        out = self._resolve(host, ip)
+        if out is not None:
+            # The name the FILE used, not the mapped target: it is the
+            # file's name that a survey may have refused.
+            self._written.add(host.strip().rstrip(".").lower())
+        return out
+
+    def _resolve(self, host: str | None, ip=None) -> str | None:
         if not host:
             return None
         h = host.strip().rstrip(".").lower()
@@ -205,23 +251,35 @@ def survey(scan, known: set[str], policy: Policy | None = None) -> list[UnknownH
     """
     found: dict[str, UnknownHost] = {}
 
-    def entry(name: str | None) -> UnknownHost | None:
+    def entry(name: str | None, addrs=None) -> UnknownHost | None:
         if not name:
             return None
         h = name.strip().rstrip(".").lower()
         if not h or h in known:
             return None
+        # Already accepted, by its host row and that row's addresses.
+        # A child row names the host without an address, and asking scope
+        # again on the name alone refused what the host row had admitted
+        # -- the survey then reported it barred while the write (which
+        # does see the address) created it (#513).
+        if h in found:
+            return found[h]
         if clouds.is_cloud_domain(h):
             # Not offered as a question: a provider zone is infrastructure,
             # and "add this host?" about `*.azure.com` has only one right
             # answer.
             return None
-        if policy is not None and not policy.scope_allows_new(h):
+        # The same facts `Policy.resolve` will judge the write on: the
+        # name and every address the file saw it at. A survey that asked
+        # about the name alone disagreed with the write for any project
+        # scoped by address.
+        if policy is not None and not policy.scope_allows_new(h, addrs):
             return None
         return found.setdefault(h, UnknownHost(host=h))
 
     for ph in scan.hosts:
-        u = entry(ph.host)
+        u = entry(ph.host,
+                  [a for a in (ph.ip_address, ph.ipv6_address) if a] or None)
         if u is not None:
             u.services += len(ph.services)
             u.ip = u.ip or ph.ip_address or ph.ipv6_address
@@ -245,6 +303,14 @@ def survey(scan, known: set[str], policy: Policy | None = None) -> list[UnknownH
         u = entry(pn.host)
         if u is not None:
             u.notes += 1
+
+    if policy is not None:
+        # A host refused by name on one row and admitted by address on
+        # another is offered, so it must not also be reported barred.
+        for h in found:
+            if h in policy._not_admitted:
+                policy.barred.pop(h, None)
+                policy._not_admitted.discard(h)
 
     # Biggest first: the host bringing 431 URLs is the one worth a careful
     # look, and the long tail of one-hit hosts can be dealt with in bulk.
