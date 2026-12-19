@@ -230,7 +230,9 @@ async def import_inventory(project: str = Query(...),
                             pr: Project = Depends(require_project("user")),
                             session: AsyncSession = Depends(get_session)):
     try:
-        result = await merge_inventory(session, pr.id)
+        # The button is the explicit full import: every stored exchange,
+        # not just the ones changed since the last refresh (#520).
+        result = await merge_inventory(session, pr.id, full=True)
     except InventoryConflict as e:
         raise HTTPException(409, str(e)) from e
     if result["observations"]:

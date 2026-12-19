@@ -24,15 +24,16 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import clouds
 from . import domains as gen
 from .cooperate import Slicer
 from .hosts import dns_subject, valid_reg_name
-from .models import ProjectScope, Target, WebAddress
+from .models import ProjectScope, Target
 from .targetshare import in_project
+from .webtargets import recorded_prefixes
 
 #: Hostnames embedded in free text — certificate SANs, mostly.
 _NAME_RE = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -63,9 +64,9 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
     # standing-orders cycle.
     slicer = Slicer()
     rows = (await session.execute(
-        select(Target.host, Target.hostnames, Target.extra, Target.kind)
+        select(Target.id, Target.host, Target.hostnames, Target.extra, Target.kind)
         .where(in_project(project_id)))).all()
-    for host, names_json, extra_json, kind in rows:
+    for _tid, host, names_json, extra_json, kind in rows:
         await slicer.tick()
         if host and dns_subject(kind):
             out.add(host.lower())
@@ -96,20 +97,28 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
                             if isinstance(vv, str):
                                 out.update(names_in(vv))
 
-    # `scheme://authority` per URL, collapsed in SQL. This read every
-    # `web_addresses` row and ran `urlsplit` on each -- ~1.5M on a large
-    # project, every standing-orders cycle, on the event loop (#511) --
-    # to arrive at a few thousand hosts. The prefix stops before the
-    # first `/`, `?` or `#` after `//`, which is exactly where urlsplit
-    # ends the netloc, so `urlsplit(prefix).hostname` is the same answer
-    # `urlsplit(url).hostname` gave. A URL with no `//` has no hostname
-    # either way; its NULL prefix is skipped. The same move
-    # `webtargets.discoverable` made for the same reason.
-    prefix = func.substring(WebAddress.url, "^[^/]*//[^/?#]*")
-    urls = (await session.execute(
-        select(prefix).join(Target, Target.id == WebAddress.target_id)
-        .where(in_project(project_id)).distinct())).scalars().all()
-    for u in urls:
+    # The hosts of every recorded URL. Read from the planners' incremental
+    # per-target prefix index (`webtargets.recorded_prefixes`, #517) rather
+    # than by a query of our own. This was a `SELECT DISTINCT substring(url)`
+    # over every exchange of the project -- ~1.3M rows, ~1.5 s inside
+    # Postgres, ~5 times a minute on a large engagement (#520), because the
+    # standing-orders cycle asks it per project per minute and the domain
+    # views ask it per request -- to arrive at a few thousand hosts that had
+    # barely changed. The index reads a project in full once and then only
+    # the rows added since.
+    #
+    # The index keeps `^[^/]*//[^/]*`; this used `^[^/]*//[^/?#]*`. The
+    # difference is only what follows the authority when a `?` or `#` comes
+    # before any `/` (`https://h?x=1/y` -> `https://h?x=1` against
+    # `https://h`). `urlsplit` ends the netloc at the first `/`, `?` or `#`
+    # itself, so both spellings have the same netloc, the same hostname and
+    # the same ValueError for a malformed one -- `inventoryscantest`
+    # asserts exactly that against the old query.
+    targets = {tid: host for tid, host, _n, _e, _k in rows}
+    prefixes: set[str] = set()
+    for ps in (await recorded_prefixes(session, project_id, targets)).values():
+        prefixes |= ps
+    for u in prefixes:
         await slicer.tick()
         if not u:
             continue

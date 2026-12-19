@@ -101,6 +101,9 @@ SUITES = [
     # No server: the planners' web reads (discoverable, crawl_seeds) agree
     # with the old full reads and stay bounded on a large estate (#516).
     "tests/planscantest.py",
+    # Also no server: roots.known_hosts and the Known Software import's web
+    # read agree with the old full reads and stay bounded (#520).
+    "tests/inventoryscantest.py",
     # Also no server (its own in-process FastAPI app): the lean metrics
     # profile's series budget, label hygiene and the traces-off switch,
     # measured through an InMemoryMetricReader. Needs the tracing extra.

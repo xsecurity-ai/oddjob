@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -24,13 +25,15 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import fingerprints
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
 from .targetshare import in_project
+from .webtargets import fence, settle
 
 Short = Annotated[str, Field(max_length=255)]
 Note = Annotated[str, Field(max_length=65536)]
@@ -458,14 +461,14 @@ class Observation:
     tunnel: str | None = None
 
 
-async def inventory(session: AsyncSession, project_id: int):
+async def inventory(session: AsyncSession, project_id: int, *, web_where=None):
     """Yield existing observations only. No probes, DNS, or agent tasks.
 
     Exact labels are grouped case-insensitively; alias resolution is a
     researcher decision. Source IDs and observation timestamps survive import.
     Raw exchanges are deliberately not copied into this general-purpose view.
     """
-    async for o in observations(session, project_id):
+    async for o in observations(session, project_id, web_where=web_where):
         yield o.name, o.endpoint, o.version, o.source, o.observed, o.detail
 
 
@@ -477,8 +480,13 @@ def _cpe_list(raw: str | None) -> list[str]:
     return [str(c) for c in value if isinstance(c, str)] if isinstance(value, list) else []
 
 
-async def observations(session: AsyncSession, project_id: int):
+async def observations(session: AsyncSession, project_id: int, *, web_where=None):
     """Every stored software observation in a project, richly.
+
+    `web_where` narrows the WEB pass -- the only large one -- to the
+    exchanges it selects; `import_inventory` passes the rows changed since
+    its last read (#520). None, the default, is every exchange, which is
+    what the exposure rollup and an explicit import want.
 
     The one reader of the inventory: `inventory` (the dossier import)
     and the exposure rollup both come through here, so the two cannot
@@ -522,7 +530,8 @@ async def observations(session: AsyncSession, project_id: int):
             # Only rows that can carry a detection; `extra` is set on
             # most httpx rows and parsing every one would be waste.
             WebAddress.extra.contains('"fingerprints"'),
-            WebAddress.extra.contains('"nuclei"'))))
+            WebAddress.extra.contains('"nuclei"')),
+        *(() if web_where is None else (web_where,))))
     for wid, url, raw, sources, observed, extra in rows:
         await slicer.tick()
         # Rule matches and nuclei detections first, with the evidence
@@ -658,17 +667,164 @@ def _revalidate(d: Dossier) -> tuple[Dossier, str]:
     return doc, doc.model_dump_json()
 
 
-async def import_inventory(session: AsyncSession, project_id: int) -> dict:
+#: When a web exchange last changed in a way that can change what it
+#: observes. `updated_at` moves on every ORM write -- an insert, a re-import
+#: merging `tech`/`extra`/`sources`, a merge moving the row -- but the
+#: fingerprint sweep deliberately writes labels WITHOUT moving it (see
+#: `softwarework._WRITE`), and stamps `fingerprinted_at` instead. The later
+#: of the two therefore covers every writer of the columns `observations`
+#: reads. Indexed as this exact expression (`ix_web_addresses_changed`), or
+#: "what changed since" would be the full scan it replaces.
+WEB_CHANGED = func.greatest(WebAddress.updated_at, WebAddress.fingerprinted_at)
+
+#: Both timestamps are the APP's clock (`utcnow()` at flush) and the read's
+#: position is the DATABASE's, so every incremental read reaches back this
+#: far before its floor. It covers clock skew between the two hosts and the
+#: moment between a writer stamping a row and taking its transaction id;
+#: the cost is re-reading this much recent churn, which is bounded by the
+#: write rate, never by the size of the project.
+_CLOCK_SKEW = timedelta(minutes=2)
+#: The same backstops `webtargets._recorded` uses, for the same reasons:
+#: a periodic full read for edits made out of band, and an age bound on
+#: the re-read while a read cannot settle.
+_OBS_REBUILD = 6 * 3600.0
+_OBS_STUCK_S = 10.0
+_OBS_INFLIGHT_MAX = timedelta(minutes=30)
+#: More targets new to the project than this at once -> a full read.
+_OBS_NEW_TARGETS_IN = 500
+
+
+@dataclass
+class _WebSeen:
+    """How far `import_inventory` has read one project's web exchanges."""
+    built: float
+    #: Every change with `WEB_CHANGED <= mark - _CLOCK_SKEW` that this
+    #: project can see has been merged. Database clock. None until the
+    #: first read settles.
+    mark: datetime | None = None
+    #: Reads not yet settled: (database clock, `webtargets.fence`, monotonic).
+    pending: list = field(default_factory=list)
+    #: The project's targets at the last read. A target new since (shared
+    #: in, or created with history moved onto it) is read in full.
+    targets: set[int] = field(default_factory=set)
+    #: The project's dossiers, as (id, revision), as the last import LEFT
+    #: them. Anything else changing one -- an edit, a delete, a new
+    #: product -- means the incremental answer may no longer equal the full
+    #: one (a full read re-adds evidence somebody removed), so it forces a
+    #: full read rather than being reasoned about.
+    sig: frozenset = frozenset()
+    #: `fingerprints.REVISION` at the last read.
+    rules: str = ""
+
+
+_web_seen: dict[int, _WebSeen] = {}
+
+
+def forget_observations(project_id: int | None = None) -> None:
+    """Make the next import of one project (or all) a full read."""
+    if project_id is None:
+        _web_seen.clear()
+    else:
+        _web_seen.pop(project_id, None)
+
+
+async def _dossier_sig(session: AsyncSession, project_id: int) -> frozenset:
+    return frozenset((await session.execute(
+        select(KnownSoftware.id, KnownSoftware.revision)
+        .where(KnownSoftware.project_id == project_id))).all())
+
+
+async def _web_plan(session: AsyncSession, project_id: int, full: bool,
+                    sig: frozenset):
+    """-> (WHERE for the web pass or None for all of it, a `done` callback).
+
+    **Why incremental is exact here.** The import is a MERGE: an
+    observation already in a dossier is recognised by its evidence id and
+    adds nothing, so re-reading an exchange that has not changed since the
+    last import can only ever be a no-op. The rows that can add anything
+    are the ones written since -- new, or changed by a re-import or the
+    fingerprint sweep (`WEB_CHANGED`) -- plus the history of a target that
+    joined the project. Everything else that could make the two answers
+    differ forces a full read: an explicit import, a dossier changed by
+    anything but this import, a new fingerprint ruleset, a large share,
+    and the 6-hour backstop.
+
+    The position is settled exactly as `webtargets._recorded` settles its
+    id watermark (`webtargets.settle`, `webtargets.fence`): a read's clock
+    becomes the floor only once a later snapshot shows every transaction
+    running during it has ended, so a slow import committing an old
+    timestamp late is still read. The probe (clock, xmin) is its own
+    statement BEFORE the read; the read's snapshot is later, so it sees
+    everything the probe's xmin says has ended, which is all the settle
+    relies on. The fence is taken after the read, in `done`.
+
+    `done(sig)` records the read; call it only once the import committed,
+    so a conflict or a failure re-reads the same rows next time.
+    """
+    now = time.monotonic()
+    clock, xmin = (await session.execute(select(
+        func.statement_timestamp(),
+        text("pg_snapshot_xmin(pg_current_snapshot())::text::bigint")))).one()
+    targets = set((await session.execute(
+        select(Target.id).where(in_project(project_id)))).scalars().all())
+    st = _web_seen.get(project_id)
+    new = targets - st.targets if st is not None else targets
+    where = None
+    if not (full or st is None or now - st.built > _OBS_REBUILD
+            or st.rules != fingerprints.REVISION or st.sig != sig
+            or len(new) > _OBS_NEW_TARGETS_IN):
+        floor = st.mark
+        if st.pending and (floor is None or now - st.pending[0][2] > _OBS_STUCK_S):
+            # Unsettled (straight after a full read, or a long transaction
+            # holding xmin back): bound the re-read by age instead.
+            aged = clock - _OBS_INFLIGHT_MAX
+            floor = aged if floor is None else max(floor, aged)
+        if floor is not None:
+            changed = WEB_CHANGED > floor - _CLOCK_SKEW  # noqa: SIM300
+            where = (or_(changed, WebAddress.target_id.in_(sorted(new)))
+                     if new else changed)
+    incremental = where is not None
+
+    async def done(sig_after: frozenset) -> None:
+        # The fence is taken after the read (the caller has finished it), as
+        # `webtargets.fence` requires.
+        xmax = await fence(session)
+        cur = st if incremental else _WebSeen(built=now)
+        cur.targets = targets
+        cur.rules = fingerprints.REVISION
+        cur.sig = sig_after
+        cur.mark, cur.pending = settle(cur.mark, cur.pending, (clock, xmax, now), xmin)
+        _web_seen[project_id] = cur
+
+    return where, done
+
+
+async def import_inventory(session: AsyncSession, project_id: int, *,
+                           full: bool = False) -> dict:
     """Merge stored observations into the project's dossiers; commit.
 
     Shared by the import-inventory route and the background refresh in
     app/softwarework.py, so the two cannot disagree about what an import
     is. Every write is revision-checked; a dossier edited concurrently
     raises InventoryConflict after rolling back, and nothing is written.
+    The web pass reads only the exchanges changed since this project's
+    last import (#520) unless `full` -- the Import inventory button -- or
+    something `_web_plan` cannot account for asks for all of them. It used
+    to read every exchange of the project each refresh: ~1.3M rows and
+    ~1.2-1.5 s inside Postgres on a large engagement, to find the handful
+    changed since. Either way the result is the same merge.
     -> {"created", "updated", "observations"}
     """
-    rows = {r.name_key: r for r in (await session.scalars(select(KnownSoftware).where(
-        KnownSoftware.project_id == project_id))).all()}
+    # Ids and revisions only. The documents are read one at a time, when an
+    # observation first names the product: once the web pass is incremental
+    # most refreshes touch no product at all, and reading every dossier's
+    # document up front -- tens of MB on a large project, thousands of
+    # evidence entries each -- became most of what a refresh cost (#520).
+    rows = {r.name_key: r for r in (await session.execute(
+        select(KnownSoftware.id, KnownSoftware.name_key, KnownSoftware.revision)
+        .where(KnownSoftware.project_id == project_id))).all()}
+    web_where, web_done = await _web_plan(
+        session, project_id, full, frozenset((r.id, r.revision) for r in rows.values()))
     # Parse each existing dossier only when an observation first references
     # it, not all of them up front. A refresh is driven by an import and
     # touches the handful of products that import mentioned; parsing every
@@ -687,7 +843,8 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
     # project (profiled: ~33% of all samples here).
     ev_seen: dict[str, set[str]] = {}
     dep_by_ep: dict[str, dict[str, Deployment]] = {}
-    async for name, endpoint, version, source, observed, detail in inventory(session, project_id):
+    async for name, endpoint, version, source, observed, detail in inventory(
+            session, project_id, web_where=web_where):
         key = name_key(name)
         if key not in docs:
             # Existing product: parse its stored document now. New one:
@@ -699,7 +856,10 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
             # once per product per refresh, on the event loop (#511). The
             # input is a plain string and the result a fresh pydantic
             # object nothing else holds, so nothing is shared.
-            d = (await asyncio.to_thread(Dossier.model_validate_json, row.document)
+            d = (await asyncio.to_thread(
+                Dossier.model_validate_json,
+                await session.scalar(select(KnownSoftware.document).where(
+                    KnownSoftware.id == row.id)))
                  if row is not None else Dossier(name=name.strip()))
             docs[key] = d
             ev_seen[key] = {e.id for e in d.evidence}
@@ -734,6 +894,11 @@ async def import_inventory(session: AsyncSession, project_id: int) -> dict:
         await session.rollback()
         raise InventoryConflict(
             "This software name already exists; refresh the catalog.") from e
+    # The dossiers as this import left them, read back rather than computed:
+    # a created row's id is only known now. Something committing in the
+    # instant between the commit above and this read would be taken as ours
+    # and not force the next full read; the 6-hour backstop covers it.
+    await web_done(await _dossier_sig(session, project_id))
     return {"created": created, "updated": len(changed) - created, "observations": observations}
 
 
