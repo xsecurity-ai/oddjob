@@ -592,6 +592,7 @@ check("unicode survives", cloudcrypto.open_secret(cloudcrypto.seal_secret("clé-
 
 # =====================================================================
 print("\n== provision / cycle / terminate against a fake fleet ==")
+from pydantic import ValidationError  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
@@ -4005,6 +4006,19 @@ check("autoscale Max above the account's hard cap lifts max_instances to "
       "match (else the sweep's min(cap, max) silently stops at the cap)",
       r["cap_after_12"] == 12 and r["put"].max_instances == 12,
       f"cap={r['cap_after_12']} eff={r['put'].max_instances}")
+try:
+    cloud_router.AutoscaleIn(enabled=True, min=1, max=101)
+    _over = None
+except ValidationError as e:
+    _over = str(e)
+check("autoscale Max above 100 is refused: a lifted cap must stay one the "
+      "account form (max_instances <= 100) can still save",
+      _over is not None and "100" in _over, str(_over)[:200])
+try:
+    _at = cloud_router.AutoscaleIn(enabled=True, min=1, max=100).max
+except ValidationError as e:
+    _at = str(e)
+check("autoscale Max of exactly 100 is accepted", _at == 100, str(_at))
 check("lowering autoscale Max leaves the hard cap where it was",
       r["cap_after_4"] == 12 and r["lower"].autoscale_max == 4,
       f"cap={r['cap_after_4']} max={r['lower'].autoscale_max}")

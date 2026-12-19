@@ -178,7 +178,12 @@ class AutoscaleIn(BaseModel):
     headroom and max_instances still cap it); when set it must exceed `min`."""
     enabled: bool = False
     min: int = Field(default=1, ge=1, le=100)
-    max: int | None = Field(default=None, ge=2, le=10000)
+    #: At most 100 -- the same bound as `CloudAccountIn.max_instances`,
+    #: because a Max above the account's cap LIFTS that cap (see
+    #: set_autoscale). A larger Max would store a max_instances the account
+    #: form then refuses, and every later account edit -- a credential
+    #: rotation included -- would 422 until someone lowered it by hand.
+    max: int | None = Field(default=None, ge=2, le=100)
     regions: list[str] = Field(default_factory=list)
     #: Blank leaves the stored instance type as it is.
     instance_type: str = ""
