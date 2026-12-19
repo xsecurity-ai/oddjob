@@ -79,6 +79,7 @@ from .. import (
     roe,
     scopegate,
     secretcrypto,
+    secretvalidate,
     shellhub,
     shellwork,
     slack,
@@ -109,6 +110,7 @@ from ..models import (
     Target,
     TaskResourceSample,
     User,
+    Vuln,
     WebAsset,
 )
 from ..scopegate import as_host, check_task_targets, index_for, refuse, task_hosts
@@ -542,6 +544,12 @@ TASK_KINDS: dict[str, str | None] = {
     #: ceiling cannot refuse, so the two maps are kept in step there.
     "browser_record": None,
     "browser_replay": None,
+    #: One secret finding's credential, checked against its issuer by the
+    #: allow-listed GET-only validator (app/secretvalidate.py). `None`:
+    #: no scan file, the verdict is filed onto `finding_secrets` by
+    #: `secretvalidate.apply_result` in `submit_result`. Queued ONLY by
+    #: `POST /api/vulns/{id}/secret/validate` -- see OWN_ROUTE_KINDS.
+    "secret_validate": None,
     "install": None,
     "shell": None,
 }
@@ -1629,6 +1637,19 @@ async def _claim(session: AsyncSession, agent_id: int, task: AgentTask,
 #: network without putting its hosts in `args`, this list is where it
 #: would be missed — so the extractor errs wide, see scopegate.task_hosts.
 SCOPED_KINDS = tuple(k for k in TASK_KINDS if k not in ("install",))
+
+#: Kinds the generic task routes refuse, each with where to go instead.
+#:
+#: `secret_validate` hands a client's credential to a Ghost and on to the
+#: third party that issued it. Its authorisation -- the ROE switch or a
+#: recorded operator confirmation -- is written into the task's args by
+#: `secretvalidate.request`, and the release route trusts those args. A
+#: task queued through the generic routes could write them itself, so
+#: those routes must never queue one.
+OWN_ROUTE_KINDS: dict[str, str] = {
+    "secret_validate": ("queue secret validation from the finding: "
+                        "POST /api/vulns/{id}/secret/validate"),
+}
 
 #: The external tool each kind needs on the agent. The authoritative
 #: copy — `tools.Baseline` in the agent installs exactly these, and an
@@ -3629,6 +3650,8 @@ async def create_task(agent_id: int, body: TaskIn,
         raise HTTPException(404, "no such agent")
     if body.kind in ("browser_record", "browser_replay"):
         raise HTTPException(422, "start browser work from the Credentials account routes")
+    if body.kind in OWN_ROUTE_KINDS:
+        raise HTTPException(422, OWN_ROUTE_KINDS[body.kind])
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -3833,6 +3856,10 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
     # The engagement's dates and technique ceiling, once. These are
     # facts about the engagement, not about a subject, so there is no
     # subset of the batch that is allowed and the whole call fails.
+    if kind in OWN_ROUTE_KINDS:
+        # The assistant's tasking tool comes through here too; see
+        # OWN_ROUTE_KINDS for why these kinds have a door of their own.
+        raise HTTPException(422, OWN_ROUTE_KINDS[kind])
     _roe = roe.refusal(pr, kind)
     if _roe is not None:
         raise HTTPException(ROE_STATUS,
@@ -4035,6 +4062,8 @@ async def create_tasks_bulk(body: BulkTaskIn,
     """
     if body.kind in ("browser_record", "browser_replay"):
         raise HTTPException(422, "start browser work from the Credentials account routes")
+    if body.kind in OWN_ROUTE_KINDS:
+        raise HTTPException(422, OWN_ROUTE_KINDS[body.kind])
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -4072,6 +4101,8 @@ async def create_pooled_task(body: TaskIn,
     """
     if body.kind in ("browser_record", "browser_replay"):
         raise HTTPException(422, "start browser work from the Credentials account routes")
+    if body.kind in OWN_ROUTE_KINDS:
+        raise HTTPException(422, OWN_ROUTE_KINDS[body.kind])
     if body.kind not in TASK_KINDS:
         raise HTTPException(
             422, f"unknown task kind {body.kind!r}. Known: "
@@ -7039,6 +7070,8 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
     t = await session.get(AgentTask, task_id)
     if t is None or t.agent_id != a.id:
         raise HTTPException(404, "no such task for this agent")
+    if t.kind == secretvalidate.KIND:
+        return await _validation_secret(session, t, a)
     if t.kind != "poc" or t.status not in ("queued", "running"):
         raise HTTPException(409, "that task is not a running proof")
 
@@ -7071,6 +7104,57 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
         detail=(f"released the credential on finding {poc.vuln_id} to agent "
                 f"{a.name!r} for proof {poc.id}"))
     return {"secret": value}
+
+
+async def _validation_secret(session: AsyncSession, t: AgentTask,
+                             a: Agent) -> dict:
+    """The credential a `secret_validate` task checks, and its detector.
+
+    The second door of `task_secret`, held to the same narrowings and
+    two more of its own:
+
+    * live tasks only (`claimed`/`running`), assigned to THIS agent --
+      already checked by the caller for the assignment;
+    * the finding must be in the task's own engagement;
+    * **the authorisation is re-checked now**, not trusted from queue
+      time: a task queued under `validate_secrets` and claimed after the
+      switch was turned off is refused; the Ghost then reports
+      `undetermined` ("not released"), which is what lands on the
+      finding, rather than it sitting at `pending`.
+
+    The detector comes back beside the value because the task's args
+    deliberately do not carry it -- a rule id like `np.aws.1` reads as a
+    hostname to the scope gate's extractor, and the args should name a
+    finding and nothing else.
+    """
+    if t.status not in ("claimed", "running"):
+        raise HTTPException(409, "that task is not a running validation")
+    pr = await session.get(Project, t.project_id)
+    why = secretvalidate.release_refusal(pr, t)
+    if why is not None:
+        raise HTTPException(403, f"not released: {why}")
+    vid = secretvalidate.task_vuln_id(t)
+    v = await session.get(Vuln, vid) if vid else None
+    tg = await session.get(Target, v.target_id) if v is not None else None
+    if v is None or tg is None or tg.project_id != t.project_id:
+        raise HTTPException(404, "that validation names no finding in this "
+                                 "engagement")
+    sec = (await session.execute(
+        select(FindingSecret).where(FindingSecret.vuln_id == v.id)
+        .limit(1))).scalars().first()
+    if sec is None:
+        raise HTTPException(404, "no credential is stored for that finding")
+    try:
+        value = secretcrypto.reveal(sec)
+    except secretcrypto.SecretDecryptError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await audit.record(
+        session, "agent", "finding.secret.release", commit=True,
+        project_code=pr.code if pr else None,
+        detail=(f"released the credential on finding {v.id} to agent "
+                f"{a.name!r} for validation task {t.id} "
+                f"(basis: {secretvalidate.task_basis(t)})"))
+    return {"secret": value, "detector": sec.detector or ""}
 
 
 async def _late_cancelled_result(session: AsyncSession, a: Agent,
@@ -7401,6 +7485,14 @@ async def submit_result(task_id: int, body: ResultIn,
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))
+    if t.kind == secretvalidate.KIND and t.status in ("failed", "cancelled"):
+        # Ended with no verdict: the finding must not read `pending` for
+        # ever. A requeued attempt stays pending -- it may yet answer.
+        try:
+            async with session.begin_nested():
+                await secretvalidate.apply_failure(session, t)
+        except Exception:                        # noqa: BLE001
+            log.exception("secret validation failure for task %s", t.id)
     # The run's cost, when the agent measured it. One row per task: an
     # attempt that requeued replaces the last sample so the table holds
     # the most recent measurement of this work rather than a history. A
@@ -7525,6 +7617,28 @@ async def submit_result(task_id: int, body: ResultIn,
             t.import_result = json.dumps(
                 {"error": f"poc: {type(e).__name__}: {e}"[:500]})
             await session.commit()
+
+    if t.status == "done" and t.kind == secretvalidate.KIND:
+        # The verdict onto the finding, and the finding re-scored. Never
+        # fatal to the submission, like the proof branch above: the
+        # output is stored on the task either way.
+        rep = None
+        try:
+            async with session.begin_nested():
+                rep = await secretvalidate.apply_result(
+                    session, t, actor=f"ghost:{a.name}")
+            t.import_result = json.dumps(
+                {"secret_validation": rep} if rep is not None else
+                {"error": "the finding this validation named is gone"})
+        except Exception as e:                   # noqa: BLE001
+            log.exception("secret validation result for task %s", t.id)
+            t.import_result = json.dumps(
+                {"error": f"secret_validate: {type(e).__name__}: {e}"[:500]})
+        await session.commit()
+        if rep is not None:
+            await broker.publish(
+                "vulns", action="update",
+                project=await _project_code(session, t.project_id))
 
     if t.status == "done" and t.kind == "replay" and (t.output or "").strip():
         from .web import apply_replay

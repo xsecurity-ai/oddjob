@@ -53,6 +53,7 @@ from .models import (
     TargetShare,
     Vuln,
     WebAddress,
+    WebResponseHeader,
     utcnow,
 )
 from .targetshare import projects_of
@@ -556,6 +557,15 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
             await session.delete(w)
         else:
             w.target_id = dst.id
+    # The derived header index (app/webheaders.py) carries the target
+    # too, so the estate search scopes in one hop. Move it with the
+    # exchanges, or the merged-away target's cascade deletes the headers
+    # of exchanges that survived and are marked indexed -- searches would
+    # silently miss them while reporting no backlog. A duplicate's own
+    # header rows go with it on the exchange's cascade.
+    await session.execute(
+        update(WebResponseHeader).where(WebResponseHeader.target_id == src.id)
+        .values(target_id=dst.id))
 
     dst_imp = {(i.framework, i.implant_id) for i in (await session.execute(
         select(Implant).where(Implant.target_id == dst.id))).scalars()}

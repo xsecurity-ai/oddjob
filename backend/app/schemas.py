@@ -1234,6 +1234,11 @@ class VulnOut(_VulnFields):
     #: The POE level as a titled label, shown beside the status as the
     #: finding's proof strength -- "None", "Observed", "Reproduced".
     proof_strength: str = "None"
+    #: For a secret finding, whether its credential was checked live:
+    #: valid | invalid | undetermined | skipped | pending | not_run.
+    #: None when the finding carries no stored credential at all.
+    #: See app/secretvalidate.py (issue #444).
+    secret_validation: str | None = None
 
 
 # ------------------------------------------------------------------ pocs

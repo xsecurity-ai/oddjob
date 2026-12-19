@@ -26,9 +26,19 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select, tuple_
+from sqlalchemy import false as sa_false
+from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetscan, assetsearch, assetwork, roe, takeover, trafficcrypto
+from .. import (
+    assetscan,
+    assetsearch,
+    assetwork,
+    roe,
+    takeover,
+    trafficcrypto,
+    webheaders,
+)
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -1643,6 +1653,11 @@ class SweepOut(BaseModel):
     #: assetwork.scan_pages. Visible so "we found nothing" and "we
     #: discarded 118 of them on purpose" are different answers.
     entropy_skipped: int = 0
+    #: Findings in third-party-origin assets and vendored libraries,
+    #: not filed -- see app/assetorigin.py.
+    third_party_skipped: int = 0
+    third_party_by_reason: dict[str, int] = {}
+    vendored_skipped: int = 0
     notes: list[str] = []
     unfetched: int = 0
     unscanned: int = 0
@@ -1962,6 +1977,80 @@ async def packet(wid: int, user: User = Depends(get_current_user),
         host=t.host, request=req, response=resp,
         truncated=bool(row.truncated), sources=row.sources, notes=row.notes,
         extra=row.extra, screenshot=await _shot_for(session, row))
+
+
+@router.get("/{wid}/headers")
+async def headers(wid: int, user: User = Depends(get_current_user),
+                  session: AsyncSession = Depends(get_session)):
+    """The request and response HEADERS of one exchange, parsed.
+
+    Read straight from the stored exchange -- nothing is duplicated for
+    this. Unlike `/packet`, credential values are redacted (an
+    `Authorization`'s scheme and a cookie's name and flags are kept, the
+    secret itself becomes its length): this shape is what an MCP client
+    reads, and that context leaves the deployment. The raw bytes remain
+    one click away in the packet view.
+
+    `response_headers` null means no response head was recorded (a tool
+    that kept only a status or only a body) -- not that none were sent.
+    """
+    row = await session.get(WebAddress, wid)
+    if row is None:
+        raise HTTPException(404, "not found")
+    t = await session.get(Target, row.target_id)
+    if t is None or await best_role(session, user, t) is None:
+        raise HTTPException(404, "not found")
+    try:
+        req = trafficcrypto.reveal(row, "request")
+        resp = trafficcrypto.reveal(row, "response")
+    except trafficcrypto.WebBodyDecryptError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"id": row.id, "host": t.host, "url": row.url, "method": row.method,
+            "status_code": row.status_code, "truncated": bool(row.truncated),
+            **webheaders.exchange_headers(req, resp, bool(row.truncated))}
+
+
+@router.get("/headers/search")
+async def search_headers(
+    project: str | None = Query(None, description="project code; omit for all you may read"),
+    name: str | None = Query(None, max_length=128,
+                             description="header name, exact, case-insensitive, "
+                                         "e.g. WWW-Authenticate"),
+    value: str | None = Query(None, max_length=500,
+                              description="literal case-insensitive substring "
+                                          "of the value, e.g. NTLM"),
+    absent: bool = Query(False, description="exchanges whose response lacks `name`"),
+    host: str | None = Query(None),
+    limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Estate-wide: which captured exchanges carry (or lack) a response header.
+
+    Answered from the derived header index, which the fingerprint sweep
+    fills; `unindexed` says how many exchanges in scope it has not
+    reached yet, so a zero during the backlog is not read as "nobody
+    sends this".
+    """
+    vis = await visible_project_ids(session, user)
+    if project:
+        pr = (await session.execute(
+            select(Project).where(Project.code == project.upper()))).scalar_one_or_none()
+        if pr is None or (vis is not None and pr.id not in vis):
+            raise HTTPException(404, "project not found")
+        scope = in_project(pr.id)
+    elif vis is None:
+        scope = sa_true()
+    elif not vis:
+        scope = sa_false()
+    else:
+        scope = in_projects(vis)
+    try:
+        return await webheaders.search(session, scope, name=name, value=value,
+                                       absent=absent, host=host, limit=limit,
+                                       offset=offset)
+    except webheaders.SearchError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 async def _shot_for(session: AsyncSession, row: WebAddress) -> WebShot | None:

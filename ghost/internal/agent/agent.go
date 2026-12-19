@@ -199,6 +199,7 @@ func New(cfg *config.Config) *Agent {
 	// Wired the same way and for the same reason -- and nil is the
 	// safe answer, which `runPoc` reads as "could not test".
 	tasks.TaskSecret = a.cli.TaskSecret
+	tasks.ValidationSecret = a.cli.ValidationSecret
 	// And a recorded sign-in, whose steps are fetched the same way for
 	// the same reason: its values must not sit in `agent_tasks.args`,
 	// which the tasks list renders in full. Each reply is bound to the

@@ -83,6 +83,15 @@ IMPACT: dict[str, str] = {
     #: which sends real HTTP requests. "Active-but-safe" in the client's
     #: words maps here: not destructive, and it leaves nothing behind.
     "testssl": "read_only",
+    #: One allow-listed, GET-only validator asking a secret's ISSUER
+    #: whether the key is live (app/secretvalidate.py). It sends nothing
+    #: to the client's estate at all; read_only rather than `internal`
+    #: because packets do leave the ghost, and a ceiling below read_only
+    #: should stop them. Sending a client's key to a third party is a
+    #: separate authorisation -- `validate_secrets`, or a recorded
+    #: operator confirmation -- checked by the queue gate and again when
+    #: the ghost asks for the value.
+    "secret_validate": "read_only",
     #: GET and HEAD against paths that may or may not exist. A 404 is
     #: not a change.
     "httpx": "read_only",

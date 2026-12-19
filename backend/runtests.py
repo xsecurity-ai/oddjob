@@ -90,6 +90,10 @@ SUITES = [
     # per-origin TLS setting against a real database.
     "tests/recordertracetest.py",
     "tests/metricstest.py",
+    # Also no server (its own in-process FastAPI app): the lean metrics
+    # profile's series budget, label hygiene and the traces-off switch,
+    # measured through an InMemoryMetricReader. Needs the tracing extra.
+    "tests/otelleantest.py",
     "tests/credreviewtest.py",
     # No server either, but it needs Go: the server's derived flow is run
     # through the player's own predicates (`ghost/internal/livedriver`).
@@ -202,6 +206,10 @@ SUITES = [
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
+    # Server + DB: on-demand validation of one secret finding (#444) --
+    # the ROE/confirmation gate, the release to the Ghost, the verdict,
+    # the re-score and the filter.
+    "tests/secretvalidatetest.py",
     "tests/verificationtest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
@@ -237,6 +245,8 @@ SUITES = [
     "tests/c2test.py",
     "tests/softwaretest.py",
     "tests/fingerprinttest.py",
+    # Response headers per exchange and across the estate (#431).
+    "tests/webheaderstest.py",
     "tests/skillhintstest.py",
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.

@@ -344,6 +344,20 @@ it trimmed. The bodies are fetched **one at a time** from
 thousand rows of them would be hundreds of megabytes nobody is reading.
 The modal says plainly that a captured exchange is credential material.
 
+**Headers, one exchange or the whole estate.** `/api/web/{id}/headers`
+parses the stored exchange into its request and response headers, with
+credential values (`Authorization`, `Cookie`, a `Set-Cookie`'s value)
+redacted to their length — the auth scheme and the cookie's name and
+flags are kept, because those are the finding. `/api/web/headers/search`
+answers estate-wide questions — `name=WWW-Authenticate&value=NTLM`, or
+`name=Strict-Transport-Security&absent=true` — from a derived index the
+Known Software sweep fills as it reads each response. Its `unindexed`
+count says how many exchanges in scope the sweep has not reached, so an
+empty answer during the backlog is not read as "nobody sends this".
+`Date`, `Content-Length`, `ETag` and similar noise are not indexed and the
+search refuses them rather than reporting them absent. MCP:
+`get_web_headers`, `search_web_headers`.
+
 Each row records **which tools found it**, so a URL both httpx and Burp saw
 is visibly better evidence than one only a wordlist guessed at. The
 `Fetched` column is the distinction that matters: something actually

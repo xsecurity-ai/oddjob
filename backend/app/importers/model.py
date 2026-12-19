@@ -171,6 +171,11 @@ class ParsedVuln(_Scrubbed):
     secret: str | None = None
     secret_detector: str | None = None
     secret_url: str | None = None
+    #: A live-validation verdict the scanner already reached (katana's
+    #: crawl-time validation): {status, validator, contacted, message}.
+    #: Recorded on `finding_secrets` by the ingest. None = not validated
+    #: at scan time. See app/secretvalidate.py.
+    secret_validation: dict | None = None
 
 
 @dataclass
