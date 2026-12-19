@@ -16,6 +16,7 @@ from .agentseal import AgentSeal
 from .db import init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
 from .intel import IntelError
+from .resultcap import ResultCap
 from .routers import (
     accounts as accountroutes,
 )
@@ -684,6 +685,9 @@ from .tracing import redact_intel_urls, setup_tracing  # noqa: E402
 # So they are added in the reverse of that.
 app.add_middleware(Gatekeeper)
 app.add_middleware(AgentSeal)
+# Outside AgentSeal, so an oversized ghost result is cut off before
+# anything buffers, unseals or parses it (#470). See app/resultcap.py.
+app.add_middleware(ResultCap)
 
 # The Vite dev server runs on another origin; in production the built SPA is
 # served from this same app and CORS is irrelevant.

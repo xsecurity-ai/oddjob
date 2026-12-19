@@ -2026,6 +2026,8 @@ _PERMANENT = (
     "takes one domain per task",
     "takes one url per task",
     "is an ip address",
+    # `resultcap.MARK`: the same task would produce the same result.
+    "result too large",
 )
 
 
@@ -2660,11 +2662,19 @@ async def _signed_agent(request: Request, session: AsyncSession,
     # the signature covers exactly what crossed the network. The seal
     # middleware has already swapped in the plaintext by now, so it
     # leaves the original here for this check.
-    body = getattr(request.state, "sealed_body", None)
-    if body is None:
-        body = await request.body()
+    # A result over the size limit (`resultcap`) was not kept: the route
+    # sees a stand-in, and the signature is checked against the hash of
+    # the body that was actually sent, computed as it streamed past.
+    over = getattr(request.state, "result_oversize", None)
+    if over:
+        body, digest = b"", over["digest"]
+    else:
+        digest = None
+        body = getattr(request.state, "sealed_body", None)
+        if body is None:
+            body = await request.body()
     if not agentcrypto.verify(a.public_key, sig, request.method,
-                              request.url.path, body, ts, nonce):
+                              request.url.path, body, ts, nonce, digest=digest):
         raise HTTPException(401, "signature does not verify")
     if a.status == "disabled" and not allow_disabled:
         raise HTTPException(403, "this agent is disabled")
@@ -4249,8 +4259,9 @@ async def _auto_decisions(session: AsyncSession, pr: Project, text: str,
         # Read-only use of the document, so a caller that already parsed
         # it (`import_scan_result`, which then hands the same one to
         # `_run`) passes it in rather than paying for a second parse.
-        _detected, scan = parsed or importers.parse(text, fmt,
-                                                    target_host=target_host)
+        # Off the loop when it does parse; see `scans._run`.
+        _detected, scan = parsed or await asyncio.to_thread(
+            importers.parse, text, fmt, target_host=target_host)
     except Exception:                              # noqa: BLE001
         # A document that cannot be parsed raises in `_run` anyway; the
         # auto-pass must not be the place it dies. No answers is the same
@@ -7255,9 +7266,13 @@ async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
         # event loop every other request is waiting on. A document that
         # does not parse is left to `_run`, which raises the 422 it
         # always did, so nothing about a bad result changes.
+        #
+        # Off the event loop, for the reason `scans._run` gives: one large
+        # result parsed inline held up every heartbeat in the fleet.
         try:
-            parsed = importers.parse(t.output, t.import_as,
-                                     target_host=_task_subject(t))
+            parsed = await asyncio.to_thread(
+                importers.parse, t.output, t.import_as,
+                target_host=_task_subject(t))
         except importers.ImportError_:
             parsed = None
         # Strict mode with no decisions surveys every unknown host and
