@@ -303,16 +303,17 @@ print("\n--- collapsing origins in SQL cannot change which origin wins ---")
 # extra candidates it then collapses; finer silently drops one.
 import re as _re  # noqa: E402
 
+# `_PREFIX_RE` is the pattern the query actually uses -- a module
+# constant since #516; the source is checked below to pass THAT constant
+# to `substring`, so the test follows the query rather than a copy of it.
+from app.webtargets import _PREFIX_RE, origin_of  # noqa: E402
 from app.webtargets import discoverable as _disc  # noqa: E402,F401
-from app.webtargets import origin_of  # noqa: E402
 
-#: Read out of the source, so the test follows the query rather than
-#: a copy of it that can drift.
 _SRC = (_pathlib.Path(__file__).resolve().parents[1]
         / "app" / "webtargets.py").read_text()
-_m = _re.search(r'func\.substring\(WebAddress\.url,\s*"([^"]+)"\)', _SRC)
-check("the query's prefix pattern is found in the source", _m is not None)
-PATTERN = _m.group(1) if _m else "^[^/]*//[^/]*"
+check("the query's prefix pattern is found in the source",
+      "func.substring(WebAddress.url, _PREFIX_RE)" in _SRC)
+PATTERN = _PREFIX_RE
 
 
 def _prefix(url):

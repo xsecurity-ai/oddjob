@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from sqlalchemy import Integer, any_, bindparam, func, select, text, update
+from sqlalchemy import Integer, any_, bindparam, event, func, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -557,6 +557,16 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
             await session.delete(w)
         else:
             w.target_id = dst.id
+    # The planners' origin index (`webtargets.discoverable`) learns of new
+    # exchanges by id, and a moved exchange keeps its id -- so tell it the
+    # survivor's history changed, or the origins it just inherited would
+    # stay invisible to probing and crawling. AFTER the commit, not now: a
+    # refresh in between would re-read the survivor while the move is still
+    # invisible to it, call it loaded, and never look again.
+    from .webtargets import forget_targets
+    dst_id = dst.id
+    event.listen(session.sync_session, "after_commit",
+                 lambda _s: forget_targets((dst_id,)), once=True)
     # The derived header index (app/webheaders.py) carries the target
     # too, so the estate search scopes in one hop. Move it with the
     # exchanges, or the merged-away target's cascade deletes the headers
