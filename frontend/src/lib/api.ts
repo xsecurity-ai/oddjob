@@ -749,6 +749,9 @@ export interface SecretRow {
   vuln_id: number
   secret: string
   detector: string | null
+  /** The scanner's own rule id (`np.jwt.1`) when it differs from the
+   *  display name in `detector`; null when they are the same. */
+  detector_rule?: string | null
   asset_url: string | null
   path: string | null
   line: number | null

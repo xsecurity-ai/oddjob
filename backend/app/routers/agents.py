@@ -7170,6 +7170,10 @@ async def _validation_secret(session: AsyncSession, t: AgentTask,
         detail=(f"released the credential on finding {v.id} to agent "
                 f"{a.name!r} for validation task {t.id} "
                 f"(basis: {secretvalidate.task_basis(t)})"))
+    # The STORED detector, never the display name: titus validators
+    # match the exact rule id (`np.zendesk.1`), and "Zendesk" would make
+    # every validation `skipped`. Rule ids are stored verbatim for this
+    # reason (app/secretdetector.py).
     return {"secret": value, "detector": sec.detector or ""}
 
 

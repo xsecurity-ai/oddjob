@@ -2322,8 +2322,14 @@ if _items:
     st, sec = call(f"/api/vulns/{_items[0]['id']}/secret", token=admin)
     check("the value is behind the reveal endpoint",
           st == 200 and (sec or {}).get("secret") == _TOK, f"{st}")
-    check("...with the rule as its detector",
-          (sec or {}).get("detector") == "np.github.1", str(sec)[:120])
+    # Shown by product name; the rule id itself stays stored (the
+    # validator keys on it) and is `detector_rule` on the secrets list.
+    check("...with the rule's product as its detector",
+          (sec or {}).get("detector") == "GitHub", (sec or {}).get("detector"))
+    st, _srows = call("/api/secrets?project=KSEC", token=admin)
+    check("...and the rule id kept beside it",
+          any(r.get("detector_rule") == "np.github.1" for r in _srows or []),
+          [r.get("detector_rule") for r in _srows or []])
 st, r = imp("KSEC", KCRAWL, fmt="crawl")
 check("re-importing the crawl does not duplicate the secret",
       (r or {}).get("vulns_created") == 0, str(r)[:200])

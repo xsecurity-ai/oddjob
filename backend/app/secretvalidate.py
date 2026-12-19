@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import audit, roe
 from .models import AgentTask, FindingSecret, Project, Target, User, Vuln
+from .secretdetector import canonical_detector
 from .taskqueue import PRIORITY_HIGH
 from .timeline import record
 
@@ -71,7 +72,8 @@ BASIS_OPERATOR = "operator"
 #: detector (titus rule id, e.g. `np.aws.1`) as a substring. Deliberately
 #: short -- a keyword that over-matches would promote a read-only map key
 #: to critical, and `high` is already "confirmed live".
-CRITICAL_KINDS = ("aws", "azure", "gcp", "google-cloud", "github", "gitlab",
+CRITICAL_KINDS = ("aws", "azure", "gcp", "google-cloud", "google cloud",
+                  "github", "gitlab",
                   "cloudflare", "digitalocean", "databricks", "heroku",
                   "stripe", "1password", "slack-admin", "okta")
 
@@ -106,7 +108,10 @@ def rescore(current: str, verdict: str, detector: str | None) -> str:
     """
     cur = (current or "info").lower()
     if verdict == "valid":
-        det = (detector or "").lower()
+        # Both spellings: the stored rule id (`np.aws.1`) and its display
+        # name (`AWS`, `Google Cloud`), so a kind matches whichever form
+        # the row holds -- free-text spellings are stored canonical.
+        det = f"{detector or ''} {canonical_detector(detector) or ''}".lower()
         want = "critical" if any(k in det for k in CRITICAL_KINDS) else "high"
         return cur if _SEV_RANK.get(cur, 0) >= _SEV_RANK[want] else want
     if verdict == "invalid":
