@@ -7,9 +7,11 @@ and pays nothing. There is no code switch and no site-config field for this —
 it is an operational setting, and a telemetry token is a secret that should live
 in the environment, not in the database the UI reads.
 
-If you only ever want one of the two, you still set the one endpoint; splitting
-the switch would be a second thing to misconfigure. The cost of the half you do
-not look at is a few spans and counters the backend drops on the floor.
+The endpoint is the master switch. To keep one signal and turn the other off,
+use the **standard** OTel variables: `OTEL_TRACES_EXPORTER=none` (metrics stay
+on, request metrics included) or `OTEL_METRICS_EXPORTER=none` (traces stay on).
+How *many* metrics is a second knob, `ODDJOB_OTEL_METRICS_PROFILE` — see
+[Production to a shared Grafana Cloud tenant](#production-to-a-shared-grafana-cloud-tenant).
 
 ## Turn it on
 
@@ -79,6 +81,7 @@ instrumentation emits HTTP metrics) and these series:
 
 | Metric | What it tells you |
 | --- | --- |
+| `oddjob.db.pool.*`, `oddjob.ghost_tasks` | DB pool saturation and the ghost task queue by state. |
 | `http.server.*` (duration, active requests, sizes) | **RED** — request rate, error rate, latency per route. The dashboard backbone. |
 | `system.*`, `process.runtime.cpython.*` | CPU, memory, GC, and disk/network IO. `process.runtime.*` is this process (honest under a container limit); `system.*` is the box. |
 | `oddjob.event_loop.lag` | Event-loop scheduling lag, last sample. |
@@ -91,6 +94,76 @@ freezes for every client at once, at 100% CPU, while looking "up". Request
 latency alone reads that as a few slow requests; the lag gauge names it
 directly: the time the loop spent unable to run a ready callback. Alert on
 `oddjob.event_loop.lag.max` crossing, say, 0.5s.
+
+### Labels never carry a host or a concrete path
+
+In both profiles the HTTP metrics keep an **allowlist** of labels: method,
+status code and the matched route's **template** (`http.target` /
+`http.route`, e.g. `/api/projects/{code}/targets/{host}`). The raw Host
+header (`http.host`, `net.host.name`, `server.address`) is dropped, and an
+unmatched path (a 404) carries no target at all rather than the concrete path
+— the UI's own URLs put target hostnames in the path, and a metrics backend
+is not where engagement data goes. `tests/otelleantest.py` asserts this with
+a hostname in both the path and the Host header.
+
+## Production to a shared Grafana Cloud tenant
+
+The case this is built for: production exports OTLP **directly** to a Grafana
+Cloud OTLP gateway — no Alloy or collector in between to relabel or drop
+series — into a tenant that is (a) close to its free-tier active-series cap
+and (b) a **third party** relative to engagement data. Set:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT="https://otlp-gateway-<region>.grafana.net/otlp"
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(instanceID:token)>"   # secret: env only
+OTEL_TRACES_EXPORTER=none                 # no spans leave the box
+ODDJOB_OTEL_METRICS_PROFILE=lean          # bounded series, set at the source
+OTEL_SERVICE_NAME=oddjob
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod
+```
+
+**Why traces off:** a span describes one request — its route, timing, the
+queries it ran — which is engagement-shaped activity, and the backend is not
+yours. Metrics are aggregates over routes and the process. With traces off the
+asyncpg/httpx/SQLAlchemy instrumentors are not installed at all; the FastAPI
+instrumentor still is, because it is what produces the request metrics.
+
+**What `lean` exports** (an allowlist: anything not named here is dropped by
+an SDK View, so a new instrumentation costs zero series until it is added on
+purpose):
+
+| Metric | Series |
+| --- | --- |
+| `http.server.duration` — 3 boundaries (250 ms / 1 s / 5 s) = 4 buckets | 6 (4 buckets + `_count` + `_sum`) **per (route template, method, status)** served |
+| `http.server.active_requests` — unlabelled | 1 |
+| `process.memory.usage` (RSS), `process.cpu.time` (user/system), `cpython.gc.collections` (per generation), `process.open_file_descriptor.count`, `process.thread.count` | 8 |
+| `oddjob.event_loop.lag`, `oddjob.event_loop.lag.max` | 2 |
+| `oddjob.db.pool.checked_out` / `.size` / `.overflow` | 3 |
+| `oddjob.ghost_tasks{state=queued\|claimed\|running}` | 3 |
+
+No `system.*` (per-CPU, per-disk, per-interface host series), no request/response
+size histograms, no `http.client.*`.
+
+**Expected series count:** 17 fixed (measured by `tests/otelleantest.py`, which
+fails if it grows past 25), plus Grafana's one `target_info`, plus **6 per
+route/method/status combination actually served** in the backend's active
+window. That last term is the one that moves: a day where the UI and the
+ghosts touch 50 distinct combinations is ~300 series; 150 is ~900. Budget for
+the high end, and watch the tenant's active-series panel the first day.
+
+**What the new gauges are for:**
+
+- `oddjob.db.pool.checked_out` approaching `size + max overflow`
+  (`ODDJOB_POOL_SIZE` + `ODDJOB_POOL_OVERFLOW`, default 10 + 20) is pool
+  exhaustion — requests queueing for a connection, which the lag gauge does
+  not show.
+- `oddjob.ghost_tasks` is sampled **once per export interval**
+  (`OTEL_METRIC_EXPORT_INTERVAL`, default 60 s) by one indexed `COUNT … GROUP BY
+  status` over the three live states, awaited on the loop with a 5 s statement
+  timeout. A failed sample reports **nothing** for that interval rather than a
+  zero: "nothing queued" and "could not count" are different answers.
+  A climbing `claimed` with flat `running` means ghosts are taking work they
+  never start.
 
 ## Failure mode: telemetry never takes the app down
 
@@ -105,6 +178,10 @@ Oddjob go down.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(unset)* | **The switch.** Unset = everything off. |
+| `OTEL_TRACES_EXPORTER` | *(unset)* | `none` = no traces; metrics (and the request metrics) stay on. |
+| `OTEL_METRICS_EXPORTER` | *(unset)* | `none` = no metrics; traces stay on. |
+| `ODDJOB_OTEL_METRICS_PROFILE` | `full` | `lean` = the bounded allowlist above; anything unrecognised is `full`, with a warning. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Export interval, ms; also the ghost-task sampling interval. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | *(unset)* | Auth header(s) for the backend, e.g. Grafana Cloud Basic auth. |
 | `OTEL_SERVICE_NAME` | `oddjob` | Service name on every span and metric. |
 | `OTEL_RESOURCE_ATTRIBUTES` | *(unset)* | Extra resource tags, e.g. `deployment.environment=prod`. |

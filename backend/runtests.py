@@ -90,6 +90,10 @@ SUITES = [
     # per-origin TLS setting against a real database.
     "tests/recordertracetest.py",
     "tests/metricstest.py",
+    # Also no server (its own in-process FastAPI app): the lean metrics
+    # profile's series budget, label hygiene and the traces-off switch,
+    # measured through an InMemoryMetricReader. Needs the tracing extra.
+    "tests/otelleantest.py",
     "tests/credreviewtest.py",
     # No server either, but it needs Go: the server's derived flow is run
     # through the player's own predicates (`ghost/internal/livedriver`).
