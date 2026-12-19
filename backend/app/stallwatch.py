@@ -54,6 +54,44 @@ import traceback
 
 log = logging.getLogger("oddjob.stallwatch")
 
+
+class _OneLine(logging.Formatter):
+    """Never more than one physical line, whatever the record carries."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return " | ".join(
+            p for p in super().format(record).splitlines() if p.strip())
+
+
+def _plain_handler() -> None:
+    """Give this logger a plain, NON-WRAPPING handler of its own (#518).
+
+    The records are one line on purpose (see the module docstring), but
+    in production the root logger carries a Rich console handler -- the
+    MCP server's constructor installs one via `logging.basicConfig` when
+    `oddjob_mcp` is imported -- and Rich wraps a long message at the
+    console width. With no TTY that is 80 columns, so one stall record
+    reached the container log as ~25 lines, each its own log event, and
+    the stack had to be reassembled from neighbours. A plain
+    StreamHandler writes the record as one line however long it is.
+
+    `propagate = False`, or the root's Rich handler would ALSO print it,
+    wrapped, beside the good copy. Idempotent: a re-import adds nothing.
+    """
+    if any(getattr(h, "_oddjob_stallwatch", False) for h in log.handlers):
+        return
+    h = logging.StreamHandler(sys.stderr)
+    h.setFormatter(_OneLine(
+        "%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    h._oddjob_stallwatch = True              # type: ignore[attr-defined]
+    log.addHandler(h)
+    log.propagate = False
+    if log.level == logging.NOTSET:
+        log.setLevel(logging.INFO)
+
+
+_plain_handler()
+
 # The backend directory: frames under it are Oddjob's own and are always
 # kept; everything else is "library" and only the innermost few are kept,
 # which is what says WHICH library call the app was stuck in.

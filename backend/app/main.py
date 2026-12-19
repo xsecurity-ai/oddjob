@@ -639,6 +639,10 @@ async def lifespan(app: FastAPI):
     shell_reaper_task.cancel()
     await software_refresh.stop()
     await worker.stop()
+    # The asset sweep's detect-secrets process (#518). It would exit on
+    # its own at EOF when this process dies; closing it here is tidier.
+    from .dsworker import worker as _ds_worker
+    await _ds_worker.close()
     await slack_worker.stop()
     await slack_digest.stop()
     # Last: everything above can still be audited on its way out, and a

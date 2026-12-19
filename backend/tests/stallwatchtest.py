@@ -144,4 +144,44 @@ check("stop() without start() is safe", True)
 # --- the lifespan's instance reads the env default ---------------------
 check("the default threshold is 2s", SW.StallWatchdog().threshold == 2.0)
 
+
+# --- one PHYSICAL line under the app's real logging config (#518) -------
+# Production's root logger carries a Rich console handler (the MCP server
+# installs it when `oddjob_mcp` is imported by app.main), and Rich wraps at
+# 80 columns without a TTY: a stall record reached the container log as
+# ~25 events. Import the real app in a fresh interpreter, emit a record of
+# the real shape, and require the whole thing on ONE line of output.
+import os  # noqa: E402
+import subprocess  # noqa: E402
+
+_probe = r'''
+import logging, sys
+import app.main  # noqa: F401  -- installs the production root handlers
+import app.stallwatch as SW
+root = logging.getLogger()
+assert any(type(h).__name__ == "RichHandler" for h in root.handlers), root.handlers
+stack = " | ".join(f"app/assetwork.py:{800 + i} in scan_batch_frame_{i}: "
+                   f"for f in assetscan.scan_detect_secrets(fpath, fbody)"
+                   for i in range(12))
+SW.log.warning("event loop blocked for %.1fs %s at: %s", 19.2,
+               "task=Task-11 coro=AssetWorker._loop", stack)
+print("STACK=" + stack, file=sys.stderr)
+'''
+_env = {**os.environ, "COLUMNS": "80", "TERM": "dumb",
+        "ODDJOB_DATABASE_URL": "postgresql://acme:acme@127.0.0.1:1/acme"}
+_r = subprocess.run([sys.executable, "-c", _probe], capture_output=True,
+                    text=True, timeout=120, env=_env,
+                    cwd=str(pathlib.Path(__file__).resolve().parents[1]))
+check("the app imports and its root logger is Rich (the case being tested)",
+      _r.returncode == 0, _r.returncode if _r.returncode == 0 else _r.stderr[-800:])
+_lines = (_r.stdout + _r.stderr).splitlines()
+_stack = next(ln for ln in _lines if ln.startswith("STACK="))[len("STACK="):]
+_hits = [ln for ln in _lines if "event loop blocked for" in ln]
+check("exactly one output line carries the stall record", len(_hits) == 1,
+      len(_hits))
+check("...and that one line holds the whole stack, unwrapped",
+      _stack in _hits[0] and "task=Task-11" in _hits[0], _hits[0][:200])
+check("no stack fragment leaked onto another line",
+      not any("scan_batch_frame_" in ln for ln in _lines
+              if ln not in _hits and not ln.startswith("STACK=")))
 print(f"\n{passed} passed, 0 failed")

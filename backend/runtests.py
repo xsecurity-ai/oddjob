@@ -95,6 +95,9 @@ SUITES = [
     # The background passes that held the event loop (issue #511), each
     # run beside a lag ticker over a large synthetic estate.
     "tests/loopblocktest.py",
+    # Also no server: detect-secrets runs in a worker process, not on the
+    # loop (issue #518) -- lag ticker, parity, timeout, worker reuse.
+    "tests/dsworkertest.py",
     # No server: the planners' web reads (discoverable, crawl_seeds) agree
     # with the old full reads and stay bounded on a large estate (#516).
     "tests/planscantest.py",
