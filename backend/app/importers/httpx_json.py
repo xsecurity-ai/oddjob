@@ -210,7 +210,7 @@ def parse(text: str) -> ParsedScan:
             # the chain ENDED, not to the url it was asked for.
             final = str(o.get("final_url") or "").strip() if hops else ""
             page = final or url
-            fhost = (urlsplit(page).hostname or name).lower()
+            fhost = _canon(urlsplit(page).hostname) or name
             request, response, cut = _exchange(o)
             scan.web.append(ParsedWebAddress(
                 url=page, host=fhost, scheme=urlsplit(page).scheme or scheme or "http",
@@ -292,7 +292,7 @@ def _final_service(o: dict, host, name: str, port: int, proto: str,
     final = str(o.get("final_url") or "").strip()
     fport = _url_port(final) if final else None
     if (not final or fport in (None, port)
-            or (urlsplit(final).hostname or "").lower() != name):
+            or _canon(urlsplit(final).hostname) != name):
         return svc
     first = chain[0] if isinstance(chain[0], dict) else {}
     if first.get("status_code"):
@@ -361,7 +361,7 @@ def _hops(o: dict, name: str, method: str | None) -> list[ParsedWebAddress]:
         resp = str(hop["response"])[:RESP_CAP] if hop.get("response") else None
         extra = {"location": str(hop["location"])} if hop.get("location") else {}
         out.append(ParsedWebAddress(
-            url=u, host=(sp.hostname or name).lower(), scheme=sp.scheme or "http",
+            url=u, host=_canon(sp.hostname) or name, scheme=sp.scheme or "http",
             port=_url_port(u), method=method,
             status_code=_int(hop.get("status_code")), crawled=True,
             request=req, response=resp, truncated=bool(hop.get("truncated")),
@@ -410,22 +410,47 @@ def _host_of(v) -> str:
     scheme and path. An IPv6 literal keeps its colons -- splitting on ':'
     would make `2001:db8::1` into `2001` -- and loses its brackets.
     """
-    import ipaddress
     s = str(v or "").strip().lower()
     if not s:
         return ""
-    # A BARE literal only. Not `_is_ip`, which also accepts `203.0.113.9:443`
+    # A BARE literal first. Not `_is_ip`, which also accepts `203.0.113.9:443`
     # and would hand the port back as part of the host -- a separate target
     # per port. `host:port` falls through to urlsplit, which strips it.
-    try:
-        return str(ipaddress.ip_address(s.strip("[]")))
-    except ValueError:
-        pass
+    bare = _canon(s)
+    if _is_literal(bare):
+        return bare
     try:
         h = urlsplit(s if "://" in s else "//" + s).hostname
     except ValueError:
         h = None
-    return (h or "").rstrip(".")
+    return _canon(h)
+
+
+def _is_literal(v: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
+def _canon(h) -> str:
+    """One spelling for a host key, wherever in a line it was read from.
+
+    Lowercased, brackets and a trailing dot dropped, and an IP literal in
+    `ipaddress`'s compressed form -- so `2001:0db8::7`, `[2001:db8::7]`
+    and `2001:0db8:0:0:0:0:0:7` are one key. The parent host, the page's
+    host and every redirect hop's host all go through here: a target
+    stored under one spelling and an exchange filed under another would
+    make a strict import ask about a host it already has.
+    """
+    import ipaddress
+    s = str(h or "").strip().lower().strip("[]").rstrip(".")
+    try:
+        return str(ipaddress.ip_address(s))
+    except ValueError:
+        return s
 
 
 def _is_ip(v: str) -> bool:

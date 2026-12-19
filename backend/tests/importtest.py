@@ -2513,6 +2513,19 @@ check("_host_of strips scheme, port, path and brackets",
                              "203.0.113.9", "203.0.113.9:443", "", None)]
       == ["a.acme.example", "a.acme.example", "2001:db8::1",
           "203.0.113.9", "203.0.113.9", "", ""])
+_sc = _hx_parse(json.dumps({**_base, "host": "2001:0db8::7",
+                            "host_ip": "2001:0db8::7",
+                            "url": "https://[2001:0db8::7]:8443/",
+                            "input": "https://[2001:0db8::7]:8443/"}))
+check("a non-canonical IPv6 host: target and captured exchange share one "
+      "canonical key",
+      {h.host for h in _sc.hosts} == {"2001:db8::7"}
+      and {w.host for w in _sc.web} == {"2001:db8::7"},
+      f"hosts={[h.host for h in _sc.hosts]} web={[w.host for w in _sc.web]}")
+check("an expanded IPv6 URL input canonicalises like the bare literal",
+      _host_of("https://[2001:0db8:0:0:0:0:0:7]:8443/")
+      == _host_of("2001:0db8:0:0:0:0:0:7") == "2001:db8::7",
+      _host_of("https://[2001:0db8:0:0:0:0:0:7]:8443/"))
 _h = _hx_hosts({**_base, "host": "203.0.113.9:8443", "input": ""})
 check("an ip:port `host` merges with the bare IP (port stripped)",
       set(_h) == {"203.0.113.9"}, str(sorted(_h)))
