@@ -1517,9 +1517,16 @@ async def _write_chunk(session: AsyncSession, project: Project, scan,
 async def _run(session: AsyncSession, project: Project, text: str, fmt: str,
                source: str, mode: str = "strict",
                decisions: dict | None = None,
-               target_host: str | None = None) -> ImportResult:
+               target_host: str | None = None,
+               parsed: tuple | None = None) -> ImportResult:
+    # `parsed` is `importers.parse(text, fmt, ...)` already done by the
+    # caller. The ghost-result path parses once and hands the document to
+    # both `_auto_decisions` and here (#470): parsing a large crawl is the
+    # CPU-bound half of an import on a single event loop, and doing it
+    # twice per result doubled how long every other request waited.
     try:
-        detected, scan = importers.parse(text, fmt, target_host=target_host)
+        detected, scan = parsed or importers.parse(text, fmt,
+                                                   target_host=target_host)
     except ImportError_ as e:
         raise HTTPException(422, str(e)) from e
 
@@ -1964,6 +1971,12 @@ async def import_nmap(body: dict,
     return await _run(session, project, xml, "nmap", "inline", mode="open")
 
 
+#: URLs / ids per lookup statement in `_assets`. Well under asyncpg's
+#: 32,767 bind parameters, and small enough that each IN list is a short
+#: run of index probes rather than a plan that gives up and scans.
+_ASSET_LOOKUP_CHUNK = 500
+
+
 async def _assets(session: AsyncSession, project: Project,
                   scan, res, resolve=None) -> None:
     """Upsert the dependencies a crawl observed, and who loads them.
@@ -1978,24 +1991,67 @@ async def _assets(session: AsyncSession, project: Project,
     the asset would say how popular a library is while being unable
     to name the one page still on the old version.
     """
+    from sqlalchemy.orm import defer
+
     from ..domains import registrable
     from ..models import WebAsset, WebAssetRef
 
-    existing = {
-        a.url: a for a in (await session.execute(
-            select(WebAsset).where(WebAsset.project_id == project.id))
-        ).scalars().all()}
-    known_refs = {
-        (r.asset_id, r.page_url) for r in (await session.execute(
-            select(WebAssetRef).join(
-                WebAsset, WebAsset.id == WebAssetRef.asset_id)
-            .where(WebAsset.project_id == project.id))).scalars().all()}
-
+    # Parsed once up front, so the lookups below can be scoped to exactly
+    # the URLs this crawl names.
+    parsed = []
     for pa in scan.assets:
         try:
-            u = parse_url(pa.url)
+            parsed.append((pa, parse_url(pa.url)))
         except BadUrl:
             continue
+    if not parsed:
+        return
+
+    # Only the assets THIS crawl names, and never their bodies (#470).
+    #
+    # This used to load every `WebAsset` in the project, every column --
+    # and `body` is the fetched bundle, up to `max_asset_body` (5 MB)
+    # each, which the asset worker fills in over the life of an
+    # engagement. Every crawl result carrying a single script reference
+    # therefore detoasted and built Python strings for the engagement's
+    # whole library of JavaScript, then threw it away: the ~40 GB, 100%
+    # CPU spike a reporting fleet produced, paid again per crawl. The
+    # rows needed here are the handful this crawl names, found through
+    # `uq_web_asset_project_url`; `body` is deferred because nothing
+    # below reads it -- it is only ever ASSIGNED, which a deferred
+    # attribute takes without loading the old value.
+    #
+    # Chunked so a crawl naming thousands of assets stays well inside
+    # the bind-parameter limit and each statement stays a cheap index
+    # probe.
+    existing: dict[str, WebAsset] = {}
+    urls = sorted({u.url for _pa, u in parsed})
+    for i in range(0, len(urls), _ASSET_LOOKUP_CHUNK):
+        for a in (await session.execute(
+                select(WebAsset).options(defer(WebAsset.body))
+                .where(WebAsset.project_id == project.id,
+                       WebAsset.url.in_(urls[i:i + _ASSET_LOOKUP_CHUNK]))
+                )).scalars():
+            existing[a.url] = a
+
+    # The same for the references: the (asset, page) pairs this crawl
+    # could add, not every reference in the project as an ORM object.
+    # Keyed on `page_url_hash` -- the column `uq_asset_ref_page` is
+    # actually unique on -- rather than the unbounded page URL, so the
+    # set holds 64-character digests whatever the pages are called.
+    known_refs: set[tuple[int, str]] = set()
+    ids = sorted({a.id for a in existing.values()})
+    pages = sorted({url_key(pa.page) for pa, _u in parsed if pa.page})
+    if ids and pages:
+        for i in range(0, len(ids), _ASSET_LOOKUP_CHUNK):
+            for j in range(0, len(pages), _ASSET_LOOKUP_CHUNK):
+                known_refs.update((aid, h) for aid, h in (await session.execute(
+                    select(WebAssetRef.asset_id, WebAssetRef.page_url_hash)
+                    .where(WebAssetRef.asset_id.in_(ids[i:i + _ASSET_LOOKUP_CHUNK]),
+                           WebAssetRef.page_url_hash.in_(
+                               pages[j:j + _ASSET_LOOKUP_CHUNK])))).all())
+
+    for pa, u in parsed:
         page_host = ""
         if pa.page:
             try:
@@ -2036,7 +2092,7 @@ async def _assets(session: AsyncSession, project: Project,
 
         if not pa.page:
             continue
-        key = (row.id, pa.page)
+        key = (row.id, url_key(pa.page))
         if key in known_refs:
             continue
         known_refs.add(key)

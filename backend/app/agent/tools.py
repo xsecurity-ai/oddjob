@@ -646,8 +646,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 f"{sv.port}/{sv.protocol}: "
                 + " ".join(x for x in (sv.product, sv.version) if x)
                   or (sv.name or "service"))
+        # Columns, not rows (#470): every matching exchange's request
+        # and response bodies were loaded to print its URL and title.
         for w in (await session.execute(
-                select(WebAddress).where(
+                select(WebAddress.target_id, WebAddress.url, WebAddress.title)
+                .where(
                     WebAddress.target_id.in_(list(rows)),
                     # `webserver`, not `server`. There is no `server`
                     # column, so this raised AttributeError before the
@@ -658,7 +661,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
                     # channel wants better than that.
                     or_(func.lower(WebAddress.url).like(like),
                         func.lower(WebAddress.title).like(like),
-                        func.lower(WebAddress.webserver).like(like))))).scalars():
+                        func.lower(WebAddress.webserver).like(like))))).all():
             hits.setdefault(w.target_id, []).append(
                 f"web: {w.url}" + (f" ({w.title})" if w.title else ""))
 
@@ -684,8 +687,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 return {"error": f"no target {host!r} in scope", "status": 404}
             svcs = (await session.execute(
                 select(Service).where(Service.target_id == t.id))).scalars().all()
+            # Columns, not rows: see `skillhints._signals` (#470).
             webs = (await session.execute(
-                select(WebAddress).where(WebAddress.target_id == t.id))).scalars().all()
+                select(WebAddress.url, WebAddress.title, WebAddress.webserver)
+                .where(WebAddress.target_id == t.id))).all()
             exp, blob = skillindex.host_signals(
                 [{"port": s.port, "name": s.name, "product": s.product,
                   "version": s.version, "banner": s.banner} for s in svcs],
