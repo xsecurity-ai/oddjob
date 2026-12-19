@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import secrets
@@ -23,9 +24,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from .. import (
     addresses,
@@ -818,6 +821,57 @@ async def _preseal_web(web: list[ParsedWebAddress]) -> dict | None:
     return {id(pw): (req_sealed[i], resp_sealed[i]) for i, pw in enumerate(web)}
 
 
+#: The captured-traffic columns of a web row: the only ones that grow
+#: with the page. Everything else on the row is a few hundred bytes.
+_BODY_COLUMNS = frozenset(("request", "response", "request_enc", "response_enc"))
+_DEFER_BODIES = tuple(defer(getattr(WebAddress, c)) for c in sorted(_BODY_COLUMNS))
+
+
+#: Selected beside a matched row in place of its bodies: an MD5 of each
+#: stored body, and whether both are plaintext. See `_bodies_unchanged`.
+_BODY_DIGESTS = (
+    func.md5(WebAddress.request),
+    func.md5(WebAddress.response),
+    and_(WebAddress.request_enc.is_(None), WebAddress.response_enc.is_(None)),
+)
+
+
+def _bodies_unchanged(stored: tuple, pw: ParsedWebAddress) -> bool:
+    """Whether a matched row's stored bodies already equal `pw`'s.
+
+    Decided from digests Postgres computed in the same query that found the
+    row (`_BODY_DIGESTS`), so 32 hex characters per body cross the wire
+    rather than the body. Loading the bodies to compare them in Python
+    moved every page from TOAST to this process and decoded it into a
+    string on the event loop, once per matched exchange -- for a re-crawl,
+    the entire crawl again (#470).
+
+    Equal is the overwhelmingly common answer, since the row was found by
+    a hash OF these bodies, but not the only one: the replay route keys its
+    rows on `weburl.stable_response`, which ignores a moving `Date`, so a
+    row it wrote can share a hash with a capture whose bytes differ. False
+    sends the caller down the old path (load, compare, overwrite), so the
+    rows written are identical either way.
+
+    MD5 is fine here and is not standing in for integrity: the row already
+    matched on SHA-256 over method, URL and both bodies, so a false "equal"
+    would need that to collide as well. It is what Postgres computes
+    without an extension. False whenever either body is sealed: comparing
+    those needs the key, which lives in Python.
+    """
+    req_md5, resp_md5, plaintext = stored
+    if not plaintext:
+        return False
+    for have, new in ((req_md5, pw.request), (resp_md5, pw.response)):
+        if new is None:
+            continue
+        want = hashlib.md5(new.encode("utf-8", "surrogatepass"),
+                           usedforsecurity=False).hexdigest()
+        if have != want:
+            return False
+    return True
+
+
 async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
                   scan: ParsedScan, res: ImportResult,
                   presealed: dict | None = None) -> str | None:
@@ -869,9 +923,20 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
     # ten different ways is ten pieces of evidence, and the differences
     # between the responses are usually the finding. Keying on the URL
     # alone kept only the last one.
-    row = (await session.execute(
-        select(WebAddress).where(WebAddress.target_id == target.id,
-                                 WebAddress.exchange_hash == xk))).scalar_one_or_none()
+    #
+    # Loaded WITHOUT its bodies (#470). The match is on a hash of the
+    # bodies, so a matched row's bodies are -- with one exception, see
+    # `_bodies_unchanged` -- the bodies this import is carrying, and
+    # fetching them back is pure cost: a re-crawl of a site the engagement
+    # already holds pulled every page's request and response out of TOAST
+    # and decoded each into a Python string on the event loop, only to find
+    # it equal. They are fetched only if the digest comparison in SQL says
+    # they differ.
+    hit = (await session.execute(
+        select(WebAddress, *_BODY_DIGESTS).options(*_DEFER_BODIES)
+        .where(WebAddress.target_id == target.id,
+               WebAddress.exchange_hash == xk))).one_or_none()
+    row, stored = (hit[0], tuple(hit[1:])) if hit is not None else (None, None)
 
     if row is None and (pw.request or pw.response):
         # A tool that reports no traffic (httpx, nuclei) leaves a row
@@ -924,8 +989,23 @@ async def _weburl(session: AsyncSession, target: Target, pw: ParsedWebAddress,
     # The bodies go through `trafficcrypto.apply` rather than a bare setattr:
     # a later import that carries the exchange fills in what an earlier
     # metadata-only one could not, and when a key is set that write must seal.
-    for field, new, sealed in (("request", pw.request, req_sealed),
-                               ("response", pw.response, resp_sealed)):
+    #
+    # A row matched on `exchange_hash` arrives with its bodies deferred (see
+    # above). Either the database confirms they already equal this import's,
+    # and there is nothing to write -- the common case, a re-crawl -- or they
+    # are loaded for the comparison below, exactly as before.
+    if (pw.request is not None or pw.response is not None) and \
+            _BODY_COLUMNS & sa_inspect(row).unloaded:
+        if stored is not None and _bodies_unchanged(stored, pw):
+            body_pairs: tuple = ()
+        else:
+            await session.refresh(row, attribute_names=sorted(_BODY_COLUMNS))
+            body_pairs = (("request", pw.request, req_sealed),
+                          ("response", pw.response, resp_sealed))
+    else:
+        body_pairs = (("request", pw.request, req_sealed),
+                      ("response", pw.response, resp_sealed))
+    for field, new, sealed in body_pairs:
         if new is None:
             continue
         try:
@@ -1295,6 +1375,16 @@ async def ingest(session: AsyncSession, project: Project, scan: ParsedScan,
 
     web_by_host: dict[str, list[str]] = {}
     presealed = await _preseal_web(scan.web)
+    # One transaction for the whole result, and that does NOT mean every
+    # web row it writes is held in memory until the commit. The session
+    # autoflushes before each query `_weburl` makes, and once flushed a row
+    # is clean, and the identity map holds clean rows weakly -- so at most
+    # one exchange's objects are alive at a time. Measured (#470,
+    # ingestmemtest): a 98 MB crawl written or re-written in one
+    # transaction peaks at ~1 MB over the parsed result. Batched commits
+    # (as `_run_stream` does for files too large to parse) would buy
+    # nothing here and would give up all-or-nothing, and the deferred
+    # target writes' one-commit ordering, for it.
     for pw in scan.web:
         t = await resolve(pw.host) if pw.host else None
         if t is None:
@@ -1524,9 +1614,19 @@ async def _run(session: AsyncSession, project: Project, text: str, fmt: str,
     # both `_auto_decisions` and here (#470): parsing a large crawl is the
     # CPU-bound half of an import on a single event loop, and doing it
     # twice per result doubled how long every other request waited.
+    #
+    # In a worker thread when it is done here (#470). The importers are
+    # pure CPU over one string, and run inline they stopped the event loop
+    # -- every other request, every ghost heartbeat -- for as long as the
+    # largest result took to read. The thread does not make the parse
+    # cheaper and does not make it truly parallel (the GIL is still one
+    # lock; the `json.loads` of the whole document is a single C call that
+    # holds it throughout), but everything after that call is Python
+    # bytecode, which yields the GIL every few milliseconds, so the loop
+    # keeps serving between record loops instead of waiting for the end.
     try:
-        detected, scan = parsed or importers.parse(text, fmt,
-                                                   target_host=target_host)
+        detected, scan = parsed or await asyncio.to_thread(
+            importers.parse, text, fmt, target_host=target_host)
     except ImportError_ as e:
         raise HTTPException(422, str(e)) from e
 
@@ -1536,7 +1636,13 @@ async def _run(session: AsyncSession, project: Project, text: str, fmt: str,
     # raised: the import is not wrong, and refusing it would be a
     # stronger claim than this can make. It just must not be reported
     # as a clean nothing.
-    _nothing = scan.read_nothing(len(text.encode("utf-8", "replace")))
+    #
+    # Asked only when the parse came back empty. The byte count is an
+    # `encode` of the whole document -- a second copy of a result that can
+    # be hundreds of MB, made on every import to answer a question that
+    # only arises when nothing was read (#470).
+    _nothing = (None if (scan.total or scan.errors)
+                else scan.read_nothing(len(text.encode("utf-8", "replace"))))
 
     known = await _known(session, project)
     policy = Policy(mode=("open" if mode == "open" else "strict"), known=set(known),

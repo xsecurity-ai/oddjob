@@ -279,6 +279,9 @@ SUITE_ENV = {
     # server's database. The server's own import worker would race it to
     # drain the `pending` task, so it is left unstarted here.
     "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
+    # A 1 MiB result limit, so the suite can send results over it without
+    # pushing hundreds of MB through the test server (#470).
+    "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},
 }
 
 

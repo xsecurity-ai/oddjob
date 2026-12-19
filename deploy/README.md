@@ -126,6 +126,13 @@ scan, and throttling that drops findings from work that has already run
 against someone's estate. They authenticate with a signed agent key
 rather than a password, so they are not the brute-force surface.
 
+One result is capped at `ODDJOB_MAX_RESULT_BYTES` (default 256 MiB),
+counted as it streams in. A result over it is not stored or imported:
+its task is failed with the reason on it, so somebody narrows the task
+rather than wondering where the crawl went. Keep nginx's
+`client_max_body_size` above the cap (it is 512m here), or nginx answers
+413 first and the task is never told why.
+
 ## Tuning the database for the box it is on
 
 `docker-compose.yml` sets four Postgres memory parameters, because

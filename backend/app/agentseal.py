@@ -113,6 +113,15 @@ class AgentSeal(BaseHTTPMiddleware):
                            f"speaks {agentcrypto.SEAL_VERSION}"},
                 status_code=400)
 
+        if getattr(request.state, "result_oversize", None):
+            # `resultcap` refused this body for its size and put a small
+            # failed result in its place, which is plaintext and was
+            # never sealed. Nothing to open; the signature is checked
+            # against the digest of what actually arrived, and the reply
+            # is sealed as usual so the agent can read it.
+            return await self._seal_reply(request, call_next, agent, key, path,
+                                          ts, nonce)
+
         body = await request.body()
         opened = agentcrypto.unseal(
             key, body.decode("utf-8", "ignore"),
@@ -143,6 +152,12 @@ class AgentSeal(BaseHTTPMiddleware):
             return {"type": "http.request", "body": opened, "more_body": False}
 
         request._receive = receive
+        return await self._seal_reply(request, call_next, agent, key, path,
+                                      ts, nonce)
+
+    @staticmethod
+    async def _seal_reply(request: Request, call_next, agent: Agent,
+                          key: bytes, path: str, ts: str, nonce: str):
         response = await call_next(request)
 
         # And seal the way back. The agent verifies the same binding

@@ -181,14 +181,19 @@ def unseal(key: bytes, blob: str, aad: bytes) -> bytes | None:
         return None
 
 
-def canonical(method: str, path: str, body: bytes, ts: str, nonce: str) -> bytes:
+def canonical(method: str, path: str, body: bytes, ts: str, nonce: str,
+              digest: str | None = None) -> bytes:
     """What both sides sign.
 
     The body is hashed rather than included so a large nmap XML does not
     have to be held twice, and the path is included so a signature
     captured from one route cannot be replayed against another.
     """
-    digest = hashlib.sha256(body or b"").hexdigest()
+    # `digest` is the same hash computed by a caller that streamed the
+    # body rather than holding it (`resultcap`, for a result over the
+    # size limit). Same bytes either way, so the same signature verifies.
+    if digest is None:
+        digest = hashlib.sha256(body or b"").hexdigest()
     return "\n".join([method.upper(), path, digest, ts, nonce]).encode()
 
 
@@ -199,11 +204,11 @@ def sign(private_b64: str, method: str, path: str, body: bytes,
 
 
 def verify(public_b64: str, signature_b64: str, method: str, path: str,
-           body: bytes, ts: str, nonce: str) -> bool:
+           body: bytes, ts: str, nonce: str, digest: str | None = None) -> bool:
     try:
         pub = Ed25519PublicKey.from_public_bytes(unb64(public_b64))
         pub.verify(unb64(signature_b64),
-                   canonical(method, path, body, ts, nonce))
+                   canonical(method, path, body, ts, nonce, digest=digest))
         return True
     except (InvalidSignature, ValueError, TypeError):
         # A malformed key or signature is a failed verification, not a
