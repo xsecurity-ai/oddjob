@@ -241,6 +241,8 @@ SUITES = [
     "tests/c2test.py",
     "tests/softwaretest.py",
     "tests/fingerprinttest.py",
+    # Response headers per exchange and across the estate (#431).
+    "tests/webheaderstest.py",
     "tests/skillhintstest.py",
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.

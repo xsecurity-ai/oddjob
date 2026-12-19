@@ -2296,6 +2296,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    # Response headers of captured exchanges (issue #431): read-only.
+    from .webheadertools import build_webheader_tools
+    reads += build_webheader_tools(session, tscoped)
     target_intel_tools = intel_tools.tools()
     reads += [tool for tool in target_intel_tools if not tool.writes]
     # Web research: one read-only tool, needs no project in view, so it is

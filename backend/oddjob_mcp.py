@@ -2136,6 +2136,47 @@ async def get_web_packet(web_id: int) -> Any:
     return await _req("GET", f"/api/web/{web_id}/packet")
 
 
+@tool(agent_equivalent="get_web_headers")
+async def get_web_headers(web_id: int) -> Any:
+    """The parsed request and response headers of one captured exchange.
+
+    Read from the stored exchange itself. Credential values
+    (Authorization, Cookie, Set-Cookie) are redacted to their length --
+    the auth scheme and the cookie's name and flags (HttpOnly, Secure,
+    SameSite) are kept, since those are the finding. `response_headers`
+    null means no response head was recorded, not that none were sent.
+    """
+    return await _req("GET", f"/api/web/{web_id}/headers")
+
+
+@tool(agent_equivalent="search_web_headers")
+async def search_web_headers(project: str | None = None,
+                             name: str | None = None,
+                             value: str | None = None,
+                             absent: bool = False,
+                             host: str | None = None,
+                             limit: int = 100, offset: int = 0) -> Any:
+    """Estate-wide: which captured exchanges carry (or lack) a response header.
+
+    `name` is exact and case-insensitive; `value` is a literal
+    case-insensitive substring. `absent=true` with a `name` finds
+    exchanges whose response lacks it (missing HSTS, CSP...). Each item
+    names the exchange (`web_id`, for get_web_headers / get_web_packet),
+    and `hosts` counts matching exchanges per host.
+
+    `unindexed` > 0 means the background sweep has not header-indexed
+    every exchange in scope yet, so a small or zero answer may be
+    incomplete -- not proof of absence.
+
+    Example: search_web_headers("ACME", name="WWW-Authenticate", value="NTLM")
+    """
+    return await _req("GET", "/api/web/headers/search",
+                      params={"project": project, "name": name,
+                              "value": value, "absent": absent,
+                              "host": host, "limit": limit,
+                              "offset": offset})
+
+
 @tool(agent_equivalent="scan_coverage")
 async def scan_coverage(project: str | None = None,
                         technique: str = "version") -> Any:
