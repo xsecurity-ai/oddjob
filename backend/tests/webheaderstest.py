@@ -249,5 +249,27 @@ again = call("/api/software/fingerprints/run?project=ACME&dry_run=false", "POST"
 after = search("project=ACME&name=www-authenticate").json()
 check("a second sweep does not duplicate header rows", after["total"] == 2, (again, after))
 
+print("\n--- a target merge carries the header index with the exchanges ---")
+r = call("/api/scans/import?project=ACME", "POST",
+         {"content": line("alias.acme.example", "/x", NTLM), "format": "httpx",
+          "mode": "open"}, admin)
+call("/api/software/fingerprints/run?project=ACME&dry_run=false", "POST", token=admin)
+pre = search("project=ACME&name=www-authenticate&value=NTLM").json()
+check("the alias host's NTLM is indexed",
+      {i["host"] for i in pre["items"]} == {"mail.acme.example", "alias.acme.example"}, pre)
+r = call("/api/enumerate/merge?project=ACME&host=alias.acme.example", "POST",
+         {"into": "mail.acme.example", "confirm": True}, admin)
+check("merge goes through", r.status_code == 200, r.text[:200])
+post = search("project=ACME&name=www-authenticate&value=NTLM").json()
+check("after the merge the moved exchange is still found, on the survivor",
+      post["total"] == 2 and {i["host"] for i in post["items"]} == {"mail.acme.example"},
+      post)
+# The move stamps the exchange's updated_at, so it is honestly re-owed
+# until the next sweep -- which must not duplicate it.
+call("/api/software/fingerprints/run?project=ACME&dry_run=false", "POST", token=admin)
+post = search("project=ACME&name=www-authenticate&value=NTLM").json()
+check("...and a re-sweep settles it without duplicates",
+      post["total"] == 2 and post["unindexed"] == 0, post)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
