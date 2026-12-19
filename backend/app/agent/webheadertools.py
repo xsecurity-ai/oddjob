@@ -47,7 +47,7 @@ def build_webheader_tools(session, tscoped):
             return {"id": w.id, "host": host, "url": w.url, "error": str(exc)}
         return {"id": w.id, "host": host, "url": w.url, "method": w.method,
                 "status_code": w.status_code, "truncated": bool(w.truncated),
-                **webheaders.exchange_headers(req, resp)}
+                **webheaders.exchange_headers(req, resp, bool(w.truncated))}
 
     async def search_web_headers(name: str = "", value: str = "",
                                  absent: bool = False, host: str = "",

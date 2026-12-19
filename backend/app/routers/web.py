@@ -2002,7 +2002,7 @@ async def headers(wid: int, user: User = Depends(get_current_user),
         raise HTTPException(422, str(exc)) from exc
     return {"id": row.id, "host": t.host, "url": row.url, "method": row.method,
             "status_code": row.status_code, "truncated": bool(row.truncated),
-            **webheaders.exchange_headers(req, resp)}
+            **webheaders.exchange_headers(req, resp, bool(row.truncated))}
 
 
 @router.get("/headers/search")

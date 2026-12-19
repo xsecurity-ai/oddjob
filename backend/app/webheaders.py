@@ -27,7 +27,7 @@ finding is made of.
 """
 from __future__ import annotations
 
-from sqlalchemy import and_, delete, exists, func, insert, select
+from sqlalchemy import and_, delete, exists, func, insert, or_, select
 
 from .models import Target, WebAddress, WebResponseHeader
 
@@ -60,26 +60,47 @@ PER_ROW_CAP = 100
 HEAD_CAP = 65536
 
 
-def split_head(raw: str | None) -> tuple[str | None, list[tuple[str, str]]] | None:
-    """-> (start line, [(name, value), ...]) or None when there is no head.
+class Head:
+    """A parsed head. `complete` is False when the head may have been cut
+    short -- no blank line ends it and the capture was truncated, or it
+    ran past `HEAD_CAP` -- so a header missing from it is not evidence
+    the server did not send one."""
+    __slots__ = ("start", "headers", "complete")
+
+    def __init__(self, start: str, headers: list[tuple[str, str]], complete: bool):
+        self.start, self.headers, self.complete = start, headers, complete
+
+
+def split_head(raw: str | None, truncated: bool = False) -> Head | None:
+    """The head of a stored request or response, or None when there is none.
 
     A stored response without a status line is a body only (some tools
     keep just that); it has no headers to read, which is "not recorded",
     not "none sent". Obsolete line folding (a line starting with
     whitespace) is joined onto the header before it.
+
+    A head with no terminating blank line is accepted as complete only
+    when the capture says it was not cut short and it fits in
+    `HEAD_CAP` -- some tools store a body-less response trimmed of its
+    trailing CRLFs. Otherwise it is parsed but marked incomplete.
     """
     if not raw:
         return None
     text = raw[:HEAD_CAP]
-    end = len(text)
+    end = -1
     for sep in ("\r\n\r\n", "\n\n"):
         i = text.find(sep)
-        if i != -1:
-            end = min(end, i)
+        if i != -1 and (end == -1 or i < end):
+            end = i
+    if end == -1:
+        complete = not truncated and len(raw) <= HEAD_CAP
+        end = len(text)
+    else:
+        complete = True
     lines = text[:end].splitlines()
     if not lines:
         return None
-    start = lines[0].strip()
+    first = lines[0].strip()
     headers: list[tuple[str, str]] = []
     for line in lines[1:]:
         if line[:1] in (" ", "\t") and headers:
@@ -92,7 +113,7 @@ def split_head(raw: str | None) -> tuple[str | None, list[tuple[str, str]]] | No
         if not sep or not name or " " in name:
             continue
         headers.append((name, value.strip()))
-    return start, headers
+    return Head(first, headers, complete)
 
 
 def _is_response(start: str | None) -> bool:
@@ -124,47 +145,87 @@ def redact_request(name: str, value: str) -> str:
     return f"<redacted {len(value)} chars>"
 
 
+#: Response headers whose VALUE is a credential. A token minted by a
+#: login endpoint in `X-Auth-Token` is as live as a cookie, and copying
+#: it verbatim into a plaintext search table would undo encryption at
+#: rest of the exchange it came from.
+SECRET_RESPONSE = (SECRET_REQUEST - {"cookie"}) | {"x-subject-token", "x-session-token"}
+
+
 def redact_response(name: str, value: str) -> str:
-    return redact_cookie(value) if name.lower() == "set-cookie" else value
+    low = name.lower()
+    if low == "set-cookie":
+        return redact_cookie(value)
+    if low in ("authorization", "proxy-authorization"):
+        return redact_request(low, value)
+    if low in SECRET_RESPONSE:
+        return f"<redacted {len(value)} chars>"
+    return value
 
 
-def exchange_headers(request: str | None, response: str | None) -> dict:
-    """The headers of one stored exchange, redacted as described above."""
+def exchange_headers(request: str | None, response: str | None,
+                     truncated: bool = False) -> dict:
+    """The headers of one stored exchange, redacted as described above.
+
+    `response_headers` None = no response head recorded. When a head
+    was recorded but may have been cut short, `response_head_complete`
+    is False: what is listed is real, what is missing is unknown.
+    """
     out: dict = {}
-    resp = split_head(response)
-    if resp is not None and _is_response(resp[0]):
-        out["status_line"] = resp[0]
+    resp = split_head(response, truncated)
+    if resp is not None and _is_response(resp.start):
+        out["status_line"] = resp.start
         out["response_headers"] = [
-            {"name": n, "value": redact_response(n, v)} for n, v in resp[1]]
+            {"name": n, "value": redact_response(n, v)} for n, v in resp.headers]
+        out["response_head_complete"] = resp.complete
     else:
         out["status_line"] = None
         out["response_headers"] = None
-    req = split_head(request)
-    if req is not None and req[0] and not _is_response(req[0]):
-        out["request_line"] = req[0]
+        out["response_head_complete"] = None
+    req = split_head(request, truncated)
+    if req is not None and req.start and not _is_response(req.start):
+        out["request_line"] = req.start
         out["request_headers"] = [
-            {"name": n, "value": redact_request(n, v)} for n, v in req[1]]
+            {"name": n, "value": redact_request(n, v)} for n, v in req.headers]
     else:
         out["request_line"] = None
         out["request_headers"] = None
     return out
 
 
-def index_rows(web_id: int, target_id: int, response: str | None) -> list[dict]:
+#: The marker row written for every exchange whose response head was
+#: recorded COMPLETE. It is what makes an exchange eligible for an
+#: "absent" answer: a head made only of noise headers (or none at all)
+#: still proves HSTS was not sent, while a body-only capture, a cut-short
+#: head, or one past `PER_ROW_CAP` proves nothing. A colon cannot appear
+#: in a real header name, so this can never collide with one; its value
+#: is the status line.
+HEAD_MARKER = ":head"
+
+
+def index_rows(web_id: int, target_id: int, response: str | None,
+               truncated: bool = False) -> list[dict]:
     """Rows for `web_response_headers` from one stored response."""
-    parsed = split_head(response)
-    if parsed is None or not _is_response(parsed[0]):
+    parsed = split_head(response, truncated)
+    if parsed is None or not _is_response(parsed.start):
         return []
     rows: list[dict] = []
-    for name, value in parsed[1]:
+    complete = parsed.complete
+    for name, value in parsed.headers:
         low = name.lower()[:NAME_CAP]
         if low in NOT_INDEXED:
             continue
+        if len(rows) >= PER_ROW_CAP:
+            # Headers past the cap are not recorded, so this exchange can
+            # no longer prove any header ABSENT.
+            complete = False
+            break
         rows.append({"web_address_id": web_id, "target_id": target_id,
                      "name": low,
                      "value": redact_response(low, value)[:VALUE_CAP]})
-        if len(rows) >= PER_ROW_CAP:
-            break
+    if complete:
+        rows.append({"web_address_id": web_id, "target_id": target_id,
+                     "name": HEAD_MARKER, "value": parsed.start[:VALUE_CAP]})
     return rows
 
 
@@ -215,6 +276,8 @@ async def search(session, scope, *, name: str | None = None,
         raise SearchError("`absent` and `value` cannot be combined")
     if not name and not value:
         raise SearchError("give a header `name`, a `value` substring, or both")
+    if name and ":" in name:
+        raise SearchError("a header name cannot contain ':'")
     if name in NOT_INDEXED:
         raise SearchError(
             f"{name!r} is not indexed (it carries no finding and is on "
@@ -228,7 +291,8 @@ async def search(session, scope, *, name: str | None = None,
 
     H = WebResponseHeader
     if absent:
-        any_h = exists().where(H.web_address_id == WebAddress.id)
+        any_h = exists().where(H.web_address_id == WebAddress.id,
+                               H.name == HEAD_MARKER)
         has_n = exists().where(H.web_address_id == WebAddress.id, H.name == name)
         base = (select(WebAddress.id.label("web_id"), Target.host,
                        WebAddress.url, WebAddress.method,
@@ -236,7 +300,8 @@ async def search(session, scope, *, name: str | None = None,
                 .join(Target, Target.id == WebAddress.target_id)
                 .where(*where_t, any_h, ~has_n))
     else:
-        cond = []
+        # The marker rows are bookkeeping, never an answer.
+        cond = [H.name != HEAD_MARKER]
         if name:
             cond.append(H.name == name)
         if value:
@@ -264,7 +329,11 @@ async def search(session, scope, *, name: str | None = None,
     unindexed = int((await session.execute(
         select(func.count()).select_from(WebAddress)
         .join(Target, Target.id == WebAddress.target_id)
-        .where(*where_t, WebAddress.headers_indexed_at.is_(None)))).scalar_one())
+        .where(*where_t, or_(
+            WebAddress.headers_indexed_at.is_(None),
+            # Re-captured since it was indexed (an import filled a
+            # metadata-only row, say): the index is stale until re-swept.
+            WebAddress.updated_at > WebAddress.headers_indexed_at)))).scalar_one())
 
     items = []
     for r in rows:

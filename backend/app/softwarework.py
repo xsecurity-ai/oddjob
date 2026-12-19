@@ -180,7 +180,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     touched: set[int] = set()
     last_id = 0
 
-    def rows_after(n: int):
+    def rows_after(n: int, lock: bool = True):
         q = (select(WebAddress.id, WebAddress.url, WebAddress.title, WebAddress.response,
                     WebAddress.tech, WebAddress.extra, WebAddress.updated_at,
                     # The sealed body and how, so a response encrypted at rest
@@ -189,11 +189,25 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
                     WebAddress.response_enc, WebAddress.enc_alg,
                     WebAddress.enc_key_id, WebAddress.target_id,
                     WebAddress.has_login, WebAddress.fingerprint_rev,
-                    WebAddress.fingerprinted_at, WebAddress.headers_indexed_at)
+                    WebAddress.fingerprinted_at, WebAddress.headers_indexed_at,
+                    WebAddress.truncated)
              .join(Target, Target.id == WebAddress.target_id)
              .where(in_project(project_id), WebAddress.id > last_id)
              .order_by(WebAddress.id).limit(n))
-        return q if dry_run else q.where(_due())
+        if dry_run:
+            return q
+        # Lock the batch's exchanges until this batch commits. Two sweeps
+        # of one project (the background refresh and a manual run) would
+        # otherwise both delete-then-insert the same exchange's header
+        # rows and leave two copies; and an import rewriting an exchange
+        # between our read and our header write would have its newer head
+        # replaced by our older one -- the `_WRITE` timestamp guard only
+        # protects the row's own columns, not the header table. SKIP
+        # LOCKED: a row another sweep holds is its job, not a wait. An
+        # import touching a locked row waits for one batch (100 rows),
+        # which is the cost of the index never disagreeing with the row.
+        q = q.where(_due())
+        return q.with_for_update(of=WebAddress, skip_locked=True) if lock else q
 
     while evaluated < limit:
         size = min(BATCH, limit - evaluated)
@@ -205,7 +219,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         hdr_rows: list[dict] = []
         for (wid, url, title, response, tech, extra, seen,
              response_enc, enc_alg, enc_key_id, tgt_id,
-             login, fp_rev, fp_at, hdr_at) in rows:
+             login, fp_rev, fp_at, hdr_at, cut) in rows:
             last_id = wid
             evaluated += 1
             try:
@@ -227,7 +241,8 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
                 # With no header rows it is outside the search's "absent"
                 # universe, so it is never reported as missing a header.
                 hdr_ids.append(wid)
-                hdr_rows.extend(webheaders.index_rows(wid, tgt_id, response))
+                hdr_rows.extend(webheaders.index_rows(wid, tgt_id, response,
+                                                      bool(cut)))
                 headers_indexed += 1
             if not fp_due:
                 # Due only for its headers: carry the labels as they are.
@@ -269,7 +284,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
     # Stopped at the limit: say whether anything is left, rather than
     # letting a capped answer read as a complete one.
     more = evaluated >= limit and bool(
-        (await session.execute(rows_after(1).with_only_columns(WebAddress.id))).first())
+        (await session.execute(rows_after(1, lock=False).with_only_columns(WebAddress.id))).first())
     return {"rules_revision": fingerprints.REVISION, "dry_run": dry_run,
             "evaluated": evaluated, "matched_exchanges": matched,
             "labels_changed": changed, "more": more,
