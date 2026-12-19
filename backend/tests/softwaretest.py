@@ -730,5 +730,17 @@ check("a registered deployment is visible immediately (write invalidates the cac
       after["total"] == total + 1
       and any(r["software"] == "Cache-buster" for r in after["items"]))
 
+# The catalog list (list_software) is cached the same way and cleared by the
+# same write path. Warm it, add a record, and it must show on the next read
+# rather than waiting out the TTL.
+cat_before = call("/api/software?project=ACME", token=admin).json()
+call("/api/software?project=ACME", token=admin)   # warm the cache
+call("/api/software?project=ACME", "POST",
+     {**doc, "name": "Catalog-buster"}, admin)
+cat_after = call("/api/software?project=ACME", token=admin).json()
+check("a new catalog entry is visible immediately (write invalidates the catalog cache)",
+      cat_after["total"] == cat_before["total"] + 1
+      and any(r["name"] == "Catalog-buster" for r in cat_after["items"]))
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
