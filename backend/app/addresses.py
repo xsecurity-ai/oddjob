@@ -31,6 +31,7 @@ from __future__ import annotations
 import ipaddress
 
 from sqlalchemy import delete, func, inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .hosts import address_refusal
@@ -81,23 +82,58 @@ async def loaded(session: AsyncSession, target: Target) -> list:
     return target.addresses
 
 
-async def _row(session: AsyncSession, project_id: int,
-               value: str) -> TargetAddress:
-    """The project's row for this address, creating it if it is new."""
-    found = (await session.execute(
+async def _find(session: AsyncSession, project_id: int,
+                value: str) -> TargetAddress | None:
+    return (await session.execute(
         select(TargetAddress).where(TargetAddress.project_id == project_id,
                                     TargetAddress.address == value))
-             ).scalar_one_or_none()
+            ).scalar_one_or_none()
+
+
+async def _row(session: AsyncSession, project_id: int,
+               value: str) -> TargetAddress:
+    """The project's row for this address, creating it if it is new.
+
+    **Find-or-create races across transactions, and it did in
+    production.** Two Ghost results resolving to the same address --
+    which kitchen sink on a thousand targets makes routine, since
+    sibling names routinely share one CDN edge or load balancer --
+    both SELECT, both see nothing, both INSERT. The second INSERT
+    blocks on the unique index until the first commits, then raises
+    on `uq_target_address_project_addr`. Unguarded, that IntegrityError
+    poisoned the whole request's session: `submit_result` answered 500
+    and the task's result was thrown away, all over an address row that
+    by then existed and was exactly the one we wanted.
+
+    So the INSERT runs in a SAVEPOINT. A conflict rolls back only the
+    savepoint, and the row the other transaction committed is read
+    back and used -- under READ COMMITTED the re-SELECT is a new
+    snapshot and sees it. (The INSERT only raises once the competing
+    transaction has COMMITTED; had it rolled back instead, our INSERT
+    would have gone through.) If the re-read still finds nothing the
+    conflict was something else, and it is re-raised rather than
+    guessed at. Same shape as the (target_id, external_id) race in
+    `routers/scans.py` (#441).
+    """
+    found = await _find(session, project_id, value)
     if found is not None:
         return found
-    found = TargetAddress(project_id=project_id, address=value,
-                          version=address_version(value))
-    session.add(found)
-    # Flushed here so the row has an id before the link is written, and
-    # so a second attach in the same transaction finds it rather than
-    # queueing a duplicate insert that only fails at commit.
-    await session.flush()
-    return found
+    row = TargetAddress(project_id=project_id, address=value,
+                        version=address_version(value))
+    try:
+        # Flushed here, not at commit, so the row has an id before the
+        # link is written, and so a second attach in the same
+        # transaction finds it rather than queueing a duplicate insert
+        # that only fails at commit.
+        async with session.begin_nested():
+            session.add(row)
+            await session.flush()
+    except IntegrityError:
+        found = await _find(session, project_id, value)
+        if found is None:
+            raise
+        return found
+    return row
 
 
 async def attach(session: AsyncSession, target: Target,
