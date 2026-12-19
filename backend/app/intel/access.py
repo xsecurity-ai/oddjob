@@ -37,7 +37,14 @@ class Access:
             raise IntelError(422, "invalid_target_id", "expected a positive target ID")
         stmt = select(Target).where(Target.id == target_id, self.targets())
         if lock:
-            stmt = stmt.with_for_update(of=Target)
+            # FOR NO KEY UPDATE, not FOR UPDATE. Intel writes only need to
+            # serialise against each other and against `merge` (which
+            # takes FOR UPDATE, and conflicts with this either way). Plain
+            # FOR UPDATE also conflicts with the KEY SHARE lock every
+            # foreign-key INSERT takes on its parent row, so an intel
+            # write queued behind any import still inserting services or
+            # web exchanges under this target (#495).
+            stmt = stmt.with_for_update(of=Target, key_share=True)
         t = (await session.execute(stmt)).scalar_one_or_none()
         if t is None:
             raise IntelError(404, "not_found", "target not found")

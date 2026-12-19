@@ -28,8 +28,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from sqlalchemy import Integer, any_, bindparam, func, select, update
+from sqlalchemy import Integer, any_, bindparam, func, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import audit
@@ -395,8 +396,46 @@ async def plan(session: AsyncSession, src: Target, dst: Target) -> Plan:
     return p
 
 
+#: The warnings `plan` issues when it REFUSES a merge, as opposed to
+#: the ones that only advise. Matched by prefix, here and nowhere else.
+REFUSALS = ("a target cannot", "these targets are")
+
+
+def refused(p: Plan) -> bool:
+    """Whether `p` is a refusal: nothing was (or would be) moved."""
+    return any(w.startswith(REFUSALS) for w in p.warnings)
+
+
+class Busy(Exception):
+    """A row this merge needs is locked by another transaction right now.
+
+    Raised only by `merge(..., wait=False)`. Nothing was written: the
+    merge ran in a savepoint and that savepoint was rolled back. The
+    caller is automatic and the decision that led here is re-derived
+    next time, so the right response is to leave it for then.
+    """
+
+
+#: How long an automatic merge waits on any one lock once it holds both
+#: target rows -- for the web rows, services and findings it moves.
+#: Short, because the caller can always come back later; a person
+#: clicking Merge is the only caller for whom waiting is the point.
+AUTO_LOCK_TIMEOUT = "2s"
+
+
+def _lock_not_available(e: BaseException) -> bool:
+    """Postgres SQLSTATE 55P03 -- NOWAIT refused or lock_timeout fired."""
+    for x in (e, getattr(e, "orig", None),
+              getattr(getattr(e, "orig", None), "__cause__", None)):
+        if x is not None and "55P03" in (getattr(x, "pgcode", None),
+                                         getattr(x, "sqlstate", None)):
+            return True
+    return False
+
+
 async def merge(session: AsyncSession, src: Target, dst: Target,
-                actor: str, keep_name: str | None = None) -> Plan:
+                actor: str, keep_name: str | None = None, *,
+                wait: bool = True) -> Plan:
     """Fold `src` into `dst` and delete it. Caller commits.
 
     Returns the same Plan shape, now describing what was actually done.
@@ -407,23 +446,76 @@ async def merge(session: AsyncSession, src: Target, dst: Target,
     name nobody has authorised. Both names are kept either way: the
     one not carried becomes an alternate name on the survivor, so
     choosing a name moves it rather than losing it.
+
+    `wait=False` is for AUTOMATIC callers (the lookup apply loop and the
+    certificate-naming standing order). The row locks below conflict
+    with every transaction that has inserted a service, web exchange or
+    timeline entry under either target -- a foreign-key insert takes
+    KEY SHARE on the parent row, and FOR UPDATE waits for it -- so on a
+    live estate a merge could queue behind a ghost's entire import.
+    Production measured the lock statement here at 12 s on average, run
+    2.5 times a minute by nobody clicking anything (#495). An automatic
+    merge has nobody waiting on it, so it does not wait: it takes the
+    target rows NOWAIT, bounds every later lock with a short
+    `lock_timeout`, runs in a savepoint, and raises `Busy` -- having
+    written nothing -- if any of that would have blocked.
     """
-    # Share checks and namespace planning must follow acquisition of the same
-    # target-row locks used by intel writes. Order locks for concurrent merges.
     if src.id == dst.id:
         return await plan(session, src, dst)
+    if wait:
+        return await _merge(session, src, dst, actor, keep_name, nowait=False)
+
+    # The engagement guard, checked once BEFORE locking as well as (in
+    # `_merge`) after. A merge this would refuse is refused for as long
+    # as the shares stay as they are, and an automatic caller re-derives
+    # the same decision on every pass -- taking two row locks each time
+    # only to refuse would be the contention above for no work at all.
+    # The authoritative check is still the locked one; this one can only
+    # say no sooner, never yes.
+    if set(await projects_of(session, src.id)) != set(await projects_of(session, dst.id)):
+        return await plan(session, src, dst)
+
+    pg = (await session.connection()).dialect.name == "postgresql"
+    prev = None
+    try:
+        async with session.begin_nested():
+            if pg:
+                # LOCAL to the transaction, so it is undone by the
+                # savepoint rollback if the merge fails; put back by hand
+                # below if it succeeds, so the rest of the caller's
+                # transaction keeps whatever it had before.
+                prev = (await session.execute(text("SHOW lock_timeout"))).scalar()
+                await session.execute(text(
+                    f"SET LOCAL lock_timeout = '{AUTO_LOCK_TIMEOUT}'"))
+            p = await _merge(session, src, dst, actor, keep_name, nowait=True)
+        if pg:
+            await session.execute(text("SELECT set_config('lock_timeout', :v, true)"),
+                                  {"v": prev})
+        return p
+    except DBAPIError as e:
+        if _lock_not_available(e):
+            raise Busy(f"{src.host} or {dst.host} is locked by another "
+                       f"transaction; merge left for the next pass") from e
+        raise
+
+
+async def _merge(session: AsyncSession, src: Target, dst: Target,
+                 actor: str, keep_name: str | None, *, nowait: bool) -> Plan:
+    # Share checks and namespace planning must follow acquisition of the same
+    # target-row locks used by intel writes. Order locks for concurrent merges.
     ids = sorted((src.id, dst.id))
     locked = (await session.scalars(select(Target.id).where(
-        Target.id.in_(ids)).order_by(Target.id).with_for_update())).all()
+        Target.id.in_(ids)).order_by(Target.id)
+        .with_for_update(nowait=nowait))).all()
     if list(locked) != ids:
         return Plan(source=src.host, destination=dst.host,
                     warnings=["these targets are no longer both available; reload before merging"])
     # A concurrent unshare deletes the membership row, not necessarily a
     # target row. Lock these too before rechecking the member sets.
     await session.execute(select(TargetShare.id).where(TargetShare.target_id.in_(ids))
-                          .order_by(TargetShare.id).with_for_update())
+                          .order_by(TargetShare.id).with_for_update(nowait=nowait))
     p = await plan(session, src, dst)
-    if any(w.startswith(("a target cannot", "these targets are")) for w in p.warnings):
+    if refused(p):
         return p
 
     dst_svcs = await _svc_key(session, dst.id)
