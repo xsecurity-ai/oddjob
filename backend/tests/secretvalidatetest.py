@@ -137,7 +137,7 @@ check("a readonly account cannot ask, even confirming", st == 403, st)
 
 st, body = call(f"/api/vulns/{VA}/secret/validate", "POST", {}, token=admin)
 check("without the ROE switch and without a confirmation: refused",
-      st == 403 and "confirm" in json.dumps(body), f"{st} {body}")
+      st == 403 and "confirm" in json.dumps(body), st)
 
 st, _ = call(f"/api/vulns/{VPLAIN}/secret/validate", "POST", {"confirm": True}, token=admin)
 check("a finding with no stored credential has nothing to validate", st == 404, st)
@@ -147,14 +147,14 @@ st, raw = call(f"/api/vulns/{VA}/secret/validate", "POST", {"confirm": True},
                token=admin, raw=True)
 body = json.loads(raw) if st == 202 else {}
 check("confirmed: queued", st == 202 and body.get("status") == "pending"
-      and body.get("basis") == "operator", f"{st} {raw[:200]}")
+      and body.get("basis") == "operator", st)
 check("...and the response carries no credential", FAKE not in raw and "secret" not in body)
 TASK_A = body.get("task_id")
 
 st, again = call(f"/api/vulns/{VA}/secret/validate", "POST", {"confirm": True}, token=admin)
 check("asking twice does not queue twice",
       st == 202 and again.get("already_queued") is True
-      and again.get("task_id") == TASK_A, again)
+      and again.get("task_id") == TASK_A, st)
 
 
 async def task_and_audit():
@@ -166,12 +166,12 @@ async def task_and_audit():
 
 
 kind, args, details = asyncio.run(task_and_audit())
-check("the task is a secret_validate", kind == "secret_validate", kind)
+check("the task is a secret_validate", kind == "secret_validate")
 check("its args name the finding and the basis and nothing else",
-      json.loads(args) == {"vuln_id": VA, "basis": "operator"}, args)
+      json.loads(args) == {"vuln_id": VA, "basis": "operator"})
 check("the value is not in the args", FAKE not in (args or ""))
 check("the confirmation is in the audit log, with a name",
-      any("operator confirmation by root" in (d or "") for d in details), details)
+      any("operator confirmation by root" in (d or "") for d in details))
 check("and the audit entry does not carry the value",
       all(FAKE not in (d or "") for d in details))
 
@@ -193,19 +193,19 @@ def ids(q):
 
 
 st, got = ids("secret_validation=pending")
-check("pending finds the queued one", st == 200 and set(got) == {VA}, got)
+check("pending finds the queued one", st == 200 and set(got) == {VA}, sorted(got))
 st, got = ids("secret_validation=not_run")
-check("not_run finds the untouched secret", set(got) == {VB}, got)
+check("not_run finds the untouched secret", set(got) == {VB}, sorted(got))
 st, got = ids("secret_validation=any")
-check("any finds every secret finding, not the plain one", set(got) == {VA, VB}, got)
+check("any finds every secret finding, not the plain one", set(got) == {VA, VB}, sorted(got))
 st, got = ids("")
 check("a plain finding reads None, not not_run", got.get(VPLAIN) is None
-      and got.get(VB) == "not_run", got)
+      and got.get(VB) == "not_run", sorted(got))
 st, _ = call("/api/vulns?project=SVQ&secret_validation=bogus", token=admin)
 check("an unknown state is refused", st == 422, st)
 st, got = ids("filters=" + urllib.request.quote(json.dumps(
     [{"field": "secret_validation", "op": "equals", "value": "pending"}])))
-check("and the chained filter reaches it too", set(got) == {VA}, got)
+check("and the chained filter reaches it too", set(got) == {VA}, sorted(got))
 
 print("\n--- release to the Ghost, and the verdict coming home ---")
 st, en = call("/api/ghosts?project=SVQ", "POST", {"name": "sv-runner"}, token=admin)
@@ -245,18 +245,20 @@ st, d = call(f"/api/vulns/{VA}", token=admin)
 det = (d or {}).get("secret_validation_detail") or {}
 check("the finding says valid, by whom, contacting what",
       det.get("status") == "valid" and det.get("validator") == "fake-validator"
-      and det.get("contacted") == ["api.fake.acme.example:443"], det)
-check("re-scored: low -> high", d.get("severity") == "high", d.get("severity"))
+      and det.get("contacted") == ["api.fake.acme.example:443"], st)
+check("re-scored: low -> high", d.get("severity") == "high", st)
 check("retitled: (confirmed live)", d.get("title", "").endswith("(confirmed live)"),
-      d.get("title"))
-check("who asked is on the finding", det.get("requested_by") == "root", det)
+      st)
+check("who asked is on the finding", det.get("requested_by") == "root", st)
 st, got = ids("secret_validation=valid")
-check("one click: confirmed-live secrets", set(got) == {VA}, got)
+check("one click: confirmed-live secrets", set(got) == {VA}, sorted(got))
 st, rows = call("/api/secrets?project=SVQ", token=admin)
 row = [r for r in (rows or []) if r["vuln_id"] == VA]
 check("the secrets list carries the validation too",
       row and row[0].get("validation") == "valid"
-      and row[0].get("validation_contacted") == ["api.fake.acme.example:443"], row)
+      and row[0].get("validation_contacted") == ["api.fake.acme.example:443"],
+      # Never the row itself: it carries the credential in clear.
+      f"rows={len(row)}")
 st, _ = call(f"/api/ghosts/tasks/{TASK_A}/secret", key=GKEY)
 check("a finished task is not a standing grant", st == 409, st)
 
@@ -264,7 +266,7 @@ print("\n--- the ROE basis, re-checked at release ---")
 call("/api/projects/SVQ", "PATCH", {"validate_secrets": True}, token=admin)
 st, body = call(f"/api/vulns/{VB}/secret/validate", "POST", {}, token=admin)
 check("with the ROE switch on, no confirmation is needed",
-      st == 202 and body.get("basis") == "roe", body)
+      st == 202 and body.get("basis") == "roe", st)
 TASK_B = body.get("task_id")
 asyncio.run(assign(TASK_B))
 call("/api/projects/SVQ", "PATCH", {"validate_secrets": False}, token=admin)
@@ -275,8 +277,8 @@ st, _ = call(f"/api/ghosts/tasks/{TASK_B}/result", "POST",
 st, d = call(f"/api/vulns/{VB}", token=admin)
 det = (d or {}).get("secret_validation_detail") or {}
 check("a task that ended with no verdict leaves undetermined, not pending",
-      det.get("status") == "undetermined", det)
-check("...and moves no severity", d.get("severity") == "low", d.get("severity"))
+      det.get("status") == "undetermined", st)
+check("...and moves no severity", d.get("severity") == "low", st)
 
 call("/api/projects/SVQ", "PATCH", {"validate_secrets": True}, token=admin)
 st, body = call(f"/api/vulns/{VB}/secret/validate", "POST", {}, token=admin)
@@ -287,7 +289,7 @@ out = {"secret_validation": {"status": "valid", "validator": "fake-cloud",
 call(f"/api/ghosts/tasks/{TASK_C}/result", "POST",
      {"status": "done", "output": json.dumps(out)}, key=GKEY)
 st, d = call(f"/api/vulns/{VB}", token=admin)
-check("a live cloud key goes critical", d.get("severity") == "critical", d.get("severity"))
+check("a live cloud key goes critical", d.get("severity") == "critical", st)
 
 print("\n--- a re-crawl does not demote a verdict ---")
 
