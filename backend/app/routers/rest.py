@@ -218,9 +218,15 @@ async def target_web(project: str, target: str, request: Request,
                      pr: Project = Depends(require_project("readonly")),
                      session: AsyncSession = Depends(get_session)):
     t = await _target(session, pr, target)
+    # The listing's columns only (#470); the bodies are the separate
+    # packet fetch linked below, and loading them here for every
+    # exchange on a crawled host cost gigabytes to print a URL list.
     rows = (await session.execute(
-        select(WebAddress).where(WebAddress.target_id == t.id)
-        .order_by(WebAddress.url))).scalars().all()
+        select(WebAddress.id, WebAddress.method, WebAddress.url,
+               WebAddress.status_code, WebAddress.title, WebAddress.crawled,
+               WebAddress.sources)
+        .where(WebAddress.target_id == t.id)
+        .order_by(WebAddress.url))).all()
     base = f"/api/projects/{pr.code}/targets/{t.host}"
     return {
         "count": len(rows),

@@ -4219,7 +4219,8 @@ def _task_subject(t: AgentTask) -> str | None:
 
 
 async def _auto_decisions(session: AsyncSession, pr: Project, text: str,
-                          fmt: str, target_host: str | None = None) -> dict[str, Decision]:
+                          fmt: str, target_host: str | None = None,
+                          parsed: tuple | None = None) -> dict[str, Decision]:
     """Answers to give a strict import so it can finish unattended.
 
     The unattended path (a Ghost delivering a result, or an operator
@@ -4245,7 +4246,11 @@ async def _auto_decisions(session: AsyncSession, pr: Project, text: str,
     from .. import importers
     from ..scopegate import index_for
     try:
-        _detected, scan = importers.parse(text, fmt, target_host=target_host)
+        # Read-only use of the document, so a caller that already parsed
+        # it (`import_scan_result`, which then hands the same one to
+        # `_run`) passes it in rather than paying for a second parse.
+        _detected, scan = parsed or importers.parse(text, fmt,
+                                                    target_host=target_host)
     except Exception:                              # noqa: BLE001
         # A document that cannot be parsed raises in `_run` anyway; the
         # auto-pass must not be the place it dies. No answers is the same
@@ -7241,8 +7246,20 @@ async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
     its own result, and never raises on a rejected import — a scan that
     ran and could not be filed is still evidence and is kept on the task.
     """
+    from .. import importers
     from .scans import _run
     try:
+        # Parsed ONCE, here, and the document handed to both consumers
+        # below (#470). They each used to parse it themselves -- the
+        # whole crawl decoded twice per result, CPU-bound on the one
+        # event loop every other request is waiting on. A document that
+        # does not parse is left to `_run`, which raises the 422 it
+        # always did, so nothing about a bad result changes.
+        try:
+            parsed = importers.parse(t.output, t.import_as,
+                                     target_host=_task_subject(t))
+        except importers.ImportError_:
+            parsed = None
         # Strict mode with no decisions surveys every unknown host and
         # writes nothing — which is right for a file from the wrong
         # project, but wrong for an estate scoped by CIDR whose scan
@@ -7254,8 +7271,11 @@ async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
                          actor, mode="strict",
                          decisions=await _auto_decisions(
                              session, pr, t.output, t.import_as,
-                             target_host=_task_subject(t)),
-                         target_host=_task_subject(t))
+                             target_host=_task_subject(t), parsed=parsed),
+                         target_host=_task_subject(t), parsed=parsed)
+        # Dropped before the bookkeeping below, so the parsed document
+        # is not held alive across the commit.
+        parsed = None
         imported = json.loads(res.model_dump_json())
         # Said in the log as well as carried in the result. This
         # is the unattended path -- a nuclei template release

@@ -28,8 +28,14 @@ PREFIX = "skill:"
 async def _signals(session: AsyncSession, target_id: int):
     svcs = (await session.execute(
         select(Service).where(Service.target_id == target_id))).scalars().all()
+    # Only the three columns the signals read (#470). A plain
+    # `select(WebAddress)` loads every captured request and response
+    # body on the host -- a crawled site is thousands of exchanges of up
+    # to 2 MB each -- and the software worker runs this for every target
+    # a fingerprint sweep touches, in one session that keeps them all.
     webs = (await session.execute(
-        select(WebAddress).where(WebAddress.target_id == target_id))).scalars().all()
+        select(WebAddress.url, WebAddress.title, WebAddress.webserver)
+        .where(WebAddress.target_id == target_id))).all()
     return skillindex.host_signals(
         [{"port": s.port, "name": s.name, "product": s.product,
           "version": s.version, "banner": s.banner} for s in svcs],

@@ -188,6 +188,9 @@ SUITES = [
     # merges that give up on a busy row instead of queueing behind it.
     # Postgres locks, asserted against Postgres.
     "tests/rowlocktest.py",
+    # #470: a crawl import's memory scales with the crawl, not with
+    # every asset body the engagement holds. tracemalloc, real Postgres.
+    "tests/ingestmemtest.py",
     "tests/sharetest.py",
     "tests/ipv6test.py",
     "tests/colortest.py",
