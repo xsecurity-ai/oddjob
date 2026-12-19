@@ -242,3 +242,51 @@ async def init_db() -> None:
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with SessionLocal() as session:
         yield session
+
+
+async def release(session: AsyncSession, *, discard: bool = False,
+                  reload=None) -> None:
+    """End `session`'s transaction before a long await -- a model call.
+
+    A request that reads, then awaits a model for tens of seconds, then
+    writes, otherwise holds one transaction across the whole round-trip:
+    the connection sits `idle in transaction`, the xmin horizon is pinned
+    so vacuum reclaims nothing on any table, and since #512 Postgres kills
+    the backend at `idle_in_transaction_session_timeout`, so a slow model
+    that DID answer fails on the next statement (#522, #524). The session
+    stays usable afterwards: its next statement begins a fresh, short
+    transaction.
+
+    `discard=False` commits whatever the transaction holds -- the choice
+    for a caller that would have committed it at the end anyway (the web
+    chat commits its turn and everything before it). Because the session
+    factory sets `expire_on_commit=False`, a commit leaves every loaded
+    object usable with no lazy load afterwards.
+
+    `discard=True` rolls back instead -- for a handler that never commits
+    its own session, so anything left pending (a tool that failed partway)
+    must not become durable here (the Slack handler). A failed commit
+    also ends in a rollback: a transaction a tool's error left aborted
+    cannot be committed, and must not poison every later statement.
+
+    A rollback EXPIRES every loaded object, which would turn the caller's
+    next attribute read into a lazy load -- an error under asyncio. So
+    after one, `reload` (an async callable) re-reads whatever the caller
+    keeps using, and that read is then committed too, so nothing is left
+    open behind it.
+    """
+    if not session.in_transaction():
+        return
+    if not discard:
+        try:
+            await session.commit()
+            return
+        except Exception:                                   # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).warning(
+                "commit before a model call failed; rolling back",
+                exc_info=True)
+    await session.rollback()
+    if reload is not None:
+        await reload()
+        await session.commit()

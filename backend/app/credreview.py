@@ -239,6 +239,18 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
             "Try automatic preparation or inspect the trace privately.",
         )
     messages = [{"role": "user", "content": content}]
+    # Everything the prompt and the usage row need is in plain values
+    # now (`chain`, `content`, `pr.id`), so end the request's transaction
+    # before the provider is awaited (#524). The route's reads (project,
+    # recording, ACL, provider settings, spend) would otherwise leave the
+    # connection `idle in transaction` for the whole round-trip. Nothing
+    # is pending -- the route committed its audit row already -- so this
+    # commit writes nothing, and `expire_on_commit=False` keeps `pr` and
+    # `job` readable without a lazy load.
+    from .db import release
+
+    if session is not None:      # the contract tests drive it sessionless
+        await release(session)
     reply = None
     started = datetime.now(UTC)
     for provider, token, model, _source, base_url, _cfg in chain:

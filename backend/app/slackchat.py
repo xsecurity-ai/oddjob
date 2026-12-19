@@ -970,13 +970,22 @@ class Incoming:
     history: list[dict] = field(default_factory=list)
 
 
-async def model_chat(session, project, system: str, tools):
+async def model_chat(session, project, system: str, tools, *, user=None):
     """-> (chat, error), where `chat` is `async (messages) -> (text, history)`.
 
     The whole model call reduced to one callable, so `answer_asks` —
     which carries the "answer everything" guarantee — depends on a
     function signature and not on a provider. A test substitutes its own
     and the guarantee is exercised with no key and no network.
+
+    No transaction on `session` is held while the model is asked (#524):
+    it is ended before every model call and after every tool call, so a
+    reply -- several rounds, plus the follow-ups `answer_asks` makes --
+    never leaves the connection `idle in transaction`. Ended by ROLLBACK,
+    because this handler never commits its session: a tool's own writes
+    are committed by the tool, and anything one leaves pending must not
+    become durable here. A rollback expires `project` and `user` (the
+    tools' closures read both), so they are re-read straight after.
     """
     from .agent.budget import fit as budget_fit
     from .agent.providers import anthropic_chat, openai_chat
@@ -992,6 +1001,25 @@ async def model_chat(session, project, system: str, tools):
                       "cannot answer. Set one in Site Config → Agent.")
     steps = max(1, min(int(cfg.get("agent.max_steps") or 12), 50))
     budget = int(cfg.get("agent.context_tokens") or 0)
+
+    from .db import release
+
+    async def _reload():
+        if project is not None:
+            await session.refresh(project)
+        if user is not None:
+            await session.refresh(user)
+
+    async def _end():
+        await release(session, discard=True, reload=_reload)
+
+    async def run_tool_short(tool, args):
+        # Each tool call in its own short transaction, with the same
+        # tool (and so the same per-project ACL closure) as before.
+        try:
+            return await run_tool(tool, args)
+        finally:
+            await _end()
 
     async def chat(messages):
         # The same ceiling the HTTP path applies, from the same
@@ -1011,13 +1039,14 @@ async def model_chat(session, project, system: str, tools):
         gate_ctx = _gate.GateContext(
             project_id=(project.id if project else None),
             session_id=None, turbo=False)
+        await _end()
         with _gate.active(gate_ctx):
             if provider == "anthropic":
                 r = await anthropic_chat(token, model, system, messages, tools,
-                                         run_tool, steps)
+                                         run_tool_short, steps)
             else:
                 r = await openai_chat(token, model, system, messages, tools,
-                                      run_tool, steps, base_url=base_url)
+                                      run_tool_short, steps, base_url=base_url)
         # The Slack path has no AgentSession and does not commit the
         # handling session, so the usage row lands on its own, in its
         # own short-lived session -- the spend is a project's either way.
@@ -1083,7 +1112,8 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
             reach=(GHOST_ON if any(t.name == "task_ghost" for t in tools)
                    else ""),
             writes=writes) + SLACK_RULES
-        chat, err = await model_chat(session, pr, system, tools)
+        chat, err = await model_chat(session, pr, system, tools,
+                                     user=authz.user)
         if chat is None:
             return err
         # One nonce for the whole exchange: the follow-up turn has to
