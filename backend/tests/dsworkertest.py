@@ -84,7 +84,7 @@ def token(alphabet: str, n: int) -> str:
 # `implausible_secret` must drop (a URL, a digest-length hex).
 B64 = string.ascii_letters + string.digits + "+/"
 AKID = "AK" + "IA" + token(string.ascii_uppercase + "234567", 16)
-SECRET_FIXTURE = "\n".join([
+CONFIG_FIXTURE = "\n".join([
     "// ACME portal config -- synthetic test fixture",
     f'var awsKey = "{AKID}";',
     f'var aws_secret_access_key = "{token(B64, 40)}";',
@@ -103,8 +103,26 @@ BLOB_FIXTURE = "\n".join(
 
 HEAVY = [(100 + i, f"static/js/chunk-{i}.acme.min.js", minified_bundle(1536))
          for i in range(4)]
+# detect-secrets' config/YAML transformers, CRLF lines, and a non-text
+# extension it refuses by name -- each a branch of `scan_file` that the
+# in-memory scan has to reproduce.
+YAML_FIXTURE = "\r\n".join([
+    "# ACME service settings -- synthetic",
+    "service:",
+    f"  password: {token(string.ascii_letters + string.digits, 24)}",
+    f"  api_key: '{token(B64, 40)}'",
+    f"  aws_access_key_id: {'AK' + 'IA' + token(string.ascii_uppercase + '234567', 16)}",
+])
+INI_FIXTURE = "\n".join([
+    "[acme]",
+    f"password = {token(string.ascii_letters + string.digits, 22)}",
+    f"token = {token(B64, 44)}",
+])
 FIXTURES = [
-    (1, "src/config.js", SECRET_FIXTURE),
+    (1, "src/config.js", CONFIG_FIXTURE),
+    (4, "deploy/acme.yaml", YAML_FIXTURE),
+    (5, "conf/acme.ini", INI_FIXTURE),
+    (6, "img/logo.png", CONFIG_FIXTURE),
     (2, "static/js/sprites.js", BLOB_FIXTURE),
     (3, "index.html", "<html><body>ACME</body></html>"),
 ]
@@ -141,6 +159,21 @@ async def lag_beside(coro_fn):
         stop.set()
         await t
     return result, max(gaps)
+
+
+def file_based_reference(path, body):
+    """detect-secrets' own `scan_file` over a REAL file -- what the sweep
+    did before the in-memory scan -- through the same post-processing.
+    The yardstick for `_ds_in_memory`."""
+    from detect_secrets.core import scan as ds_scan
+    from detect_secrets.settings import default_settings
+    with tempfile.TemporaryDirectory(prefix="oddjob-ds-") as d:
+        fp = os.path.join(d, "subject" + (os.path.splitext(path)[1][:8] or ".txt"))
+        with open(fp, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write(body)
+        with default_settings():
+            return AS._drop_entropy_blobs(
+                path, AS._findings_from(path, ds_scan.scan_file(fp)))
 
 
 def as_dicts(found):
@@ -182,6 +215,14 @@ async def main():
         got = as_dicts(found[fid])
         check(f"identical findings for {path}", got == want,
               f"{len(got)} finding(s)" if got == want else (got, want))
+        ref = as_dicts(file_based_reference(path, body))
+        check(f"...and identical to detect-secrets' scan_file over a real "
+              f"file for {path}", got == ref,
+              f"{len(ref)} finding(s)" if got == ref else (got, ref))
+    check("the YAML/INI fixtures exercise the transformers (they find things)",
+          bool(found[4]) and bool(found[5]), (len(found[4]), len(found[5])))
+    check("a non-text extension is refused by name, as scan_file refuses it",
+          found[6] == [], found[6])
     cfg = found[1]
     rules = {f.rule for f in cfg}
     check("the named AWS key shape is found", "AWS Access Key" in rules, rules)
@@ -191,14 +232,14 @@ async def main():
           not any(f.secret and "acme.example" in f.secret for f in cfg))
     check("a lone CR keeps the line numbering of the in-process scan",
           [f.line for f in cfg] == [f.line for f in AS.scan_detect_secrets(
-              "src/config.js", SECRET_FIXTURE)])
+              "src/config.js", CONFIG_FIXTURE)])
     blob_rules = {f.rule for f in found[2]}
     check("a generated file's entropy strings are dropped, its named key kept",
           blob_rules == {"AWS Access Key"}, blob_rules)
     check("fingerprints are the in-process ones",
           {f.fingerprint for f in cfg}
           == {f.fingerprint for f in AS.scan_detect_secrets("src/config.js",
-                                                             SECRET_FIXTURE)})
+                                                             CONFIG_FIXTURE)})
 
     # --- reuse, not one process per file ------------------------------------
     check("one worker served the whole batch (and the warm-up)",
@@ -221,7 +262,7 @@ async def main():
 
     # --- retired after max_files, so its high-water mark does not stay ------
     short = DW.DetectSecretsWorker(max_files=2)
-    for fid, path, body in FIXTURES * 2:
+    for fid, path, body in FIXTURES[:3] * 2:
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, f"{fid}.js")
             with open(p, "w") as fh:

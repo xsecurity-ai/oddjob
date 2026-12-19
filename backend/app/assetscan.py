@@ -613,65 +613,129 @@ def detect_secrets_strict(path: str, body: str,
     so this is not safe to run concurrently in one process. The sweep
     calls it from ONE worker process, one file at a time.
     """
-    import tempfile
-
-    from detect_secrets.core import scan as ds_scan
     from detect_secrets.settings import default_settings
 
+    with default_settings():
+        return _drop_entropy_blobs(
+            path, _findings_from(path, _ds_in_memory(path, body), limit))
+
+
+#: The detect-secrets file filter that asks "does this path exist on
+#: disk?". There is no file here -- the text is scanned in memory -- so
+#: it would refuse every subject. Every other file filter still runs.
+_DS_DISK_FILTER = "detect_secrets.filters.common.is_invalid_file"
+
+
+def _ds_in_memory(path: str, body: str):
+    """detect-secrets' `scan_file`, over text in memory instead of a file.
+
+    The body used to be written to a temporary file first, only so that
+    `scan_file` could open it again: a client's bundle, credentials and
+    all, put on disk a second time for no reason. This is the same
+    sequence `scan_file` runs in detect-secrets 1.5 -- file-name filters,
+    the config/YAML transformers, the line plugins with their filters,
+    then the eager transformers only if the first pass found nothing --
+    with the lines coming from a named in-memory stream. `dsworkertest`
+    holds it equal to `scan_file` over a real file, finding for finding.
+
+    Must be called inside `default_settings()`.
+    """
+    import io
+
+    from detect_secrets.core import scan as ds_scan
+    from detect_secrets.transformers import get_transformed_file
+    from detect_secrets.util.inject import call_function_with_arguments
+
+    # "subject" + the real extension, never the real name: the name
+    # decides which filters apply (lock files, swagger files, non-text
+    # extensions), so it is held constant for stable results.
+    name = "subject" + (os.path.splitext(path)[1][:8] or ".txt")
+    for fn in ds_scan.get_filters_with_parameter("filename"):
+        if getattr(fn, "path", "") == _DS_DISK_FILTER:
+            continue
+        try:
+            if call_function_with_arguments(fn, filename=name):
+                return
+        except TypeError:
+            # Not a file-name-only filter; the line pass applies it.
+            continue
+
+    class _Named(io.StringIO):
+        pass
+
+    # Through UTF-8 with replacement, as the file round trip did, so a
+    # lone surrogate reads the same; newline=None gives `open()`'s
+    # universal newlines, which is what numbered the lines before.
+    stream = _Named(body.encode("utf-8", "replace").decode("utf-8"),
+                    newline=None)
+    stream.name = name                       # type: ignore[attr-defined]
+
+    def passes():
+        lines = get_transformed_file(stream)
+        if not lines:
+            stream.seek(0)
+            lines = stream.readlines()
+        yield lines
+        stream.seek(0)
+        lines = get_transformed_file(stream, use_eager_transformers=True)
+        if lines:
+            yield lines
+
+    for lines in passes():
+        found = False
+        for sec in ds_scan._process_line_based_plugins(
+                lines=list(enumerate(lines, start=1)), filename=name):
+            found = True
+            yield sec
+        if found:
+            break
+
+
+def _findings_from(path: str, secrets, limit: int = MAX_PER_FILE
+                   ) -> list[Finding]:
+    """detect-secrets' PotentialSecrets -> our Findings, filtered."""
     out: list[Finding] = []
-    with tempfile.TemporaryDirectory(prefix="oddjob-ds-") as d:
-        # "subject" + the real extension, never the real name: the
-        # name decides which detect-secrets filters apply (lock files,
-        # swagger files), so it is held constant for stable results.
-        fp = os.path.join(d, "subject" + (os.path.splitext(path)[1][:8]
-                                          or ".txt"))
-        with open(fp, "w", encoding="utf-8", errors="replace") as fh:
-            fh.write(body)
-        with default_settings():
-            for sec in ds_scan.scan_file(fp):
-                kind = str(sec.type)
-                entropy = kind in _ENTROPY_TYPES
-                why = implausible_secret(
-                    getattr(sec, "secret_value", "") or "", kind)
-                if why:
-                    # Dropped, not downgraded. A finding that is
-                    # definitely not a credential is not a weak
-                    # finding, it is noise, and the operator
-                    # reviewing 182 of these found every one a
-                    # false positive.
-                    log.debug("assetscan: dropped %s in %s: %s",
-                              kind, path, why)
-                    continue
-                out.append(Finding(
-                    scanner="detect-secrets", rule=kind,
-                    title=f"{kind} in {path}"[:1000],
-                    severity="low" if entropy else "high",
-                    path=path, line=sec.line_number,
-                    detail=(
-                        f"Detector: {kind}. "
-                        + ("Found by entropy, not by a known credential "
-                           "shape -- minified JavaScript contains a lot "
-                           "of high-entropy text that is not a secret, "
-                           "so this needs an eye on it. "
-                           if entropy else
-                           "Matches a known credential shape. ")
-                        + "The full value is stored against this "
-                          "finding and is shown by the Reveal button, "
-                          "which is recorded in the audit log.")[:4000],
-                    # On the secret's own hash, which
-                    # detect-secrets already computes, so the
-                    # same credential is one finding across
-                    # files and sweeps and the value is never
-                    # written down.
-                    fingerprint=fingerprint("detect-secrets", kind,
-                                            sec.secret_hash),
-                    # detect-secrets keeps the value on the
-                    # object; `secret_hash` is what it reports
-                    # by default, and the raw string is here.
-                    secret=getattr(sec, "secret_value", None)))
-                if len(out) >= limit:
-                    break
-    return _drop_entropy_blobs(path, out)
+    for sec in secrets:
+        kind = str(sec.type)
+        entropy = kind in _ENTROPY_TYPES
+        if implausible_secret(getattr(sec, "secret_value", "") or "", kind):
+            # Dropped, not downgraded. A finding that is definitely
+            # not a credential is not a weak finding, it is noise, and
+            # the operator reviewing 182 of these found every one a
+            # false positive. Logged by detector and file only: the
+            # reason is computed FROM the value, and nothing derived
+            # from a candidate credential goes to the log.
+            log.debug("assetscan: dropped an implausible %s in %s",
+                      kind, path)
+            continue
+        out.append(Finding(
+            scanner="detect-secrets", rule=kind,
+            title=f"{kind} in {path}"[:1000],
+            severity="low" if entropy else "high",
+            path=path, line=sec.line_number,
+            detail=(
+                f"Detector: {kind}. "
+                + ("Found by entropy, not by a known credential "
+                   "shape -- minified JavaScript contains a lot "
+                   "of high-entropy text that is not a secret, "
+                   "so this needs an eye on it. "
+                   if entropy else
+                   "Matches a known credential shape. ")
+                + "The full value is stored against this "
+                  "finding and is shown by the Reveal button, "
+                  "which is recorded in the audit log.")[:4000],
+            # On the secret's own hash, which detect-secrets already
+            # computes, so the same credential is one finding across
+            # files and sweeps and the value is never written down.
+            fingerprint=fingerprint("detect-secrets", kind,
+                                    sec.secret_hash),
+            # detect-secrets keeps the value on the object;
+            # `secret_hash` is what it reports by default, and the raw
+            # string is here.
+            secret=getattr(sec, "secret_value", None)))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _drop_entropy_blobs(path: str, found: list[Finding]) -> list[Finding]:
