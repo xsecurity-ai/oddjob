@@ -2790,6 +2790,9 @@ class PocDetail(BaseModel):
     approved_by: str | None = None
     approved_at: str | None = None
     target_url: str | None
+    #: The operator's script path and notes (PocEdit can change both).
+    path: str | None = None
+    notes: str | None = None
     exit_code: int | None
     verdict: str | None
     validated_at: str | None
@@ -2857,8 +2860,9 @@ async def _last_poc_run(session: AsyncSession, project_id: int,
 class PocEdit(BaseModel):
     """What an operator may change about a proof by hand.
 
-    The template, the title, the target, and the finding it proves --
-    nothing that would make the row claim a RESULT. `exit_code`,
+    The template, the title, the target, the finding it proves, and
+    the descriptive `path`/`notes` -- nothing that would make the row
+    claim a RESULT. `exit_code`,
     `validated_at` and `verdict` are what a RUN produced and are not
     editable: a proof whose verdict can be typed in is not evidence of
     anything.
@@ -2877,6 +2881,13 @@ class PocEdit(BaseModel):
     #: The finding this proof proves, on the SAME target. Send null to
     #: unlink; omit to leave the link unchanged. Validated server-side.
     vuln_id: int | None = None
+    #: Where the proof's script lives on the operator's side, and the
+    #: free-text notes. Both are descriptive columns -- neither claims a
+    #: result -- and until #493 no write path reached them, so renaming a
+    #: script meant editing the database by hand. Omit to leave as is;
+    #: send null or an empty string to clear.
+    path: str | None = Field(default=None, max_length=1000)
+    notes: str | None = Field(default=None, max_length=200_000)
 
 
 async def _poc_for(session: AsyncSession, poc_id: int,
@@ -2910,7 +2921,7 @@ async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
         approved_by=approver if script else None,
         approved_at=(poc.approved_at.isoformat()
                      if script and poc.approved_at else None),
-        target_url=poc.target_url,
+        target_url=poc.target_url, path=poc.path, notes=poc.notes,
         exit_code=poc.exit_code, verdict=poc.verdict,
         validated_at=poc.validated_at.isoformat() if poc.validated_at else None,
         updated_at=poc.updated_at.isoformat() if poc.updated_at else None)
@@ -2978,6 +2989,13 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
         poc.title = body.title.strip()[:500] or poc.title
     if body.target_url is not None:
         poc.target_url = body.target_url.strip()[:2000] or None
+    # `model_fields_set`, not `is not None`, so an explicit null clears
+    # the column while an omitted field leaves it alone. Neither of these
+    # is a script edit, so neither touches the verdict.
+    if "path" in body.model_fields_set:
+        poc.path = (body.path or "").strip()[:1000] or None
+    if "notes" in body.model_fields_set:
+        poc.notes = (body.notes or "").strip() or None
     # Linking is not a script edit. `model_fields_set` tells an explicit
     # null (unlink) from an omitted field (leave as is), and a link to a
     # finding on another target is refused the same way create is. This

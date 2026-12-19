@@ -1932,6 +1932,82 @@ check("a run against an out-of-scope URL is refused before it queues",
 check("poc_status on a proof from another engagement is not found",
       "error" in run(M.poc_status("MCPT", pr_["poc_id"])))
 
+# ------------------------------------------- linking a proof to its finding
+# Issue #493: the REST API could link a proof to the finding it proves
+# (PocCreate.vuln_id, PATCH /api/pocs/{id}) and the MCP surface could
+# not, so a proof filed over MCP always landed unlinked and a renamed
+# script path had to be fixed in the database by hand.
+print("\n--- create_poc / edit_poc link proofs to findings ---")
+call("/api/targets?project=MCPR", "POST",
+     {"host": "other.acme.example", "ip_addresses": ["198.51.100.21"]},
+     token=admin)
+_fv = run(M.add_finding("MCPR", "app.acme.example", "Admin panel exposed",
+                        severity="high"))
+_FV = (_fv or {}).get("id")
+_fo = run(M.add_finding("MCPR", "other.acme.example", "Elsewhere",
+                        severity="low"))
+_FO = (_fo or {}).get("id")
+check("fixtures: a finding on each of two targets", _FV and _FO, f"{_fv} {_fo}")
+
+_cp = run(M.create_poc("MCPR", "app.acme.example", "Linked at create",
+                       vuln_id=_FV))
+check("create_poc links to a same-target finding",
+      (_cp or {}).get("vuln_id") == _FV, _cp)
+_cx = run(M.create_poc("MCPR", "app.acme.example", "Cross-target",
+                       vuln_id=_FO))
+check("create_poc refuses a finding on another target",
+      (_cx or {}).get("error") == "HTTP 422", _cx)
+_cu = run(M.create_poc("MCPR", "app.acme.example", "Unlinked",
+                       path="pocs/old_name.py", notes="first draft"))
+check("create_poc without vuln_id still records an unlinked proof",
+      (_cu or {}).get("id") and (_cu or {}).get("vuln_id") is None, _cu)
+_UID = (_cu or {}).get("id")
+
+# The confirmed proof from run_poc_template above: linking it must not
+# cost it its verdict, which is the whole reason template is optional.
+_e1 = run(M.edit_poc("MCPR", pr_["poc_id"], vuln_id=_FV))
+check("edit_poc links an existing confirmed proof",
+      _e1.get("vuln_id") == _FV, _e1)
+check("...and keeps its confirmation",
+      _e1.get("exit_code") == 0 and "Confirmed" in (_e1.get("state") or ""),
+      _e1)
+_lv = call(f"/api/vulns/{_FV}?project=MCPR", token=admin)[1] or {}
+check("...and the finding now has a proof against it",
+      _lv.get("poc_id") in (pr_["poc_id"], (_cp or {}).get("id")),
+      _lv.get("poc_id"))
+_e2 = run(M.edit_poc("MCPR", pr_["poc_id"], vuln_id=_FO))
+check("edit_poc refuses a finding on another target",
+      _e2.get("error") == "HTTP 422", _e2)
+
+_e3 = run(M.edit_poc("MCPR", _UID, path="pocs/admin_panel.py",
+                     notes="renamed", title="Admin panel proof"))
+check("edit_poc updates path, notes and title",
+      _e3.get("path") == "pocs/admin_panel.py" and _e3.get("notes") == "renamed"
+      and _e3.get("title") == "Admin panel proof", _e3)
+check("...and leaves the link it was not given alone",
+      _e3.get("vuln_id") is None, _e3)
+_e4 = run(M.edit_poc("MCPR", _UID, vuln_id=_FV))
+_e5 = run(M.edit_poc("MCPR", _UID, unlink=True))
+check("edit_poc unlink=True clears a link",
+      _e4.get("vuln_id") == _FV and _e5.get("vuln_id") is None,
+      f"{_e4.get('vuln_id')} -> {_e5.get('vuln_id')}")
+check("...without touching path/notes it was not given",
+      _e5.get("path") == "pocs/admin_panel.py" and _e5.get("notes") == "renamed",
+      _e5)
+_e6 = run(M.edit_poc("MCPR", _UID, notes=""))
+check("an empty string clears notes", _e6.get("notes") is None, _e6)
+check("vuln_id and unlink together are refused before the server",
+      "error" in run(M.edit_poc("MCPR", _UID, vuln_id=_FV, unlink=True)))
+check("an edit with nothing in it is refused before the server",
+      "error" in run(M.edit_poc("MCPR", _UID)))
+check("edit_poc on a proof from another engagement is not found",
+      "error" in run(M.edit_poc("MCPT", _UID, title="nope")))
+check("poc_status now carries vuln_id, path and notes",
+      {"vuln_id", "path", "notes"} <= set(run(M.poc_status("MCPR", _UID))))
+check("edit_poc is a write tool, recorded MCP-only",
+      M.MANIFEST["edit_poc"].writes and "edit_poc" in MCP_ONLY
+      and M.MANIFEST["edit_poc"].agent_equivalent is None)
+
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
