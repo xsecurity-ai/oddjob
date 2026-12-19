@@ -79,6 +79,26 @@ from app.models import Project, Target, TargetAddress, target_address_links  # n
 ADDR = "203.0.113.7"
 
 
+def insert_blocked(timeout: float) -> bool:
+    """-> True once some backend is waiting on a lock in an INSERT into
+    target_addresses; False if that never happens within `timeout`."""
+    import time
+
+    from _pg import connect
+    deadline = time.monotonic() + timeout
+    with connect() as con:
+        while time.monotonic() < deadline:
+            n = con.execute(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock' "
+                "AND query ILIKE 'INSERT INTO target_addresses%'").fetchone()[0]
+            if n:
+                return True
+            time.sleep(0.05)
+    return False
+
+
 async def target(s, host):
     pid = (await s.execute(select(Project.id).where(
         Project.code == "ADDRRACE"))).scalar_one()
@@ -99,8 +119,14 @@ async def race():
         # B starts while A's row is invisible to it: its SELECT misses
         # and its INSERT waits on A's index entry.
         task = asyncio.create_task(addresses.attach(b, tb, [ADDR]))
-        await asyncio.sleep(1.0)
-        check("B is blocked behind A's uncommitted insert", not task.done())
+        # "Not done yet" would not prove B reached the INSERT: a slow
+        # start would let A commit first, B's SELECT would then find the
+        # row, and this would pass against the unfixed code too. So ask
+        # Postgres: wait until it reports an INSERT into target_addresses
+        # blocked on a lock, and only then let A commit.
+        blocked = await asyncio.to_thread(insert_blocked, 15.0)
+        check("Postgres reports B's INSERT blocked behind A's", blocked)
+        check("B has not finished while blocked", not task.done())
 
         await a.commit()
         try:
