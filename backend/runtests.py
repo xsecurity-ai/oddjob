@@ -173,6 +173,9 @@ SUITES = [
     # and the per-project noise governor profile.
     "tests/taskbudgettest.py",
     "tests/claimracetest.py",
+    # Server + DB: two transactions find-or-creating one address row;
+    # the loser must reuse the winner's row, not 500 the Ghost result.
+    "tests/addressracetest.py",
     "tests/enumeratetest.py",
     "tests/scopetest.py",
     "tests/collateraltest.py",
