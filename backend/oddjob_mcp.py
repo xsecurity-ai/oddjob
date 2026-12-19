@@ -1855,6 +1855,7 @@ async def port_summary(project: str | None = None, top: int = 20,
 #: window. `get_vuln` returns it for the one being looked at.
 _VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
              "protocol", "external_id", "scanner", "lifecycle", "poc_state",
+             "secret_validation",
              "created_at", "last_seen_at")
 
 
@@ -1862,6 +1863,7 @@ _VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
 async def list_vulns(project: str | None = None, host: str | None = None,
                      severity: str | None = None, search: str | None = None,
                      triage: str | None = None, title: str | None = None,
+                     secret_validation: str | None = None,
                      limit: int = 100) -> Any:
     """Vulnerabilities, one row per (finding, host), without the evidence.
 
@@ -1869,7 +1871,9 @@ async def list_vulns(project: str | None = None, host: str | None = None,
     needs_investigating|true_positive|false_positive|verified_benign --
     pass needs_investigating for what is still to be looked at. `title`
     is an exact match (one family of findings); `search` is a substring
-    over host, title, description and external id.
+    over host, title, description and external id. `secret_validation`
+    keeps only secret findings in that state: valid|invalid|undetermined|
+    skipped|pending|not_run|any -- `valid` is "confirmed-live secrets".
 
     Each row carries its `id`. Read why the scanner fired with
     get_vuln(id), then record a verdict with triage_vulns or move the
@@ -1881,8 +1885,31 @@ async def list_vulns(project: str | None = None, host: str | None = None,
                             params={"limit": 20000, "project": project,
                                     "host": host, "severity": severity,
                                     "title": title, "q": search,
+                                    "secret_validation": secret_validation,
                                     "filters": filters}),
                  _VULN_ROW, limit)
+
+
+@tool(agent_equivalent="validate_finding_secret", writes=True)
+async def validate_finding_secret(vuln_id: int) -> Any:
+    """Ask a project Ghost to check whether one secret finding's key is live.
+
+    Runs the allow-listed, GET-only validator for the credential's kind
+    against that provider's one fixed host; the verdict (valid | invalid |
+    undetermined | skipped), the validator and the hosts contacted land on
+    the finding, and it is re-scored (valid -> high, or critical for a
+    cloud/admin kind; invalid -> low). Read the outcome with
+    get_vuln(id).secret_validation_detail, or list_vulns(
+    secret_validation="valid").
+
+    Needs `user` on the finding, AND the engagement's rules of engagement
+    must permit secret validation. Where they do not, this is refused: an
+    operator confirms a one-off validation in the UI, with their name on
+    the audit entry -- this tool cannot assert that confirmation. It
+    never returns the credential, and nothing on this server does.
+    """
+    return await _req("POST", f"/api/vulns/{int(vuln_id)}/secret/validate",
+                      json={"confirm": False})
 
 
 @tool(agent_equivalent="get_finding")

@@ -27,6 +27,7 @@ from .. import (
     pocscript,
     pocwork,
     secretcrypto,
+    secretvalidate,
     slack,
     timeline,
     trafficcrypto,
@@ -215,6 +216,14 @@ _POC_LABEL = case(
      pocwork.CONFIRMED),
     else_=pocwork.UNCONFIRMED)
 
+#: One finding's secret-validation word, as a correlated subquery so a
+#: chained filter can compare it like a column.
+_SECRET_STATE = (
+    select(func.coalesce(FindingSecret.validation_status,
+                         secretvalidate.NOT_RUN))
+    .where(FindingSecret.vuln_id == Vuln.id)
+    .correlate(Vuln).limit(1).scalar_subquery())
+
 #: What a chained column filter may reference.
 #:
 #: **Starts from `SORTABLE` and then overrides two of them**, which is
@@ -230,6 +239,10 @@ _POC_LABEL = case(
 #: the UI sent against a CASE returning 0, 1 or 2.
 FILTERABLE = {
     **SORTABLE,
+    # A secret finding's validation state (issue #444), the word the
+    # column shows. NULL for a finding that is not a secret; "not_run"
+    # for one nobody has validated.
+    "secret_validation": _SECRET_STATE,
     "severity": Vuln.severity,
     "poc_state": _POC_LABEL,
     "description": Vuln.description,
@@ -238,7 +251,8 @@ FILTERABLE = {
 
 
 def _vuln_out(row, sweeps: dict | None = None,
-              pocs: dict | None = None) -> VulnOut:
+              pocs: dict | None = None,
+              secret_states: dict | None = None) -> VulnOut:
     """One finding, with its lifecycle and its proof worked out.
 
     `sweeps` is the (target, scanner) -> last-looked table for the
@@ -271,7 +285,22 @@ def _vuln_out(row, sweeps: dict | None = None,
         poc_id=poc.id if poc is not None else None,
         poe_level=v.poe_level,
         verification_status=v.verification_status,
-        proof_strength=verification.strength_label(v.poe_level))
+        proof_strength=verification.strength_label(v.poe_level),
+        secret_validation=(secret_states or {}).get(v.id))
+
+
+async def _secret_states_for(session, vuln_ids: list[int]) -> dict[int, str]:
+    """vuln_id -> its secret-validation word, for a page of findings.
+
+    Only secret findings appear; everything else reads None ("not a
+    secret"), which is a different answer from `not_run`.
+    """
+    if not vuln_ids:
+        return {}
+    rows = (await session.execute(
+        select(FindingSecret.vuln_id, FindingSecret.validation_status)
+        .where(FindingSecret.vuln_id.in_(vuln_ids)))).all()
+    return {vid: (st or secretvalidate.NOT_RUN) for vid, st in rows}
 
 
 async def _pocs_for(session, vuln_ids: list[int]) -> dict[int, Poc]:
@@ -300,8 +329,10 @@ async def _with_lifecycle(session, rows) -> list[VulnOut]:
     """
     sweeps = await lifecycle.sweeps_for_targets(
         session, [r[0].target_id for r in rows])
-    pocs = await _pocs_for(session, [r[0].id for r in rows])
-    return [_vuln_out(r, sweeps, pocs) for r in rows]
+    ids = [r[0].id for r in rows]
+    pocs = await _pocs_for(session, ids)
+    states = await _secret_states_for(session, ids)
+    return [_vuln_out(r, sweeps, pocs, states) for r in rows]
 
 
 def _poc_out(row) -> PocOut:
@@ -357,6 +388,14 @@ async def list_vulns(
                     "this finding. Applied to the page after it is "
                     "built, because the value is derived rather than "
                     "stored — `total` still counts the unfiltered query."),
+    secret_validation: str | None = Query(
+        None,
+        pattern="^(valid|invalid|undetermined|skipped|pending|not_run|any)$",
+        description="Only secret findings in this validation state; `any` "
+                    "is every secret finding. `not_run` means nobody has "
+                    "asked a validator, which is not the same as "
+                    "`skipped` (asked; no permitted validator for the "
+                    "kind) or `undetermined` (asked; no answer)."),
     filters: str | None = Query(
         None,
         description='chained column filters, as JSON: '
@@ -384,6 +423,13 @@ async def list_vulns(
         stmt = stmt.where(Vuln.title == title)
     if severity:
         stmt = stmt.where(Vuln.severity == severity.lower())
+    if secret_validation:
+        sub = select(FindingSecret.vuln_id)
+        if secret_validation == secretvalidate.NOT_RUN:
+            sub = sub.where(FindingSecret.validation_status.is_(None))
+        elif secret_validation != "any":
+            sub = sub.where(FindingSecret.validation_status == secret_validation)
+        stmt = stmt.where(Vuln.id.in_(sub))
     stmt = apply_search(stmt, q, [Target.host, Project.code, Vuln.title, Vuln.severity,
                                   Vuln.status, Vuln.description, Vuln.external_id])
     stmt = apply_filters(stmt, filters, FILTERABLE, logic)
@@ -933,6 +979,10 @@ class VulnDetail(VulnOut):
     #: appeared, was pressed, and returned an error. A control that
     #: cannot do the thing it offers is worse than no control.
     has_secret: bool = False
+    #: What validating the credential found, when it is a secret
+    #: finding: status, validator, the hosts contacted, when, who asked.
+    #: Never the value. See app/secretvalidate.py.
+    secret_validation_detail: dict | None = None
 
     #: The evidence quotes and whether each is present verbatim in the
     #: bound proof/response, freshly recomputed for this view.
@@ -968,9 +1018,10 @@ async def get_vuln(vuln_id: int,
     # Existence only. The value itself goes nowhere near this
     # response -- it is readable from exactly one endpoint, which
     # checks a role and writes an audit entry first.
-    has_secret = (await session.execute(
-        select(FindingSecret.id).where(
-            FindingSecret.vuln_id == vuln.id))).scalar_one_or_none() is not None
+    sec_row = (await session.execute(
+        select(FindingSecret).where(
+            FindingSecret.vuln_id == vuln.id))).scalar_one_or_none()
+    has_secret = sec_row is not None
 
     # The pocs map is loaded for this one finding the same way the list
     # does for a page. Without it the detail read poc_id=None / "Not
@@ -978,7 +1029,8 @@ async def get_vuln(vuln_id: int,
     # this right and the single-finding detail did not.
     out = _vuln_out(row, await lifecycle.sweeps_for_targets(
         session, [vuln.target_id]),
-        await _pocs_for(session, [vuln.id]))
+        await _pocs_for(session, [vuln.id]),
+        {vuln.id: secretvalidate.state_of(sec_row)} if sec_row else None)
     # Only looked up when the verdict actually turned on it. Two
     # extra rows per finding detail for a case that does not arise on
     # most of them.
@@ -1006,6 +1058,7 @@ async def get_vuln(vuln_id: int,
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
+        secret_validation_detail=secretvalidate.summary(sec_row),
         evidence_quotes=quotes,
         verification=_verification_out(report),
         # `_base` selects (Vuln, Target.host, Project.code) — the second
@@ -1665,6 +1718,11 @@ async def store_secret(vuln_id: int, body: SecretIn,
     sec.asset_url = body.asset_url[:2000] if body.asset_url else None
     sec.path = body.path[:2000] if body.path else None
     sec.line = body.line
+    # A new value has not been validated, whatever the old one was. A
+    # "valid" left over from the previous key would be a claim about a
+    # credential nobody checked.
+    sec.validation_status = sec.validator = sec.validation_contacted = None
+    sec.validation_message = sec.validated_at = None
 
     await session.commit()
     await audit.record(
@@ -1675,6 +1733,84 @@ async def store_secret(vuln_id: int, body: SecretIn,
     # Echo the value just stored; when sealed, `sec.secret` is the empty
     # placeholder, so return what the caller gave rather than re-reading.
     return SecretOut(secret=body.secret[:8000], detector=sec.detector)
+
+
+class SecretValidateIn(BaseModel):
+    """Ask for one finding's credential to be checked against its issuer."""
+    #: The operator's explicit confirmation that the client has permitted
+    #: validating THIS credential, for an engagement whose rules of
+    #: engagement do not permit secret validation in general. Recorded in
+    #: the audit log against the caller's name, with the time. Ignored
+    #: (and not needed) when `validate_secrets` is on.
+    confirm: bool = False
+
+
+class SecretValidateOut(BaseModel):
+    """What was queued. Deliberately has no field that could carry the
+    credential: the value never comes back from this route."""
+    vuln_id: int
+    task_id: int
+    #: `pending` -- the verdict arrives when a Ghost runs the task, and is
+    #: then on the finding (`secret_validation`, and the detail's
+    #: `secret_validation_detail`).
+    status: str
+    #: `roe` -- the engagement permits it; `operator` -- this request's
+    #: confirmation did.
+    basis: str
+    already_queued: bool = False
+
+
+@router.post("/vulns/{vuln_id}/secret/validate", response_model=SecretValidateOut,
+             status_code=202)
+async def validate_secret(vuln_id: int, body: SecretValidateIn | None = None,
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    """Check whether one secret finding's credential is live (issue #444).
+
+    Queues a `secret_validate` task for a project Ghost, which fetches
+    the credential over its own identity and runs the allow-listed,
+    GET-only validator for its detector against that validator's one
+    hard-coded provider host. The verdict is recorded on the finding --
+    status, validator, hosts contacted -- and the finding is re-scored:
+    valid -> high (critical for a cloud/admin kind), invalid -> low,
+    anything else unchanged.
+
+    Guards, in the order they bite:
+
+    * the finding is visible to the caller and the caller holds `user`
+      on it -- the same two checks the reveal route makes, because this
+      sends the value somewhere even though it never shows it;
+    * the engagement permits secret validation (`validate_secrets`), OR
+      `confirm` is true -- and then the confirmation is written to the
+      audit log with who and when before anything is queued;
+    * the engagement's dates and technique ceiling, like every task.
+
+    **Returns no credential, ever.** See `SecretValidateOut`.
+    """
+    body = body or SecretValidateIn()
+    row = (await session.execute(
+        select(Vuln).where(Vuln.id == vuln_id))).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(404, "no such vulnerability")
+    target = await session.get(Target, row.target_id)
+    if target is None:
+        raise HTTPException(404, "no such vulnerability")
+    vis = await visible_project_ids(session, user)
+    if vis is not None and not await visible_to(session, target, vis):
+        raise HTTPException(404, "no such vulnerability")
+    await assert_role_for_target(session, user, target.id, "user")
+    pr = await session.get(Project, target.project_id)
+    try:
+        out = await secretvalidate.request(
+            session, vuln=row, target=target, project=pr, user=user,
+            confirm=body.confirm)
+    except secretvalidate.Refused as e:
+        raise HTTPException(e.status, e.message) from e
+    await session.commit()
+    await broker.publish("vulns", action="update", project=pr.code,
+                         host=target.host)
+    await broker.publish("agents", action="task", project=pr.code)
+    return SecretValidateOut(**out)
 
 
 #: How much of a file the modal is given at once.
@@ -2139,6 +2275,11 @@ class SecretRow(BaseModel):
     #: Distinct from "no proof": one is nobody asked, the other is a
     #: queue.
     poc_requested: bool = False
+    #: valid | invalid | undetermined | skipped | pending | not_run.
+    #: See app/secretvalidate.py.
+    validation: str | None = None
+    validator: str | None = None
+    validation_contacted: list[str] = []
 
 
 #: What a chained column filter may reach on the secrets list.
@@ -2159,6 +2300,10 @@ _SECRETS_FILTERABLE = {
     "severity": Vuln.severity,
     "triage": Vuln.triage,
     "title": Vuln.title,
+    # NULL is "not run", and the filter says so in the same word the
+    # column shows rather than making the caller ask for a NULL.
+    "validation": func.coalesce(FindingSecret.validation_status,
+                                secretvalidate.NOT_RUN),
 }
 
 
@@ -2254,7 +2399,10 @@ async def list_secrets(project: str | None = Query(None),
             poc_detail=pocwork.why_unconfirmed(pocs.get(vuln.id)),
             poc_id=(pocs.get(vuln.id).id if pocs.get(vuln.id) else None),
             poc_requested=(vuln.poc_requested_at is not None
-                           and vuln.id not in pocs)))
+                           and vuln.id not in pocs),
+            validation=secretvalidate.state_of(sec),
+            validator=sec.validator,
+            validation_contacted=secretvalidate.contacted(sec)))
 
     if out:
         codes = sorted({r.project_code for r in out})

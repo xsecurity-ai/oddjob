@@ -34,6 +34,7 @@ from .. import (
     manifest,
     nsefindings,
     secretcrypto,
+    secretvalidate,
     slack,
     trafficcrypto,
 )
@@ -548,6 +549,37 @@ async def _keep_secret(session: AsyncSession, vuln_id: int,
         row.asset_url, row.path, row.line = url, url, pv.line_number
     # Sealed when a key is configured, plaintext as before when it is not.
     secretcrypto.apply(row, secret)
+    # A verdict the scanner reached at crawl time lands in the same
+    # columns the on-demand path writes, so the filter and the column
+    # answer the same question whichever way the key was checked.
+    sv = pv.secret_validation or {}
+    if str(sv.get("status") or "") in secretvalidate.VERDICTS:
+        row.validation_status = str(sv["status"])
+        row.validator = (str(sv.get("validator") or "")[:128] or None)
+        row.validation_contacted = json.dumps(
+            [str(h)[:255] for h in (sv.get("contacted") or [])][:20])
+        row.validation_message = (str(sv.get("message") or "")[:500] or None)
+        row.validated_at = datetime.now(UTC)
+
+
+async def _verdict_stands(session: AsyncSession, vuln_id: int,
+                          pv: ParsedVuln) -> bool:
+    """Does a recorded validation verdict outrank this import's severity?
+
+    A secret validated live on demand is re-scored to high; the next
+    crawl re-finds the same key unvalidated and files it at `low`, and
+    an amend that took that severity would quietly demote a confirmed
+    live credential. So when this import carries NO verdict of its own
+    and the finding already has a definite one (valid or invalid), the
+    severity that verdict set stands. An import that DID validate wins
+    -- it is the newer answer. (issue #444)
+    """
+    if not pv.secret or pv.secret_validation:
+        return False
+    st = (await session.execute(
+        select(FindingSecret.validation_status)
+        .where(FindingSecret.vuln_id == vuln_id))).scalar_one_or_none()
+    return st in ("valid", "invalid")
 
 
 async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
@@ -663,7 +695,8 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
     if not row.scanner and scanner:
         row.scanner = scanner
     changed = []
-    if row.severity != pv.severity:
+    if row.severity != pv.severity and not await _verdict_stands(
+            session, row.id, pv):
         changed.append(f"severity: {row.severity} → {pv.severity}")
         row.severity = pv.severity
     if pv.description and row.description != pv.description:

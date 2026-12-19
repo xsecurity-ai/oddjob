@@ -1413,6 +1413,27 @@ class FindingSecret(Base, TimestampMixin):
     path: Mapped[str | None] = mapped_column(Text)
     line: Mapped[int | None] = mapped_column(Integer)
 
+    # ---- live validation (issue #444). See app/secretvalidate.py ----
+    #: valid | invalid | undetermined | skipped | pending. NULL means no
+    #: validator has ever been asked -- "not run", which is a different
+    #: answer from `skipped` (asked, and no permitted validator exists
+    #: for this kind) and from `undetermined` (asked, and the provider
+    #: did not say). Collapsing those is how a live key reads as dead.
+    validation_status: Mapped[str | None] = mapped_column(String(16), index=True)
+    #: The allow-listed validator that ran (titus's name for it).
+    validator: Mapped[str | None] = mapped_column(String(128))
+    #: JSON list of host:port the validator dialled -- the answer to
+    #: "who did we send this key to". Never the value.
+    validation_contacted: Mapped[str | None] = mapped_column(Text)
+    validation_message: Mapped[str | None] = mapped_column(String(500))
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a person last asked, and who. On what basis (the ROE switch
+    #: or an explicit per-request confirmation) is in the audit entry
+    #: written at the same moment.
+    validation_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    validation_requested_by: Mapped[str | None] = mapped_column(String(200))
+
 
 class Takeover(Base, TimestampMixin):
     """A hostname whose CNAME points at something unclaimed.

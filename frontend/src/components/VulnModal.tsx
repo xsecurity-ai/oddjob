@@ -15,7 +15,8 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import IconButton from '@mui/material/IconButton'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type VulnDetail } from '../lib/api'
+import { ApiError, api, type SecretValidationDetail, type VulnDetail } from '../lib/api'
+import { SECRET_VALIDATION_COLOR, SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { SEVERITY_COLOR } from '../lib/severity'
 import { TRIAGE } from '../lib/triage'
 import { LIFECYCLE_COLOR, LIFECYCLE_LABEL } from '../lib/lifecycle'
@@ -347,6 +348,99 @@ function SecretField({ vulnId }: { vulnId: number }) {
   );
 }
 
+/** Whether the credential is live, and the button that asks (#444).
+ *
+ *  The value never comes through here: the server queues a Ghost task
+ *  that fetches it on its own identity, and this shows only the verdict,
+ *  the validator and the hosts it contacted.
+ *
+ *  When the engagement's rules of engagement do not permit validation,
+ *  the first press is refused with the reason, and a second, explicit
+ *  confirmation is offered -- "the client has permitted validating this
+ *  key" -- which the server records against the operator's name. Never
+ *  one click: sending a client's key to its issuer is a decision.
+ */
+function SecretValidationField({ vulnId, detail, canAsk }: {
+  vulnId: number
+  detail: SecretValidationDetail | null | undefined
+  canAsk: boolean
+}) {
+  const qc = useQueryClient()
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const ask = useMutation({
+    mutationFn: (confirm: boolean) => api.validateSecret(vulnId, confirm),
+    onSuccess: () => {
+      setRefusal(null); setErr(null)
+      void qc.invalidateQueries({ queryKey: ['vuln', vulnId] })
+      void qc.invalidateQueries({ queryKey: ['vulns'] })
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 403) setRefusal(e.message)
+      else setErr(String(e))
+    },
+  })
+  const st = detail?.status ?? 'not_run'
+  const c = SECRET_VALIDATION_COLOR[st] ?? neon.muted
+  return (
+    <Box>
+      <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 10.5,
+                        letterSpacing: '0.16em', color: neon.red, mb: 0.75 }}>
+        LIVE VALIDATION
+      </Typography>
+      <Stack direction="row" spacing={1}
+        sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+        <Box sx={{ px: 1, py: 0.25, borderRadius: 0.5, fontSize: 12,
+                   color: c, background: alpha(c, 0.12),
+                   border: `1px solid ${alpha(c, 0.5)}` }}>
+          {SECRET_VALIDATION_LABEL[st] ?? st}
+        </Box>
+        {canAsk && st !== 'pending' && (
+          <Button size="small" variant="outlined" disabled={ask.isPending}
+            onClick={() => ask.mutate(false)}
+            sx={{ color: neon.cyan, borderColor: alpha(neon.cyan, 0.4),
+                  fontSize: 11.5 }}>
+            {ask.isPending ? 'Queuing…' : st === 'not_run' ? 'Validate' : 'Validate again'}
+          </Button>
+        )}
+      </Stack>
+      {detail?.validator && (
+        <Typography sx={{ fontSize: 11.5, color: neon.muted, mt: 0.5 }}>
+          {`by ${detail.validator}`}
+          {detail.contacted.length > 0 && `, contacting ${detail.contacted.join(', ')}`}
+          {detail.validated_at && ` · ${new Date(detail.validated_at).toLocaleString()}`}
+        </Typography>
+      )}
+      {detail?.message && (
+        <Typography sx={{ fontSize: 11.5, color: neon.muted }}>{detail.message}</Typography>
+      )}
+      {detail?.requested_by && (
+        <Typography sx={{ fontSize: 11, color: alpha(neon.muted, 0.8) }}>
+          {`last asked for by ${detail.requested_by}`}
+        </Typography>
+      )}
+      {refusal && (
+        <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}
+          action={canAsk ? (
+            <Button size="small" color="inherit" disabled={ask.isPending}
+              onClick={() => ask.mutate(true)}>
+              Client permits — validate
+            </Button>
+          ) : undefined}>
+          {refusal}
+        </Alert>
+      )}
+      {err && (
+        <Typography sx={{ fontSize: 11, color: neon.red, mt: 0.5 }}>{err}</Typography>
+      )}
+      <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
+        A Ghost asks the key's issuer, GET only, at that provider's one fixed
+        host. The value is never shown here.
+      </Typography>
+    </Box>
+  )
+}
+
 export function VulnModal({ id, onClose, onHost }: {
   id: number | null
   onClose: () => void
@@ -612,6 +706,11 @@ export function VulnModal({ id, onClose, onHost }: {
                 pressing it returned an error -- a control that cannot
                 do what it offers is worse than no control. */}
             {data.has_secret && <SecretField vulnId={data.id} />}
+            {data.has_secret && (
+              <SecretValidationField vulnId={data.id}
+                detail={data.secret_validation_detail}
+                canAsk={canWrite(data.project_code)} />
+            )}
             <Prose label="Remediation" text={data.remediation} />
             {!data.description?.trim() && !data.remediation?.trim() && (
               <Typography sx={{ fontSize: 12.5, color: neon.muted }}>

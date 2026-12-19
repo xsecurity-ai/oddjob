@@ -9,6 +9,8 @@ import { SecretSourceModal } from './SecretSourceModal'
 import { ProofCell, ProveGroupDialog, type Group } from './ProveGroup'
 import { useAuth } from '../lib/auth'
 import { SEVERITY_COLOR as SEV_COLOR } from '../lib/severity'
+import { SECRET_VALIDATION, SECRET_VALIDATION_COLOR,
+         SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { neon, glow } from '../theme'
 
 /** The value, in clear, in a monospace cell. Click it for the source.
@@ -431,6 +433,38 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
           onProve={canWrite(project) ? () => setProve({
             group: { vuln_ids: covers.map((c) => c.vuln_id) },
             total: covers.length }) : undefined} />
+      },
+    },
+    {
+      // Live or not (issue #444). Validated per finding from the finding
+      // itself; here so "which of these keys work" is one filter. A host
+      // or file row counts the live ones under it.
+      field: 'validation', headerName: 'Live?', width: 120,
+      sortable: false,
+      type: 'singleSelect', valueOptions: SECRET_VALIDATION.map((v) => v.value),
+      filterValue: (r: Row) => (r.kind === 'secret' ? [r.row] : r.covers)
+        .map((c) => c.validation ?? 'not_run'),
+      renderCell: (p) => {
+        const r = p.row as Row
+        if (r.kind !== 'secret') {
+          const live = r.covers.filter((c) => c.validation === 'valid').length
+          return live ? (
+            <Box sx={{ color: SECRET_VALIDATION_COLOR.valid, fontSize: 11 }}>
+              {`${live} live`}
+            </Box>
+          ) : null
+        }
+        const v = r.row.validation ?? 'not_run'
+        const c = SECRET_VALIDATION_COLOR[v] ?? neon.muted
+        const via = (r.row.validation_contacted ?? []).join(', ')
+        return (
+          <Tooltip title={r.row.validator
+            ? `${r.row.validator}${via ? ` → ${via}` : ''}` : ''}>
+            <Chip size="small" label={SECRET_VALIDATION_LABEL[v] ?? v}
+              sx={{ height: 20, fontSize: 10, bgcolor: alpha(c, 0.14),
+                    color: c, border: `1px solid ${alpha(c, 0.55)}` }} />
+          </Tooltip>
+        )
       },
     },
     {

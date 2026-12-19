@@ -307,7 +307,8 @@ _SERVICE_KEYS = _keys(ServiceOut, "host", "project_code")
 # ARE columns and stay.
 _VULN_KEYS = _keys(VulnOut, "host", "project_code",
                    "lifecycle", "lifecycle_why", "last_looked_at",
-                   "poc_state", "poc_detail", "poc_id", "proof_strength")
+                   "poc_state", "poc_detail", "poc_id", "proof_strength",
+                   "secret_validation")
 _POC_KEYS = _keys(PocOut, "host", "project_code")
 _IMPLANT_KEYS = _keys(ImplantOut, "host", "project_code")
 # `pages` and `pages_total` are read from `web_asset_refs` per request,
@@ -1232,6 +1233,9 @@ async def target_detail(project: str, host: str,
     # the rows already loaded above rather than queried again: the
     # detail page has them in hand.
     poc_by_vuln = {x.vuln_id: x for x in pocs if x.vuln_id is not None}
+    # Secret-validation word per finding, the same helper the list uses.
+    from .findings import _secret_states_for
+    secret_states = await _secret_states_for(session, [x.id for x in vulns])
 
     def _vuln(x):
         vd = lifecycle.verdict_for(x, sweeps)
@@ -1243,7 +1247,8 @@ async def target_detail(project: str, host: str,
                        poc_state=pocwork.availability(poc),
                        poc_detail=pocwork.why_unconfirmed(poc),
                        poc_id=poc.id if poc is not None else None,
-                       proof_strength=verification.strength_label(x.poe_level))
+                       proof_strength=verification.strength_label(x.poe_level),
+                       secret_validation=secret_states.get(x.id))
 
     # The credentials a task against this target will carry: assigned to
     # it by hand, or filed under one of its names. Same rule the queueing

@@ -678,6 +678,24 @@ func (c *Client) TaskSecret(ctx context.Context, id int64) (string, error) {
 	return out.Secret, nil
 }
 
+// ValidationSecret fetches the credential a `secret_validate` task checks,
+// and the detector that found it, over the same route and the same
+// agent identity TaskSecret uses. The server re-checks the engagement's
+// authorisation before it answers and audits the release.
+func (c *Client) ValidationSecret(ctx context.Context, id int64) (string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out struct {
+		Secret   string `json:"secret"`
+		Detector string `json:"detector"`
+	}
+	if err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/ghosts/tasks/%d/secret", id), nil, &out); err != nil {
+		return "", "", err
+	}
+	return out.Secret, out.Detector, nil
+}
+
 // ReplayPlan is what a browser replay is told, and what it is NOT told.
 //
 // Metadata arrives over the sealed channel, not in task arguments. Values

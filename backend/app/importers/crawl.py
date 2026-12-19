@@ -513,4 +513,5 @@ def _secrets(scan: ParsedScan, raw) -> None:
             description="\n\n".join(desc)[:8000],
             external_id=f"katana-secrets:{fingerprint('titus', rule, value)}"[:128],
             line_number=line,
-            secret=value[:8000], secret_detector=rule, secret_url=u[:2000]))
+            secret=value[:8000], secret_detector=rule, secret_url=u[:2000],
+            secret_validation=(val if status else None)))
