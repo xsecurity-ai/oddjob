@@ -1413,5 +1413,132 @@ check("...and says so rather than returning an empty list silently",
       "do not contradict" in rep2["detail"], rep2["detail"])
 
 
+
+# ===================================================== #513
+# A project scoped by ADDRESS only, and an import that names the host.
+# The write judges the name plus the address the scan saw it at, and so
+# admits it; the survey used to judge the name alone, refuse it, and
+# leave the refusal in `barred_hosts` beside the same host in
+# `created_hosts`. The two checks must agree -- and the gate must still
+# refuse a host whose name AND address are both outside.
+print("\n== #513: a host the import created is not also reported barred ==")
+import base64 as _b64
+import urllib.parse as _up
+import uuid as _uuid
+
+HTTPX_IN = json.dumps({
+    "host": "web01.acme.example", "host_ip": "203.0.113.10",
+    "url": "https://web01.acme.example/", "input": "https://web01.acme.example/",
+    "port": "443", "scheme": "https", "status_code": 200})
+HTTPX_OUT = json.dumps({
+    "host": "web02.acme.example", "host_ip": "198.51.100.20",
+    "url": "https://web02.acme.example/", "input": "https://web02.acme.example/",
+    "port": "443", "scheme": "https", "status_code": 200})
+
+for _mode, _code in (("strict", "ACME"), ("open", "ACMEOPEN")):
+    project(_code)
+    add_scope(_code, lines=["203.0.113.10"])
+    _dec = ({"web01.acme.example": {"action": "add"},
+             "web02.acme.example": {"action": "add"}}
+            if _mode == "strict" else None)
+    if _mode == "strict":
+        st, r = call(f"/api/scans/import?project={_code}", "POST",
+                     {"format": "httpx", "content": HTTPX_IN + "\n" + HTTPX_OUT,
+                      "mode": "strict"}, token=admin)
+        check("strict survey OFFERS the host its address admits",
+              [u["host"] for u in (r or {}).get("unknown_hosts", [])]
+              == ["web01.acme.example"], str(r)[:300])
+        check("...and does not also report it barred",
+              set((r or {}).get("barred_hosts", {})) == {"web02.acme.example"},
+              str((r or {}).get("barred_hosts")))
+    body = {"format": "httpx", "content": HTTPX_IN + "\n" + HTTPX_OUT,
+            "mode": _mode}
+    if _dec:
+        body["decisions"] = _dec
+    st, r = call(f"/api/scans/import?project={_code}", "POST", body, token=admin)
+    check(f"{_mode}: the import runs", st == 200 and not r.get("needs_decision"),
+          f"{st} {str(r)[:200]}")
+    check(f"{_mode}: the in-scope-by-address host was created",
+          "web01.acme.example" in hosts_in(_code)
+          and "web02.acme.example" not in hosts_in(_code), str(hosts_in(_code)))
+    barred = (r or {}).get("barred_hosts", {})
+    check(f"{_mode}: and is NOT also listed as barred",
+          "web01.acme.example" not in barred, str(barred))
+    if _mode == "strict":
+        check("strict: it is listed as created",
+              "web01.acme.example" in (r or {}).get("created_hosts", []),
+              str((r or {}).get("created_hosts")))
+    check(f"{_mode}: a host whose name and address are both outside is still barred",
+          "web02.acme.example" in barred, str(barred))
+
+
+def _upload(code, body, mode, decisions=None):
+    boundary = "----oddjob" + _uuid.uuid4().hex
+    payload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+               f"filename=\"h.xml\"\r\nContent-Type: application/xml\r\n\r\n"
+               ).encode() + body.encode() + f"\r\n--{boundary}--\r\n".encode()
+    q = f"/api/scans/import/upload?project={code}&format=auto&mode={mode}"
+    if decisions is not None:
+        q += "&decisions=" + _up.quote(json.dumps(decisions))
+    rq = urllib.request.Request(BASE + q, method="POST", data=payload)
+    rq.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    rq.add_header("Authorization", f"Bearer {admin}")
+    try:
+        with urllib.request.urlopen(rq, timeout=120) as x:
+            raw = x.read(); return x.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try: return e.code, json.loads(raw)
+        except Exception: return e.code, raw[:300]
+
+
+def _burp_item(host, ip, i):
+    req = _b64.b64encode(f"GET /p{i} HTTP/1.1\r\nHost: {host}\r\n\r\n"
+                         .encode()).decode()
+    resp = _b64.b64encode(b"HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\n<html></html>"
+                          ).decode()
+    return (f"<item><time>Mon Jan 01 00:00:00 UTC 2026</time>"
+            f"<url>https://{host}/p{i}</url><host ip=\"{ip}\">{host}</host>"
+            f"<port>443</port><protocol>https</protocol><method>GET</method>"
+            f"<path>/p{i}</path><extension>null</extension>"
+            f"<request base64=\"true\">{req}</request><status>200</status>"
+            f"<responselength>13</responselength><mimetype>HTML</mimetype>"
+            f"<response base64=\"true\">{resp}</response><comment></comment></item>")
+
+
+BURP = ("<?xml version=\"1.0\"?><items burpVersion=\"2026.1\" "
+        "exportTime=\"Mon Jan 01 00:00:00 UTC 2026\">"
+        + _burp_item("web01.acme.example", "203.0.113.10", 1)
+        + _burp_item("web01.acme.example", "203.0.113.10", 2)
+        + _burp_item("web02.acme.example", "198.51.100.20", 3)
+        + "</items>")
+
+print("\n-- streamed (Burp history) --")
+project("ACMESTREAM")
+add_scope("ACMESTREAM", lines=["203.0.113.10"])
+st, r = _upload("ACMESTREAM", BURP, "strict")
+check("streamed strict survey OFFERS the host its address admits",
+      st == 200 and [u["host"] for u in (r or {}).get("unknown_hosts", [])]
+      == ["web01.acme.example"], f"{st} {str(r)[:300]}")
+check("...and reports only the genuinely outside host as barred",
+      set((r or {}).get("barred_hosts", {})) == {"web02.acme.example"},
+      str((r or {}).get("barred_hosts")))
+st, r = _upload("ACMESTREAM", BURP, "strict",
+                {"web01.acme.example": {"action": "add"},
+                 "web02.acme.example": {"action": "add"}})
+check("streamed import runs", st == 200 and not (r or {}).get("needs_decision"),
+      f"{st} {str(r)[:300]}")
+check("streamed: the in-scope-by-address host was created",
+      "web01.acme.example" in hosts_in("ACMESTREAM"), str(hosts_in("ACMESTREAM")))
+sb = (r or {}).get("barred_hosts", {})
+check("streamed: it is not also listed barred", "web01.acme.example" not in sb, str(sb))
+check("streamed: it is listed created",
+      "web01.acme.example" in (r or {}).get("created_hosts", []),
+      str((r or {}).get("created_hosts")))
+check("streamed: the outside host is still barred and not written",
+      "web02.acme.example" in sb
+      and "web02.acme.example" not in hosts_in("ACMESTREAM"), str(sb))
+
+
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")
 raise SystemExit(1 if fail else 0)
