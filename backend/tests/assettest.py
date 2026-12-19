@@ -2621,6 +2621,126 @@ check("a fetched asset still shows its metadata (sha256 + bytes)",
       bool(_fetched) and _fetched[0].get("bytes") is not None,
       _fetched[0] if _fetched else None)
 
+print("\n== a filename is not a product (#472) ==")
+# The agent names an asset after its file, and Font Awesome serves
+# `fontawesome-5.3.1/css/all.css`. Recorded as product `all` 5.3.1,
+# it matched every CVE whose CPE names ANYTHING at 5.3.1 -- a stack of
+# unrelated vendor advisories on a CSS icon font. Two faults, two
+# gates: the name is a placeholder, and the CVE never named the
+# product at all.
+from app import vulnfeed as _vf  # noqa: E402
+from app.models import CveRecord  # noqa: E402
+
+for _n in ("all", "main", "index", "bundle", "app", "styles", "vendor",
+           "vendors", "common", "core", "chunk", "runtime", "polyfills",
+           "vendor.bundle", "main.a1b2c3"):
+    check(f"`{_n}` is a placeholder, not a product",
+          _aw.is_placeholder_name(_n))
+for _n in ("jquery", "bootstrap.bundle", "fontawesome", "lodash"):
+    check(f"`{_n}` is a product", not _aw.is_placeholder_name(_n))
+
+_FA = "https://portal.acme.example/portal/fontawesome-5.3.1/css/all.css"
+check("a placeholder file takes the product its directory names",
+      _aw.library_identity("all", "5.3.1", _FA) == "fontawesome",
+      _aw.library_identity("all", "5.3.1", _FA))
+check("...spelled as product/version too",
+      _aw.library_identity(
+          "all", "5.3.1",
+          "https://portal.acme.example/libs/fontawesome/5.3.1/css/all.css")
+      == "fontawesome")
+check("...but not from a directory at ANOTHER version",
+      _aw.library_identity(
+          "all", "5.3.1",
+          "https://portal.acme.example/fontawesome-4.7.0/css/all.css")
+      is None)
+check("...nor from a directory that is itself a placeholder",
+      _aw.library_identity(
+          "all", "5.3.1", "https://portal.acme.example/dist/5.3.1/all.css")
+      is None)
+check("a placeholder whose path names nothing is not identified",
+      _aw.library_identity("all", "5.3.1",
+                           "https://portal.acme.example/css/all.css")
+      is None)
+check("a real library name is kept as read",
+      _aw.library_identity("jquery", "3.6.0",
+                           "https://portal.acme.example/js/jquery.js")
+      == "jquery")
+
+_FW = "cpe:2.3:a:acme:firewall_manager:5.3.1:*:*:*:*:*:*:*"
+check("a term inside another word does not name that product",
+      not _vf.cpe_names_term(_FW, "all"))
+check("the same name without separators does",
+      _vf.cpe_names_term(
+          "cpe:2.3:a:fontawesome:font_awesome:5.3.1:*:*:*:*:*:*:*",
+          "fontawesome"))
+check("...and a whole word of the product does",
+      _vf.cpe_names_term(
+          "cpe:2.3:a:jquery:jquery_ui:1.12.1:*:*:*:*:*:*:*", "jquery"))
+
+
+async def _plant_fa():
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(
+            Project.code == "ASSET"))).scalar_one()
+        t = (await s.execute(select(Target).where(
+            Target.project_id == pr.id))).scalars().first()
+        # A CVE for an unrelated product at the same version: what the
+        # products index finds for `all` (inside "firewall") and what
+        # used to be called an exact match.
+        s.add(CveRecord(
+            id="CVE-0000-47201", summary="Unrelated appliance flaw.",
+            cvss_score=6.1, severity="medium",
+            cpes=json.dumps([_FW]), products="acme firewall manager"))
+        # And one that really is about the library, at that version.
+        s.add(CveRecord(
+            id="CVE-0000-47202", summary="Icon font flaw.",
+            cvss_score=5.4, severity="medium",
+            cpes=json.dumps(["cpe:2.3:a:fontawesome:font_awesome:5.3.1:"
+                             "*:*:*:*:*:*:*"]),
+            products="fontawesome font awesome"))
+        # A vendor other than the product, spelled with an underscore:
+        # the products index reads "acme icons font awesome", so the
+        # prefilter has to ask for `font awesome`, not `font-awesome`.
+        s.add(CveRecord(
+            id="CVE-0000-47203", summary="Icon font flaw, other vendor.",
+            cvss_score=5.0, severity="medium",
+            cpes=json.dumps(["cpe:2.3:a:acme_icons:font_awesome:5.3.1:"
+                             "*:*:*:*:*:*:*"]),
+            products="acme icons font awesome"))
+        for u in (_FA, "https://portal.acme.example/css/all.css",
+                  "https://portal.acme.example/font-awesome/5.3.1/all.css"):
+            s.add(WebAsset(project_id=pr.id, target_id=t.id, url=u,
+                           kind="stylesheet", host="portal.acme.example",
+                           name="all", version="5.3.1"))
+        await s.commit()
+        return pr.id
+
+
+async def _run_libs(pid):
+    async with SessionLocal() as s:
+        return await _aw.library_leads(s, pid)
+
+
+_pid = asyncio.run(_plant_fa())
+_lr = asyncio.run(_run_libs(_pid))
+check("the unidentifiable copy is counted, not matched",
+      _lr["unidentified"] == 1, _lr)
+st, v = call("/api/vulns?project=ASSET&limit=500", token=admin)
+_eids = [x.get("external_id") or "" for x in ((v or {}).get("items") or [])]
+check("no finding is filed against the placeholder `all`",
+      not any(e.startswith("library:all:") for e in _eids),
+      [e for e in _eids if e.startswith("library:")])
+check("the unrelated product's CVE is not matched on version alone",
+      not any("CVE-0000-47201" in e for e in _eids),
+      [e for e in _eids if e.startswith("library:")])
+check("...and Font Awesome's own CVE is, under its real name",
+      "library:fontawesome:5.3.1:CVE-0000-47202" in _eids,
+      [e for e in _eids if e.startswith("library:")])
+check("...and a hyphenated product finds a CPE that spells it with `_`",
+      "library:font-awesome:5.3.1:CVE-0000-47203" in _eids,
+      [e for e in _eids if e.startswith("library:")])
+
+
 srv.shutdown()
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

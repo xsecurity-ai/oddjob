@@ -1635,6 +1635,101 @@ worker = AssetWorker()
 LIBRARY_BATCH = 200
 
 
+#: Names that come out of an asset's FILENAME and are not products.
+#:
+#: The agent names a library after its file (`jquery-3.6.0.min.js` ->
+#: jquery 3.6.0), which is right for a library that names its files
+#: after itself and wrong for the many that do not. Font Awesome
+#: ships `fontawesome-5.3.1/css/all.css`, so the asset was recorded as
+#: product `all` 5.3.1 -- and `all` then matched every CVE whose CPE
+#: names *anything* at 5.3.1, which on one estate was nineteen
+#: unrelated Cisco advisories on four hosts (#472).
+#:
+#: A bundler's output names (`main`, `vendor`, `chunk`, `runtime`) and
+#: a site's own sheets (`styles`, `site`, `theme`) are the same trap,
+#: and so are the directory names a versioned path segment can sit
+#: under (`static`, `dist`, `libs`), which is why they are here too:
+#: the path is searched for the real product, and `dist/5.3.1/` must
+#: not be taken for one either.
+#:
+#: No CVE is ever associated with one of these. Leaving a real library
+#: unmatched costs a lead; matching a placeholder costs a report full
+#: of findings that are false on their face.
+PLACEHOLDER_NAMES = frozenset({
+    "all", "app", "application", "base", "build", "bundle", "bundles",
+    "chunk", "chunks", "common", "components", "core", "css", "custom",
+    "default", "dist", "font", "fonts", "framework", "global", "globals",
+    "index", "init", "js", "layout", "lib", "libs", "main", "master",
+    "min", "plugin", "plugins", "polyfill", "polyfills", "print",
+    "public", "runtime", "script", "scripts", "shared", "site", "src",
+    "static", "assets", "style", "styles", "stylesheet", "stylesheets",
+    "theme", "util", "utils", "vendor", "vendors", "web", "www",
+    "npm", "ajax", "cdn", "resources", "content", "include", "includes",
+})
+
+#: `fontawesome-5.3.1`, `bootstrap@5.3.2`, `jquery_3.6.0`: a product
+#: and its version in one path segment. Applied only to a single
+#: segment already capped in length, so the lazy name cannot be made
+#: to backtrack over anything large.
+_SEG_NAME_VER = re.compile(
+    r"^([a-z][a-z0-9.+_-]*?)[-@_]v?(\d+\.\d+(?:\.\d+)?(?:-[0-9a-z.]+)?)$",
+    re.I)
+_SEG_VER = re.compile(r"^v?(\d+\.\d+(?:\.\d+)?(?:-[0-9a-z.]+)?)$", re.I)
+
+
+def is_placeholder_name(name: str | None) -> bool:
+    """Is this a filename that does not name a product?
+
+    `vendor.bundle` and `main.a1b2c3` are judged by their first part:
+    the rest is a bundler's suffix or a content hash.
+    """
+    n = (name or "").strip().lower()
+    if not n:
+        return True
+    return n in PLACEHOLDER_NAMES or n.split(".")[0] in PLACEHOLDER_NAMES
+
+
+def library_identity(name: str | None, version: str | None,
+                     url: str | None) -> str | None:
+    """The product a (name, version) read off an asset really is, or None.
+
+    A name that is not a placeholder is returned as it is. A
+    placeholder is replaced by the product its PATH names at the same
+    version -- `fontawesome-5.3.1/css/all.css` is fontawesome, and so is
+    `/fontawesome/5.3.1/css/all.css` -- and is None when the path names
+    nothing, because then nobody knows what the file is and any CVE
+    hung on it is a guess about a version number alone.
+
+    The path's version must be the asset's version. A path segment at
+    some other version is a different fact and is not borrowed.
+    """
+    if not version:
+        return None
+    if not is_placeholder_name(name):
+        return name
+    from urllib.parse import urlsplit
+    try:
+        path = urlsplit(url or "").path
+    except ValueError:
+        return None
+    segs = [x for x in path.split("/") if x][:-1]   # the file is `name`
+    want = version.strip().lower()
+    for i, seg in enumerate(segs):
+        seg = seg[:96]
+        m = _SEG_NAME_VER.match(seg)
+        if m and m.group(2).lower() == want:
+            cand = m.group(1).strip("-_.@")
+        else:
+            m = _SEG_VER.match(seg)
+            if not (m and m.group(1).lower() == want and i > 0):
+                continue
+            cand = segs[i - 1][:96].strip("-_.@")
+        if cand and not is_placeholder_name(cand) \
+                and not _SEG_VER.match(cand):
+            return cand.lower()
+    return None
+
+
 def library_external_id(name: str, version: str, cve: str) -> str:
     """The upsert key. Stable, so a re-run amends rather than forks."""
     return f"library:{name.lower()}:{version.lower()}:{cve}"[:128]
@@ -1643,8 +1738,7 @@ def library_external_id(name: str, version: str, cve: str) -> str:
 async def library_leads(session: AsyncSession, project_id: int,
                         limit: int = LIBRARY_BATCH) -> dict[str, int]:
     """Raise a finding per (library version, CVE). -> counts."""
-    from .models import Vuln
-    from .vulnfeed import leads_for_service, reset_lead_cache, triage_order
+    from .vulnfeed import reset_lead_cache
 
     # One sweep, one set of answers. Without this the same library at
     # the same version is asked about once per asset that ships it.
@@ -1658,70 +1752,110 @@ async def library_leads(session: AsyncSession, project_id: int,
         .distinct().limit(limit))).all()
 
     out = {"libraries": len(rows), "with_cves": 0, "findings": 0,
-           "unattributable": 0}
+           "unattributable": 0, "unidentified": 0}
     for name, version in rows:
-        leads = await leads_for_service(session, name, version, limit=25)
-        # Exact CPE version matches only. "Product only" means the CPE
-        # covers every release of the library, which says nothing
-        # about the one this page ships and would file a finding
-        # against every site using jQuery at all.
-        cves = [c for c in (leads.get("cves") or [])
-                if str(c.get("version_match", "")).startswith("exact")]
-        if not cves:
+        if not is_placeholder_name(name):
+            # The common case: the name is the product. The copies are
+            # read only once a CVE is known to apply -- most libraries
+            # have none, and reading their rows anyway would be one
+            # wasted query per library per cycle.
+            await _library_findings(session, project_id, name, version,
+                                    None, out)
             continue
-        out["with_cves"] += 1
-        # Every asset carrying this exact library, so the finding lands
-        # on each host that serves it rather than on one arbitrary page.
-        #
-        # Read ONCE per library, and without the file.
-        #
-        # This used to sit inside the CVE loop below and select whole
-        # `WebAsset` rows, which meant re-reading every copy of jQuery
-        # on the estate once per CVE, every worker cycle, for ever --
-        # and `body` is on that table, averaging 145 KB a row, so a
-        # library with ten CVEs and twenty copies moved ~29 MB of
-        # JavaScript into the process to use `url` and `target_id`.
-        # The set does not depend on the CVE and the bytes were never
-        # read. Measured on the live instance at 3 GB resident with
-        # nothing large having been imported: the allocator keeps the
-        # high-water mark, so churn this size never comes back down.
-        assets = (await session.execute(
-            select(WebAsset.id, WebAsset.target_id, WebAsset.url).where(
-                WebAsset.project_id == project_id,
-                WebAsset.name == name,
-                WebAsset.version == version))).all()
-        # Worst first, now that "is it being exploited" is knowable.
-        for c in triage_order(cves):
-            for a in assets:
-                tid = await _target_for(session, a)
-                if tid is None:
-                    out["unattributable"] += 1
-                    continue
-                eid = library_external_id(name, version, c["cve"])
-                body = _library_body(name, version, c, a.url)
-
-                def _build_lib(tid=tid, eid=eid, name=name, version=version,
-                               c=c, body=body) -> Vuln:
-                    return Vuln(
-                        target_id=tid,
-                        title=f"{name} {version} — {c['cve']}"[:1000],
-                        severity=_severity_floor(c.get("severity") or "info"),
-                        # `unconfirmed`, deliberately: a backported fix
-                        # leaves the version string alone, and nothing
-                        # here has tested the library is reachable in a
-                        # way that matters.
-                        status="open", external_id=eid,
-                        description=body[:8000])
-
-                # upsert: a concurrent correlation pass amends rather than
-                # racing past the check and duplicating the CVE row (#441).
-                _, created = await upsert_vuln(
-                    session, tid, eid, _build_lib,
-                    lambda v, body=body: setattr(v, "description", body[:8000]))
-                if created:
-                    out["findings"] += 1
+        # A filename like `all`: what product each copy actually is
+        # depends on the asset's PATH, per asset, because `all.css` on
+        # one host is Font Awesome and on another is a site's own sheet.
+        # A copy whose path names nothing is never matched -- see
+        # PLACEHOLDER_NAMES for what that saves (#472).
+        groups: dict[str, list] = {}
+        for a in await _library_assets(session, project_id, name, version):
+            ident = library_identity(name, version, a.url)
+            if ident is None:
+                out["unidentified"] += 1
+            else:
+                groups.setdefault(ident, []).append(a)
+        for ident, members in groups.items():
+            await _library_findings(session, project_id, ident, version,
+                                    members, out)
     await session.commit()
     return out
+
+
+async def _library_assets(session: AsyncSession, project_id: int,
+                         name: str, version: str) -> list:
+    """Every asset recorded as (name, version): id, target and URL only.
+
+    Every copy, so the finding lands on each host that serves it rather
+    than on one arbitrary page -- and WITHOUT the file. This used to
+    select whole `WebAsset` rows once per CVE, and `body` averages
+    145 KB a row, so a library with ten CVEs and twenty copies moved
+    ~29 MB of JavaScript into the process to use `url` and `target_id`.
+    Measured on the live instance at 3 GB resident with nothing large
+    having been imported: the allocator keeps the high-water mark, so
+    churn this size never comes back down.
+    """
+    return list((await session.execute(
+        select(WebAsset.id, WebAsset.target_id, WebAsset.url).where(
+            WebAsset.project_id == project_id,
+            WebAsset.name == name,
+            WebAsset.version == version))).all())
+
+
+async def _library_findings(session: AsyncSession, project_id: int,
+                            name: str, version: str, assets: list | None,
+                            out: dict) -> None:
+    """One identified library at one version: a finding per CVE per host.
+
+    `assets` None means "every copy recorded under this name", read
+    only after a CVE is found to apply.
+    """
+    from .models import Vuln
+    from .vulnfeed import leads_for_service, triage_order
+
+    leads = await leads_for_service(session, name, version, limit=25)
+    # Exact CPE version matches only. "Product only" means the CPE
+    # covers every release of the library, which says nothing about
+    # the one this page ships and would file a finding against every
+    # site using jQuery at all. And "exact" now means a CPE that names
+    # THIS product at this version -- `vulnfeed.cpe_names_term` -- not
+    # any CPE on the CVE that happens to share the version string.
+    cves = [c for c in (leads.get("cves") or [])
+            if str(c.get("version_match", "")).startswith("exact")]
+    if not cves:
+        return
+    if assets is None:
+        assets = await _library_assets(session, project_id, name, version)
+    out["with_cves"] += 1
+    # Worst first, now that "is it being exploited" is knowable.
+    for c in triage_order(cves):
+        for a in assets:
+            tid = await _target_for(session, a)
+            if tid is None:
+                out["unattributable"] += 1
+                continue
+            eid = library_external_id(name, version, c["cve"])
+            body = _library_body(name, version, c, a.url)
+
+            def _build_lib(tid=tid, eid=eid, name=name, version=version,
+                           c=c, body=body) -> Vuln:
+                return Vuln(
+                    target_id=tid,
+                    title=f"{name} {version} — {c['cve']}"[:1000],
+                    severity=_severity_floor(c.get("severity") or "info"),
+                    # `unconfirmed`, deliberately: a backported fix
+                    # leaves the version string alone, and nothing
+                    # here has tested the library is reachable in a
+                    # way that matters.
+                    status="open", external_id=eid,
+                    description=body[:8000])
+
+            # upsert: a concurrent correlation pass amends rather than
+            # racing past the check and duplicating the CVE row (#441).
+            _, created = await upsert_vuln(
+                session, tid, eid, _build_lib,
+                lambda v, body=body: setattr(v, "description", body[:8000]))
+            if created:
+                out["findings"] += 1
 
 
 def _library_body(name: str, version: str, cve: dict, url: str) -> str:
