@@ -24,11 +24,12 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import clouds
 from . import domains as gen
+from .cooperate import Slicer
 from .hosts import dns_subject, valid_reg_name
 from .models import ProjectScope, Target, WebAddress
 from .targetshare import in_project
@@ -58,10 +59,14 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
     asking DNS, so they are real names and stay.
     """
     out: set[str] = set()
+    # Sliced (issue #511): JSON over every target, and this runs every
+    # standing-orders cycle.
+    slicer = Slicer()
     rows = (await session.execute(
         select(Target.host, Target.hostnames, Target.extra, Target.kind)
         .where(in_project(project_id)))).all()
     for host, names_json, extra_json, kind in rows:
+        await slicer.tick()
         if host and dns_subject(kind):
             out.add(host.lower())
         for blob, key in ((names_json, None), (extra_json, "hostscripts")):
@@ -91,11 +96,31 @@ async def known_hosts(session: AsyncSession, project_id: int) -> list[str]:
                             if isinstance(vv, str):
                                 out.update(names_in(vv))
 
+    # `scheme://authority` per URL, collapsed in SQL. This read every
+    # `web_addresses` row and ran `urlsplit` on each -- ~1.5M on a large
+    # project, every standing-orders cycle, on the event loop (#511) --
+    # to arrive at a few thousand hosts. The prefix stops before the
+    # first `/`, `?` or `#` after `//`, which is exactly where urlsplit
+    # ends the netloc, so `urlsplit(prefix).hostname` is the same answer
+    # `urlsplit(url).hostname` gave. A URL with no `//` has no hostname
+    # either way; its NULL prefix is skipped. The same move
+    # `webtargets.discoverable` made for the same reason.
+    prefix = func.substring(WebAddress.url, "^[^/]*//[^/?#]*")
     urls = (await session.execute(
-        select(WebAddress.url).join(Target, Target.id == WebAddress.target_id)
-        .where(in_project(project_id)))).scalars().all()
+        select(prefix).join(Target, Target.id == WebAddress.target_id)
+        .where(in_project(project_id)).distinct())).scalars().all()
     for u in urls:
-        h = (urlsplit(u).hostname or "").lower()
+        await slicer.tick()
+        if not u:
+            continue
+        try:
+            h = (urlsplit(u).hostname or "").lower()
+        except ValueError:
+            # A malformed netloc (an unclosed `[`) raised here before too,
+            # on the whole URL, and failed the entire walk -- one bad row
+            # stopped every zone being enumerated. Skipped instead: it
+            # has no hostname to contribute either way.
+            continue
         if h:
             out.add(h)
     return sorted(x for x in out if x and "." in x)
@@ -193,7 +218,9 @@ async def walked_zones(session: AsyncSession, project_id: int) -> set[str]:
     """
     hosts = await known_hosts(session, project_id)
     out: set[str] = set()
+    slicer = Slicer()
     for h in hosts:
+        await slicer.tick()
         if gen.is_ip(h):
             continue
         # RFC 3986 reg-name gate: file-path pollution like

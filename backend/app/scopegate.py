@@ -33,6 +33,7 @@ request that a change to the scope list would fix.
 """
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 
@@ -249,6 +250,9 @@ def task_hosts(args: dict | None) -> list[str]:
     return out
 
 
+# Cached: a pure function of one string, and the standing orders ask it
+# about the same few thousand URLs once per kind every cycle (issue #511).
+@functools.lru_cache(maxsize=65536)
 def as_host(raw: str) -> str:
     """The host part of a task target, for a scope question.
 

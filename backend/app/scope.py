@@ -444,6 +444,15 @@ class ScopeIndex:
         # answer depend on what a resolver said this second. So the link
         # exists only once something has actually observed it.
         self.links: dict[str, set[str]] = {}
+        # Answers already given, for `check(host)` with no recorded
+        # address and for `check_zone`. A pure function of the lists and
+        # links above, so it is dropped whenever `add` or `link` changes
+        # them. It exists because the standing orders ask about the same
+        # host once per URL and once per kind: ~700,000 questions about
+        # ~40,000 hosts a cycle on a large project, each one parsing the
+        # host as an address (and failing, expensively, for every name),
+        # which held the single event loop for seconds. See issue #511.
+        self._memo: dict[tuple[str, str], Ruling] = {}
         for e in entries:
             self.add(e.kind, e.value, e.included,
                      getattr(e, "country", None),
@@ -452,6 +461,7 @@ class ScopeIndex:
     def add(self, kind: str, value: str, included: bool,
             country: str | None = None,
             include_subdomains: bool = False) -> None:
+        self._memo.clear()
         subs = bool(include_subdomains) and kind == "fqdn"
         (self.inc if included else self.out).add(kind, value, subs)
         if country and kind in HOST_KINDS:
@@ -479,6 +489,7 @@ class ScopeIndex:
         a = normalise_host(ip or "")
         if not h or not a or h == a:
             return
+        self._memo.clear()
         self.links.setdefault(h, set()).add(a)
         self.links.setdefault(a, set()).add(h)
 
@@ -538,7 +549,37 @@ class ScopeIndex:
         return best.country if best else None
 
     # ------------------------------------------------------- the decision
+    #: Past this many remembered answers the memo starts again rather than
+    #: growing without bound; one project's distinct hosts fit easily.
+    _MEMO_MAX = 250_000
+
+    def _remember(self, key: tuple[str, str], ruling: Ruling) -> Ruling:
+        if len(self._memo) >= self._MEMO_MAX:
+            self._memo.clear()
+        self._memo[key] = ruling
+        return ruling
+
     def check_zone(self, zone: str) -> Ruling:
+        """Memoised `_check_zone`; see `_memo` in `__init__`."""
+        hit = self._memo.get(("z", zone))
+        if hit is not None:
+            return hit
+        return self._remember(("z", zone), self._check_zone(zone))
+
+    def check(self, host: str, ip=None) -> Ruling:
+        """Memoised `_check` when no address is given; see `_memo`.
+
+        With `ip` the answer also depends on the addresses passed, so
+        it is computed every time rather than keyed on them.
+        """
+        if ip is not None:
+            return self._check(host, ip)
+        hit = self._memo.get(("h", host))
+        if hit is not None:
+            return hit
+        return self._remember(("h", host), self._check(host))
+
+    def _check_zone(self, zone: str) -> Ruling:
         """May the project enumerate this ZONE — ask who exists under it?
 
         A different question from `check`, which asks whether the
@@ -579,7 +620,7 @@ class ScopeIndex:
                           f"{h} is the zone named by the in-scope entry {entry}")
         return direct
 
-    def check(self, host: str, ip=None) -> Ruling:
+    def _check(self, host: str, ip=None) -> Ruling:
         """May the project do something new with this host?
 
         `ip` is the address already recorded for it, where one is known.

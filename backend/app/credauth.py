@@ -213,38 +213,66 @@ async def auth_args_for_hosts(session, project_id: int,
 
     from .models import Credential, Target, TargetCredential
 
-    hosts = sorted({h.strip().lower() for h in hosts if h and h.strip()})
+    hosts = {h.strip().lower() for h in hosts if h and h.strip()}
     if not hosts:
         return {}
 
-    targets = {t.host: t for t in (await session.execute(
-        select(Target).where(in_project(project_id),
-                             Target.host.in_(hosts)))).scalars().all()}
+    # Credentials FIRST, and nothing else when there are none -- which is
+    # the common case. This used to load every target the caller named as
+    # a full ORM row (with its selectin-loaded addresses) before finding
+    # out there was nothing to attach: on a 40,000-target project that was
+    # seconds of event-loop time every standing-orders cycle, and above
+    # 32,767 hosts the `IN (...)` list overflowed asyncpg's bind-parameter
+    # limit and failed the whole cycle. See issue #511.
+    creds = (await session.execute(
+        select(Credential).where(Credential.project_id == project_id))
+    ).scalars().all()
+    if not creds:
+        return {}
+
+    # Plain columns, filtered here rather than with an `IN` of every host:
+    # no parameter limit, and no ORM identity map to build for rows that
+    # are only read.
+    targets: dict[str, tuple[int, list]] = {}
+    for tid, host, hostnames in (await session.execute(
+            select(Target.id, Target.host, Target.hostnames)
+            .where(in_project(project_id)))).all():
+        if host in hosts:
+            targets[host] = (tid, hostnames or [])
     if not targets:
         return {}
 
+    # Links for this project's credentials, joined rather than listed by
+    # target id (the same parameter limit).
     linked = (await session.execute(
-        select(TargetCredential).where(
-            TargetCredential.target_id.in_(t.id for t in targets.values()))
-    )).scalars().all()
+        select(TargetCredential.target_id, TargetCredential.credential_id)
+        .join(Credential, Credential.id == TargetCredential.credential_id)
+        .where(Credential.project_id == project_id))).all()
     linked_by_target: dict[int, set[int]] = {}
-    for r in linked:
-        linked_by_target.setdefault(r.target_id, set()).add(r.credential_id)
+    for tid, cid in linked:
+        linked_by_target.setdefault(tid, set()).add(cid)
 
-    creds = {c.id: c for c in (await session.execute(
-        select(Credential).where(Credential.project_id == project_id))).scalars().all()}
+    by_host: dict[str, list] = {}
+    for c in creds:
+        h = (c.host or "").strip().lower()
+        if h:
+            by_host.setdefault(h, []).append(c)
 
     out: dict[str, dict] = {}
-    for host, t in targets.items():
+    for host, (tid, hostnames) in targets.items():
         names = {host}
-        for n in (t.hostnames or []):
+        for n in hostnames:
             n = str(n).strip().lower()
             if n:
                 names.add(n)
-        linked_ids = linked_by_target.get(t.id, set())
-        matched = [c for c in creds.values()
-                   if c.id in linked_ids
-                   or (c.host or "").strip().lower() in names]
+        ids = set(linked_by_target.get(tid, ()))
+        for n in names:
+            ids.update(c.id for c in by_host.get(n, ()))
+        if not ids:
+            continue
+        # Same order the old full scan produced (the credentials query's
+        # order), so `build_from_credentials` sees an identical list.
+        matched = [c for c in creds if c.id in ids]
         args = build_from_credentials(matched).as_args()
         if args:
             out[host] = args

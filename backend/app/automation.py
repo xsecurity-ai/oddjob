@@ -76,7 +76,7 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import clouds, geoip, katanaargs, portargs
@@ -99,6 +99,7 @@ from .models import (
     Target,
     TargetAddress,
     Vuln,
+    target_address_links,
 )
 from .roots import walked_zones
 from .scope import ScopeIndex
@@ -1007,15 +1008,21 @@ async def poc_backlog(session: AsyncSession, project_id: int,
 
 async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     """Read one project's state into a `Snapshot`."""
+    # Three columns, not the ORM row. This loaded every Target as a full
+    # entity with its selectin-loaded addresses just to ask "has it any":
+    # on a 40,000-target project that was ~2 s of object construction on
+    # the event loop, every cycle, twice (#511). The EXISTS answers the
+    # same question `bool(t.addresses)` did, in SQL.
+    has_addr = exists().where(target_address_links.c.target_id == Target.id)
     rows = (await session.execute(
-        select(Target).where(in_project(pr.id))
-        .order_by(Target.host))).scalars().unique().all()
-    targets = [(t.host, bool(t.addresses)) for t in rows]
+        select(Target.host, Target.kind, has_addr).where(in_project(pr.id))
+        .order_by(Target.host))).all()
+    targets = [(host, bool(a)) for host, _kind, a in rows]
     # Read here rather than inferred from the host string later. A
     # bucket name has no punctuation that gives it away -- `acme-backups`
     # is a perfectly well-formed hostname and simply is not one -- so
     # the kind column is the only thing that actually knows.
-    not_dns_named = {t.host for t in rows if not dns_subject(t.kind)}
+    not_dns_named = {host for host, kind, _a in rows if not dns_subject(kind)}
 
     # Observed addresses, for `auto_reverse_dns`. Read from the table
     # rather than walked off `rows`, so an address recorded against a
@@ -1154,12 +1161,17 @@ async def _has_live_fleet(session: AsyncSession, project_id: int) -> bool:
                                Agent.paused_at.is_(None)).limit(1))).first() is not None
 
 
-async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
+async def run_once(session: AsyncSession, pr: Project,
+                   keep: dict | None = None) -> dict[str, int]:
     """Evaluate one project's policies and queue what the gate allows.
 
     Returns a count per policy, which is what the log line and the
     tests read. An empty dict means there was nothing to do, which is
     the normal case and is not logged.
+
+    `keep`, if given, receives the snapshot this run planned from under
+    `"snapshot"` (absent when it never got that far), so the worker's
+    gap report can reuse it rather than rebuild the whole estate.
     """
     # Geolocation, if it is switched on and has databases. Done here
     # because this loop is already the project's "follow-up work"
@@ -1277,7 +1289,14 @@ async def run_once(session: AsyncSession, pr: Project) -> dict[str, int]:
         return {}
 
     snap = await snapshot(session, pr)
-    want = plan(snap)
+    if keep is not None:
+        keep["snapshot"] = snap
+    # In a worker thread. `plan` is pure CPU over the snapshot -- plain
+    # sets, lists and a ScopeIndex, no ORM object and no session -- and on
+    # a large estate it is hundreds of thousands of scope questions: run
+    # on the event loop it held every request for seconds per cycle
+    # (#511). Nothing else holds `snap`, so nothing is shared.
+    want = await asyncio.to_thread(plan, snap)
     if not want:
         return {}
 
@@ -1472,7 +1491,9 @@ class Worker:
             total: dict[str, int] = {}
             outstanding: list[str] = []
             for pr in rows:
-                for policy, n in (await run_once(session, pr)).items():
+                keep: dict = {}
+                queued = await run_once(session, pr, keep)
+                for policy, n in queued.items():
                     total[policy] = total.get(policy, 0) + n
                 # The point of a switch that says "everything" is
                 # that somebody stops checking, so it has to be able
@@ -1486,7 +1507,16 @@ class Worker:
                 # the same unbounded cost the run_once guard above now
                 # avoids -- it recomputes the moment a ghost comes live.
                 if pr.kitchen_sink and await _has_live_fleet(session, pr.id):
-                    g = gaps(await snapshot(session, pr))
+                    # Reuse the snapshot `run_once` just planned from when
+                    # it queued nothing -- the estate is then exactly as
+                    # it read it. When it did queue, those tasks now count
+                    # as tasked, so read again rather than report work
+                    # just queued as still owed. Either way `gaps` runs in
+                    # a worker thread, for the reason `plan` does (#511).
+                    snap = keep.get("snapshot") if not queued else None
+                    if snap is None:
+                        snap = await snapshot(session, pr)
+                    g = await asyncio.to_thread(gaps, snap)
                     if g:
                         outstanding.append(
                             f"{pr.code}: " + "; ".join(

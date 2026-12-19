@@ -45,6 +45,7 @@ import time
 from sqlalchemy import bindparam, or_, select, update
 
 from . import fingerprints, skillhints, trafficcrypto, traps, webheaders
+from .cooperate import Slicer
 from .db import SessionLocal
 from .events import broker
 from .loginforms import looks_like_login
@@ -209,6 +210,10 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         q = q.where(_due())
         return q.with_for_update(of=WebAddress, skip_locked=True) if lock else q
 
+    # A row due for its rules runs every fingerprint over a response of up
+    # to 2 MB, and a batch is a hundred of them: sliced so one batch cannot
+    # hold the event loop for its whole length (issue #511).
+    slicer = Slicer()
     while evaluated < limit:
         size = min(BATCH, limit - evaluated)
         rows = (await session.execute(rows_after(size))).all()
@@ -220,6 +225,7 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
         for (wid, url, title, response, tech, extra, seen,
              response_enc, enc_alg, enc_key_id, tgt_id,
              login, fp_rev, fp_at, hdr_at, cut) in rows:
+            await slicer.tick()
             last_id = wid
             evaluated += 1
             try:
@@ -293,8 +299,17 @@ async def run_fingerprints(session, project_id: int, *, dry_run: bool = True,
             "matches": report, "matches_truncated": len(report) >= REPORT_CAP}
 
 
-async def refresh(project_id: int) -> dict | None:
+async def refresh(project_id: int, inventory: bool = True) -> dict | None:
     """Fingerprint what is due, then import inventory. Never raises.
+
+    `inventory=False` is the worker's own continuation of a capped pass
+    (`fp["more"]`): nothing new has arrived since the last refresh, so
+    the inventory import -- a pass over EVERY stored observation in the
+    project -- runs only if this batch actually changed a label. Running
+    it unconditionally is what turned the header-index backfill (#501:
+    ~1.4M existing exchanges, 5,000 a refresh) into a whole-project
+    import every ~25 s that found nothing new and held the event loop
+    5-28 s each time (issue #511).
 
     -> a summary, or None when there was nothing to do or it failed.
     """
@@ -322,7 +337,7 @@ async def refresh(project_id: int) -> dict | None:
             if fp["touched_targets"]:
                 await s.commit()
             inv = None
-            for attempt in (1, 2):
+            for attempt in ((1, 2) if inventory or fp["labels_changed"] else ()):
                 try:
                     inv = await import_inventory(s, project_id)
                     break
@@ -335,7 +350,8 @@ async def refresh(project_id: int) -> dict | None:
             if inv and inv["observations"]:
                 await broker.publish("software", action="import", project=code)
             if fp["more"]:
-                worker.touch(project_id)
+                # A continuation, not new data: see `inventory` above.
+                worker.touch(project_id, inventory=False)
             return {"project": code, "fingerprints": fp, "inventory": inv}
     except asyncio.CancelledError:
         raise
@@ -356,12 +372,18 @@ class SoftwareRefresh:
     def __init__(self) -> None:
         #: project id or code -> (first event, latest event), monotonic.
         self._dirty: dict[int | str, tuple[float, float]] = {}
+        #: project id or code -> whether the next refresh must import the
+        #: inventory. True for anything an event or a caller announced;
+        #: False only for the worker's own continuation of a capped pass.
+        self._import: dict[int | str, bool] = {}
         self._task: asyncio.Task | None = None
         self.quiet = _refresh_quiet()
 
-    def touch(self, project: int | str) -> None:
+    def touch(self, project: int | str, inventory: bool = True) -> None:
         if self.quiet <= 0:
             return
+        # Sticky: a continuation never cancels an import new data asked for.
+        self._import[project] = self._import.get(project, False) or inventory
         now = time.monotonic()
         first = self._dirty.get(project, (now, now))[0]
         self._dirty[project] = (first, now)
@@ -406,12 +428,13 @@ class SoftwareRefresh:
             await asyncio.sleep(min(2.0, self.quiet))
             for key in await self._due():
                 self._dirty.pop(key, None)
+                inventory = self._import.pop(key, True)
                 pid = key
                 if isinstance(key, str):
                     async with SessionLocal() as s:
                         pid = await s.scalar(select(Project.id).where(Project.code == key))
                 if pid is not None:
-                    await refresh(pid)
+                    await refresh(pid, inventory=inventory)
 
     async def _main(self) -> None:
         listener = asyncio.create_task(self._listen())
