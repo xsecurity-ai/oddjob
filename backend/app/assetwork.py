@@ -57,6 +57,7 @@ from . import (
     assetorigin,
     assetscan,
     collateral,
+    dsworker,
     heap,
     lifecycle,
     lockfiles,
@@ -863,16 +864,32 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 if fid is not None:
                     out[fid].append(_reseat(f, real[fid]))
 
-        # detect-secrets runs IN PROCESS, per file: it is a Python
-        # library, not a subprocess, so there is no startup cost to
-        # amortise and batching would only lose the per-file path.
-        # It carries both vendor regexes and Shannon entropy, which
-        # is what finds a credential belonging to no issuer we have
-        # a pattern for.
+        # detect-secrets, per file, in ONE long-lived worker PROCESS
+        # (`app/dsworker.py`). It carries both vendor regexes and
+        # Shannon entropy, which is what finds a credential belonging
+        # to no issuer we have a pattern for.
+        #
+        # It used to run right here, in process: a Python library, so
+        # it looked free. It is pure CPU, and with no await between
+        # files it held this single-worker event loop for 6-19 s per
+        # batch of large bundles (issue #518) -- every request and
+        # Ghost check-in frozen behind it. Not `to_thread`: a
+        # CPU-bound thread still holds the GIL and the loop crawls
+        # instead of stopping. The worker reads each file from the
+        # directory written above, so the body is not copied again.
+        #
+        # A file the worker could not scan (timeout, crash, a raise)
+        # comes back None and fails the batch's `ok`: the batch stays
+        # queued, exactly as for an opengrep timeout. Never clean.
         if have.get("detect-secrets"):
-            for fid, fpath, fbody in items:
-                for f in assetscan.scan_detect_secrets(fpath, fbody):
-                    out[fid].append(f)
+            on_disk = {fid: name for name, fid in by_name.items()}
+            for fid, fpath, _ in items:
+                got = await dsworker.worker.scan(
+                    os.path.join(d, on_disk[fid]), fpath)
+                if got is None:
+                    ok = False
+                    continue
+                out[fid].extend(got)
     return out, ok
 
 

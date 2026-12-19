@@ -18,8 +18,9 @@ enough to tell two keys apart by eye and not enough to use.
 
 **Neither scanner is given the network.** opengrep runs offline
 against a bundled ruleset -- the obvious `--config=auto` fetches
-from semgrep.dev -- and detect-secrets is a library running in
-this process with no verification step at all. Nothing here
+from semgrep.dev -- and detect-secrets is a library, run by the
+sweep in a worker process of ours (`app/dsworker.py`, so its CPU is
+off the event loop), with no verification step at all. Nothing here
 authenticates a found credential against its provider: that would
 be a live authentication attempt against a third party nobody has
 authorised, from our egress.
@@ -574,83 +575,102 @@ def implausible_secret(value: str, detector: str) -> str | None:
 
 def scan_detect_secrets(path: str, body: str,
                         limit: int = MAX_PER_FILE) -> list[Finding]:
-    """Yelp's detect-secrets over one file's text.
+    """Yelp's detect-secrets over one file's text, never raising.
 
-    In-process, because it is a Python library and this is a Python
-    runtime -- no subprocess, no binary, no network. It carries
-    both halves of the job: named vendor regexes AND Shannon
-    entropy over string literals, which is what catches a
-    credential belonging to no issuer we have a pattern for.
+    The forgiving wrapper for in-process callers. The sweep does NOT
+    call this: it runs `detect_secrets_strict` in a separate process
+    (`app/dsworker.py`, issue #518), because detect-secrets is pure
+    CPU and on the event loop it froze the single uvicorn worker for
+    6-19 s per batch of large bundles.
 
     The secret itself is kept out of the finding: what the row
     carries is the detector, the line, and a hash.
     """
-    out: list[Finding] = []
     try:
-        import tempfile
-
-        from detect_secrets.core import scan as ds_scan
-        from detect_secrets.settings import default_settings
+        return detect_secrets_strict(path, body, limit)
     except Exception as e:                             # noqa: BLE001
-        log.warning("assetscan: detect-secrets unavailable (%s)", e)
-        return out
-
-    try:
-        with tempfile.TemporaryDirectory(prefix="oddjob-ds-") as d:
-            import os as _os
-            fp = _os.path.join(d, "subject" + (_os.path.splitext(path)[1][:8]
-                                               or ".txt"))
-            with open(fp, "w", encoding="utf-8", errors="replace") as fh:
-                fh.write(body)
-            with default_settings():
-                for sec in ds_scan.scan_file(fp):
-                    kind = str(sec.type)
-                    entropy = kind in _ENTROPY_TYPES
-                    why = implausible_secret(
-                        getattr(sec, "secret_value", "") or "", kind)
-                    if why:
-                        # Dropped, not downgraded. A finding that is
-                        # definitely not a credential is not a weak
-                        # finding, it is noise, and the operator
-                        # reviewing 182 of these found every one a
-                        # false positive.
-                        log.debug("assetscan: dropped %s in %s: %s",
-                                  kind, path, why)
-                        continue
-                    out.append(Finding(
-                        scanner="detect-secrets", rule=kind,
-                        title=f"{kind} in {path}"[:1000],
-                        severity="low" if entropy else "high",
-                        path=path, line=sec.line_number,
-                        detail=(
-                            f"Detector: {kind}. "
-                            + ("Found by entropy, not by a known credential "
-                               "shape -- minified JavaScript contains a lot "
-                               "of high-entropy text that is not a secret, "
-                               "so this needs an eye on it. "
-                               if entropy else
-                               "Matches a known credential shape. ")
-                            + "The full value is stored against this "
-                              "finding and is shown by the Reveal button, "
-                              "which is recorded in the audit log.")[:4000],
-                        # On the secret's own hash, which
-                        # detect-secrets already computes, so the
-                        # same credential is one finding across
-                        # files and sweeps and the value is never
-                        # written down.
-                        fingerprint=fingerprint("detect-secrets", kind,
-                                                sec.secret_hash),
-                        # detect-secrets keeps the value on the
-                        # object; `secret_hash` is what it reports
-                        # by default, and the raw string is here.
-                        secret=getattr(sec, "secret_value", None)))
-                    if len(out) >= limit:
-                        break
-    except Exception as e:                             # noqa: BLE001
-        # Never fatal: a scanner that fell over has examined
-        # nothing, and the caller reports that rather than treating
-        # it as a clean file.
+        # Never fatal here: a scanner that fell over has examined
+        # nothing. The sweep's path does not come through this
+        # wrapper; it gets the exception and reports the file as
+        # NOT scanned rather than as clean.
         log.warning("assetscan: detect-secrets failed on %s (%s)", path, e)
+        return []
+
+
+def detect_secrets_strict(path: str, body: str,
+                          limit: int = MAX_PER_FILE) -> list[Finding]:
+    """detect-secrets over one file's text; RAISES when it cannot scan.
+
+    It carries both halves of the job: named vendor regexes AND
+    Shannon entropy over string literals, which is what catches a
+    credential belonging to no issuer we have a pattern for.
+
+    Raising is the point. "It fell over" and "it found nothing" must
+    not both come back as an empty list, or a file the scanner never
+    read is stamped clean and leaves the queue for ever.
+
+    `default_settings()` swaps module-global plugin state in and out,
+    so this is not safe to run concurrently in one process. The sweep
+    calls it from ONE worker process, one file at a time.
+    """
+    import tempfile
+
+    from detect_secrets.core import scan as ds_scan
+    from detect_secrets.settings import default_settings
+
+    out: list[Finding] = []
+    with tempfile.TemporaryDirectory(prefix="oddjob-ds-") as d:
+        # "subject" + the real extension, never the real name: the
+        # name decides which detect-secrets filters apply (lock files,
+        # swagger files), so it is held constant for stable results.
+        fp = os.path.join(d, "subject" + (os.path.splitext(path)[1][:8]
+                                          or ".txt"))
+        with open(fp, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write(body)
+        with default_settings():
+            for sec in ds_scan.scan_file(fp):
+                kind = str(sec.type)
+                entropy = kind in _ENTROPY_TYPES
+                why = implausible_secret(
+                    getattr(sec, "secret_value", "") or "", kind)
+                if why:
+                    # Dropped, not downgraded. A finding that is
+                    # definitely not a credential is not a weak
+                    # finding, it is noise, and the operator
+                    # reviewing 182 of these found every one a
+                    # false positive.
+                    log.debug("assetscan: dropped %s in %s: %s",
+                              kind, path, why)
+                    continue
+                out.append(Finding(
+                    scanner="detect-secrets", rule=kind,
+                    title=f"{kind} in {path}"[:1000],
+                    severity="low" if entropy else "high",
+                    path=path, line=sec.line_number,
+                    detail=(
+                        f"Detector: {kind}. "
+                        + ("Found by entropy, not by a known credential "
+                           "shape -- minified JavaScript contains a lot "
+                           "of high-entropy text that is not a secret, "
+                           "so this needs an eye on it. "
+                           if entropy else
+                           "Matches a known credential shape. ")
+                        + "The full value is stored against this "
+                          "finding and is shown by the Reveal button, "
+                          "which is recorded in the audit log.")[:4000],
+                    # On the secret's own hash, which
+                    # detect-secrets already computes, so the
+                    # same credential is one finding across
+                    # files and sweeps and the value is never
+                    # written down.
+                    fingerprint=fingerprint("detect-secrets", kind,
+                                            sec.secret_hash),
+                    # detect-secrets keeps the value on the
+                    # object; `secret_hash` is what it reports
+                    # by default, and the raw string is here.
+                    secret=getattr(sec, "secret_value", None)))
+                if len(out) >= limit:
+                    break
     return _drop_entropy_blobs(path, out)
 
 
