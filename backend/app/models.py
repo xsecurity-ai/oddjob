@@ -1877,6 +1877,15 @@ class Event(Base):
     target: Mapped[Target] = relationship(back_populates="events")
 
 
+#: "Content discovery found this URL", as SQL. The predicate of the partial
+#: index `ix_web_addresses_gobuster` and the one clause `webtargets.crawl_seeds`
+#: filters on, so the two are one string and cannot drift: a partial index is
+#: used only when the planner can prove the query's WHERE implies the index's,
+#: and a difference of one character makes it a full scan again (#516).
+GOBUSTER_SOURCES_SQL = "sources ILIKE '%gobuster%'"
+GOBUSTER_ROWS = text(f"web_addresses.{GOBUSTER_SOURCES_SQL}")
+
+
 class WebAddress(Base, TimestampMixin):
     """One URL seen on an http(s) service.
 
@@ -1919,6 +1928,12 @@ class WebAddress(Base, TimestampMixin):
         # a full seq-scan + hash-aggregate -- ~21s on 1.39M rows (#486).
         # Built CONCURRENTLY; see the migration.
         Index("ix_web_addresses_target_url_hash", "target_id", "url_hash"),
+        # Content discovery's rows only -- a few percent of the table, and
+        # the only rows `crawl_seeds` reads. Without it that question was a
+        # pass over every exchange in the project on every standing-orders
+        # cycle (#516). See GOBUSTER_SOURCES_SQL.
+        Index("ix_web_addresses_gobuster", "target_id",
+              postgresql_where=text(GOBUSTER_SOURCES_SQL)),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

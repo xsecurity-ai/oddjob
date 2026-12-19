@@ -30,13 +30,27 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import timedelta
+from functools import lru_cache
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import (
+    BigInteger,
+    Integer,
+    Text,
+    and_,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    text,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .cooperate import Slicer
 from .hosts import host_port
-from .models import Service, Target, WebAddress
+from .models import GOBUSTER_ROWS, Service, Target, WebAddress, utcnow
 from .targetshare import in_project
 from .tasking import tasked_subjects
 from .weburl import BadUrl
@@ -294,17 +308,27 @@ def origin_of(url: str) -> str | None:
 
 
 #: discoverable() scans every open web service and every recorded URL in
-#: a project to build its origin->hosts map -- 100-350 ms on a large
-#: estate. It backs owed()/probe_owed(), which answer /probe-pending, an
-#: endpoint every ghost polls, so the SAME project-wide scan ran on every
-#: poll: on the production instance this was ~8 s of total_exec_time
-#: across ~72k calls (measured with pg_stat_statements), two of the three
-#: heaviest reads on the database. The map changes only when a service or
-#: web row is added, so a short TTL collapses the repeats while keeping
-#: probe selection fresh within the window -- probing is a background
-#: activity, not latency-critical. Single-worker async, so a bare dict is
-#: coherent (no await between reading and using it); a concurrent miss
-#: just recomputes once more, which is what happened on every call before.
+#: a project to build its origin->hosts map. It backs owed()/probe_owed(),
+#: which answer /probe-pending, an endpoint every ghost polls, and the
+#: standing-orders snapshot, so the same project-wide question is asked
+#: several times a minute. Two layers keep that cheap:
+#:
+#:   * the finished map is cached for `_DISC_TTL` seconds (#484), and
+#:     `scans.ingest` drops it after every import so a host a scan just
+#:     found is offered on the very next poll;
+#:   * the expensive half, the origin of every recorded URL, is kept
+#:     incrementally (`_recorded`): read in full once, then only the rows
+#:     added since. That is what makes the drop-on-every-import above
+#:     affordable -- before it, each drop meant re-reading every exchange
+#:     in the project, and under steady Ghost result traffic the cache
+#:     was almost never warm (#516).
+#:
+#: Making the drop coarser (stale-while-revalidate) was measured as well
+#: and is not needed once a refresh costs a millisecond of database time;
+#: it would only have traded the "next poll" promise for nothing.
+#:
+#: Single-worker async, so bare dicts are coherent (no await between
+#: reading and using an entry); a concurrent miss just refreshes once more.
 _DISC_TTL = 30.0
 _disc_cache: dict[int, tuple[float, dict[str, list[str]]]] = {}
 
@@ -312,11 +336,15 @@ _disc_cache: dict[int, tuple[float, dict[str, list[str]]]] = {}
 def invalidate_discoverable(project_id: int | None = None) -> None:
     """Drop the discoverable() cache for one project, or all of it.
 
-    A TTL bounds staleness on its own; this is for a caller that has just
-    changed a project's services or web rows and wants the next probe
-    poll to see them at once, and for tests."""
+    For one project this drops only the finished map: the next call
+    refreshes, and the refresh reads just the rows added since the last
+    one, so it is cheap. With no argument EVERYTHING goes, the incremental
+    origin index included -- that form is for tests, which empty the
+    database between sections and reuse ids an index would otherwise
+    believe it had already read."""
     if project_id is None:
         _disc_cache.clear()
+        _rec.clear()
     else:
         _disc_cache.pop(project_id, None)
 
@@ -325,6 +353,219 @@ def _disc_copy(m: dict[str, list[str]]) -> dict[str, list[str]]:
     # Hand back a copy: callers sort and iterate the result, and one that
     # mutated the shared cached map would corrupt every later cache hit.
     return {origin: list(hosts) for origin, hosts in m.items()}
+
+
+#: `scheme://authority` of a stored URL, in SQL. DELIBERATELY coarser than
+#: `origin_of`: that normalises away a default port, so `https://h:443` and
+#: `https://h` are one origin but two prefixes. Coarser is the safe
+#: direction -- it can only hand Python more candidates, never fewer --
+#: and `origin_of` is still what decides.
+_PREFIX_RE = "^[^/]*//[^/]*"
+
+#: How old a full read of the recorded origins may get before it is
+#: redone from scratch. NOT what keeps it correct -- inserts are caught
+#: incrementally and `forget_targets` handles the one code path that moves
+#: rows between targets -- only a backstop for an edit made out of band
+#: (a one-off data script deleting rows), so it is hours, not seconds.
+_REC_REBUILD = 6 * 3600.0
+#: More new targets than this at once (a first read, a large share) are
+#: read through the project join, not an IN list -- which also keeps the
+#: list far below asyncpg's 32,767-parameter limit.
+_NEW_TARGETS_IN = 500
+#: While a read cannot settle -- straight after the first full read, or
+#: while some long transaction holds the cluster's xmin back -- the next
+#: pass would otherwise re-read from the last settled point, which after a
+#: first read is the start of the table. Past `_STUCK_S` it reads from the
+#: last row CREATED more than `_INFLIGHT_MAX` ago instead: the assumption,
+#: and the only one, is that no import keeps a transaction open longer
+#: than that. A longer one is caught by the `_REC_REBUILD` backstop.
+_STUCK_S = 10.0
+_INFLIGHT_MAX = timedelta(minutes=30)
+
+
+class _Recorded:
+    """One project's recorded URL prefixes, kept up to date incrementally.
+
+    `prefixes` is keyed by TARGET, not by host: the host is joined in at
+    build time from the project's current targets, so a renamed target, a
+    target shared into or out of the project, and a deleted one are all
+    right without the index hearing about them.
+    """
+    __slots__ = ("prefixes", "loaded", "watermark", "seq", "pending",
+                 "built")
+
+    def __init__(self, now: float) -> None:
+        self.prefixes: dict[int, set[str]] = {}
+        #: Targets whose WHOLE history has been read. A target not in here
+        #: (new to the project, or forgotten after a merge) is read in full
+        #: by id before the incremental pass can be trusted for it.
+        self.loaded: set[int] = set()
+        #: Every row with `id <= watermark` is reflected in `prefixes`.
+        self.watermark = 0
+        #: The id sequence's last value at the last read. A sequence only
+        #: goes backwards when it is reset -- the table emptied and
+        #: refilled -- which is the one thing that invalidates everything.
+        self.seq = 0
+        #: Reads not yet settled: (highest id in the table as that read
+        #: saw it, the read's snapshot xmax, when it was made).
+        self.pending: list[tuple[int, int, float]] = []
+        self.built = now
+
+
+_rec: dict[int, _Recorded] = {}
+
+
+def forget_targets(target_ids) -> None:
+    """Rows were MOVED onto these targets (a merge): re-read them in full.
+
+    The incremental pass only sees rows that are new by id; a row whose
+    `target_id` changed keeps its id, so the target it moved to would never
+    learn the origins it brought. Cheap -- one target's rows, next refresh.
+    """
+    ids = set(target_ids)
+    for st in _rec.values():
+        st.loaded -= ids
+        for tid in ids:
+            st.prefixes.pop(tid, None)
+
+
+async def _recorded(session: AsyncSession, project_id: int,
+                    targets: dict[int, str]) -> dict[int, set[str]]:
+    """-> {target_id: {url prefix}} for every target in `targets`.
+
+    **Why this is incremental, and why that is exact.** The recorded half
+    of `discoverable` was `SELECT DISTINCT substring(url) ... JOIN targets`
+    over every exchange in the project: on a large engagement ~1.4M rows,
+    1.6 s inside Postgres, ~20 times every 15 minutes (#516) -- to arrive at
+    a few thousand prefixes that had barely changed. `url` and `target_id`
+    of a stored exchange do not change after insert (the one exception,
+    a merge, calls `forget_targets`), so the set only GROWS, and only by
+    rows with a new id. Rows are read once and then only `id > watermark`
+    -- an index range scan over what arrived since, independent of how
+    many exchanges the project holds.
+
+    The watermark cannot simply be the highest id seen. Ids are drawn when
+    a row is inserted but become visible when its transaction commits, so
+    a slow import can commit id 100 after id 101 was read. A read's
+    highest id becomes the watermark only once a LATER snapshot shows
+    every transaction that was running during it has finished
+    (`pg_snapshot_xmin` has passed the snapshot's `xmax`); until then the
+    next pass re-reads from the last settled point, which costs a few
+    seconds' worth of rows, not the table -- or, if that point is the
+    start of the table or a long transaction keeps it from moving, from
+    the last row created `_INFLIGHT_MAX` ago.
+
+    Known gap, accepted: an INSERT draws its id a moment before it takes
+    a transaction id, and a snapshot taken in exactly that instant cannot
+    see the writer as running. Such a row is picked up by the next row of
+    the same target and prefix, or by the `_REC_REBUILD` backstop.
+    """
+    now = time.monotonic()
+    st = _rec.get(project_id)
+    if st is None or now - st.built > _REC_REBUILD:
+        st = _rec[project_id] = _Recorded(now)
+
+    # Targets that left the project (deleted, unshared) simply drop out.
+    for tid in st.loaded - targets.keys():
+        st.loaded.discard(tid)
+        st.prefixes.pop(tid, None)
+
+    prefix = func.substring(WebAddress.url, _PREFIX_RE)
+    top_q = select(literal(None, Integer).label("tid"),
+                   literal(None, Text).label("prefix"),
+                   func.max(WebAddress.id).label("top"),
+                   text("pg_snapshot_xmin(pg_current_snapshot())::text::bigint"),
+                   text("pg_snapshot_xmax(pg_current_snapshot())::text::bigint"),
+                   text("pg_sequence_last_value("
+                        "pg_get_serial_sequence('web_addresses', 'id')::regclass)"))
+
+    def grouped(*where):
+        return (select(WebAddress.target_id.label("tid"), prefix.label("prefix"),
+                       func.max(WebAddress.id).label("top"),
+                       literal(None, BigInteger), literal(None, BigInteger),
+                       literal(None, BigInteger))
+                .join(Target, Target.id == WebAddress.target_id)
+                .where(*where).group_by(WebAddress.target_id, prefix))
+
+    floor = st.watermark
+    if st.pending and (st.watermark == 0
+                       or now - st.pending[0][2] > _STUCK_S):
+        # Unsettled for a while: bound the re-read by age instead. Ordered
+        # and limited so it is a backward walk of the primary key that stops
+        # at the first old-enough row -- a few minutes' inserts, not a scan.
+        old = (await session.execute(
+            select(WebAddress.id)
+            .where(WebAddress.created_at < utcnow() - _INFLIGHT_MAX)
+            .order_by(WebAddress.id.desc()).limit(1))).scalar_one_or_none()
+        floor = max(floor, old or 0)
+
+    new = targets.keys() - st.loaded
+    parts = []
+    if new and (len(new) > _NEW_TARGETS_IN or not st.loaded):
+        # First read, or a large share: the whole project through the join,
+        # which is exactly the old query and the only full read there is.
+        parts.append(grouped(in_project(project_id)))
+    else:
+        if new:
+            parts.append(grouped(WebAddress.target_id.in_(sorted(new))))
+        parts.append(grouped(in_project(project_id),
+                             WebAddress.id > floor))
+    # ONE statement, so one snapshot: the highest id in the whole table and
+    # the rows read are consistent with each other, which is what makes
+    # "everything up to `top`" a true statement once it settles.
+    rows = (await session.execute(union_all(top_q, *parts))).all()
+
+    top = xmin = xmax = seq = 0
+    slicer = Slicer()
+    for tid, pfx, mx, snap_xmin, snap_xmax, last in rows:
+        await slicer.tick()
+        if tid is None:
+            top, xmin, xmax = int(mx or 0), int(snap_xmin), int(snap_xmax)
+            seq = int(last or 0)
+            continue
+        if tid in targets and pfx:
+            st.prefixes.setdefault(tid, set()).add(pfx)
+    if seq < st.seq:
+        # The sequence went BACKWARDS: the table was emptied and refilled
+        # (a test harness, a restore), and ids this index believes it has
+        # read now name other rows. Start again from a full read. Not
+        # `max(id)` for this: deleting the newest row lowers that, and
+        # means nothing.
+        _rec.pop(project_id, None)
+        return await _recorded(session, project_id, targets)
+    st.loaded |= targets.keys()
+    st.seq = seq
+    # Settle, against THIS read's snapshot. A read leaves unseen only rows
+    # of transactions still running at its snapshot -- those with ids below
+    # its `xmax` and at or above its `xmin`. Once a LATER read's `xmin` is
+    # past an earlier read's `xmax`, every one of those has ended, so this
+    # read (which covered everything above the watermark) saw whatever they
+    # committed; the earlier read's highest id is then fully reflected.
+    # Settling against a separate probe is NOT enough: a transaction that
+    # commits between two reads has finished, but nobody has read its rows.
+    st.pending.append((top, xmax, time.monotonic()))
+    keep = []
+    for p_top, p_xmax, p_at in st.pending:
+        if p_xmax <= xmin:
+            st.watermark = max(st.watermark, p_top)
+        else:
+            keep.append((p_top, p_xmax, p_at))
+    st.pending = keep
+    return {tid: st.prefixes.get(tid, set()) for tid in targets}
+
+
+@lru_cache(maxsize=1 << 16)
+def _origin_cached(url: str) -> str | None:
+    # `origin_of` is a pure function of its string and the same few thousand
+    # prefixes and service URLs come round on every refresh.
+    return origin_of(url)
+
+
+@lru_cache(maxsize=1 << 16)
+def _service_origin(host: str, port: int, name: str | None,
+                    tunnel: str | None) -> str | None:
+    u = derive_url(host, port, name, tunnel)
+    return origin_of(u) if u else None
 
 
 async def discoverable(session: AsyncSession, project_id: int,
@@ -347,8 +588,8 @@ async def discoverable(session: AsyncSession, project_id: int,
     Sorted, so the answer is the same twice running. It used to depend
     on the order of an unordered scan.
 
-    Cached per project for `_DISC_TTL` seconds: see the note on the cache
-    above. `invalidate_discoverable(project_id)` forces a recompute.
+    Cached per project: see the note on the cache above.
+    `invalidate_discoverable(project_id)` forces a refresh.
     """
     hit = _disc_cache.get(project_id)
     if hit is not None and hit[0] > time.monotonic():
@@ -361,9 +602,9 @@ async def discoverable(session: AsyncSession, project_id: int,
         if host and host not in seen:
             seen.append(host)
 
-    # Sliced: a URL parse per open web service and per recorded origin,
-    # tens of thousands on a large project. Run whole it held the event
-    # loop for over a second each time the 30 s cache refilled (#511).
+    # Sliced: one entry per open web service and per recorded prefix, tens
+    # of thousands on a large project (#511). The parses are memoised, so
+    # a refresh re-parses only what is new.
     slicer = Slicer()
     rows = (await session.execute(
         select(Target.host, Service.port, Service.name, Service.tunnel)
@@ -375,43 +616,28 @@ async def discoverable(session: AsyncSession, project_id: int,
         await slicer.tick()
         if not host:
             continue
-        u = derive_url(host, int(port), name, tunnel)
-        if u and (o := origin_of(u)):
+        if o := _service_origin(host, int(port), name, tunnel):
             add(o, host)
 
-    # The ORIGIN of each recorded URL, collapsed in SQL rather than in
-    # Python.
+    # The ORIGIN of each recorded URL. Collapsed to `scheme://authority`
+    # in SQL (203,161 URLs -> 2,552 prefixes on the estate that measured
+    # it), and since #516 kept incrementally rather than re-read: see
+    # `_recorded`.
     #
-    # This asked for every `web_addresses` row in the project and threw
-    # almost all of them away: 203,161 URLs to arrive at 2,552 origins,
-    # and 0.94 of the 1.18 seconds went on parsing URLs that collapsed
-    # onto one already seen. Measured: 1.18s -> 0.35s, and 80x fewer
-    # rows off the wire.
-    #
-    # `substring` takes `scheme://authority` and nothing else, which is
-    # DELIBERATELY coarser than `origin_of`: that normalises away a
-    # default port, so `https://h:443` and `https://h` are one origin
-    # but two prefixes. Coarser is the safe direction -- it can only
-    # hand Python more candidates, never fewer -- and `origin_of` is
-    # still what decides, so the answer is its answer either way.
-    #
-    # Ordered, which the old query was not. Where one origin is served
-    # by more than one target (17 of 2,552 here) `setdefault` keeps the
-    # first, and "first" used to mean whatever order the scan happened
-    # to return -- an undefined answer that nothing could rely on.
-    # Verified against the old behaviour on the production mirror:
-    # identical origins, and an identical host set, which is what the
-    # one caller reading the values builds from it.
-    prefix = func.substring(WebAddress.url, "^[^/]*//[^/]*")
-    recorded = (await session.execute(
-        select(prefix, Target.host)
-        .join(Target, Target.id == WebAddress.target_id)
-        .where(in_project(project_id))
-        .distinct()
-        .order_by(prefix, Target.host))).all()
-    for url, host in recorded:
+    # Ordered by (prefix, host) as the query that used to do this was, so
+    # where one origin is served by more than one target the hosts come
+    # out in a defined order. Python's string order, where it was the
+    # database collation's; the two differ only on punctuation in names,
+    # and the only consumer that reads the hosts builds a set of them.
+    targets = dict((await session.execute(
+        select(Target.id, Target.host).where(in_project(project_id)))).all())
+    pairs = sorted((p, targets[tid])
+                   for tid, ps in (await _recorded(session, project_id,
+                                                   targets)).items()
+                   for p in ps)
+    for url, host in pairs:
         await slicer.tick()
-        if url and (o := origin_of(url)):
+        if url and (o := _origin_cached(url)):
             add(o, host)
 
     _disc_cache[project_id] = (time.monotonic() + _DISC_TTL, out)
@@ -559,7 +785,12 @@ async def crawl_seeds(session: AsyncSession, project_id: int,
         select(WebAddress.url)
         .join(Target, Target.id == WebAddress.target_id)
         .where(in_project(project_id),
-               WebAddress.sources.ilike("%gobuster%"),
+               # A literal, not a bound parameter: it is the predicate of
+               # the partial index `ix_web_addresses_gobuster`, and the
+               # planner can only use a partial index when it can PROVE the
+               # query's clause implies the index's -- which it cannot do
+               # for `ILIKE $1` once the statement is planned generically.
+               GOBUSTER_ROWS,
                # Two reasons to send the agent at a path, and they are
                # not the same reason.
                #

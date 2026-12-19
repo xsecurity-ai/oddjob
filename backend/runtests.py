@@ -95,6 +95,9 @@ SUITES = [
     # The background passes that held the event loop (issue #511), each
     # run beside a lag ticker over a large synthetic estate.
     "tests/loopblocktest.py",
+    # No server: the planners' web reads (discoverable, crawl_seeds) agree
+    # with the old full reads and stay bounded on a large estate (#516).
+    "tests/planscantest.py",
     # Also no server (its own in-process FastAPI app): the lean metrics
     # profile's series budget, label hygiene and the traces-off switch,
     # measured through an InMemoryMetricReader. Needs the tracing extra.
