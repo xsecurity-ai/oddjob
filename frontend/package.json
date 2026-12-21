@@ -1,0 +1,47 @@
+{
+  "name": "oddjob-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --noEmit",
+    "lint": "eslint .",
+    "test:intel": "esbuild test/intel.test.ts --bundle --platform=node --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-test.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-test.mjs && esbuild test/intel.behaviour.test.tsx --bundle --platform=node --jsx=automatic --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-behaviour.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-behaviour.mjs && npm run test:intel-scale",
+    "test:intel-scale": "esbuild test/intel-library.scale.test.tsx --bundle --platform=node --jsx=automatic --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-scale.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-scale.mjs",
+    "test:logic": "node test/hooks.check.mjs && node test/table.scroll.check.mjs && node test/theme.contrast.check.mjs && esbuild test/logic.test.ts --bundle --platform=node --format=esm --outfile=/tmp/ms-logic.mjs --log-level=error && node /tmp/ms-logic.mjs && esbuild test/render.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-render --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=error && node /tmp/ms-render/render.test.js && esbuild test/recorder.behaviour.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-recorder --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --alias:@novnc/novnc=./test/rfb-stub.ts --log-level=error && node /tmp/ms-recorder/recorder.behaviour.test.js && esbuild test/optimistic.behaviour.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-optimistic --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=error && node /tmp/ms-optimistic/optimistic.behaviour.test.js && npm run test:intel"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@fontsource/orbitron": "^5.3.1",
+    "@fontsource/share-tech-mono": "^5.3.1",
+    "@mui/icons-material": "^9.6.0",
+    "@mui/material": "^9.6.0",
+    "@novnc/novnc": "1.7.0",
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-table": "^8.21.3",
+    "@tanstack/react-virtual": "^3.14.32",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^8.1.5",
+    "@babel/eslint-parser": "^8.1.5",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "@types/novnc__novnc": "1.7.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "esbuild": "0.28.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

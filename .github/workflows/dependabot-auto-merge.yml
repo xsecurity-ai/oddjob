@@ -1,0 +1,176 @@
+# Let Dependabot's own pull requests merge themselves, once CI agrees.
+#
+# Two things broke this workflow, and both shape what it is now.
+#
+# 1. It never started. Since 2026-12-02 GitHub blocks `pull_request_target`
+#    in public repositories unless an Actions event policy allows it. Every
+#    run of the old version ended in `startup_failure` with zero jobs and
+#    the run page saying only "This run likely failed because of a workflow
+#    file issue" -- the file was fine. So the trigger is now `pull_request`.
+#    `pull_request_target` was only ever there because a Dependabot-triggered
+#    `pull_request` run gets a read-only token by default, and the
+#    `permissions:` key below raises it (the setup dependabot/fetch-metadata
+#    documents). `pull_request` is also the safer trigger: it runs without
+#    the repository's secrets. The job still never checks out or executes
+#    the pull request's code -- nothing here reads the diff, and it must
+#    stay that way, because this token can write to `main`.
+#
+# 2. When it did run (October-November), it did not deliver. It armed
+#    GitHub's auto-merge with the workflow's own GITHUB_TOKEN, and two
+#    things follow from that:
+#    - A push made with GITHUB_TOKEN starts no workflows. The merged commit
+#      on `main` got no CI run and no `images` build, so `:develop` -- what
+#      production watches -- never received the bump; only the next nightly
+#      (`:nightly`) did. The fix is below: after merging, this job dispatches
+#      CI and `images` itself, because `workflow_dispatch` is the one event
+#      GITHUB_TOKEN is allowed to start.
+#    - GitHub's auto-merge waits for REQUIRED checks only, and `main` has
+#      none, so it refused to arm at all ("Pull request is in unstable
+#      status"). Rather than lean on repository settings, this job waits for
+#      the checks itself and merges only when every one of them passed.
+#
+# Patch and minor merge themselves. Majors wait for a person, and that is
+# not caution for its own sake: vite 7 -> 8 broke the frontend build in
+# this repository, because vite 8 moved to rolldown and dropped the esbuild
+# binary a test script depended on. CI caught that one. The majors worth
+# worrying about are the ones that pass CI and change behaviour anyway.
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+# A Dependabot rebase pushes a new head; the wait for the old one is moot.
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write          # to merge
+  pull-requests: write     # to merge and to comment
+  checks: read             # to read the pull request's check runs
+  actions: write           # to dispatch CI and images on main after merging
+
+jobs:
+  auto-merge:
+    # Dependabot only, checked on BOTH the author and the actor: a person
+    # pushing to a Dependabot branch makes the actor that person, and then
+    # nobody should be merging on Dependabot's say-so.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    # CI takes ~25 minutes on a busy day; the wait below gives up at 70.
+    timeout-minutes: 80
+    steps:
+      - name: What kind of update is this
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Say why a major was left alone
+        # Once per pull request, not on every rebase Dependabot pushes.
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-major' &&
+          github.event.action == 'opened'
+        run: |
+          gh pr comment "$PR_URL" --body \
+            "Left for review: this is a major version bump, and auto-merge
+          here covers patch and minor only. Merge it by hand once you are
+          happy."
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Wait for every check on this commit to pass
+        id: wait
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 70*60 ))
+          while :; do
+            # The CI workflow must have run on this exact commit and passed.
+            # Without this, a poll that lands before CI has registered its
+            # first job would see "nothing failing" and merge untested code.
+            ci=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+                   --jq '[.workflow_runs[] | select(.name == "CI")]
+                         | sort_by(.run_number) | last
+                         | if . == null then "absent"
+                           else "\(.status)/\(.conclusion)" end')
+            # Every check run on the commit, from any app, except this job's
+            # own (it is in progress by definition and would wait on itself).
+            # Skipped and neutral pass: CI skips the agent jobs on a change
+            # that does not touch the agent, and says so in its gate job.
+            checks=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+                   --jq ".check_runs[]
+                         | select((.details_url // \"\") | contains(\"/runs/$SELF_RUN/\") | not)
+                         | \"\(.status) \(.conclusion) \(.name)\"")
+            pending=$(printf '%s\n' "$checks" | awk 'NF && $1 != "completed"' | wc -l)
+            bad=$(printf '%s\n' "$checks" | awk 'NF && $1 == "completed" && $2 !~ /^(success|skipped|neutral)$/')
+            echo "CI: $ci; checks pending: $pending"
+            if [ -n "$bad" ]; then
+              echo "::error::a check did not pass, leaving this for a person:"
+              printf '%s\n' "$bad"
+              exit 1
+            fi
+            case "$ci" in
+              completed/success)
+                if [ "$pending" -eq 0 ]; then break; fi ;;
+              completed/*)
+                echo "::error::CI finished $ci on $SHA"; exit 1 ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::checks still running after 70 minutes; not merging"
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Merge
+        id: merge
+        if: steps.wait.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        # --match-head-commit: if Dependabot pushed again while we waited,
+        # the merge is refused rather than landing a commit nobody tested
+        # (and the newer push has started a run of its own anyway).
+        #
+        # BEHIND: main's ruleset requires a branch to be up to date with
+        # main before it merges (strict required checks), so that two PRs
+        # each green on their own cannot break main together -- which is
+        # exactly what happened when two PRs merged in the same minute.
+        # A Dependabot PR that fell behind while CI ran is therefore not
+        # mergeable. Ask Dependabot to rebase it rather than updating the
+        # branch ourselves: a push by GITHUB_TOKEN would make the actor
+        # github-actions, this job's own gate would then skip the new run,
+        # and nothing would ever merge it. Dependabot's rebase is a push by
+        # Dependabot, which starts this workflow again on the new head.
+        run: |
+          state=$(gh pr view "$PR_URL" --json mergeStateStatus -q .mergeStateStatus)
+          if [ "$state" = "BEHIND" ]; then
+            gh pr comment "$PR_URL" --body "@dependabot rebase"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh pr merge --squash --delete-branch --match-head-commit "$SHA" "$PR_URL"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Run CI and build :develop on the merged main
+        # A merge made with GITHUB_TOKEN triggers no `push` workflows, so
+        # without this the bump is never tested on main nor shipped to
+        # `:develop`. workflow_dispatch is exempt from that rule.
+        if: steps.merge.outputs.merged == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh workflow run ci.yml --repo "$REPO" --ref main
+          gh workflow run images.yml --repo "$REPO" --ref main -f pointer=develop

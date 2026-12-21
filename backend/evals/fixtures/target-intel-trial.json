@@ -1,0 +1,354 @@
+[
+  {
+    "surface": "baseline",
+    "profile": "discovery",
+    "calls": [
+      {
+        "args": [
+          "search",
+          "/sso/callback",
+          "--mode",
+          "literal",
+          "--limit",
+          "100"
+        ],
+        "response_bytes": 1070,
+        "sha256": "069203f3637deb8d5260b4c02eced982baa9ea6d2cb72702eb735536ccf2d429"
+      },
+      {
+        "args": [
+          "ls",
+          "--limit",
+          "100"
+        ],
+        "response_bytes": 2909,
+        "sha256": "41f61d03140d3e1480921d5733c5aeb468012cbbbdc3b5902a0f0b7c62afd706"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/auth/callbacks.md"
+        ],
+        "response_bytes": 644,
+        "sha256": "1224144ebb5e8ba9ed1d38909f1ebc4d5a31123c995775930ba878e16df8c8a4"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/105/intel/README.md"
+        ],
+        "response_bytes": 390,
+        "sha256": "91ad1fa08aa7289d701e3677331f2f9efd5e2bd0b171109904a990b70a9aa46f"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/102/intel/identity/sso.md"
+        ],
+        "response_bytes": 534,
+        "sha256": "1f2c8d53ddf28987c1d36569cc856bf258505c328134aebeb319ac2242597866"
+      },
+      {
+        "args": [
+          "search",
+          "RelayState",
+          "--mode",
+          "literal",
+          "--limit",
+          "100"
+        ],
+        "response_bytes": 1418,
+        "sha256": "1e9568456bb1ff66ea517401a2481ed9c0fee810d85bfb83bbd0b247bedb1a22"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/103/intel/identity/federation.md"
+        ],
+        "response_bytes": 507,
+        "sha256": "d765f7b2439a6dffe1556cd26144bb4bfc7d37e30613049e19c07053e3ba9fb3"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/notes/handoff.md"
+        ],
+        "response_bytes": 588,
+        "sha256": "b3989320335f4d000505d9402d6d6944497475bea443f993cf980dd3fabcfd4e"
+      },
+      {
+        "args": [
+          "search",
+          "redirect",
+          "--mode",
+          "literal",
+          "--limit",
+          "100"
+        ],
+        "response_bytes": 574,
+        "sha256": "7ba7ad2dbbc215eb9c9452ec775135e8d7aafb7d8344e3f69e052cf6a08fb9b8"
+      }
+    ]
+  },
+  {
+    "surface": "unix",
+    "profile": "discovery",
+    "calls": [
+      {
+        "args": [
+          "grep",
+          "-F",
+          "-l",
+          "/sso/callback",
+          "/targets",
+          "--limit",
+          "200"
+        ],
+        "response_bytes": 725,
+        "sha256": "5c51881ed80f170e41cb99cd9b44c0bdf761aef183c094b92ced3ccb901f5a06"
+      },
+      {
+        "args": [
+          "find",
+          "/targets",
+          "--limit",
+          "200"
+        ],
+        "response_bytes": 8913,
+        "sha256": "ceb78300937f71a51011d385cbdda804a0e7f247f038bdb5965f623f17c63066"
+      },
+      {
+        "args": [
+          "grep",
+          "-E",
+          "-i",
+          "-C",
+          "5",
+          "callback|relaystate|redirect|federation",
+          "/targets",
+          "--limit",
+          "200"
+        ],
+        "response_bytes": 15960,
+        "sha256": "2e12b987283eb9164a9115e96e20875ac08644afd4a024337f4f77b3385d2b5d"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/auth/callbacks.md"
+        ],
+        "response_bytes": 644,
+        "sha256": "1224144ebb5e8ba9ed1d38909f1ebc4d5a31123c995775930ba878e16df8c8a4"
+      }
+    ]
+  },
+  {
+    "surface": "unix-compact",
+    "profile": "discovery",
+    "calls": [
+      {
+        "args": [
+          "grep",
+          "-l",
+          "/sso/callback",
+          "/targets"
+        ],
+        "response_bytes": 536,
+        "sha256": "d1e5cf59dacb12ba5693db00402ec1a05c7c39d7b3d56d77d2c79524fda13e6b"
+      },
+      {
+        "args": [
+          "find",
+          "/targets"
+        ],
+        "response_bytes": 2435,
+        "sha256": "3b4b8e573121266636b2dda0872fa4d2c6936f404f50eec52826d6dbfe0d16b8"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/auth/callbacks.md"
+        ],
+        "response_bytes": 644,
+        "sha256": "1224144ebb5e8ba9ed1d38909f1ebc4d5a31123c995775930ba878e16df8c8a4"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/105/intel/README.md"
+        ],
+        "response_bytes": 390,
+        "sha256": "91ad1fa08aa7289d701e3677331f2f9efd5e2bd0b171109904a990b70a9aa46f"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/102/intel/identity/sso.md"
+        ],
+        "response_bytes": 534,
+        "sha256": "1f2c8d53ddf28987c1d36569cc856bf258505c328134aebeb319ac2242597866"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/103/intel/identity/federation.md"
+        ],
+        "response_bytes": 507,
+        "sha256": "d765f7b2439a6dffe1556cd26144bb4bfc7d37e30613049e19c07053e3ba9fb3"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/notes/handoff.md"
+        ],
+        "response_bytes": 588,
+        "sha256": "b3989320335f4d000505d9402d6d6944497475bea443f993cf980dd3fabcfd4e"
+      },
+      {
+        "args": [
+          "grep",
+          "-i",
+          "-l",
+          "RelayState",
+          "/targets"
+        ],
+        "response_bytes": 656,
+        "sha256": "10281a7ad540e2c25a31c19897d2ffaad7cab07840d6d7614628b8012e80d600"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/README.md"
+        ],
+        "response_bytes": 400,
+        "sha256": "d00b5b42cbfa955c197851312cf05d1ecd4a2d16deb259b33e45ddea3b491cde"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/102/intel/README.md"
+        ],
+        "response_bytes": 322,
+        "sha256": "5a4bdf0ffeb300cd641bc0ee4b76add12178a062a584622725e142ae35c8bb5c"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/103/intel/README.md"
+        ],
+        "response_bytes": 307,
+        "sha256": "9630683d8a1e3d35a464d4f0111c46e03252b1203f30775c3dce1572eebf5f0b"
+      }
+    ]
+  },
+  {
+    "surface": "unix",
+    "profile": "curation",
+    "calls": [
+      {
+        "args": [
+          "ls",
+          "/targets/101"
+        ],
+        "response_bytes": 98,
+        "sha256": "4689b47bf9c37e89f33f868f2581b3e50b9d4f14e87a894e440961fc0f8213ee"
+      },
+      {
+        "args": [
+          "find",
+          "/targets/101/intel"
+        ],
+        "response_bytes": 682,
+        "sha256": "a5f88fd759bb11000bf72d2af2c88bcaa171cddfe0d7aa7bb1eae7f4eb1819fd"
+      },
+      {
+        "args": [
+          "grep",
+          "-E",
+          ".",
+          "/targets/101/intel"
+        ],
+        "response_bytes": 4424,
+        "sha256": "37644eaa6d4e83972b4a205d73ff60509653d41b0f9561a39f1a31c20824dfa9"
+      },
+      {
+        "args": [
+          "change",
+          "101"
+        ],
+        "request": {
+          "changes": [
+            {
+              "op": "edit",
+              "path": "/targets/101/intel/auth/callbacks.md",
+              "expected": "2:1",
+              "old": "Post-login behavior remains unknown.",
+              "new": "On 2026-12-16, after authentication, an external absolute RelayState was also rejected with 400 and a relative path was accepted [exchange 821](web:821).\n\nThe correlation nonce expired after 90 seconds [exchange 807](web:807)."
+            },
+            {
+              "op": "edit",
+              "path": "/targets/101/intel/surface/admin.md",
+              "expected": "4:1",
+              "old": "Access controls not tested.",
+              "new": "On 2026-12-16, an anonymous `GET /admin/export` returned 403 [exchange 822](web:822). Authorized-role behavior was not tested."
+            },
+            {
+              "op": "edit",
+              "path": "/targets/101/intel/README.md",
+              "expected": "1:1",
+              "old": "Temporary [handoff](notes/handoff.md) needs reconciliation. Admin export has not been assessed.",
+              "new": "See [admin surface](surface/admin.md) for export access and the operator challenge on the jobs route."
+            },
+            {
+              "op": "remove",
+              "path": "/targets/101/intel/notes/handoff.md",
+              "expected": "3:1"
+            }
+          ]
+        },
+        "response_bytes": 290,
+        "sha256": "a13a38b93d63d539f87e0783ad3152d8e0ad542fb867aa61cd4b609581bc2835"
+      },
+      {
+        "args": [
+          "ls",
+          "/targets/101"
+        ],
+        "response_bytes": 98,
+        "sha256": "4689b47bf9c37e89f33f868f2581b3e50b9d4f14e87a894e440961fc0f8213ee"
+      },
+      {
+        "args": [
+          "find",
+          "/targets/101/intel"
+        ],
+        "response_bytes": 522,
+        "sha256": "ac6f098918378036c4aed03e2f5b813415889200f6d9bb8fbd6be4803cf35e95"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/auth/callbacks.md"
+        ],
+        "response_bytes": 850,
+        "sha256": "6c7cac316cd69bf4db9592f034f7495670d7276a73019535057f4a85c19cfb44"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/surface/admin.md"
+        ],
+        "response_bytes": 496,
+        "sha256": "8d619912e30b15b4743ca71e5680c7bab73211fe181389e67f3262e242e3fc99"
+      },
+      {
+        "args": [
+          "read",
+          "/targets/101/intel/README.md"
+        ],
+        "response_bytes": 406,
+        "sha256": "a5fadfb020e36b509146feb7c941b78af7f9a41e51acf064d6888ea1cb886469"
+      }
+    ]
+  }
+]

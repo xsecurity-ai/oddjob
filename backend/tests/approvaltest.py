@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""The interception / approval gate end to end (feat-03).
+
+Two halves, both against the real thing:
+
+  * the HTTP surface -- writing rules, listing what the gate holds,
+    deciding a held action, turning turbo on -- over the API, with the
+    role checks that actually run.
+
+  * the ENFORCEMENT -- that a denied call never reaches the tool, that a
+    required call is held until approved, that turbo auto-approves a
+    require but NOT a deny, and that every decision records its decider.
+    Driven in process through `app.agent.tools.run`, the single
+    chokepoint, with a gate context set exactly as the chat endpoint sets
+    it. A dummy tool records whether its body ran, which is the fact the
+    gate is supposed to control.
+
+*.acme.example only.
+"""
+import pathlib as _pathlib
+import sys as _sys
+
+_sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8041")
+ok = fail = 0
+
+
+def check(label, cond, extra=""):
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  PASS  {label}")
+    else:
+        fail += 1
+        print(f"  FAIL  {label}  {extra}")
+
+
+def call(path, method="GET", body=None, token=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {"raw": raw[:300].decode("utf-8", "replace")}
+
+
+_LOOP = asyncio.new_event_loop()
+
+
+def run(coro):
+    return _LOOP.run_until_complete(coro)
+
+
+from app.agent import gate  # noqa: E402
+from app.agent.tools import Tool  # noqa: E402
+from app.agent.tools import run as run_tool  # noqa: E402
+from app.agent.untrusted import unframe  # noqa: E402
+from app.db import SessionLocal  # noqa: E402
+
+# ------------------------------------------------------------------ setup
+print("== setup ==")
+call("/api/auth/setup", "POST",
+     {"username": "admin", "password": "Sup3rSecret!pw", "email": "a@acme.example"})
+_, tok = call("/api/auth/login", "POST",
+              {"username": "admin", "password": "Sup3rSecret!pw"})
+ADMIN = (tok or {}).get("access_token")
+check("the site admin signs in", bool(ADMIN))
+
+call("/api/projects", "POST",
+     {"code": "ACME", "name": "Engagement ACME", "client": "ACME"}, token=ADMIN)
+# A contributor (user role) and a reader, to check who may do what.
+for u, role in (("contrib", "user"), ("reader", "readonly")):
+    call("/api/users", "POST",
+         {"username": u, "password": "Sup3rSecret!pw", "email": f"{u}@acme.example"},
+         token=ADMIN)
+    call("/api/projects/ACME/acl", "POST", {"username": u, "role": role},
+         token=ADMIN)
+_, ct = call("/api/auth/login", "POST",
+             {"username": "contrib", "password": "Sup3rSecret!pw"})
+CONTRIB = (ct or {}).get("access_token")
+_, rt = call("/api/auth/login", "POST",
+             {"username": "reader", "password": "Sup3rSecret!pw"})
+READER = (rt or {}).get("access_token")
+
+
+async def _project_id(code="ACME"):
+    from sqlalchemy import select
+
+    from app.models import Project
+    async with SessionLocal() as s:
+        return (await s.execute(select(Project).where(
+            Project.code == code))).scalar_one().id
+
+
+PID = run(_project_id())
+
+
+# ------------------------------------------------------------- rule CRUD
+print("\n== writing rules (project admin) ==")
+st, rule = call("/api/approval-rules?project=ACME", "POST",
+                {"name": "hold task_ghost", "pattern_type": "string",
+                 "pattern": "task_ghost", "effect": "require"}, token=ADMIN)
+check("a require rule is written", st == 200 and rule["effect"] == "require", str(st))
+REQUIRE_RULE = (rule or {}).get("id")
+
+st, deny = call("/api/approval-rules?project=ACME", "POST",
+                {"name": "never curl", "pattern_type": "argv_prefix",
+                 "pattern": '["curl"]', "effect": "deny"}, token=ADMIN)
+check("a deny argv rule is written", st == 200 and deny["effect"] == "deny", str(st))
+
+# A bare command string is coerced to the canonical token array.
+st, coerced = call("/api/approval-rules?project=ACME", "POST",
+                   {"name": "coerced", "pattern_type": "argv_prefix",
+                    "pattern": "nmap", "effect": "require"}, token=ADMIN)
+check("a bare argv pattern is normalised to a JSON array",
+      st == 200 and coerced["pattern"] == '["nmap"]', str(coerced))
+
+print("\n== bad rules are refused at write time ==")
+st, _ = call("/api/approval-rules?project=ACME", "POST",
+             {"name": "bad type", "pattern_type": "glob", "pattern": "x"},
+             token=ADMIN)
+check("an unknown pattern_type is 422", st == 422, str(st))
+st, _ = call("/api/approval-rules?project=ACME", "POST",
+             {"name": "bad regex", "pattern_type": "regex", "pattern": "([",
+              "effect": "require"}, token=ADMIN)
+check("an uncompilable regex is 422", st == 422, str(st))
+st, _ = call("/api/approval-rules?project=ACME", "POST",
+             {"name": "bad argv", "pattern_type": "argv_prefix",
+              "pattern": "a | b", "effect": "deny"}, token=ADMIN)
+check("an argv pattern that is not a simple command is 422", st == 422, str(st))
+
+print("\n== who may write a rule ==")
+st, _ = call("/api/approval-rules?project=ACME", "POST",
+             {"name": "sneaky", "pattern_type": "string", "pattern": "x"},
+             token=CONTRIB)
+check("a contributor (user role) may NOT write a rule", st == 403, str(st))
+st, rules = call("/api/approval-rules?project=ACME", token=READER)
+check("a reader may LIST the rules in force", st == 200 and len(rules) >= 3, str(st))
+
+
+# -------------------------------------------------------- a thread to gate
+_, sess = call("/api/agent/session/new?project=ACME", "POST", token=ADMIN)
+THREAD = (sess or {}).get("id")
+check("a thread is opened to gate against", bool(THREAD))
+
+
+# --------------------------------------------------- enforcement harness
+def _dummy_tool():
+    """A tool whose body sets a flag, so 'did it run' is observable."""
+    ran = {"count": 0}
+
+    async def fn(**kw):
+        ran["count"] += 1
+        return {"ok": True, "echo": kw}
+    return Tool("task_ghost", "dummy", {"type": "object"}, fn, writes=True), ran
+
+
+async def _run_with_gate(tool, args, *, turbo=False, session_id=THREAD):
+    ctx = gate.GateContext(project_id=PID, session_id=session_id, turbo=turbo)
+    with gate.active(ctx):
+        return json.loads(unframe(await run_tool(tool, args)))
+
+
+async def _approvals(status="all"):
+    from sqlalchemy import select
+
+    from app.models import Approval
+    async with SessionLocal() as s:
+        q = select(Approval).where(Approval.project_id == PID)
+        if status != "all":
+            q = q.where(Approval.status == status)
+        return (await s.execute(q.order_by(Approval.id))).scalars().all()
+
+
+# ------------------------------------------------------------ require path
+print("\n== a required action is HELD, not run ==")
+tool, ran = _dummy_tool()
+out = run(_run_with_gate(tool, {"kind": "shell", "command": "nmap x.acme.example"}))
+check("the held call returns an approval_required envelope",
+      out.get("approval_required") is True, str(out)[:200])
+check("the tool body did NOT run", ran["count"] == 0, str(ran))
+held = list(run(_approvals("pending")))
+check("a pending approval was recorded", len(held) == 1, str(len(held)))
+check("the pending row names the tool and carries no decider yet",
+      held and held[0].tool_name == "task_ghost" and held[0].decided_by is None)
+
+print("\n== a retry of the same held call does not stack rows ==")
+run(_run_with_gate(tool, {"kind": "shell", "command": "nmap x.acme.example"}))
+check("still exactly one pending row for that call",
+      len(run(_approvals("pending"))) == 1)
+
+# ------------------------------------------------- deciding in the panel
+print("\n== listing + deciding over HTTP ==")
+st, pend = call("/api/approvals?project=ACME&status=pending", token=ADMIN)
+check("the panel lists the pending approval", st == 200 and len(pend) == 1, str(st))
+AID = pend[0]["id"]
+check("a reader may NOT decide",
+      call(f"/api/approvals/{AID}/decide?project=ACME", "POST",
+           {"decision": "approve"}, token=READER)[0] == 403)
+st, decided = call(f"/api/approvals/{AID}/decide?project=ACME", "POST",
+                   {"decision": "approve", "note": "looks fine"}, token=CONTRIB)
+check("a contributor approves it, stamped decided_by=human",
+      st == 200 and decided["decided_by"] == "human"
+      and decided["decided_by_user"] == "contrib", str(decided))
+st, _ = call(f"/api/approvals/{AID}/decide?project=ACME", "POST",
+             {"decision": "deny"}, token=CONTRIB)
+check("a settled approval cannot be re-decided", st == 409, str(st))
+
+print("\n== once approved, the same call runs ==")
+out = run(_run_with_gate(tool, {"kind": "shell", "command": "nmap x.acme.example"}))
+check("the approved call now reaches the tool body",
+      ran["count"] == 1 and out.get("ok") is True, str(out)[:160])
+
+# ----------------------------------------------------------- deny path
+print("\n== a deny rule refuses outright, and records decided_by=rule ==")
+dtool, dran = _dummy_tool()
+# task_ghost also matches the require string rule, but deny wins; use a
+# plain tool name so only the curl deny rule applies here.
+dtool.name = "replay"
+out = run(_run_with_gate(dtool, {"raw": "curl http://x.acme.example"}))
+check("the denied call is refused", out.get("approval_required") is True
+      and out.get("decided_by") == "rule", str(out)[:200])
+check("the denied tool body did NOT run", dran["count"] == 0)
+denied = list(run(_approvals("denied")))
+check("a denied decision was recorded by the rule",
+      denied and denied[-1].decided_by == "rule")
+
+# ----------------------------------------------------------- turbo path
+print("\n== turbo auto-approves a REQUIRE, records decided_by=turbo ==")
+ttool, tran = _dummy_tool()  # name task_ghost -> matches the require rule
+out = run(_run_with_gate(ttool, {"kind": "shell", "command": "nmap y.acme.example"},
+                         turbo=True))
+check("with turbo the required call runs", tran["count"] == 1 and out.get("ok"),
+      str(out)[:160])
+turbo_rows = [a for a in run(_approvals("approved"))
+               if a.decided_by == "turbo"]
+check("the auto-approval is stamped decided_by=turbo", len(turbo_rows) == 1,
+      str(len(turbo_rows)))
+
+print("\n== turbo does NOT override a deny ==")
+t2, t2ran = _dummy_tool()
+t2.name = "replay"
+out = run(_run_with_gate(t2, {"raw": "curl http://z.acme.example"}, turbo=True))
+check("a deny still refuses even with turbo on",
+      out.get("approval_required") is True and out.get("decided_by") == "rule",
+      str(out)[:160])
+check("and the denied body still did not run", t2ran["count"] == 0)
+
+# --------------------------------------------------------- turbo endpoint
+print("\n== the turbo switch is per-thread, over HTTP ==")
+st, res = call(f"/api/approvals/turbo?project=ACME&thread={THREAD}", "POST",
+               {"turbo": True}, token=CONTRIB)
+check("a contributor turns turbo on for the thread",
+      st == 200 and res["turbo"] is True, str(res))
+st, briefs = call("/api/agent/sessions?project=ACME", token=ADMIN)
+mine = [b for b in (briefs or []) if b["id"] == THREAD]
+check("the session list reflects turbo on", mine and mine[0]["turbo"] is True)
+st, res = call(f"/api/approvals/turbo?project=ACME&thread={THREAD}", "POST",
+               {"turbo": False}, token=CONTRIB)
+check("and it can be turned back off", res["turbo"] is False)
+
+# ---------------------------------------------- no gate context = no gating
+print("\n== with no gate context the chokepoint does not gate ==")
+ngtool, ngran = _dummy_tool()  # name task_ghost -> would match the require rule
+
+
+async def _plain(tool, args):
+    # No gate.active(...) around it: the contextvar is unset, so
+    # gate.decide returns None and run behaves exactly as before feat-03.
+    return json.loads(unframe(await run_tool(tool, args)))
+
+
+out = run(_plain(ngtool, {"kind": "shell", "command": "nmap n.acme.example"}))
+check("a call with no gate context runs unimpeded",
+      ngran["count"] == 1 and out.get("ok") is True, str(out)[:160])
+
+
+print(f"\n{ok} passed, {fail} failed")
+_sys.exit(1 if fail else 0)

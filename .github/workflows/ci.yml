@@ -1,0 +1,1127 @@
+name: CI
+
+# Actions are pinned to commit SHAs, not tags. A tag is mutable: whoever
+# controls the action's repository can repoint v4 at new code, and that
+# code then runs in CI with this repository checked out. The trailing
+# comment is the tag the SHA came from, so Dependabot can still offer an
+# upgrade and a human can still read it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a branch makes the previous run pointless, so the newer run
+# cancels the older one of the same ref. Except on main: a push there is a
+# merge, and every merge deserves a complete CI record against the commit
+# that shipped -- a later merge must not cancel an earlier one's run. (The
+# deploy lives in images.yml, a separate workflow with its own concurrency,
+# so this never touches a deploy either way.)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # What this push actually touched.
+  #
+  # Cross-compiling the agent for six platforms and building its image is
+  # the bulk of CI's wall time. On a change that does not go near the agent
+  # that is minutes spent proving something nobody altered still compiles,
+  # so the ghost jobs below carry `if: needs.changes.outputs.ghost` and run
+  # only when the agent tree moved.
+  #
+  # **The GATE is never skipped, only its work.** `ghost builds for every
+  # target` (now the gate job that gathers ghost-check, ghost-crosscompile
+  # and ghost-image) and `image builds and the stack comes up` are REQUIRED
+  # status checks on main. A required job removed by an `if:` reports
+  # `skipped`, and a required check that never reports success is a pull
+  # request that can never merge. So the gate runs with `if: always()` and
+  # reports the verdict of the work jobs under the required name — and when
+  # the agent is untouched it passes in seconds, having said so out loud.
+  # The work jobs themselves are free to skip; only the gate must not.
+  #
+  # Plain `git diff` rather than a paths-filter action. Every action
+  # here is pinned to a SHA because a tag is mutable, and the cheapest
+  # supply chain to audit is the one with nothing new in it.
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ghost: ${{ steps.f.outputs.ghost }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Enough history to diff against the base. 0 is the whole
+          # repository, which is the only depth that is correct for a
+          # branch of unknown length.
+          fetch-depth: 0
+
+      - name: Which trees were touched
+        id: f
+        env:
+          BASE: ${{ github.event_name == 'pull_request'
+                 && github.event.pull_request.base.sha
+                 || github.event.before }}
+        run: |
+          set -eu
+          # A force push, a new branch, or a manual run leaves no
+          # usable base. Build everything: the honest answer to "what
+          # changed" is "cannot tell", and cannot-tell must not be
+          # read as nothing.
+          if [ -z "${BASE:-}" ] \
+             || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "no usable base ref; treating everything as changed"
+            echo "ghost=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE" "${{ github.sha }}")
+          echo "$files" | sed 's/^/  /'
+          # The agent's own tree, plus the workflow that builds it and
+          # the Dockerfile that compiles it in. A change to how it is
+          # built is a change to it.
+          if echo "$files" | grep -qE \
+              '^(ghost/|Dockerfile$|\.github/workflows/ci\.yml$)'; then
+            echo "ghost=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ghost=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The ~60 backend suites, sharded four ways so they run on four runners in
+  # parallel rather than one after another. Each shard gets its OWN Postgres
+  # service and runs a quarter of the suites (`runtests.py --shard I/4`,
+  # interleaved so adjacent related suites spread across shards). The suites
+  # are independent — each creates and drops its own databases on the
+  # server, and each starts by creating the admin through /api/auth/setup,
+  # which refuses once a user exists — so which shard a suite lands on, and
+  # that four Postgres servers now exist instead of one, changes nothing.
+  # `backend tests` below gathers the shards under one name.
+  backend-shard:
+    name: backend tests shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # Not fast: one failing shard must not cancel the other three, or a
+      # second failure elsewhere hides until the next push.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        # The same image and digest the compose file deploys, so the
+        # suites test the major version that actually ships.
+        image: cgr.dev/chainguard/postgres:latest@sha256:0c4eaf6cb9bd65337d834f5ebfe79add4312ee2125ab584bf1fbc071abc6bb8f
+        env:
+          POSTGRES_USER: oddjob
+          POSTGRES_PASSWORD: oddjob
+          POSTGRES_DB: oddjob
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U oddjob"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The backend serves the built UI, and the suite checks that it
+      # does — the sign-in page, the SPA routes and the favicons are all
+      # read off disk. Without a build those are 404s, which is a
+      # missing artifact, not a broken app. Built in every shard: the
+      # assertions live in a handful of suites that any shard may hold,
+      # and a shared artifact is more plumbing than a 20s npm build is
+      # worth when the shards run in parallel anyway.
+      - name: Build the UI
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      # --extra tracing: otelleantest measures the lean metrics profile
+      # through the real OTel SDK, and fails in CI without it rather than
+      # skipping. The image builds with the same extra, so this is also
+      # the dependency set production actually runs.
+      - name: Install
+        working-directory: backend
+        run: uv sync --locked --extra tracing
+
+      # This shard's quarter of the suites. runtests.py creates a database
+      # per suite on the server, runs it against its own uvicorn on its own
+      # port, and drops it. migrationtest runs on shard 1 only — it is a
+      # prerequisite check, not one of the interleaved suites.
+      - name: Tests
+        working-directory: backend
+        env:
+          ODDJOB_TEST_PG: postgresql://oddjob:oddjob@127.0.0.1:5432/postgres
+        run: uv run python runtests.py --shard ${{ matrix.shard }}/4
+
+  # The gate over the four shards, under the name the single job had. It
+  # runs nothing; it reports their verdict. `if: always()` so a failed shard
+  # is reported as a failure here rather than leaving this skipped (a skipped
+  # gate says nothing), the same shape as the ghost gate below.
+  backend:
+    name: backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: backend-shard
+    if: always()
+    steps:
+      - name: Every backend shard passed
+        env:
+          R: ${{ needs.backend-shard.result }}
+        run: |
+          set -eu
+          echo "backend shards: $R"
+          # A matrix job's result is 'success' only when every leg
+          # succeeded, and 'failure' or 'cancelled' if any did not.
+          case "$R" in
+            success) echo "all backend shards passed" ;;
+            *) echo "::error::a backend test shard failed ($R) — open the shard jobs for which"
+               exit 1 ;;
+          esac
+
+  migrations:
+    name: migrations build the models
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        # The same image and digest the compose file deploys, so the
+        # suites test the major version that actually ships.
+        image: cgr.dev/chainguard/postgres:latest@sha256:0c4eaf6cb9bd65337d834f5ebfe79add4312ee2125ab584bf1fbc071abc6bb8f
+        env:
+          POSTGRES_USER: oddjob
+          POSTGRES_PASSWORD: oddjob
+          POSTGRES_DB: oddjob
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U oddjob"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        working-directory: backend
+        run: uv sync --locked
+
+      # If the migrations and the models disagree, every other test is
+      # passing against a schema no deployment will ever have.
+      - name: Upgrade, then check for undeclared drift
+        working-directory: backend
+        env:
+          ODDJOB_DATABASE_URL: postgresql://oddjob:oddjob@127.0.0.1:5432/oddjob
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Downgrade to base and back
+        working-directory: backend
+        env:
+          ODDJOB_DATABASE_URL: postgresql://oddjob:oddjob@127.0.0.1:5432/oddjob
+        run: |
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+
+  frontend:
+    name: frontend typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      # React re-runs hooks in the order they were called. A hook after
+      # an early return changes that order between renders and blanks
+      # the page at runtime, which a typecheck cannot see.
+      - name: Hooks order
+        working-directory: frontend
+        run: node test/hooks.check.mjs
+
+      # A DataTable in a non-flex parent clips instead of scrolling,
+      # so the rows past the fold are simply unreachable. Shipped
+      # twice; a typecheck cannot see it and neither can review.
+      - name: Tables can scroll
+        working-directory: frontend
+        run: node test/table.scroll.check.mjs
+
+      # A theme whose text or an accent sits too close to its background is
+      # unreadable — "sometimes you can't see the text". Holds every palette
+      # slot that carries text to a WCAG contrast floor; a typecheck cannot
+      # see color.
+      - name: Theme contrast
+        working-directory: frontend
+        run: node test/theme.contrast.check.mjs
+
+      - name: Logic tests
+        working-directory: frontend
+        run: npm run test:logic --if-present
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      # The application used to ship as ONE 1,581 KB file — every
+      # view, the terminal emulator and every dialog, downloaded
+      # before the sign-in page could render. One stray eager import
+      # of a view puts it back, and nothing else would say so.
+      # Runs after the build because it reads dist/.
+      - name: Bundle stays split
+        working-directory: frontend
+        run: node test/bundle.check.mjs
+
+  # The agent build, split across four jobs so the six cross-compiles and
+  # the image build run on their own runners in parallel rather than one
+  # after another on one. `ghost builds for every target` below is the GATE
+  # that gathers them and keeps the required-check name, so branch
+  # protection is unchanged; the three jobs above it do the work.
+  #
+  # Each work job carries `if: needs.changes.outputs.ghost == 'true'` at the
+  # JOB level now, not on every step — a change that does not touch the
+  # agent skips them outright, and the gate still reports (see its comment).
+  # The image strips comments out of the backend before baking it in (Dockerfile
+  # `backend-src` stage), so no comment — internal reasoning, or worse a client
+  # identifier — reaches the PUBLIC image. That strip only runs on a push/dispatch
+  # image build, never on a PR, so a change that makes the stripper choke (or
+  # silently alter code) would pass review here and only break the deploy. Run it
+  # on a throwaway copy, with the interpreter the image uses, so a regression
+  # fails the PR instead.
+  strip-check:
+    name: image source strips cleanly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Strip a copy of the backend; it must drop comments and still parse
+        run: |
+          set -euo pipefail
+          cp -r backend /tmp/stripped
+          # Same interpreter the runtime image uses, so a 3.14-only syntax parses
+          # the same way here as it will when the image is built.
+          uv run --no-project --python 3.14 python scripts/strip_comments.py /tmp/stripped
+          uv run --no-project --python 3.14 python -m compileall -q /tmp/stripped
+          # The script already aborts if any file's AST changed; here we also
+          # prove it actually removed comments. A '#' inside a docstring or a
+          # string literal legitimately survives, so this is "fewer", not "zero".
+          before=$(grep -rc '#' backend --include='*.py' | awk -F: '{s+=$2} END{print s+0}')
+          after=$(grep -rc '#' /tmp/stripped --include='*.py' | awk -F: '{s+=$2} END{print s+0}')
+          echo "lines containing '#': $before -> $after"
+          test "$after" -lt "$before"
+
+  ghost-check:
+    name: ghost — vet, test, version mechanics
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: ghost/go.sum
+          # Off, cached by hand below. See the long note on the cross-compile
+          # job: setup-go's own cache saved nothing here and only fought the
+          # buildkit layer cache for space.
+          cache: false
+
+      # Module and build cache, keyed on go.sum + the commit so a run's
+      # result is its own (a shared cache once replayed a stale test pass),
+      # with a restore-key fallback to the previous graph.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-check-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-check-
+
+      - name: Formatted
+        working-directory: ghost
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would change:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: Vet
+        working-directory: ghost
+        # `go vet ./...` type-checks the whole module, so a compile error
+        # surfaces here even though the race tests moved to `ghost-test`.
+        run: go vet ./...
+
+      # The other direction of the version mechanism: a plain build must
+      # still wear a -dev- marker. Every release check would pass if the
+      # suffix had simply stopped being produced, and then a developer's
+      # build would wear a release number — the failure the whole thing
+      # exists to prevent. A guard that cannot fail is not a guard.
+      - name: A plain build is still marked as a dev build
+        working-directory: ghost
+        run: |
+          set -euo pipefail
+          make build
+          got=$(./ghost version | awk '{print $2}')
+          echo "unreleased build reports $got"
+          case "$got" in
+            *-dev-*) ;;
+            *) echo "::error::a build with no ODDJOB_RELEASE reported '$got'," >&2
+               echo "::error::which carries no -dev- marker. The suffix has" >&2
+               echo "::error::stopped working and nothing downstream would" >&2
+               echo "::error::notice a dev build wearing a release number." >&2
+               exit 1 ;;
+          esac
+          rm -f ghost
+
+      # The auto-update overlay, checked for the two ways it fails silently
+      # rather than loudly: a scope label that matches no container (the
+      # fleet never updates and nothing says so), and the overlay leaking
+      # into the base compose (every Ghost acquires a container with the
+      # docker socket, on hosts that are often not ours to grant that on).
+      - name: The auto-update overlay is wired up and still opt-in
+        working-directory: ghost
+        env:
+          GHOST_SERVER: https://example.invalid
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml \
+                         -f docker-compose.autoupdate.yaml \
+                         config --format json > /tmp/overlay.json
+          docker compose -f docker-compose.yml config --format json > /tmp/base.json
+          python3 - <<'PY'
+          import json, sys
+
+          LABEL = "com.centurylinklabs.watchtower.scope"
+          fail = []
+
+          over = json.load(open("/tmp/overlay.json"))["services"]
+          base = json.load(open("/tmp/base.json"))["services"]
+
+          lab = over["ghost"].get("labels", {}).get(LABEL)
+          scope = over["watchtower-ghost"]["environment"]["WATCHTOWER_SCOPE"]
+          if lab != scope or not lab:
+              fail.append(f"scope label {lab!r} != WATCHTOWER_SCOPE {scope!r}: "
+                          "watchtower would match no container and the fleet "
+                          "would never update, silently")
+
+          # The overlay must not quietly undo what the Ghost needs to
+          # scan with. Merging compose files is positional and easy to
+          # get wrong.
+          if over["ghost"].get("network_mode") != "host":
+              fail.append("the overlay dropped host networking")
+          # NET_BIND_SERVICE is expected, and it is NOT about binding a
+          # port: the nmap package ships its binary with file capabilities,
+          # and the kernel refuses to exec a file whose capabilities it
+          # cannot grant from the bounding set. Dropping it brings back
+          # `fork/exec /usr/bin/nmap: operation not permitted`. The full
+          # reasoning is in ghost/docker-compose.yml, where it was added in
+          # #68 -- this guard was simply never updated to match, and has
+          # failed every run since. Still compared as an exact set, so a
+          # capability nobody meant to grant still fails the build.
+          if set(over["ghost"].get("cap_add") or []) != {"NET_RAW", "NET_ADMIN", "NET_BIND_SERVICE"}:
+              fail.append(f"cap_add is now {over['ghost'].get('cap_add')}")
+
+          if LABEL in base["ghost"].get("labels", {}):
+              fail.append("the scope label leaked into the base compose")
+          if len(base) != 1 or "ghost" not in base:
+              fail.append(f"base compose grew services: {sorted(base)}")
+
+          for f in fail:
+              print(f"::error::{f}", file=sys.stderr)
+          sys.exit(1 if fail else 0)
+          PY
+          echo "overlay: label matches scope, opt-in, Ghost unchanged"
+
+  # The race-detector test suite, split three ways. `go test -race` is the
+  # slowest thing in the agent build — the detector roughly triples each
+  # package's test time — so each shard runs every third package (by the
+  # order `go list` prints), and the three run on three runners at once.
+  #
+  # Sharding by `NR % 3` over `go list ./...` needs no package names written
+  # down here: a new package joins a shard automatically. A package with no
+  # tests costs the shard nothing — `go test` on it returns instantly — so
+  # an uneven split of test-bearing packages is the only imbalance, and it
+  # is small. -count=1 for the same reason as everywhere: a shared build
+  # cache must never let a cached RESULT stand in for a run.
+  ghost-test:
+    name: ghost race tests
+    # The native desktop/file-picker tests use the same LTS host libraries
+    # as the tested recorder deployment. Keep this stable across runner updates.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+      # Per-shard cache: the race build cache is this shard's own packages,
+      # so one shared key would have the three shards overwrite each other.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-race-${{ matrix.shard }}-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-race-${{ matrix.shard }}-
+
+      - name: Race tests, shard ${{ matrix.shard }} of 3
+        working-directory: ghost
+        run: |
+          set -euo pipefail
+          pkgs=$(go list ./... | awk "NR % 3 == ${{ matrix.shard }}")
+          if [ -z "$pkgs" ]; then
+            echo "no packages in this shard"
+            exit 0
+          fi
+          # The hosted image has Chromium, but not all the X11 utilities.
+          # Only the recorder shard needs the server and xwininfo, which the
+          # native tests use to locate the real window before sending input.
+          if grep -q '/internal/desktop$' <<< "$pkgs"; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+              bubblewrap x11-utils x11vnc xauth xvfb libgtk-3-0t64 \
+              adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg2-common
+            command -v bwrap xwininfo x11vnc xauth Xvfb
+          fi
+          echo "$pkgs"
+          # Piped to xargs rather than relying on the shell to word-split an
+          # unquoted variable — bash splits on newlines, zsh does not, and a
+          # run step should not depend on which it got.
+          echo "$pkgs" | xargs go test -race -count=1
+
+  # The agent is only useful if it reaches the host it is needed on, and
+  # that host is whatever the client has. A target that stops compiling is
+  # found here rather than at the point someone needs a Windows binary. One
+  # runner per target: each compiles the whole standard library for its own
+  # GOOS/GOARCH and shares none of that work with the others, so six on six
+  # runners finish in the time of the slowest one, not their sum.
+  ghost-crosscompile:
+    name: ghost cross-compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    strategy:
+      # Not fast: one target that stopped compiling must not cancel the
+      # other five, or the next push hides behind the one already known.
+      fail-fast: false
+      matrix:
+        target:
+          - linux/amd64
+          - linux/arm64
+          - darwin/amd64
+          - darwin/arm64
+          - windows/amd64
+          - windows/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+
+      # A cache per target: the build cache (~/.cache/go-build) is
+      # arch-specific — a darwin/arm64 package is not a windows/amd64 one —
+      # so one shared key would have the six legs overwrite each other's
+      # work every run. The module cache is arch-independent and simply
+      # duplicated across the six keys, which is cheap next to the compile.
+      - name: Cache slug
+        id: slug
+        run: echo "slug=$(echo '${{ matrix.target }}' | tr / -)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-${{ steps.slug.outputs.slug }}-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-${{ steps.slug.outputs.slug }}-
+
+      - name: The version
+        id: ver
+        run: echo "version=$(scripts/version.sh --release)" >> "$GITHUB_OUTPUT"
+
+      # ODDJOB_RELEASE=1 so this is built the way a release is — bare
+      # version, no -dev- suffix. RELEASE_TARGETS pins it to this one leg's
+      # target; the Makefile still builds all six for a local `make release`.
+      - name: Compile this target
+        working-directory: ghost
+        env:
+          ODDJOB_RELEASE: '1'
+        run: make release RELEASE_TARGETS=${{ matrix.target }}
+
+      # The static-link and version assertions can only run where the binary
+      # is native — this runner is linux/amd64, so only that leg executes it.
+      # The point of the other five legs is that they COMPILE at all.
+      - name: The linux binary is static and carries a release version
+        if: matrix.target == 'linux/amd64'
+        working-directory: ghost
+        env:
+          WANT: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # A dynamically linked agent fails on the older glibc it will meet
+          # in the field, which is exactly where it cannot be debugged.
+          if file dist/ghost-linux-amd64 | grep -q 'dynamically linked'; then
+            file dist/ghost-linux-amd64; exit 1
+          fi
+          # The version a ghost reports answers "which agent produced this
+          # scan", so it is read out of the artefact rather than trusted from
+          # the Makefile. `ghost version` prints "ghost <ver> (os/arch,goVER)".
+          got=$(./dist/ghost-linux-amd64 version | awk '{print $2}')
+          ../scripts/check-version.sh "$got"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the binary says $got and VERSION says $WANT." >&2
+            exit 1
+          fi
+
+  # The agent image is how most people actually deploy this, and it has
+  # already hidden bugs the binaries could not. The image build — which
+  # compiles amass, nuclei, httpx and gospider from source — is the bulk of
+  # the wall time now, so it gets its own runner in parallel with the
+  # cross-compiles. The buildkit layer cache makes it 17s warm, 503s cold.
+  ghost-image:
+    name: ghost agent image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.ghost == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For the PoC test binary, which is cross-compiled on the runner and
+      # then run inside the image.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: ghost/go.sum
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ghost-image-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-ghost-image-
+
+      - name: The version
+        id: ver
+        run: echo "version=$(scripts/version.sh --release)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+
+      # Through the action rather than `docker buildx build`, because
+      # `type=gha` needs ACTIONS_RUNTIME_TOKEN and GitHub exposes that to
+      # actions and not to `run:` steps. The CLI form builds fine and then
+      # caches nothing, which is the failure that looks like success.
+      - name: Build the agent image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: ./ghost
+          load: true
+          tags: ghost-agent
+          # The same build argument images.yml passes, from the same script
+          # and the same file. The agent image's context is `ghost/`, which
+          # has no VERSION in it — see the comment above the ARG in the
+          # Dockerfile.
+          build-args: |
+            GHOST_VERSION=${{ steps.ver.outputs.version }}
+          cache-from: type=gha,scope=ci-ghost
+          cache-to: type=gha,scope=ci-ghost,mode=max
+
+      - name: The agent image can raw-socket
+        working-directory: ghost
+        run: |
+          docker run --rm --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN \
+            ghost-agent check > /tmp/check.json || true
+          cat /tmp/check.json
+          python3 - <<'EOF'
+          import json
+          d = json.load(open("/tmp/check.json"))
+          missing = d.get("missing_baseline") or []
+          assert not missing, f"baseline tools missing from the image: {missing}"
+          assert d["privileged"], (
+              "the image reports no raw sockets with NET_RAW granted — "
+              "masscan would refuse and nmap would silently connect-scan")
+          EOF
+
+      # In the IMAGE, not on the runner. These tests need nuclei and
+      # ubuntu-latest has none, so on the runner they skip — and a skipped
+      # test is not a passing one. Running them here caught `runPoc`
+      # reporting an unreachable host as "not reproduced": nuclei exits 0
+      # when it cannot connect, so a briefly-down target would have had its
+      # live finding closed.
+      - name: The proof-of-concept runner, against real nuclei
+        working-directory: ghost
+        run: |
+          GOOS=linux GOARCH=amd64 go test -c -o /tmp/tasks.test ./internal/tasks/
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'Poc|UnreachableIsNotFixed|BrokenTemplate' -test.v \
+            | tee /tmp/poc.log
+          # A skip here means the image lost nuclei, which would make every
+          # PoC untestable and this step silently green.
+          if grep -q '^--- SKIP' /tmp/poc.log; then
+            echo "::error::the PoC tests skipped — the image has no nuclei"
+            exit 1
+          fi
+
+      # The image is what most deployments run, so its version is checked
+      # the same way the binary's is: an image that reports a dev version
+      # must never be publishable, and images.yml builds it identically.
+      - name: The agent image carries a release version
+        env:
+          WANT: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          got=$(docker run --rm --entrypoint /usr/local/bin/ghost \
+                  ghost-agent version | awk '{print $2}')
+          scripts/check-version.sh "$got"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the image says $got and VERSION says $WANT." >&2
+            exit 1
+          fi
+
+  # The gate, and the REQUIRED check on main. It compiles nothing itself; it
+  # gathers the three jobs above and reports their verdict under the name
+  # branch protection already knows, so splitting the work changed no
+  # protection rule.
+  #
+  # `if: always()` so a skipped dependency — the agent was untouched, so the
+  # work jobs did not run — still lets this report rather than being skipped
+  # with them. A required check that never reports success is a pull request
+  # that can never merge. When there was nothing to build it passes in
+  # seconds, having said so out loud, exactly as the old single job did.
+  ghost:
+    name: ghost builds for every target
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, ghost-check, ghost-test, ghost-crosscompile, ghost-image]
+    if: always()
+    steps:
+      - name: Every ghost job passed, or there was nothing to build
+        env:
+          CHANGED: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.ghost }}
+          CHECK: ${{ needs.ghost-check.result }}
+          TEST: ${{ needs.ghost-test.result }}
+          CROSS: ${{ needs.ghost-crosscompile.result }}
+          IMAGE: ${{ needs.ghost-image.result }}
+        run: |
+          set -eu
+          # The change detector itself must have succeeded, or we do not
+          # know whether the agent was touched and cannot pass blind.
+          if [ "$CHANGED" != "success" ]; then
+            echo "::error::the 'what changed' job did not succeed ($CHANGED)"
+            exit 1
+          fi
+          if [ "$RUN" != "true" ]; then
+            echo "No change under ghost/, Dockerfile or ci.yml — nothing rebuilt."
+            echo "This check passes without having compiled anything, which is"
+            echo "the point, and is said out loud so nobody reads a green tick"
+            echo "as 'the agent was tested'."
+            exit 0
+          fi
+          echo "results: check=$CHECK test=$TEST cross-compile=$CROSS image=$IMAGE"
+          fail=0
+          for r in "$CHECK" "$TEST" "$CROSS" "$IMAGE"; do
+            case "$r" in
+              success) ;;
+              # skipped should not happen when RUN==true, but a skipped
+              # dependency is not a failure; a failed or cancelled one is.
+              skipped) ;;
+              *) fail=1 ;;
+            esac
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::a ghost build job failed — open the jobs above for which"
+            exit 1
+          fi
+          echo "all ghost build jobs passed"
+
+  docker:
+    name: image builds and the stack comes up
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+
+      # Built separately from `compose up` so it can use the layer
+      # cache: `compose up --build` drives the legacy builder, which
+      # has none. Compose then finds the tag already present and
+      # starts it rather than building again.
+      #
+      # Single-arch on purpose. This job asks "does it start", and the
+      # arm64 answer is the same one — the multi-arch build belongs in
+      # images.yml, where it is published.
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: .
+          load: true
+          tags: oddjob-ci:latest
+          cache-from: type=gha,scope=ci-oddjob
+          # WRITTEN ONLY ON MAIN, read everywhere.
+          #
+          # Exporting this cost 252 seconds of an 11m42s build -- 108
+          # of them in "preparing build cache for export" alone --
+          # and `mode=max` exports every intermediate layer of every
+          # stage, including the Go builder.
+          #
+          # A branch writing it is near-pure waste: the scope is
+          # shared, so each branch overwrites the last, and the
+          # layer it most wants to preserve is invalidated on the
+          # next commit anyway because `bump-build` moves VERSION
+          # and `COPY VERSION` sits above the compile. Main writes
+          # the baseline; branches read it and skip the export.
+          cache-to: ${{ github.event_name == 'push'
+                     && 'type=gha,scope=ci-oddjob,mode=max' || '' }}
+
+      # Building is not the claim worth testing — starting is. The
+      # interesting failures are the entrypoint, the migrations against
+      # a real database, and whether the API actually serves the built
+      # UI out of the image.
+      - name: Bring the stack up
+        env:
+          ODDJOB_IMAGE: oddjob-ci:latest
+        run: |
+          set -euo pipefail
+          printf 'POSTGRES_PASSWORD=ci-not-a-real-secret\nAPP_PORT=8000\n' > .env
+          docker compose up -d
+          for i in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Health.Status}}' oddjob-app-1 2>/dev/null || echo starting)
+            [ "$state" = "healthy" ] && break
+            [ "$i" = "60" ] && { docker compose logs; exit 1; }
+            sleep 5
+          done
+
+      - name: It serves the API and the built UI
+        run: |
+          set -euo pipefail
+          curl -fsS http://127.0.0.1:8000/api/auth/setup-required | grep -q setup_required
+          curl -fsS -H 'Accept: text/html' http://127.0.0.1:8000/ | grep -qE 'assets/index-[^"]+\.js'
+          curl -fsS -o /dev/null http://127.0.0.1:8000/favicon.ico
+
+      # The one check that actually proves a `-dev-` version cannot
+      # reach main: it asks the built image what version it is, rather
+      # than asking the repository what it ought to be.
+      #
+      # The image gets its answer from app/version.py, which appends
+      # the dev suffix whenever a `.git` directory sits beside VERSION.
+      # `.git` is in .dockerignore, so a correctly built image cannot
+      # report one — and if that ever stops being true, this fails on
+      # the PR that broke it rather than on the first promotion after.
+      #
+      # Asked of python for the same reason as the uid check below:
+      # the runtime image is distroless and there is no shell in it.
+      # Shipped data the app reads at runtime, checked in the built
+      # image: `.dockerignore` drops `**/*.md`, and the Known Software
+      # guide route reads a SKILL.md. The image held the directory and
+      # not the file, so the route failed only once deployed.
+      - name: The image carries the shipped skills
+        run: |
+          set -euo pipefail
+          docker compose exec -T app /opt/venv/bin/python -c \
+            "import pathlib, sys; p = pathlib.Path('/app/backend/skills/oddjob-software/SKILL.md'); sys.exit(0 if p.is_file() and p.stat().st_size > 0 else 'missing: ' + str(p))"
+
+      - name: The image reports a release version
+        run: |
+          set -euo pipefail
+          got=$(docker compose exec -T app /opt/venv/bin/python \
+                  -c 'from app.version import VERSION; print(VERSION)' | tr -d '\r')
+          scripts/check-version.sh "$got"
+          want=$(scripts/version.sh --release)
+          if [ "$got" != "$want" ]; then
+            echo "::error::the image says $got and VERSION says $want." >&2
+            exit 1
+          fi
+
+      # Polled, not asserted once.
+      #
+      # The wait above is on the container's HEALTH, and health is the
+      # API answering. Neither of these two facts is guaranteed to be
+      # observable at that instant: the entrypoint may still be
+      # finishing its alembic run, and `docker compose logs` reads a
+      # buffer that the daemon flushes on its own schedule. Asking
+      # once and failing turned both into a coin toss — this job
+      # failed on a PR and passed on re-run with no code change, more
+      # than once, which is the kind of flake people stop reading.
+      #
+      # Fifteen seconds is far longer than either needs and still
+      # fails fast when the migration genuinely did not run.
+      - name: Migrations ran, and against Postgres
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 15); do
+            at_head=$(docker compose exec -T app alembic current 2>/dev/null \
+                      | grep -c '(head)' || true)
+            on_pg=$(docker compose logs app 2>/dev/null \
+                    | grep -c 'db: postgresql' || true)
+            if [ "$at_head" -gt 0 ] && [ "$on_pg" -gt 0 ]; then
+              echo "migrations are at head, against postgres"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::after 15s: at_head=$at_head on_pg=$on_pg" >&2
+          docker compose exec -T app alembic current || true
+          docker compose logs app | tail -60
+          exit 1
+
+      # Asked of python, not of `id`. The runtime image is distroless:
+      # no shell and no coreutils, so `id -u` is not in it to run.
+      # That is the point of the image rather than a limitation of it,
+      # but it does mean this check has to go through the one
+      # interpreter that is present.
+      - name: It does not run as root
+        run: |
+          uid=$(docker compose exec -T app /opt/venv/bin/python -c 'import os;print(os.getuid())' | tr -d '\r')
+          echo "running as uid $uid"
+          test "$uid" != "0"
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  version:
+    name: the version is a releasable one
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The dev suffix is the commit timestamp, so the check needs
+          # a commit to read. A shallow checkout has one; this is here
+          # to say the dependency is deliberate.
+          fetch-depth: 1
+
+      # `VERSION` is a bare semver triple, the release path produces
+      # no `-dev-` suffix, and the default path still produces one.
+      #
+      # The test lives in scripts/check-version.sh because the
+      # pre-commit hook, bump-version.yml, images.yml and promote.yml
+      # all run the same one. Two copies would eventually disagree,
+      # and the one that matters is whichever is weaker.
+      #
+      # This job checks the FILE and the SCRIPT. The checks that a
+      # built artefact carries a release version live in the `ghost`
+      # and `docker` jobs, where the artefacts are — a clean file and
+      # an image built without --release is the interesting failure,
+      # and nothing here could see it.
+      - name: Version
+        run: scripts/check-version.sh
+
+  secrets:
+    name: no secrets or client data
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # This repository is public and the application it builds handles
+      # client engagement data. A credential or a client hostname landing
+      # here is a disclosure, so it fails the build rather than waiting
+      # to be noticed in review.
+      #
+      # The test itself lives in scripts/check-secrets.sh, because the
+      # pre-commit hook runs the same one. Two copies would eventually
+      # disagree, and the one that matters is whichever is weaker.
+      - name: Scan for credentials and committed databases
+        run: scripts/check-secrets.sh
+
+      # A different job from the check above, not a replacement for it.
+      # TruffleHog verifies a candidate against the provider, so it
+      # finds live keys in shapes nobody here thought to write down.
+      # The check above finds the shapes that matter to this repository
+      # even when the key is already revoked — which is most of them by
+      # the time anyone looks. Neither subsumes the other.
+      #
+      # `--only-verified`: without it every high-entropy string is a
+      # finding, and on a repository full of example tokens and test
+      # fixtures that is all noise. A scanner people learn to ignore is
+      # worse than no scanner.
+      #
+      # Scans the full history, which is why the checkout above is
+      # fetch-depth: 0 — a key removed in the next commit is still
+      # disclosed, and that is the case worth catching.
+      - name: TruffleHog
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          path: ./
+          extra_args: --only-verified
+
+  # ---------------------------------------------------------------- linters
+  # Separate jobs rather than steps bolted onto the suites above, so a
+  # style finding reads as a style finding and does not sit under a
+  # heading that says "tests". They also run in parallel with them,
+  # which the long ones do not leave room for otherwise.
+
+  python-lint:
+    name: python lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install
+        working-directory: backend
+        run: uv sync --locked
+
+      # Out of uv.lock rather than astral-sh/ruff-action: the action
+      # installs its own ruff, so CI and a developer's checkout could
+      # drift to different versions and disagree about a clean tree.
+      # This pins the linter in the same file as everything else and
+      # needs no fourth third-party action to vouch for.
+      #
+      # Lint only. `ruff format` would rewrite 103 of 105 files — see
+      # the comment above [tool.ruff] in backend/pyproject.toml.
+      - name: Ruff
+        working-directory: backend
+        run: uv run ruff check --output-format github .
+
+  go-lint:
+    name: go lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # golangci-lint only analyses the host GOOS, so a linux-only run
+    # never opens mem_darwin.go, priv_windows.go or priv_notlinux.go —
+    # the same blind spot the `ghost` job's cross-compile step exists
+    # to close.
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: ghost/go.sum
+          # See the ghost job: setup-go's cache stored nothing, so it
+          # is off here too and the caching is explicit below.
+          cache: false
+
+      # Per-GOOS, because that is what is being cached. golangci-lint
+      # type-checks the whole dependency graph for the GOOS it is
+      # analysing, and a linux build cache does nothing for the darwin
+      # leg -- which is the entire reason this job is a matrix.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          # Commit in the key for the same reason as the ghost job's
+          # cache: a shared build cache replayed stale compiled packages.
+          key: go-${{ runner.os }}-lint-${{ matrix.goos }}-${{ github.sha }}-${{ hashFiles('ghost/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-lint-${{ matrix.goos }}-
+
+      # The linter version is pinned as well as the action: a new
+      # golangci-lint release adds checks, and an unpinned one turns a
+      # green PR red for a reason nobody in that PR introduced.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          GOOS: ${{ matrix.goos }}
+        with:
+          version: v2.14.0
+          working-directory: ghost
+
+  frontend-lint:
+    name: frontend lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      # ESLint parses the TypeScript through Babel, not through the
+      # compiler: typescript-eslint cannot load against TypeScript 7.
+      # See the header of frontend/eslint.config.js.
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+
+  dockerfile-lint:
+    name: dockerfile lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # One step per file. The action's `recursive` mode globs
+      # **/Dockerfile instead, which would quietly widen to whatever a
+      # future subdirectory drops in. Naming both is the version that
+      # cannot silently start or stop covering something.
+      #
+      # Severity lives in .hadolint.yaml (failure-threshold: style —
+      # every rule fails). The action always exports
+      # HADOLINT_FAILURE_THRESHOLD=info, and the config file beats the
+      # environment, so it is not restated here.
+      - name: Oddjob image
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          config: .hadolint.yaml
+
+      # Runs even if the step above failed, so one push reports both
+      # files rather than making you fix one to see the other.
+      - name: Ghost agent image
+        if: '!cancelled()'
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: ghost/Dockerfile
+          config: .hadolint.yaml

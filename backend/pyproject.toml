@@ -1,0 +1,177 @@
+[project]
+name = "oddjob-backend"
+version = "0.1.0"
+description = "Oddjob — engagement data store API"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.118",
+    "uvicorn[standard]>=0.37",
+    # [asyncio] pulls greenlet, which SQLAlchemy's async layer refuses to
+    # import without. Plain "sqlalchemy" installs and then fails at runtime.
+    "sqlalchemy[asyncio]>=2.0.43",
+    "pydantic>=2.11",
+    "argon2-cffi>=25.1.0",
+    "pyjwt>=2.15.1",
+    "mcp[cli]>=2.3.0",
+    "httpx>=0.28.1",
+    "asyncpg>=0.31.0",
+    "psycopg[binary]>=3.3.6",
+    "alembic>=1.20.0",
+    "defusedxml>=0.7.1",
+    # Report packs download as a zip. `stream-zip` yields the archive from
+    # an iterator of entries, so a pack of several megabytes goes out
+    # without the whole thing being built in memory first -- and it does
+    # central-directory bookkeeping correctly, which hand-rolled zip
+    # writers in this project's history did not. Pure Python.
+    "stream-zip>=0.0.83",
+    # AES-256 for the optional password on a report zip. Chosen over
+    # pyzipper (which only does AES when it can import this anyway) and
+    # over stdlib zipfile (STORED/DEFLATE only; real AES is not in it).
+    # Wheels exist for every platform we build on. app/reports/zipcrypto.py
+    # imports it and, if the import fails, falls back to its own WinZip
+    # AES writer rather than refusing the feature.
+    "pycryptodome>=3.20",
+    # Secret detection over recovered JavaScript: vendor regexes AND
+    # Shannon entropy, in one library. Chosen over secretlint, which
+    # is the better-maintained tool but is Node -- and this runtime
+    # is distroless Python, so it would mean an entire interpreter
+    # in the image for detection we can have as a dependency. It
+    # also subsumes repo-supervisor, whose whole idea was the
+    # entropy half and whose repository no longer resolves.
+    "detect-secrets>=1.5.0",
+    # Ed25519 for agent identities. Was already present transitively;
+    # depending on it directly means an upstream dropping it does not
+    # silently take agent authentication with it.
+    "cryptography>=43",
+    # The MaxMind DB reader. Pure Python with an optional C extension,
+    # so it installs on the distroless image without a toolchain. Only
+    # the READER -- the databases themselves are downloaded at runtime
+    # with the operator's own licence key and are not vendored, because
+    # GeoLite2 may not be redistributed and this repository is public.
+    "maxminddb>=2.6",
+    # Parsing the nuclei templates the agent writes before they are
+    # stored or sent. `safe_load` only -- the document comes from a
+    # model, and `yaml.load` on that would be arbitrary object
+    # construction from untrusted input.
+    #
+    # Declared rather than relied on transitively: it was already
+    # importable through another dependency, and the day that one
+    # drops it the PoC builder stops parsing templates and starts
+    # refusing every one of them.
+    "pyyaml>=6.0",
+    # AWS, for provisioning Ghosts on EC2 and cycling their Elastic IPs.
+    # Only app/cloudaws.py imports it, and only for an engagement that has
+    # set a cloud account -- but it is a hard dependency rather than an
+    # extra, because the feature it carries is the one an operator reaches
+    # for exactly when a target is blocking them, which is not the moment
+    # to discover a package is missing. boto3 is pure Python and installs
+    # on the distroless image without a toolchain.
+    "boto3>=1.35",
+    "reportlab>=4.4",
+    "markdown-it-py>=4.0",
+]
+
+# Tracing is opt-in and so are its dependencies: an install that never sets
+# OTEL_EXPORTER_OTLP_ENDPOINT should not carry an exporter, an SDK and four
+# instrumentation packages it will never import. `uv sync --extra tracing`
+# turns it on; app/tracing.py degrades to a warning if it is missing.
+[project.optional-dependencies]
+tracing = [
+    "opentelemetry-sdk>=1.29",
+    "opentelemetry-exporter-otlp-proto-http>=1.29",
+    "opentelemetry-instrumentation-fastapi>=0.50b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
+    "opentelemetry-instrumentation-asyncpg>=0.50b0",
+    "opentelemetry-instrumentation-httpx>=0.50b0",
+    # Process/host CPU, memory, GC and disk/network IO. metrics.py degrades
+    # to HTTP + event-loop metrics without it, so it is additive, not required.
+    "opentelemetry-instrumentation-system-metrics>=0.50b0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28",
+    "pytest>=8.4",
+    "pytest-asyncio>=1.2",
+    "ruff>=0.16",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+# Lint only. `ruff format` is deliberately NOT run and NOT wired into CI:
+# this codebase is written to a dense hand-laid style with comment blocks
+# aligned to the code they explain, and the formatter would rewrite every
+# file to say the same thing differently. The linter catches bugs; the
+# formatter would only catch disagreement about taste.
+[tool.ruff]
+# 100, not the 88 default. The code is written to roughly 80 with a
+# deliberate tail — 1337 lines sit between 80 and 88 and only 72 in the
+# whole tree exceed 100. 88 would mean rewrapping a thousand lines that
+# are fine; 120 would catch nothing. 100 is where the distribution ends.
+line-length = 100
+target-version = "py312"
+
+# Written by `alembic revision --autogenerate` from Alembic's own template
+# (Union[str, None], `from typing import Sequence, Union`) and never edited
+# again — a migration that has shipped is a historical record, not source
+# we maintain. env.py and script.py.mako are ours and stay linted.
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes — the real-bug half
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+]
+ignore = [
+    # try/except/pass -> contextlib.suppress. An import and a with-block to
+    # replace two lines that already read as what they do.
+    "SIM105",
+    # `"a b c".split()` -> a list literal. Right for a three-element split and
+    # wrong for a code table: it turns the 249 ISO 3166-1 codes in scope.py
+    # into a 1518-character line nobody can read or diff.
+    "SIM905",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The suites are scripts, not pytest modules: they run top to bottom against
+# a live server, and the style is deliberate.
+"tests/*" = [
+    # Every suite starts by putting the repo root on sys.path so it can
+    # import `app`. The imports that follow cannot precede that line.
+    "E402",
+    # `if c: ok += 1; print(...)` — the assertion helpers are one-liners on
+    # purpose, so a suite reads as a list of claims rather than a program.
+    "E701", "E702",
+    # Fixture payloads and the assertion lines that quote them back.
+    "E501",
+    # `check(l, c, e="")` — l is the label, and it is the single most-called
+    # name in the suites.
+    "E741",
+]
+
+# B008 says "no function call in an argument default", which is exactly how
+# FastAPI declares a dependency: the call in the signature IS the wiring, and
+# FastAPI resolves it per request rather than once at import. Ruff already
+# knows this about Query/Path/Header/Body; these are the ones it does not.
+# `require_project` is our own dependency factory (app/security.py) and
+# returns a Depends, so it is the same construct under a different name.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.File",
+    "app.security.require_project",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
