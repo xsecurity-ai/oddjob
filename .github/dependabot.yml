@@ -144,6 +144,16 @@ updates:
       - dependency-name: "github.com/chromedp/chromedp"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "github.com/chromedp/cdproto"
+      # titus 1.3.x imports modernc.org/sqlite, which registers a
+      # database/sql driver named "sqlite" -- the same name the ghost's
+      # own glebarez/go-sqlite registers. Both init() at startup and the
+      # binary panics ("sql: Register called twice for driver sqlite")
+      # before it runs a single task. 1.3 also pulls ~70 new indirect
+      # modules (cloud SDKs, git, docker, mongo) into a scanner agent.
+      # Stay on 1.2.x until titus drops the driver or the ghost moves
+      # to the same one.
+      - dependency-name: "github.com/praetorian-inc/titus"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     labels: [dependencies, ghost]
     commit-message:
       prefix: "deps(ghost)"
