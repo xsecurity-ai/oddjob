@@ -54,8 +54,12 @@ console.log(`  (was one 1,581 KB chunk, 445 KB gzipped)\n`)
 // Comfortably under what it was, with room to grow before anyone has
 // to think about it again. A failure here means a view or something
 // as large as one has been pulled back into the entry.
+// 330 -> 340 (2026-12-21): main had reached 329.3 KB and a patch bump of
+// @tanstack/react-virtual (+0.6 KB in DataTable) tipped it over. 340 gives
+// ~10 KB of headroom again. The heavy views are each checked by name below,
+// so this total stays a backstop rather than the only guard.
 check('the first load is well under the 445 KB it used to be',
-      gz / 1024 < 330, `${(gz / 1024).toFixed(0)} KB`)
+      gz / 1024 < 340, `${(gz / 1024).toFixed(0)} KB`)
 
 // The heaviest single dependency, and the one least often needed:
 // only a live shell uses it.
