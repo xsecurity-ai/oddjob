@@ -738,7 +738,7 @@ project" may mean "not yours".
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
-| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` |
+| **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
@@ -838,6 +838,12 @@ on the project, as the API does. The site listener (`proxy.enabled`) is
 reported but never switched: it lives under `/api/settings`, which this
 server does not call. The endpoint defaults to `127.0.0.1:8443`, an SSH
 tunnel to the Oddjob host; set `ODDJOB_PROXY_URL` to point elsewhere.
+
+**Ghosts → Traffic** searches across a project's Ghosts, or across all projects
+for a site admin. The `traffic_targets`, `traffic_search`, and `traffic_get` MCP tools expose the
+same recorded proxy metadata. Project admins can block new proxy connections
+or cap connection admissions across the project or for individual destinations.
+See [Ghost traffic](docs/ghost-traffic.md) for routes, controls, and coverage.
 
 `create_proxy_grant` **does** return the password, unlike
 `list_credentials`. That one is the client's secret, live after the

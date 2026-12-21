@@ -56,7 +56,7 @@ import ssl
 
 from . import proxyauth, proxycapture, socks, tlssni
 from .db import SessionLocal
-from .proxyhub import Stream, hub
+from .proxyhub import Stream
 
 log = logging.getLogger("oddjob.proxy")
 
@@ -306,7 +306,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             async with SessionLocal() as session:
                 d = proxyauth.Decision(False, refusal, "refused_command",
                                        f"command {req.command} is not offered")
-                await proxyauth.record(session, d, host, port)
+                await proxyauth.record(session, d, host, port, transport="socks5")
                 # Outside a request, so nothing commits for us. A
                 # refusal that is not written down is the half of
                 # this record that somebody will come looking for.
@@ -315,11 +315,8 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         # Credential first, destination second. A caller with no
         # grant never learns whether a host is in scope.
-        async with SessionLocal() as session:
-            d = await proxyauth.decide(session, creds.username,
-                                       creds.password, host, port)
-            conn_id = await proxyauth.record(session, d, host, port)
-            await session.commit()
+        d, conn_id, pending = await proxyauth.admit(
+            creds.username, creds.password, host, port, transport="socks5")
 
         if not d.allowed:
             w.write(socks.reply(d.code))
@@ -328,8 +325,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
                      host, port, peer, d.reason)
             return
 
-        tunnel = hub.get(d.agent_id) if d.agent_id else None
-        if tunnel is None:
+        if pending is None:
             # Authorised, but the Ghost is not connected. Its own
             # reply code, because "that ghost is not here" is a
             # different thing for an operator than "refused".
@@ -341,7 +337,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             log.info("proxy has no tunnel for agent %s", d.agent_id)
             return
 
-        stream, why = await tunnel.open(host, port, grant_id=d.grant_id)
+        stream, why = await pending.tunnel.dispatch(pending, host, port)
         if stream is None:
             await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
                                    note=f"{NOTE_NO_DIAL}: {why}")

@@ -38,6 +38,7 @@ import { useOptimistic } from '../lib/useOptimistic'
 import { DataTable } from '../components/DataTable'
 import { GhostQueueDialog } from '../components/GhostQueueDialog'
 import { GhostTasksTable } from '../components/GhostTasksTable'
+import { GhostTrafficPanel } from '../components/GhostTrafficPanel'
 import { PortPicker } from '../components/PortPicker'
 import { neon, glow, TAB_SX } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
@@ -54,7 +55,7 @@ import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
 /** The tabs this view renders. Module-level for the same reason as
  *  every other tab list: the validated set and the rendered tabs are
  *  one list, so they cannot drift. */
-const GHOST_TABS = ['fleet', 'tasks', 'debug'] as const
+const GHOST_TABS = ['fleet', 'tasks', 'debug', 'traffic'] as const
 
 const STATUS_COLOR: Record<string, string> = {
   // `busy` is its own color because it is not a degraded state: the
@@ -2339,12 +2340,17 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
 
   if (!project) {
     return (
-      <Box sx={{ p: 3 }}>
-        <Alert severity="info">
+      <Box sx={{ p: 2, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {me?.user.is_site_admin && <Tabs value={tab === 'traffic' ? 'traffic' : 'fleet'}
+          onChange={(_, v) => setTab(v)} sx={{ mb: 1, flexShrink: 0 }}>
+          <Tab value="fleet" label="Fleet" sx={TAB_SX} />
+          <Tab value="traffic" label="Traffic" sx={TAB_SX} />
+        </Tabs>}
+        {me?.user.is_site_admin && tab === 'traffic' ? <GhostTrafficPanel key="all" /> : <Alert severity="info">
           A Ghost belongs to exactly one project — its key works only there,
           its tasking comes only from there, and its results import only
           there. Pick a project to see or deploy one.
-        </Alert>
+        </Alert>}
       </Box>
     )
   }
@@ -2362,7 +2368,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     // tables off MUI's DataGrid, which did its own scrolling and did
     // not care what its parent was.
     <Box sx={{ p: 2, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      {/* One page, three views of the same fleet: what I have, what it
+      {/* One page, several views of the same fleet: what I have, what it
           is doing, and what it is saying. Debug was a second sidebar
           entry behind a dropdown, which cost a click to reach a view
           an operator checks WHILE a scan is running.
@@ -2372,13 +2378,18 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           not an admin question, and the strip is no longer admin-only
           because hiding Fleet/Tasks from a reader hid the navigation
           itself. */}
-      <Tabs value={tab} onChange={(_, v) => setTab(v)}
+      <Tabs value={!admin && (tab === 'traffic' || tab === 'debug') ? false : tab} onChange={(_, v) => setTab(v)}
         sx={{ minHeight: 34, mb: 1, flexShrink: 0,
               borderBottom: `1px solid ${alpha(neon.purple, 0.25)}` }}>
         <Tab value="fleet" label="Fleet" sx={TAB_SX} />
         <Tab value="tasks" label="Tasks" sx={TAB_SX} />
+        {admin && <Tab value="traffic" label="Traffic" sx={TAB_SX} />}
         {admin && <Tab value="debug" label="Debug" sx={TAB_SX} />}
       </Tabs>
+      {!admin && (tab === 'traffic' || tab === 'debug') && <Alert severity="info">
+        This tab is only available to project administrators.
+      </Alert>}
+      {admin && tab === 'traffic' && <GhostTrafficPanel key={project} project={project} agents={all} />}
       {admin && tab === 'debug' && (
         <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <GhostDebugView project={project} />

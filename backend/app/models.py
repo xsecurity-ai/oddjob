@@ -229,6 +229,7 @@ class Project(Base, TimestampMixin):
     #: -dast run grows to 600 MB, and four of them in a 1.2 GB container
     #: were OOM-killed in turn. NULL or {} is no per-kind limits.
     ghost_kind_limits: Mapped[str | None] = mapped_column(Text)
+    ghost_proxy_policy: Mapped[dict | None] = mapped_column(JSONB)
 
     #: Operator-supplied bash run on EVERY AWS-deployed Ghost's EC2 host
     #: during provisioning, AFTER the Ghost container has been started.
@@ -5330,7 +5331,10 @@ class ProxyConnection(Base):
     #: not invented here.
     host: Mapped[str] = mapped_column(String(253))
     port: Mapped[int] = mapped_column(Integer)
-    #: allowed | refused_scope | refused_auth | refused_command
+    #: NULL for historical rows, whose ingress protocol wasn't recorded.
+    transport: Mapped[str | None] = mapped_column(String(16))
+    asset_key: Mapped[str | None] = mapped_column(String(253))
+    #: allowed | refused_scope | refused_auth | refused_command | ...
     outcome: Mapped[str] = mapped_column(String(24), index=True)
     #: The scope gate's own sentence, when it is the one that refused.
     reason: Mapped[str | None] = mapped_column(String(300))

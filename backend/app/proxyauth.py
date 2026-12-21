@@ -25,9 +25,10 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import proxyhub, proxypolicy
 from .db import SessionLocal
 from .models import Agent, ProxyConnection, ProxyGrant
 from .security import _hash_key
@@ -67,7 +68,7 @@ def new_grant() -> tuple[str, str, str]:
 
 
 async def resolve(session: AsyncSession, username: str,
-                  password: str) -> tuple[ProxyGrant | None, str]:
+                  password: str, *, fresh: bool = False) -> tuple[ProxyGrant | None, str]:
     """Find and check a credential. -> (grant or None, why not).
 
     Constant-time on the password. The username is a lookup and leaks
@@ -78,7 +79,8 @@ async def resolve(session: AsyncSession, username: str,
         return None, "no credential offered"
     g = (await session.execute(
         select(ProxyGrant)
-        .where(ProxyGrant.username == username))).scalar_one_or_none()
+        .where(ProxyGrant.username == username)
+        .execution_options(populate_existing=fresh))).scalar_one_or_none()
     if g is None:
         # Still do the work, so a missing username and a wrong
         # password do not answer at visibly different speeds.
@@ -102,6 +104,15 @@ async def decide(session: AsyncSession, username: str, password: str,
     decision it never wrote down.
     """
     grant, why = await resolve(session, username, password)
+    project = None
+    if grant is not None:
+        # Re-read authorization after any wait for another admission or
+        # administrator. SQLAlchemy otherwise reuses the first grant.
+        project = await proxypolicy.lock_project(session, grant.project_id)
+        if project is None:
+            grant, why = None, "the credential's project is gone"
+        else:
+            grant, why = await resolve(session, username, password, fresh=True)
     if grant is None:
         # The username tried goes in the reason; the password never
         # does. Without the username "somebody failed to authenticate"
@@ -139,7 +150,12 @@ async def decide(session: AsyncSession, username: str, password: str,
     ruling = idx.check(host)
     if not ruling.allowed:
         return Decision(False, NOT_ALLOWED, "refused_scope",
-                        ruling.reason or "out of scope", grant.id,
+                         ruling.reason or "out of scope", grant.id,
+                         agent.id, grant.project_id)
+
+    if blocked := await proxypolicy.refusal(session, project, host):
+        outcome, reason = blocked
+        return Decision(False, NOT_ALLOWED, outcome, reason, grant.id,
                         agent.id, grant.project_id)
 
     return Decision(True, OK, "allowed", None, grant.id, agent.id,
@@ -147,7 +163,7 @@ async def decide(session: AsyncSession, username: str, password: str,
 
 
 async def record(session: AsyncSession, d: Decision, host: str,
-                 port: int) -> int:
+                 port: int, *, transport: str | None = None) -> int:
     """Write the connection down, allowed or not. -> the row's id.
 
     Called for every decision. The destination is stored as the client
@@ -171,8 +187,9 @@ async def record(session: AsyncSession, d: Decision, host: str,
     # and UDP-ASSOCIATE was invisible too.
     row = ProxyConnection(
         project_id=d.project_id, agent_id=d.agent_id, grant_id=d.grant_id,
-        host=host[:253], port=port, outcome=d.outcome,
-        reason=(d.reason or None), at=datetime.now(UTC))
+        host=host[:253], port=port, outcome=d.outcome, transport=transport,
+        asset_key=proxypolicy.asset_key(host)[:253],
+        reason=(d.reason or None), at=func.statement_timestamp())
     session.add(row)
     if d.allowed and d.grant_id is not None:
         g = await session.get(ProxyGrant, d.grant_id)
@@ -180,6 +197,30 @@ async def record(session: AsyncSession, d: Decision, host: str,
             g.last_used_at = datetime.now(UTC)
     await session.flush()
     return row.id
+
+
+async def admit(username: str, password: str, host: str, port: int, *,
+                transport: str) -> tuple[Decision, int, proxyhub.Stream | None]:
+    """Decide, record and register under the same short transaction.
+
+    Registration is local and sends nothing. Revocation serializes on the
+    project lock and can see even a stream that hasn't dispatched yet.
+    """
+    pending = None
+    try:
+        async with SessionLocal() as session:
+            d = await decide(session, username, password, host, port)
+            conn_id = await record(session, d, host, port, transport=transport)
+            if d.allowed and d.agent_id is not None:
+                tunnel = proxyhub.hub.get(d.agent_id)
+                if tunnel is not None:
+                    pending = tunnel.reserve(d.grant_id)
+            await session.commit()
+    except BaseException:
+        if pending is not None:
+            pending.tunnel.discard(pending)
+        raise
+    return d, conn_id, pending
 
 
 async def finish(conn_id: int | None, *, bytes_up: int, bytes_down: int,

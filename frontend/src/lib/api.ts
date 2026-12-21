@@ -1177,6 +1177,9 @@ export interface ProxyGrant {
 
 export type ProxyOutcome =
   'allowed' | 'refused_auth' | 'refused_agent' | 'refused_scope' | 'refused_command'
+  | 'refused_policy' | 'refused_rate'
+
+export type TrafficRelayState = 'refused' | 'not_relayed' | 'transferred' | 'closed_no_bytes' | 'unobserved'
 
 /** One connection the ghost proxy allowed or refused. The volume,
  *  duration and SNI fields are null on a refusal and while the relay
@@ -1184,6 +1187,8 @@ export type ProxyOutcome =
 export interface ProxyConnection {
   id: number
   at: string
+  project_code: string | null
+  transport: 'socks5' | 'http_connect' | null
   closed_at: string | null
   duration_ms: number | null
   agent_id: number | null
@@ -1194,6 +1199,7 @@ export interface ProxyConnection {
   host: string
   port: number
   outcome: ProxyOutcome | string
+  relay_state: TrafficRelayState
   reason: string | null
   bytes_up: number | null
   bytes_down: number | null
@@ -1210,6 +1216,7 @@ export interface ProxyConnectionPage {
   total: number
   limit: number
   offset: number
+  next_cursor?: string | null
   /** What is and is not captured. The server's words, shown as given. */
   note: string
 }
@@ -1217,6 +1224,24 @@ export interface ProxyConnectionPage {
 export interface ProxyConnectionFilter {
   agent_id?: number; grant_id?: number; outcome?: string; host?: string
   since?: string; until?: string; limit?: number; offset?: number
+}
+
+export interface GhostTrafficFilter extends ProxyConnectionFilter {
+  transport?: string; port?: number; cursor?: string; target?: string; relay_state?: TrafficRelayState
+}
+
+export interface GhostTrafficTarget {
+  target: string; project_code: string; connections: number
+  allowed: number; refused: number; transferred: number; ghosts: number; last_seen: string
+}
+
+export interface ProxyAssetPolicy {
+  blocked: boolean
+  connections_per_minute: number | null
+}
+
+export interface GhostTrafficPolicy extends ProxyAssetPolicy {
+  assets: Record<string, ProxyAssetPolicy>
 }
 
 export interface WebAddress {
@@ -3199,6 +3224,19 @@ export const api = {
    *  to nothing. Site admin only. */
   proxyConnectionsUnscoped: (f: Omit<ProxyConnectionFilter, 'agent_id' | 'grant_id'> = {}) =>
     req<ProxyConnectionPage>('/api/ghosts/proxy/connections/unscoped' + qs({ ...f })),
+
+  ghostTraffic: (project: string | undefined, f: GhostTrafficFilter = {}) =>
+    req<ProxyConnectionPage>('/api/ghosts/traffic' + qs({ project, ...f })),
+  ghostTrafficTargets: (project: string | undefined, f: Omit<GhostTrafficFilter, 'cursor' | 'target'> = {}) =>
+    req<{ rows: GhostTrafficTarget[]; total: number; limit: number; offset: number }>(
+      '/api/ghosts/traffic/targets' + qs({ project, ...f })),
+  ghostTrafficConnection: (id: number, project?: string) =>
+    req<ProxyConnection>(`/api/ghosts/traffic/${id}` + qs({ project })),
+  ghostTrafficPolicy: (project: string) =>
+    req<GhostTrafficPolicy & { revision: number }>('/api/ghosts/traffic/policy' + qs({ project })),
+  setGhostTrafficPolicy: (project: string, revision: number, policy: GhostTrafficPolicy) =>
+    req<GhostTrafficPolicy & { revision: number }>('/api/ghosts/traffic/policy' + qs({ project, revision }),
+      { method: 'PUT', body: JSON.stringify(policy) }),
 
   /** Revoke one. It stops working on the next connection. */
   revokeProxyGrant: (project: string, agentId: number, grantId: number) =>

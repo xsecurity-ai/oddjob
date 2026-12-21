@@ -855,14 +855,7 @@ check("the revoke route cuts the live connections",
 check("...and says how many in the audit line",
       "cut " in _rv and "live connection" in _rv)
 
-# Both relay paths have to tag the stream, or there is nothing to cut.
 from app import proxyserver as _ps  # noqa: E402
-
-check("the SOCKS relay tags its stream with the credential",
-      "grant_id=d.grant_id" in _inspect.getsource(_ps))
-check("the CONNECT relay does too",
-      "grant_id=d.grant_id" in _inspect.getsource(_ph))
-
 
 print("\n== the traffic that goes through the proxy is kept ==")
 # An operator browsing a client's application through a Ghost is
@@ -1120,6 +1113,7 @@ async def _vis_setup():
         await s.flush()
         s.add(_Sc3(project_id=pr.id, kind="wildcard", value="*.acme.example",
                    included=True))
+        s.add(_Sc3(project_id=pr.id, kind="ipv4", value="192.0.2.24", included=True))
         a = _Agent(project_id=pr.id, name="vis-ghost", status="online",
                    callback_key_hash="x" * 64, proxy_enabled=True)
         off = _Agent(project_id=pr.id, name="vis-offline", status="online",
@@ -1412,6 +1406,159 @@ check("...and only those",
 check("a project admin cannot read them",
       _call(f"{_CONN}/unscoped", token=_tok["admin"])[0] == 403)
 check("...nor a user", _call(f"{_CONN}/unscoped", token=_tok["user"])[0] == 403)
+
+_TRAFFIC = "/api/ghosts/traffic"
+_st, _traffic = _call(f"{_TRAFFIC}?project=SOCKV&transport=socks5&host=OTHER.acme",
+                      token=_tok["admin"])
+check("traffic search combines transport and SNI filters",
+      _st == 200 and [r["id"] for r in _traffic["rows"]] == [_tls["id"]], _st)
+_detail = f"{_TRAFFIC}/{_tls['id']}"
+_st, _by_target = _call(f"{_TRAFFIC}/targets?project=SOCKV&host=OTHER.acme&limit=1",
+                        token=_tok["admin"])
+check("target rollup groups by requested destination even when the filter matches TLS SNI",
+      _st == 200 and _by_target.get("total") == 1 and len(_by_target.get("rows", [])) == 1
+      and _by_target["rows"][0]["target"] == "app.acme.example"
+      and _by_target["rows"][0]["connections"] == _by_target["rows"][0]["allowed"] == 1
+      and _by_target["rows"][0]["refused"] == 0 and _by_target["rows"][0]["ghosts"] == 1,
+      _by_target)
+_st, _drill = _call(f"{_TRAFFIC}?project=SOCKV&target=app.acme.example&host=OTHER.acme",
+                    token=_tok["admin"])
+check("drilling into a target retains filters and returns exact destinations",
+      _st == 200 and [r["id"] for r in _drill.get("rows", [])] == [_tls["id"]], _drill)
+check("target rollups enforce the same project and site-admin authorization as traffic search",
+      _call(f"{_TRAFFIC}/targets?project=SOCKV", token=_tok["user"])[0] == 403
+      and _call(f"{_TRAFFIC}/targets", token=_tok["admin"])[0] == 403)
+_st, _unrelayed = _call(f"{_TRAFFIC}?project=SOCKV&outcome=allowed&relay_state=not_relayed",
+                        token=_tok["admin"])
+check("admission without relay is separately searchable", _st == 200
+      and [r["host"] for r in _unrelayed.get("rows", [])] == ["down.acme.example"]
+      and _unrelayed["rows"][0]["relay_state"] == "not_relayed", _unrelayed)
+check("traffic detail uses the same authorization as search",
+      _call(f"{_detail}?project=SOCKV", token=_tok["admin"])[0] == 200
+      and _call(f"{_detail}?project=SOCKV", token=_tok["user"])[0] == 403
+      and _call(_detail, token=_tok["admin"])[0] == 403)
+_st, _fleet = _call(_TRAFFIC, token=_root)
+check("site admins can search across projects without including unscoped attempts",
+      _st == 200 and any(r["project_code"] == "SOCKV" for r in _fleet["rows"])
+      and all(r["project_code"] is not None for r in _fleet["rows"]))
+
+_policy_path = f"{_TRAFFIC}/policy?project=SOCKV"
+
+
+def _write_policy(body, revision, token=None):
+    return _call(f"{_policy_path}&revision={revision}", "PUT", body,
+                 token=token or _tok["admin"])
+
+
+_policy = {"assets": {"APP.acme.example.": {"blocked": True},
+                       "down.acme.example": {"connections_per_minute": 1}}}
+check("only admins can replace proxy policy",
+      _write_policy(_policy, 0, _tok["user"])[0] == 403)
+_st, _saved = _write_policy(_policy, 0)
+check("policy is persisted with canonical asset keys", _st == 200
+      and _saved["assets"]["app.acme.example"]["blocked"]
+      and _call(_policy_path, token=_tok["admin"])[1] == _saved)
+check("stale policy edits cannot clear an asset block",
+      _write_policy({}, 0)[0] == 409 and _call(_policy_path, token=_tok["admin"])[1] == _saved)
+_code, _, _row = _aio.run(_relay_once("app.acme.example", 443, (_h2,),
+                                      outcome="refused_policy"))
+check("asset block denies a previously reachable connection and records why",
+      _code == socks.NOT_ALLOWED and _row is not None and "asset" in _row.reason)
+_code, _, _row = _aio.run(_relay_once("down.acme.example", 443, (_h2,),
+                                      outcome="refused_rate"))
+check("asset rate counts prior admissions across Ghosts",
+      _code == socks.NOT_ALLOWED and _row is not None and "asset" in _row.reason)
+_st, _ = _write_policy({"connections_per_minute": 1}, 1)
+_code, _, _row = _aio.run(_relay_once("other.acme.example", 443, (_h2,),
+                                      outcome="refused_rate"))
+check("project rate applies across assets and Ghosts", _st == 200
+      and _code == socks.NOT_ALLOWED and _row is not None and "project" in _row.reason)
+
+
+async def _concurrent_admissions():
+    srv, port = await _listen()
+    try:
+        loop = _aio.get_running_loop()
+        return await _aio.gather(*(
+            loop.run_in_executor(None, _socks_session, port, _VIS[f"user{suffix}"],
+                                 _VIS[f"pw{suffix}"], "burst.acme.example", 443)
+            for suffix in ("", "2")
+        ))
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+
+_st, _ = _write_policy({"assets": {"burst.acme.example": {"connections_per_minute": 1}}}, 2)
+_decisions = [code for code, _ in _aio.run(_concurrent_admissions())]
+check("concurrent connections from two Ghosts cannot overrun a shared asset cap",
+      _st == 200 and sorted(_decisions) == sorted([socks.NET_UNREACHABLE, socks.NOT_ALLOWED]),
+      _decisions)
+
+from urllib.parse import urlencode as _urlencode  # noqa: E402
+
+_first_st, _first = _call(f"{_TRAFFIC}?project=SOCKV&limit=1", token=_tok["admin"])
+_code, _, _ = _aio.run(_relay_once("app.acme.example", 443, (_h2,)))
+_params = _urlencode({"project": "SOCKV", "limit": 1, "cursor": _first.get("next_cursor")})
+_st, _older = _call(f"{_TRAFFIC}?{_params}", token=_tok["admin"])
+check("cursor continues beyond the same row even when new traffic arrives",
+      _first_st == _st == 200 and _first["rows"][0]["id"] > _older["rows"][0]["id"])
+
+
+async def _revoked_before_dispatch(transport):
+    sent = []
+
+    async def sender(raw):
+        sent.append(raw)
+
+    t = _phub.hub.register(_VIS["aid"], sender)
+    try:
+        d, _, pending = await _pa.admit(_VIS["user"], _VIS["pw"], "app.acme.example", 443,
+                                       transport=transport)
+        assert d.allowed and pending
+        cut = _phub.hub.drop_grant(_VIS["aid"], _VIS["gid"])
+        stream, _ = await t.dispatch(pending, "app.acme.example", 443)
+        return cut == 1 and stream is None and not sent
+    finally:
+        _phub.hub.drop(_VIS["aid"])
+
+
+for _transport in ("socks5", "http_connect"):
+    check(f"{_transport}: revocation removes registered connections before dispatch",
+          _aio.run(_revoked_before_dispatch(_transport)))
+
+
+async def _same_asset():
+    from base64 import b64encode
+
+    srv, port = await _listen()
+    try:
+        code, _ = await _aio.get_running_loop().run_in_executor(
+            None, _socks_session, port, _VIS["user"], _VIS["pw"], "::ffff:192.0.2.24", 443)
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+    async with await _aio.start_server(_ph.handle, "127.0.0.1", 0) as server:
+        r, w = await _aio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        auth = b64encode(f"{_VIS['user']}:{_VIS['pw']}".encode())
+        w.write(b"CONNECT 192.0.2.24:443 HTTP/1.1\r\nProxy-Authorization: Basic "
+                + auth + b"\r\n\r\n")
+        await w.drain()
+        async with _aio.timeout(2):
+            status = await r.readline()
+        w.close()
+        await w.wait_closed()
+    return code, status
+
+
+_st, _ = _write_policy({"assets": {"192.0.2.24": {"blocked": True}}}, 3)
+_code, _status = _aio.run(_same_asset())
+_st_log, _log = _call(f"{_TRAFFIC}?project=SOCKV&host=192.0.2.24&outcome=refused_policy",
+                      token=_tok["admin"])
+check("both listeners enforce the same asset rule on equivalent IP forms",
+      _st == _st_log == 200 and _code == socks.NOT_ALLOWED and b"403" in _status
+      and {r['transport'] for r in _log['rows']} == {"socks5", "http_connect"}, _log)
 
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

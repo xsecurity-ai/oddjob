@@ -85,6 +85,7 @@ class Stream:
     #: Resolved when the Ghost says the dial worked or did not.
     opened: asyncio.Future[str | None] = field(default_factory=asyncio.Future)
     closed: bool = False
+    dispatched: bool = False
 
     async def send(self, data: bytes) -> None:
         """Push bytes towards the target."""
@@ -139,6 +140,16 @@ class Tunnel:
         async with self._lock:
             await self._send(raw)
 
+    def reserve(self, grant_id: int | None) -> Stream | None:
+        if self._gone:
+            return None
+        s = Stream(id=self._take_id(), tunnel=self, grant_id=grant_id)
+        self._streams[s.id] = s
+        return s
+
+    def discard(self, stream: Stream) -> None:
+        self._drop(stream.id)
+
     async def open(self, host: str, port: int,
                    timeout: float = DIAL_TIMEOUT,
                    grant_id: int | None = None) -> tuple[Stream | None, str]:
@@ -148,12 +159,20 @@ class Tunnel:
         dial succeeded. A SOCKS client that is told OK and then finds
         nothing there is worse than one told no.
         """
-        if self._gone:
+        s = self.reserve(grant_id)
+        if s is None:
             return None, "the ghost's tunnel has ended"
-        s = Stream(id=self._take_id(), tunnel=self, grant_id=grant_id)
-        self._streams[s.id] = s
+        return await self.dispatch(s, host, port, timeout)
+
+    async def dispatch(self, s: Stream, host: str, port: int,
+                       timeout: float = DIAL_TIMEOUT) -> tuple[Stream | None, str]:
         try:
-            await self.send(encode_open(s.id, host, port))
+            async with self._lock:
+                if s.closed or self._gone:
+                    return None, "the connection ended before dispatch"
+                frame = encode_open(s.id, host, port)
+                s.dispatched = True
+                await self._send(frame)
         except Exception as e:                           # noqa: BLE001
             self._drop(s.id)
             return None, f"could not reach the ghost: {e}"
@@ -166,9 +185,9 @@ class Tunnel:
             # needs to know the Ghost never answered, which is a
             # different problem from the target refusing.
             return None, f"the ghost did not answer within {timeout:g}s"
-        if why is not None:
+        if why is not None or s.closed:
             self._drop(s.id)
-            return None, why
+            return None, why or "the stream was closed"
         return s, ""
 
     def _take_id(self) -> int:
@@ -246,9 +265,14 @@ class Tunnel:
         """
         hit = [s for s in self._streams.values() if s.grant_id == grant_id]
         for s in hit:
-            self._streams.pop(s.id, None)
-            s._finish()
+            self._drop(s.id)
+            if s.dispatched:
+                asyncio.create_task(self._close_revoked(s.id))
         return len(hit)
+
+    async def _close_revoked(self, sid: int) -> None:
+        with contextlib.suppress(Exception):
+            await self.send(encode(CLOSE, sid, b""))
 
 
 class Hub:

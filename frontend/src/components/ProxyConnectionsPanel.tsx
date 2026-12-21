@@ -33,8 +33,8 @@ const OUTCOME_COLOR: Record<string, string> = {
   refused_command: neon.red,
 }
 
-const OUTCOMES = ['allowed', 'refused_scope', 'refused_auth',
-                  'refused_agent', 'refused_command']
+export const OUTCOMES = ['allowed', 'refused_scope', 'refused_auth',
+                         'refused_agent', 'refused_command', 'refused_policy', 'refused_rate']
 
 /** "340 ms", "12.4 s", "3m 07s", "1h 04m". */
 function duration(ms: number | null): string {
