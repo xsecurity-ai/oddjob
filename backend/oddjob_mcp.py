@@ -1027,6 +1027,8 @@ MCP_ONLY: dict[str, str] = {
         "what grants were used for answers a question it cannot act on. "
         "An operator reads it in the Ghosts page proxy dialog, "
         "Connections tab, which is where the follow-up (revoke) lives.",
+    **dict.fromkeys(("traffic_search", "traffic_get", "traffic_targets"),
+                    "Admin-only proxy audit metadata, not available to the in-product agent."),
 }
 
 
@@ -3933,6 +3935,80 @@ async def list_proxy_connections(project: str, agent_id: int | None = None,
     rows = page.get("rows", [])
     return {"total": page.get("total", len(rows)), "returned": len(rows),
             "connections": rows, "note": page.get("note")}
+
+
+TrafficRelayState = Literal[
+    "refused", "not_relayed", "transferred", "closed_no_bytes", "unobserved"]
+
+
+@tool(agent_equivalent=None)
+async def traffic_search(project: str | None = None, agent_id: int | None = None,
+                         transport: Literal["socks5", "http_connect", "unknown"] | None = None,
+                         host: str | None = None, port: int | None = None,
+                         outcome: str | None = None, grant_id: int | None = None,
+                         since: str | None = None, until: str | None = None,
+                         limit: int = 50, offset: int = 0, cursor: str | None = None,
+                         target: str | None = None,
+                         relay_state: TrafficRelayState | None = None) -> Any:
+    """Search recorded Ghost proxy connections, newest first. Project admin only.
+
+    Omit project for a site admin's cross-project view. Filters combine: host
+    matches a literal substring of the requested destination or TLS SNI;
+    since/until are ISO 8601 timestamps. Transport is client ingress, not
+    destination protocol; unknown means a historical row. For exact attribution
+    use target and project from traffic_targets. Pair project_code with agent_id
+    when reporting attribution; Ghost names can repeat. An allowed admission
+    does not prove delivery. Use relay_state='transferred' for nonzero recorded
+    relay bytes, not application success. 'unobserved' means no definitive
+    relay measurement, not that nothing happened. Returns
+    rows, total, limit, and next_cursor; pass next_cursor back as cursor to
+    page older rows. The feed is not a frozen snapshot of late metadata.
+    Inspect a row with traffic_get. No payloads or direct Ghost
+    egress are exposed by these tools; unscoped attempts are excluded.
+    """
+    return await _req("GET", "/api/ghosts/traffic", params={
+        "project": project, "agent_id": agent_id, "transport": transport,
+        "host": host, "port": port, "outcome": outcome, "grant_id": grant_id,
+        "since": since, "until": until, "limit": limit, "offset": offset, "cursor": cursor,
+        "target": target, "relay_state": relay_state,
+    })
+
+
+@tool(agent_equivalent=None)
+async def traffic_targets(project: str | None = None, agent_id: int | None = None,
+                          host: str | None = None, port: int | None = None,
+                          since: str | None = None, until: str | None = None,
+                          limit: int = 50, offset: int = 0,
+                          transport: Literal["socks5", "http_connect", "unknown"] | None = None,
+                          outcome: str | None = None, grant_id: int | None = None,
+                          relay_state: TrafficRelayState | None = None) -> Any:
+    """Summarize recorded Ghost proxy attempts by project and requested host or IP.
+
+    Start here for traffic attribution across destinations. Returns rows and
+    total groups, newest first. Allowed counts admissions; transferred counts
+    connections with recorded nonzero bytes. Copy target and project_code to
+    traffic_search(target=..., project=...) to inspect exactly that group;
+    keep any filters used for the summary. host matches destination or TLS SNI,
+    not just the group key. Scope and metadata coverage match traffic_search.
+    """
+    return await _req("GET", "/api/ghosts/traffic/targets", params={
+        "project": project, "agent_id": agent_id, "host": host, "port": port,
+        "since": since, "until": until, "limit": limit, "offset": offset,
+        "transport": transport, "outcome": outcome, "grant_id": grant_id,
+        "relay_state": relay_state,
+    })
+
+
+@tool(agent_equivalent=None)
+async def traffic_get(connection_id: int, project: str | None = None) -> Any:
+    """Inspect one recorded Ghost proxy connection by ID from traffic_search.
+
+    Uses the same project/admin authorization as traffic_search. Shows the
+    destination, scope or policy decision, relay timestamps, byte counts and
+    TLS SNI when known. Null means not observed, not zero. No payloads.
+    """
+    return await _req("GET", f"/api/ghosts/traffic/{connection_id}",
+                      params={"project": project})
 
 
 # ================================================================ domain names

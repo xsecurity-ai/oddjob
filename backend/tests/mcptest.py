@@ -1287,6 +1287,19 @@ check("filters by outcome", [c["host"] for c in f1.get("connections", [])]
 f2 = run(M.list_proxy_connections("MCPT", host="admin.acme"))
 check("filters by host, matching the SNI too",
       [c["port"] for c in f2.get("connections", [])] == [443], f2)
+_traffic = run(M.traffic_search("MCPT", transport="unknown", host="admin.acme", limit=1))
+check("traffic_search filters the logged rows and advertises the page",
+      _traffic.get("rows") == [_c] and _traffic.get("total") == 1, _traffic)
+check("traffic_get round-trips the matching row by ID",
+      bool(_c) and run(M.traffic_get(_c["id"], "MCPT")) == _c)
+_groups = run(M.traffic_targets("MCPT", host="admin.acme", relay_state="transferred"))
+check("traffic_targets groups by destination, not matching SNI, with transfer evidence",
+      len(_groups.get("rows", [])) == 1 and _groups["rows"][0]["target"] == _c.get("host")
+      and _groups["rows"][0]["transferred"] == 1, _groups)
+_exact = run(M.traffic_search("MCPT", target=_c.get("host"), relay_state="transferred"))
+check("exact target attribution returns the known Ghost and grant with recorded transfer",
+      _exact.get("rows") == [_c] and _c.get("relay_state") == "transferred"
+      and _c.get("agent_id") == aid and _c.get("grant_id") == gr["grant"]["id"], _exact)
 f3 = run(M.list_proxy_connections("MCPT", agent_id=aid,
                                   grant_id=gr["grant"]["id"], limit=1))
 check("filters by ghost and grant, and honours the limit",

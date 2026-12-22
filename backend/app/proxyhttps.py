@@ -28,8 +28,6 @@ import logging
 import ssl
 
 from . import connect, proxyauth
-from .db import SessionLocal
-from .proxyhub import hub
 from .proxyserver import (
     CHUNK,
     HANDSHAKE_TIMEOUT,
@@ -74,15 +72,8 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
 
         # Credential first, destination second: a caller with no
         # grant never learns whether a host is in scope.
-        async with SessionLocal() as session:
-            d = await proxyauth.decide(session, req.username or "",
-                                       req.password or "",
-                                       req.host, req.port)
-            conn_id = await proxyauth.record(session, d, req.host, req.port)
-            # Outside a request, so nothing commits for us. A
-            # refusal nobody wrote down is the half of the record
-            # somebody will come looking for.
-            await session.commit()
+        d, conn_id, pending = await proxyauth.admit(
+            req.username or "", req.password or "", req.host, req.port, transport="http_connect")
 
         if not d.allowed:
             # 407 for a bad credential so the browser re-prompts;
@@ -101,8 +92,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
                      req.host, req.port, peer, d.reason)
             return
 
-        tunnel = hub.get(d.agent_id) if d.agent_id else None
-        if tunnel is None:
+        if pending is None:
             await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
                                    note=NOTE_NO_TUNNEL)
             w.write(connect.refused(
@@ -112,7 +102,7 @@ async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
             await w.drain()
             return
 
-        stream, why = await tunnel.open(req.host, req.port, grant_id=d.grant_id)
+        stream, why = await pending.tunnel.dispatch(pending, req.host, req.port)
         if stream is None:
             await proxyauth.finish(conn_id, bytes_up=0, bytes_down=0,
                                    note=f"{NOTE_NO_DIAL}: {why}")

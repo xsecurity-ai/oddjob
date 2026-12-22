@@ -34,6 +34,7 @@ import socket
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -48,7 +49,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import AliasChoices, BaseModel, Field, field_validator
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
@@ -76,6 +77,7 @@ from .. import (
     proxyauth,
     proxycapture,
     proxyhub,
+    proxypolicy,
     proxytunnel,
     roe,
     scopegate,
@@ -8147,6 +8149,8 @@ async def set_proxy(agent_id: int, body: ProxyToggle,
     carry it -- the setting has to be in place for when it can -- but
     the answer carries a `warning` saying why it will not connect.
     """
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
     a = (await session.execute(
         select(Agent).where(Agent.id == agent_id,
                             Agent.project_id == pr.id))).scalar_one_or_none()
@@ -8217,17 +8221,32 @@ async def proxy_pac(request: Request,
 
 
 # ------------------------------------------- proxy connections, read
-#: What the four refusal outcomes and the one success are called.
+#: What the refusal outcomes and the one admission are called.
 #: Validated, so a typo is a 422 and not an empty page that reads as
 #: "nobody tried".
 PROXY_OUTCOMES = ("allowed", "refused_auth", "refused_agent",
-                  "refused_scope", "refused_command")
+                  "refused_scope", "refused_command", "refused_policy", "refused_rate")
 PROXY_CONN_MAX = 500
+RelayState = Literal["refused", "not_relayed", "transferred", "closed_no_bytes", "unobserved"]
+
+
+def _proxy_relay_state():
+    pc = ProxyConnection
+    return case(
+        (pc.outcome != "allowed", "refused"),
+        (pc.reason.startswith("not relayed:"), "not_relayed"),
+        (or_(pc.bytes_up > 0, pc.bytes_down > 0), "transferred"),
+        (and_(pc.closed_at.is_not(None), pc.bytes_up == 0, pc.bytes_down == 0),
+         "closed_no_bytes"),
+        else_="unobserved",
+    )
 
 
 class ProxyConnOut(BaseModel):
     id: int
     at: str
+    project_code: str | None = None
+    transport: str | None = None
     closed_at: str | None = None
     #: closed_at - at. NULL while open, and on a refusal.
     duration_ms: int | None = None
@@ -8239,6 +8258,7 @@ class ProxyConnOut(BaseModel):
     host: str
     port: int
     outcome: str
+    relay_state: RelayState
     reason: str | None = None
     bytes_up: int | None = None
     bytes_down: int | None = None
@@ -8260,10 +8280,12 @@ class ProxyConnPage(BaseModel):
     offset: int
     #: Said with every page so no reader has to discover it.
     note: str
+    next_cursor: str | None = None
 
 
 def _proxy_conn_out(c: ProxyConnection, agent_name: str | None,
-                    username: str | None, note: str | None) -> ProxyConnOut:
+                    username: str | None, note: str | None,
+                    project_code: str | None, relay_state: RelayState) -> ProxyConnOut:
     def iso(d):
         return d.isoformat() if d else None
     dur = None
@@ -8273,24 +8295,23 @@ def _proxy_conn_out(c: ProxyConnection, agent_name: str | None,
     asked = (c.host or "").strip().lower().rstrip(".").strip("[]")
     return ProxyConnOut(
         id=c.id, at=iso(c.at), closed_at=iso(c.closed_at), duration_ms=dur,
+        project_code=project_code, transport=c.transport,
         agent_id=c.agent_id, agent_name=agent_name, grant_id=c.grant_id,
         grant_username=username, grant_note=note, host=c.host, port=c.port,
-        outcome=c.outcome, reason=c.reason, bytes_up=c.bytes_up,
+        outcome=c.outcome, reason=c.reason, relay_state=relay_state, bytes_up=c.bytes_up,
         bytes_down=c.bytes_down, tls_sni=sni,
         sni_mismatch=bool(sni) and sni != asked,
         encrypted=bool(sni) or proxycapture.tls_opaque(c.port))
 
 
-async def _proxy_conn_page(session: AsyncSession, where: list, *,
-                           agent_id: int | None, grant_id: int | None,
-                           outcome: str | None, host: str | None,
-                           since: datetime | None, until: datetime | None,
-                           limit: int, offset: int) -> ProxyConnPage:
+def _proxy_conn_filters(*, agent_id: int | None, grant_id: int | None,
+                        outcome: str | None, host: str | None,
+                        since: datetime | None, until: datetime | None) -> list:
     PC = ProxyConnection
 
     if outcome is not None and outcome not in PROXY_OUTCOMES:
         raise HTTPException(422, f"outcome must be one of {', '.join(PROXY_OUTCOMES)}")
-    w = list(where)
+    w = []
     if agent_id is not None:
         w.append(PC.agent_id == agent_id)
     if grant_id is not None:
@@ -8311,19 +8332,215 @@ async def _proxy_conn_page(session: AsyncSession, where: list, *,
         w.append(PC.at >= (since if since.tzinfo else since.replace(tzinfo=UTC)))
     if until is not None:
         w.append(PC.at <= (until if until.tzinfo else until.replace(tzinfo=UTC)))
+    return w
+
+
+async def _proxy_conn_page(session: AsyncSession, where: list, *,
+                           agent_id: int | None, grant_id: int | None,
+                           outcome: str | None, host: str | None,
+                           since: datetime | None, until: datetime | None,
+                           limit: int, offset: int,
+                           before: tuple[datetime, int] | None = None) -> ProxyConnPage:
+    PC = ProxyConnection
+    w = [*where, *_proxy_conn_filters(agent_id=agent_id, grant_id=grant_id, outcome=outcome,
+                                     host=host, since=since, until=until)]
     total = (await session.execute(
         select(func.count()).select_from(PC).where(*w))).scalar_one()
+    if before is not None:
+        w.append(tuple_(PC.at, PC.id) < before)
     rows = (await session.execute(
-        select(PC, Agent.name, ProxyGrant.username, ProxyGrant.note)
+        select(PC, Agent.name, ProxyGrant.username, ProxyGrant.note, Project.code,
+               _proxy_relay_state())
         .outerjoin(Agent, Agent.id == PC.agent_id)
         .outerjoin(ProxyGrant, ProxyGrant.id == PC.grant_id)
+        .outerjoin(Project, Project.id == PC.project_id)
         .where(*w)
         .order_by(PC.at.desc(), PC.id.desc())
-        .limit(limit).offset(offset))).all()
+        .limit(limit + 1).offset(offset))).all()
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1][0]
+        next_cursor = f"{last.at.astimezone(UTC).isoformat()}|{last.id}"
     return ProxyConnPage(
-        rows=[_proxy_conn_out(c, an, un, nt) for c, an, un, nt in rows],
+        rows=[_proxy_conn_out(*r) for r in rows[:limit]],
         total=int(total), limit=limit, offset=offset,
-        note=proxycapture.TLS_OPAQUE_NOTE)
+        note=proxycapture.TLS_OPAQUE_NOTE, next_cursor=next_cursor)
+
+
+_traffic_project_admin = require_project("admin")
+
+
+async def _traffic_scope(request: Request, project: str | None = None,
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)) -> list:
+    if project is None:
+        await require_site_admin(user, session)
+        return [ProxyConnection.project_id.is_not(None)]
+    pr = await _traffic_project_admin(request, user, session)
+    return [ProxyConnection.project_id == pr.id]
+
+
+class TrafficFilters(BaseModel):
+    agent_id: int | None = Field(None, gt=0)
+    grant_id: int | None = Field(None, gt=0)
+    transport: Literal["socks5", "http_connect", "unknown"] | None = Field(
+        None, description="Proxy ingress type; unknown matches rows with no recorded type.")
+    host: str | None = Field(None, max_length=253,
+                             description="Literal substring of requested host or observed TLS SNI.")
+    port: int | None = Field(None, ge=0, le=65535)
+    outcome: Literal["allowed", "refused_auth", "refused_agent", "refused_scope",
+                     "refused_command", "refused_policy", "refused_rate"] | None = None
+    relay_state: RelayState | None = Field(
+        None, description="Relay evidence, independent of the proxy admission decision.")
+    since: datetime | None = None
+    until: datetime | None = None
+    limit: int = Field(50, ge=1, le=PROXY_CONN_MAX)
+    offset: int = Field(0, ge=0)
+
+    def predicates(self) -> list:
+        w = []
+        if self.transport == "unknown":
+            w.append(ProxyConnection.transport.is_(None))
+        elif self.transport is not None:
+            w.append(ProxyConnection.transport == self.transport)
+        if self.port is not None:
+            w.append(ProxyConnection.port == self.port)
+        if self.relay_state is not None:
+            w.append(_proxy_relay_state() == self.relay_state)
+        return w
+
+    def connection_filters(self) -> dict:
+        return self.model_dump(
+            include={"agent_id", "grant_id", "host", "outcome", "since", "until"})
+
+
+def _traffic_target_key():
+    pc = ProxyConnection
+    # Old rows didn't have an asset key. Use their requested spelling with
+    # DNS case and trailing root dots normalized, not the observed TLS SNI.
+    return func.coalesce(pc.asset_key, func.lower(func.rtrim(func.btrim(pc.host, " []"), ".")))
+
+
+class TrafficSearchFilters(TrafficFilters):
+    target: str | None = Field(
+        None, min_length=1, max_length=253,
+        description="Exact requested target key returned by /traffic/targets.")
+    cursor: str | None = Field(None, max_length=64)
+
+
+@router.get("/traffic", response_model=ProxyConnPage)
+async def search_ghost_traffic(
+        filters: Annotated[TrafficSearchFilters, Query()],
+        where: list = Depends(_traffic_scope),
+        session: AsyncSession = Depends(get_session)):
+    """Search recorded Ghost proxy connections. Omit project for site-admin fleet view."""
+    where.extend(filters.predicates())
+    target, cursor = filters.target, filters.cursor
+    if target is not None:
+        where.append(_traffic_target_key() == target)
+    before = None
+    if cursor is not None:
+        if filters.offset:
+            raise HTTPException(422, "cursor and nonzero offset cannot be combined")
+        try:
+            at, id_text = cursor.split("|")
+            parsed, cid = datetime.fromisoformat(at), int(id_text)
+            if parsed.utcoffset() != timedelta(0) or not 0 < cid <= 2_147_483_647:
+                raise ValueError
+            before = (parsed, cid)
+        except ValueError as err:
+            raise HTTPException(422, "invalid traffic cursor") from err
+    return await _proxy_conn_page(
+        session, where, **filters.connection_filters(),
+        limit=filters.limit, offset=filters.offset, before=before)
+
+
+class TrafficTargetOut(BaseModel):
+    target: str
+    project_code: str
+    connections: int
+    allowed: int = Field(description="Admitted by the proxy; may not have relayed.")
+    refused: int
+    transferred: int = Field(description="Connections with recorded nonzero relay bytes.")
+    ghosts: int
+    last_seen: datetime
+
+
+class TrafficTargetsPage(BaseModel):
+    rows: list[TrafficTargetOut]
+    total: int
+    limit: int
+    offset: int
+
+
+@router.get("/traffic/targets", response_model=TrafficTargetsPage)
+async def list_traffic_targets(filters: Annotated[TrafficFilters, Query()],
+                               where: list = Depends(_traffic_scope),
+                               session: AsyncSession = Depends(get_session)):
+    """Summarize matching proxy records by project and requested target, across all ports."""
+    pc = ProxyConnection
+    key = _traffic_target_key()
+    grouped = (select(
+        key.label("target"), pc.project_id,
+        func.count().label("connections"),
+        func.count().filter(pc.outcome == "allowed").label("allowed"),
+        func.count().filter(pc.outcome != "allowed").label("refused"),
+        func.count().filter(_proxy_relay_state() == "transferred").label("transferred"),
+        func.count(func.distinct(pc.agent_id)).label("ghosts"),
+        func.max(pc.at).label("last_seen"),
+    ).where(*where, *filters.predicates(), *_proxy_conn_filters(**filters.connection_filters()),
+            key != "").group_by(pc.project_id, key).subquery())
+    page = grouped.c
+    rows = (await session.execute(
+        select(page.target, Project.code.label("project_code"), page.connections, page.allowed,
+               page.refused, page.transferred, page.ghosts, page.last_seen)
+        .join(Project, Project.id == page.project_id)
+        .order_by(page.last_seen.desc(), page.target, page.project_id)
+        .limit(filters.limit).offset(filters.offset))).mappings().all()
+    total = await session.scalar(select(func.count()).select_from(grouped))
+    return TrafficTargetsPage(rows=[TrafficTargetOut.model_validate(r) for r in rows],
+                              total=total or 0, limit=filters.limit, offset=filters.offset)
+
+
+@router.get("/traffic/{connection_id:int}", response_model=ProxyConnOut)
+async def get_ghost_traffic(connection_id: int, where: list = Depends(_traffic_scope),
+                            session: AsyncSession = Depends(get_session)):
+    """Inspect a single recorded connection by id, with the same scope as search."""
+    page = await _proxy_conn_page(
+        session, [*where, ProxyConnection.id == connection_id], agent_id=None,
+        grant_id=None, outcome=None, host=None, since=None, until=None, limit=1, offset=0)
+    if not page.rows:
+        raise HTTPException(404, "connection not found")
+    return page.rows[0]
+
+
+class TrafficPolicyOut(proxypolicy.ProxyPolicy):
+    revision: int = 0
+
+
+@router.get("/traffic/policy", response_model=TrafficPolicyOut)
+async def get_traffic_policy(pr: Project = Depends(_traffic_project_admin)):
+    return TrafficPolicyOut.model_validate(pr.ghost_proxy_policy or {})
+
+
+@router.put("/traffic/policy", response_model=TrafficPolicyOut)
+async def set_traffic_policy(policy: proxypolicy.ProxyPolicy,
+                             revision: int = Query(ge=0),
+                             pr: Project = Depends(_traffic_project_admin),
+                             user: User = Depends(get_current_user),
+                             session: AsyncSession = Depends(get_session)):
+    """Replace proxy admission controls; never expands the project's scope."""
+    pr = await proxypolicy.lock_project(session, pr.id)
+    if pr is None:
+        raise HTTPException(404, "project not found")
+    if revision != (pr.ghost_proxy_policy or {}).get("revision", 0):
+        raise HTTPException(409, "Proxy controls changed. Reopen the editor to review them.")
+    saved = TrafficPolicyOut(**policy.model_dump(), revision=revision + 1)
+    pr.ghost_proxy_policy = saved.model_dump()
+    await audit.record(session, "ui", "ghost.proxy.policy", user=user,
+                       project_code=pr.code, detail=policy.model_dump_json())
+    await session.commit()
+    return saved
 
 
 @router.get("/proxy/connections", response_model=ProxyConnPage)
@@ -8419,7 +8636,7 @@ async def make_grant(agent_id: int, body: GrantNew,
     if a is None:
         raise HTTPException(404, "no such ghost on this project")
 
-    username, password, hashed = proxyauth.new_grant()
+    username, password, hashed = await proxyauth.issue_grant()
     expires = None
     if body.expires_days:
         expires = datetime.now(UTC) + timedelta(days=body.expires_days)
@@ -8458,6 +8675,8 @@ async def revoke_grant(agent_id: int, grant_id: int,
     established -- indefinitely, since a CONNECT has no expiry of its
     own. The live streams go too.
     """
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
     g = (await session.execute(
         select(ProxyGrant)
         .where(ProxyGrant.id == grant_id,

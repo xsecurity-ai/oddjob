@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, categorize, clouds, scopeconflicts, slack
+from .. import addresses, audit, categorize, clouds, proxypolicy, scopeconflicts, slack
 from ..db import get_session
 from ..events import broker
 from ..models import (
@@ -697,6 +697,8 @@ async def add_scope(project: str, body: ScopeAdd,
             tag = classify_country(body.country)
         except ValueError as e:
             errors.append(str(e))
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
     have = {r.value: r for r in (await session.execute(
         select(ProjectScope).where(ProjectScope.project_id == pr.id))).scalars()}
     # (kind, value) for each entry this request newly puts IN scope, so a
@@ -799,6 +801,8 @@ class ScopeEntryPatch(BaseModel):
 async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                       pr: Project = Depends(require_project("admin")),
                       session: AsyncSession = Depends(get_session)):
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
     e = await session.get(ProjectScope, entry_id)
     if not e or e.project_id != pr.id:
         raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
@@ -833,6 +837,8 @@ async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
 async def delete_scope(project: str, entry_id: int,
                        pr: Project = Depends(require_project("admin")),
                        session: AsyncSession = Depends(get_session)):
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
     e = await session.get(ProjectScope, entry_id)
     if not e or e.project_id != pr.id:
         raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")

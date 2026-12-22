@@ -25,12 +25,14 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from anyio import CapacityLimiter, to_thread
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import proxyhub, proxypolicy
 from .db import SessionLocal
 from .models import Agent, ProxyConnection, ProxyGrant
-from .security import _hash_key
+from .security import hash_password, verify_password
 from .socks import NOT_ALLOWED, OK
 
 #: Prefix so a leaked credential is recognisable for what it is in a
@@ -38,6 +40,9 @@ from .socks import NOT_ALLOWED, OK
 GRANT_PREFIX = "oddsocks_"
 
 log = logging.getLogger("oddjob.proxy")
+# Keep memory-hard proxy authentication off the event loop and bound its
+# concurrency separately from other worker-thread work.
+_grant_kdf = CapacityLimiter(2)
 
 
 @dataclass(frozen=True)
@@ -63,33 +68,39 @@ def new_grant() -> tuple[str, str, str]:
     """
     user = GRANT_PREFIX + secrets.token_hex(6)
     raw = secrets.token_urlsafe(32)
-    return user, raw, _hash_key(raw)
+    return user, raw, hash_password(raw)
+
+
+async def issue_grant() -> tuple[str, str, str]:
+    """Generate a grant without blocking the event loop."""
+    return await to_thread.run_sync(new_grant, limiter=_grant_kdf)
+
+
+def _grant_inactive(g: ProxyGrant) -> str:
+    if g.revoked_at is not None:
+        return "this credential was revoked"
+    if g.expires_at is not None and g.expires_at <= datetime.now(UTC):
+        return "this credential has expired"
+    return ""
 
 
 async def resolve(session: AsyncSession, username: str,
                   password: str) -> tuple[ProxyGrant | None, str]:
-    """Find and check a credential. -> (grant or None, why not).
-
-    Constant-time on the password. The username is a lookup and leaks
-    existence by timing regardless, which is why it carries 48 bits of
-    randomness instead of being something guessable.
-    """
+    """Find and check a credential. -> (grant or None, why not)."""
     if not username or not password:
         return None, "no credential offered"
-    g = (await session.execute(
-        select(ProxyGrant)
-        .where(ProxyGrant.username == username))).scalar_one_or_none()
+    g = await session.scalar(select(ProxyGrant).where(ProxyGrant.username == username))
     if g is None:
-        # Still do the work, so a missing username and a wrong
-        # password do not answer at visibly different speeds.
-        _hash_key(password)
+        # Usernames are random lookup IDs, not secrets. Don't spend KDF
+        # resources on arbitrary usernames from unauthenticated clients.
         return None, "no such proxy credential"
-    if not secrets.compare_digest(_hash_key(password), g.password_hash):
+    if why := _grant_inactive(g):
+        return None, why
+    if not g.password_hash.startswith("$argon2id$"):
+        return None, "this credential must be reissued"
+    if not await to_thread.run_sync(verify_password, password, g.password_hash,
+                                    limiter=_grant_kdf):
         return None, "wrong password"
-    if g.revoked_at is not None:
-        return None, "this credential was revoked"
-    if g.expires_at is not None and g.expires_at <= datetime.now(UTC):
-        return None, "this credential has expired"
     return g, ""
 
 
@@ -102,6 +113,22 @@ async def decide(session: AsyncSession, username: str, password: str,
     decision it never wrote down.
     """
     grant, why = await resolve(session, username, password)
+    project = None
+    if grant is not None:
+        # Re-read authorization after any wait for another admission or
+        # administrator. Reuse verification only for the same credential,
+        # without running the KDF again while holding the project lock.
+        project_id, verifier = grant.project_id, grant.password_hash
+        project = await proxypolicy.lock_project(session, grant.project_id)
+        if project is None:
+            grant, why = None, "the credential's project is gone"
+        else:
+            grant = await session.get(ProxyGrant, grant.id, populate_existing=True)
+            if (grant is None or grant.project_id != project_id or grant.username != username
+                    or grant.password_hash != verifier):
+                grant, why = None, "the credential changed during authorization"
+            elif why := _grant_inactive(grant):
+                grant = None
     if grant is None:
         # The username tried goes in the reason; the password never
         # does. Without the username "somebody failed to authenticate"
@@ -139,7 +166,12 @@ async def decide(session: AsyncSession, username: str, password: str,
     ruling = idx.check(host)
     if not ruling.allowed:
         return Decision(False, NOT_ALLOWED, "refused_scope",
-                        ruling.reason or "out of scope", grant.id,
+                         ruling.reason or "out of scope", grant.id,
+                         agent.id, grant.project_id)
+
+    if blocked := await proxypolicy.refusal(session, project, host):
+        outcome, reason = blocked
+        return Decision(False, NOT_ALLOWED, outcome, reason, grant.id,
                         agent.id, grant.project_id)
 
     return Decision(True, OK, "allowed", None, grant.id, agent.id,
@@ -147,7 +179,7 @@ async def decide(session: AsyncSession, username: str, password: str,
 
 
 async def record(session: AsyncSession, d: Decision, host: str,
-                 port: int) -> int:
+                 port: int, *, transport: str | None = None) -> int:
     """Write the connection down, allowed or not. -> the row's id.
 
     Called for every decision. The destination is stored as the client
@@ -171,8 +203,9 @@ async def record(session: AsyncSession, d: Decision, host: str,
     # and UDP-ASSOCIATE was invisible too.
     row = ProxyConnection(
         project_id=d.project_id, agent_id=d.agent_id, grant_id=d.grant_id,
-        host=host[:253], port=port, outcome=d.outcome,
-        reason=(d.reason or None), at=datetime.now(UTC))
+        host=host[:253], port=port, outcome=d.outcome, transport=transport,
+        asset_key=proxypolicy.asset_key(host)[:253],
+        reason=(d.reason or None), at=func.statement_timestamp())
     session.add(row)
     if d.allowed and d.grant_id is not None:
         g = await session.get(ProxyGrant, d.grant_id)
@@ -180,6 +213,30 @@ async def record(session: AsyncSession, d: Decision, host: str,
             g.last_used_at = datetime.now(UTC)
     await session.flush()
     return row.id
+
+
+async def admit(username: str, password: str, host: str, port: int, *,
+                transport: str) -> tuple[Decision, int, proxyhub.Stream | None]:
+    """Decide, record and register under the same short transaction.
+
+    Registration is local and sends nothing. Revocation serializes on the
+    project lock and can see even a stream that hasn't dispatched yet.
+    """
+    pending = None
+    try:
+        async with SessionLocal() as session:
+            d = await decide(session, username, password, host, port)
+            conn_id = await record(session, d, host, port, transport=transport)
+            if d.allowed and d.agent_id is not None:
+                tunnel = proxyhub.hub.get(d.agent_id)
+                if tunnel is not None:
+                    pending = tunnel.reserve(d.grant_id)
+            await session.commit()
+    except BaseException:
+        if pending is not None:
+            pending.tunnel.discard(pending)
+        raise
+    return d, conn_id, pending
 
 
 async def finish(conn_id: int | None, *, bytes_up: int, bytes_down: int,
