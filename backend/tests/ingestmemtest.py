@@ -136,7 +136,7 @@ crawl = json.dumps({
         # Known, already referenced from PAGE: nothing new for that pair,
         # but the name/version are filled in because the row lacks them.
         {"url": "https://cdn.acme.example/lib/1.js", "page": PAGE,
-         "kind": "script", "name": "lib", "version": "1.0.0"},
+         "kind": "script", "name": "acmewidgets", "version": "1.0.0"},
         # Known, referenced from a NEW page: a ref is written.
         {"url": "https://cdn.acme.example/lib/2.js", "page": PAGE2,
          "kind": "script"},
@@ -199,7 +199,7 @@ check("three new assets, known ones not duplicated",
 # 1 pre-existing + (2.js, PAGE2) + a.js + app.css + b.js = 5
 check("one reference per new (asset, page) pair", n_refs == 5, n_refs)
 check("a known asset is filled in, not replaced",
-      one.name == "lib" and one.version == "1.0.0" and one.bytes == BODY, one)
+      one.name == "acmewidgets" and one.version == "1.0.0" and one.bytes == BODY, one)
 check("an already-referenced pair does not bump seen_on", one.seen_on == 1, one.seen_on)
 check("a new page referencing a known asset bumps seen_on", two == 2, two)
 check("a new asset's body and hash are stored",
