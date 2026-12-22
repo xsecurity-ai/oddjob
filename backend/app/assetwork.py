@@ -67,6 +67,7 @@ from . import (
     secretdetector,
     trafficcrypto,
 )
+from .assetnames import PLACEHOLDER_NAMES, looks_like_product_name  # noqa: F401
 from .hosts import InvalidHost, normalise_host
 from .models import (
     ASSET_FILE_UNSCANNED_SQL,
@@ -1840,17 +1841,7 @@ LIBRARY_BATCH = 200
 #: No CVE is ever associated with one of these. Leaving a real library
 #: unmatched costs a lead; matching a placeholder costs a report full
 #: of findings that are false on their face.
-PLACEHOLDER_NAMES = frozenset({
-    "all", "app", "application", "base", "build", "bundle", "bundles",
-    "chunk", "chunks", "common", "components", "core", "css", "custom",
-    "default", "dist", "font", "fonts", "framework", "global", "globals",
-    "index", "init", "js", "layout", "lib", "libs", "main", "master",
-    "min", "plugin", "plugins", "polyfill", "polyfills", "print",
-    "public", "runtime", "script", "scripts", "shared", "site", "src",
-    "static", "assets", "style", "styles", "stylesheet", "stylesheets",
-    "theme", "util", "utils", "vendor", "vendors", "web", "www",
-    "npm", "ajax", "cdn", "resources", "content", "include", "includes",
-})
+# Moved to assetnames so light modules can share it without importing this one.
 
 #: `fontawesome-5.3.1`, `bootstrap@5.3.2`, `jquery_3.6.0`: a product
 #: and its version in one path segment. Applied only to a single

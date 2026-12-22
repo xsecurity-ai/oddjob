@@ -42,6 +42,7 @@ from .. import (
     slack,
     trafficcrypto,
 )
+from ..assetnames import looks_like_product_name
 from ..db import SessionLocal, get_session
 from ..events import broker
 from ..hosts import InvalidHost, normalise_host
@@ -2205,12 +2206,16 @@ async def _assets(session: AsyncSession, project: Project,
         # the genuinely external ones in noise.
         third = bool(page_host) and registrable(u.host) != registrable(page_host)
 
+        # A hash, ID or number read off the filename is not a product
+        # name (#13): stored as no name rather than as a fake library.
+        name = pa.name if looks_like_product_name(pa.name, u.url) else None
+
         row = existing.get(u.url)
         if row is None:
             row = WebAsset(
                 project_id=project.id, url=u.url, host=u.host,
                 kind=pa.kind or "script", third_party=third,
-                name=pa.name, version=pa.version,
+                name=name, version=pa.version,
                 sha256=pa.sha256, bytes=pa.bytes,
                 content_type=pa.content_type, status_code=pa.status_code,
                 body=pa.body,
@@ -2219,8 +2224,8 @@ async def _assets(session: AsyncSession, project: Project,
             await session.flush()
             existing[u.url] = row
         else:
-            if pa.name and not row.name:
-                row.name = pa.name
+            if name and not row.name:
+                row.name = name
             if pa.version and not row.version:
                 row.version = pa.version
             # A later run that actually fetched it fills in what a
