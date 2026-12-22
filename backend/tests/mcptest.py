@@ -1578,6 +1578,8 @@ NEVER_EXPOSED = {
                        "project admin's decision about what the model may do, "
                        "not the model's",
     "/events": "a server-sent event stream, which has no MCP shape",
+    "/slack": "Slack's own Request URLs (HTTP mode): signed by Slack, not "
+              "an operator API; there is nothing for an agent to call.",
     "/c2": "live shells on client hosts. Three of the five routes write -- "
            "send, close, relabel -- and typing into a shell on an "
            "engagement host is an operator's decision, not a model's. The "
