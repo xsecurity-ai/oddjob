@@ -1211,6 +1211,39 @@ def bot_spoke_in(messages: list[dict], bot_user_id: str | None) -> bool:
 budget = Budget()
 
 
+async def report_thread(inc: Incoming, bot_token: str, cfg: dict) -> str | None:
+    """The answer to a reply in a report's draft thread, or None if this
+    thread is not one. Same channel->project confinement and role rules as
+    every other answer."""
+    from sqlalchemy import select
+
+    from .models import Report, SlackReportThread
+    from .slack import workspace_key
+    from .slackcmd import report_thread_reply
+
+    async with SessionLocal() as session:
+        link = (await session.execute(
+            select(SlackReportThread).where(
+                SlackReportThread.channel == inc.channel,
+                SlackReportThread.thread_ts == inc.thread_ts))).scalar_one_or_none()
+        if link is None:
+            return None
+        authz = await authorise(
+            session, cfg, workspace_key=workspace_key(bot_token),
+            channel_id=inc.channel,
+            channel_name=await channel_name(bot_token, inc.channel),
+            slack_user_id=inc.user)
+        if not authz.ok:
+            return authz.refusal
+        report = await session.get(Report, link.report_id)
+        if report is None or report.project_id != authz.project.id:
+            # The channel's project is final: a link to another project's
+            # report is never followed.
+            return None
+        return await report_thread_reply(session, authz, link.report_id, inc.text,
+                                         cfg.get("site.base_url"))
+
+
 async def on_event(event: dict, bot_token: str, bot_user_id: str | None,
                    cfg: dict) -> None:
     """One Slack event, start to finish. Never raises into the socket."""
@@ -1271,7 +1304,13 @@ async def on_event(event: dict, bot_token: str, bot_user_id: str | None,
                    text=str(event.get("text") or ""),
                    in_thread=in_thread, history=history)
     try:
-        text = await handle(inc, bot_token, bot_user_id, cfg)
+        text = None
+        if in_thread and bot_in_thread:
+            # A reply in a thread a report was drafted into is an edit
+            # request for that report, not a question for the agent (#8).
+            text = await report_thread(inc, bot_token, cfg)
+        if text is None:
+            text = await handle(inc, bot_token, bot_user_id, cfg)
     except asyncio.CancelledError:
         raise
     except Exception as e:                           # noqa: BLE001

@@ -3876,6 +3876,25 @@ class ReportRevision(Base):
         DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class SlackReportThread(Base):
+    """A Slack thread a report was drafted into (#8).
+
+    Replies in that thread are edit instructions for THIS report, so the
+    link is kept durably rather than guessed from the thread's text.
+    """
+    __tablename__ = "slack_report_threads"
+    __table_args__ = (
+        UniqueConstraint("channel", "thread_ts", name="uq_slack_report_thread"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    thread_ts: Mapped[str] = mapped_column(String(32))
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ReportRevisionTarget(Base):
     """The target and its label as recorded in an immutable report revision.
 

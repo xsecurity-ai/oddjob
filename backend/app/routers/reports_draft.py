@@ -194,6 +194,63 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     return await store._detail(session, report, project, user)
 
 
+#: Longest edit request taken from a reviewer (a Slack reply).
+MAX_EDIT_REQUEST = 4000
+
+
+async def revise_report(report_id: int, edit_request: str, user_id: int,
+                        session: AsyncSession) -> store.ReportDetail:
+    """Apply a reviewer's edit request to a report's current revision.
+
+    The same shape as `create_draft`: read what is needed, release the
+    transaction across the model call, then save through the store's own
+    `save_report`, which re-checks the role, refuses a stale revision
+    (409), lints, audits and publishes. The reply is held to the drafting
+    rules by `drafting.markdown`.
+    """
+    from .agent import _resolve_with_failover
+
+    request = (edit_request or "").strip()
+    if not request:
+        raise HTTPException(422, "say what to change")
+    if len(request) > MAX_EDIT_REQUEST:
+        raise HTTPException(422, f"an edit request is at most {MAX_EDIT_REQUEST} characters")
+    user = await session.get(User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(401, "user not found or disabled")
+    report, project = await store._project_for_report(session, user, "user", report_id)
+    current = await store._current_revision(session, report)
+    if current is None:
+        raise HTTPException(409, "this report has no revision to edit")
+    base_revision, draft, project_id = report.revision, current.markdown, project.id
+
+    chain = await _resolve_with_failover(session, project)
+    configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
+    if configuration is None:
+        raise HTTPException(503, "No model provider is configured for report drafting.")
+    provider, token, model, _source, base_url, cfg = configuration
+    budget = Budget.from_config(cfg, hard_step_cap=1)
+    if budget.active:
+        verdict = budget.assess(await usage_totals(session, project_id=project_id))
+        if not verdict.may_start:
+            raise HTTPException(409, verdict.reason)
+    await session.rollback()
+    started = datetime.now(UTC)
+    reply = await drafting.revise(provider, token, model, base_url, draft, request)
+    finished = datetime.now(UTC)
+    markdown = drafting.markdown(reply, [])
+
+    user = await session.get(User, user_id)
+    session.add(llm_call_from_reply(
+        reply, provider=provider, model=model, project_id=project_id, user_id=user_id,
+        kind="report_revise", started_at=started, finished_at=finished,
+    ))
+    return await store.save_report(
+        report_id, store.SaveReport(expected_revision=base_revision, markdown=markdown,
+                                    change_note=f"Slack edit: {request[:300]}"),
+        user=user, session=session)
+
+
 @router.post("/draft", response_model=store.ReportDetail, status_code=201)
 async def draft_report(body: DraftReport,
                        pr: Project = Depends(require_project("user")),
