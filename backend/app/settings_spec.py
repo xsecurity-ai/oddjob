@@ -520,14 +520,16 @@ SPEC = [
              "bot and every engagement's own token alike. Tokens and channel "
              "settings are kept, so turning it back on resumes where it was."},
     {"key": "slack.verbosity", "group": "Slack", "label": "Channel verbosity",
-     "type": "select", "options": ["debug", "default", "quality"],
+     "type": "select", "options": ["debug", "default", "quality", "validated_only"],
      "default": "debug",
      "help": "How much every engagement's channel is told, unless a project "
              "sets its own level (Project settings, or the /oddjob verbosity "
              "slash command). debug: everything -- the behaviour before this "
              "setting existed, so leaving it here changes nothing. default: "
              "findings, new users, and permission changes. quality: only "
-             "findings that have been verified. A project with its own level "
+             "findings that have been verified. validated_only: only "
+             "findings a person triaged as true positive, once each. A "
+             "project with its own level "
              "ignores this."},
     {"key": "slack.bot_token", "group": "Slack", "label": "Bot token", "type": "secret",
      "help": "xoxb-… Used to create a channel per engagement and to post. "

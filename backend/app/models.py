@@ -118,7 +118,7 @@ PROJECT_STATUSES = ("active", "paused", "complete", "archived")
 #:   debug   -- everything, which is today's behaviour.
 #:   default -- findings, new users, and permission changes.
 #:   quality -- only findings that have been verified.
-SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality")
+SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality", "validated_only")
 
 #: What `Project.auto_web` may be.
 #:
@@ -1176,6 +1176,11 @@ class Vuln(Base, TimestampMixin):
     #: like `Event.actor`, so it still says who after the account is gone.
     triage_by: Mapped[str | None] = mapped_column(String(128))
     triage_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a `validated_only` channel was told a person confirmed this
+    #: finding (#11). Set once, so moving it out of true_positive and back
+    #: never announces it twice.
+    slack_tp_announced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
     port: Mapped[int | None] = mapped_column(Integer)
     protocol: Mapped[str | None] = mapped_column(String(8))
     description: Mapped[str | None] = mapped_column(Text)

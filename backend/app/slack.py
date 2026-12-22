@@ -1002,14 +1002,25 @@ async def _verbosity_for(session, project, cfg: dict | None = None) -> str:
 
 
 def _verbosity_allows(level: str, category: str, *,
-                      verified: bool = False, transition: bool = False) -> bool:
+                      verified: bool = False, transition: bool = False,
+                      triage_transition: bool = False) -> bool:
     """Whether a `category` message is sent at this `level`.
 
     `category` is one of finding | membership | ghost | other. A finding
     is gated on whether it is verified and on whether this is the later
     "now verified" line (`transition`) rather than the finding being
     recorded; the rest are gated on the level alone.
+
+    `validated_only` (#11) hears one thing: a finding a PERSON triaged as
+    true positive (`triage_transition`). Nothing else, at any category,
+    and no other level hears that line. This only gates what Oddjob
+    announces; mentions, thread replies and slash commands are answered
+    at every level.
     """
+    if level == "validated_only":
+        return category == "finding" and triage_transition
+    if triage_transition:
+        return False
     if category == "finding":
         # The "now verified" status line is NOT part of debug's historical
         # behaviour (no such announce existed), so it is withheld from
@@ -1401,7 +1412,8 @@ async def announce_finding(session, project, *, severity: str, host: str,
                            title: str, port=None, protocol=None,
                            detail=None, url=None, vuln_id=None,
                            verified: bool = False,
-                           transition: bool = False) -> list[Posted]:
+                           transition: bool = False,
+                           triage_transition: bool = False) -> list[Posted]:
     """The one-liner in the channel, the detail in its thread.
 
     `verified` is the finding's verification state at the call site, and
@@ -1431,7 +1443,8 @@ async def announce_finding(session, project, *, severity: str, host: str,
     except Exception as e:                   # noqa: BLE001
         log.debug("could not read site settings for a finding: %s", e)
     if not _verbosity_allows(await _verbosity_for(session, project, cfg),
-                             "finding", verified=verified, transition=transition):
+                             "finding", verified=verified, transition=transition,
+                             triage_transition=triage_transition):
         return []
     link = finding_link(cfg.get("site.base_url"),
                         getattr(project, "code", None), vuln_id)
