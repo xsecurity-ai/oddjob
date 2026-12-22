@@ -1,0 +1,108 @@
+"""`/oddjob audit` (#9): ghost IP history and project audit events.
+
+Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_slack_audit.py`.
+"""
+import os
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+if not os.environ.get("ODDJOB_DATABASE_URL"):
+    pytest.skip("needs a PostgreSQL database", allow_module_level=True)
+
+from app import slackcmd
+from app.db import DATABASE_URL, engine
+from app.models import AuditEvent, Base, GhostIpHistory, Project, User
+from app.slackchat import Authz
+from app.slackcmd import _cmd_audit, parse_since
+
+
+@pytest.fixture
+async def db():
+    schema = "slackaudit_" + uuid4().hex
+    isolated = create_async_engine(DATABASE_URL, connect_args={
+        "server_settings": {"search_path": f"{schema},public"}})
+    make_session = async_sessionmaker(isolated, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"CREATE SCHEMA {schema}"))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+    try:
+        async with isolated.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, checkfirst=False))
+        now = datetime.now(UTC)
+        async with make_session() as s:
+            pr, other = Project(code="AUD", name="Audit"), Project(code="ELSE", name="Else")
+            user = User(username="auditor")
+            s.add_all([pr, other, user])
+            await s.flush()
+            s.add_all([
+                GhostIpHistory(project_id=pr.id, ghost_name="g1", ip="203.0.113.1",
+                               allocated_at=now - timedelta(days=10),
+                               released_at=now - timedelta(days=9)),
+                GhostIpHistory(project_id=pr.id, ghost_name="g1", ip="203.0.113.2",
+                               allocated_at=now - timedelta(days=9)),
+                GhostIpHistory(project_id=other.id, ghost_name="x", ip="198.51.100.9",
+                               allocated_at=now),
+                AuditEvent(at=now - timedelta(hours=2), source="ui", action="vuln.triage",
+                           username="alice", project_code="AUD", detail="#5 -> true_positive"),
+                AuditEvent(at=now - timedelta(days=3), source="ui", action="ghost.enroll",
+                           username="bob", project_code="AUD", detail="g1"),
+                AuditEvent(at=now - timedelta(minutes=5), source="api", action="request",
+                           username="alice", project_code="AUD", detail="GET /x"),
+                AuditEvent(at=now, source="ui", action="vuln.triage", username="eve",
+                           project_code="ELSE", detail="not yours"),
+            ])
+            await s.commit()
+        yield make_session, pr, user
+    finally:
+        await isolated.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        await engine.dispose()
+
+
+async def run(db, rest, role="admin"):
+    make_session, pr, user = db
+    async with make_session() as s:
+        return await _cmd_audit(s, Authz(ok=True, user=user, project=pr, role=role), rest)
+
+
+def test_parse_since():
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    assert parse_since("24h", now) == now - timedelta(hours=24)
+    assert parse_since("7d", now) == now - timedelta(days=7)
+    assert parse_since("2026-12-01", now) == datetime(2026, 12, 1, tzinfo=UTC)
+    assert parse_since("vuln.triage", now) is None
+
+
+async def test_ips_history_and_window(db):
+    out = await run(db, "ips", role="readonly")
+    assert "203.0.113.1" in out and "203.0.113.2" in out and "active" in out
+    assert "198.51.100.9" not in out
+    recent = await run(db, "ips 2d", role="readonly")
+    assert "203.0.113.2" in recent and "203.0.113.1" not in recent
+
+
+async def test_events_filters_confinement_and_admin(db):
+    out = await run(db, "events")
+    assert "vuln.triage" in out and "ghost.enroll" in out
+    assert "GET /x" not in out and "not yours" not in out
+    assert out.index("vuln.triage") < out.index("ghost.enroll")
+    day = await run(db, "events 24h")
+    assert "vuln.triage" in day and "ghost.enroll" not in day
+    only = await run(db, "events 7d ghost")
+    assert "ghost.enroll" in only and "vuln.triage" not in only
+    assert "need project admin" in await run(db, "events", role="readonly")
+
+
+async def test_actor_and_cap(db, monkeypatch):
+    out = await run(db, "actor @alice")
+    assert "alice" in out and "bob" not in out
+    assert "No audit events by `nobody`" in await run(db, "actor nobody")
+    monkeypatch.setattr(slackcmd, "AUDIT_MAX_ROWS", 1)
+    capped = await run(db, "events")
+    assert "(2, newest first)" in capped and "1 more" in capped
+    assert "_Usage:_" in await run(db, "nonsense")
