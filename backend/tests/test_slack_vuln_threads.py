@@ -67,7 +67,8 @@ async def db(monkeypatch):
         await engine.dispose()
 
 
-KW = dict(bot_token="xoxb-test", channel_id="C1", user_id="U1", response_url="https://hook")
+KW = {"bot_token": "xoxb-test", "channel_id": "C1", "user_id": "U1",
+      "response_url": "https://hook"}
 
 
 async def test_vuln_posts_to_channel(db):
