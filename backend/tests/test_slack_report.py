@@ -109,6 +109,9 @@ async def test_draft_true_positives_into_a_thread(db):
     assert parent[1] is None and reply[1] == "111.1"
     assert "Sections:* Title · Summary · Findings" in reply[0]
     assert "Scope' is missing" in reply[0] and "/projects/RP/reports" in reply[0]
+    # The stub's report id does not exist, so no thread link is stored and
+    # the edit hint is not offered.
+    assert "Reply in this thread" not in reply[0]
 
 
 async def test_all_and_ids_and_title(db):

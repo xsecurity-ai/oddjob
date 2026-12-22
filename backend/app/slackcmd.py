@@ -1397,6 +1397,22 @@ def report_summary(detail, base: str | None, code: str) -> str:
     return "\n".join(lines)
 
 
+async def _link_report_thread(session, channel: str, thread: str, report_id: int) -> bool:
+    """Remember which report this thread drafted. -> stored? The draft is
+    already saved, so a failure here only means replies will not edit it."""
+    from .models import SlackReportThread
+    try:
+        session.add(SlackReportThread(channel=channel, thread_ts=thread,
+                                      report_id=report_id))
+        await session.commit()
+        return True
+    except Exception as e:                                # noqa: BLE001
+        await session.rollback()
+        log.warning("could not link report %s to its slack thread: %s",
+                    report_id, type(e).__name__)
+        return False
+
+
 async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
                       user_id, response_url) -> None:
     """`/oddjob report …`: list types, or draft one and post it in a thread.
@@ -1450,6 +1466,9 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
             DraftReport(pack_revision_id=match[2], title=title, finding_ids=ids),
             pr.id, authz.user.id, session)
         text = report_summary(detail, base, pr.code)
+        if thread and await _link_report_thread(session, channel_id, thread, detail.id):
+            text += ("\n_Reply in this thread with what to change "
+                     "(e.g. \"make the summary shorter\") and I will save a new revision._")
     except HTTPException as e:
         text = f"Could not draft the report: {e.detail}"
     except Exception as e:                                # noqa: BLE001
@@ -1459,3 +1478,34 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
         await _post_or_reply(bot_token, channel_id, response_url, text, thread_ts=thread)
     else:
         await _respond(response_url, text)
+
+
+async def report_thread_reply(session, authz, report_id: int, text: str,
+                              base: str | None) -> str:
+    """A reply in a report's draft thread: an edit request -> a new revision."""
+    import re
+
+    from fastapi import HTTPException
+
+    from .routers.reports_draft import revise_report
+
+    request = re.sub(r"<@[A-Z0-9]+>", "", text or "").strip()
+    if not request or request.lower() in ("help", "?"):
+        return ("Reply with what to change in this draft (for example \"tighten the "
+                "summary\" or \"put the high-severity items first\"); each reply "
+                "saves a new revision.")
+    if not _need(authz.role, "user"):
+        return "Editing a report needs the *user* role on this project."
+    try:
+        detail = await revise_report(report_id, request, authz.user.id, session)
+    except HTTPException as e:
+        detail_text = e.detail if isinstance(e.detail, str) else (
+            e.detail.get("error") if isinstance(e.detail, dict) else str(e.detail))
+        return f"Could not revise the report: {detail_text}"
+    lines = [f"*Revision {detail.revision} saved* — {request[:150]}",
+             f"*Length:* {len(detail.markdown or ''):,} characters · *Lint:* "
+             f"{detail.lint_errors} error(s), {detail.lint_warnings} warning(s)"]
+    if base:
+        lines.append(f"<{base.rstrip('/')}/projects/{authz.project.code.upper()}/reports"
+                     "|open Reports in Oddjob>")
+    return "\n".join(lines)
