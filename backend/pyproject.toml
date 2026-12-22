@@ -11,6 +11,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.43",
     "pydantic>=2.11",
     "argon2-cffi>=25.1.0",
+    "anyio>=4",
     "pyjwt>=2.15.1",
     "mcp[cli]>=2.3.0",
     "httpx>=0.28.1",

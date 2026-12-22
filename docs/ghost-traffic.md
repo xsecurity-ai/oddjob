@@ -1,5 +1,9 @@
 # Ghost traffic
 
+**Upgrade note:** Existing proxy grants are revoked on upgrade to Argon2id.
+Project admins must issue replacement grants and update their proxy clients.
+Historical traffic keeps its grant attribution. Ghost keys are unchanged.
+
 Open **Ghosts → Traffic** as a project admin. The table covers every Ghost in
 the selected project, including historical rows. A site admin can select
 **All projects** to see the combined feed. Filter by Ghost, target or TLS SNI,

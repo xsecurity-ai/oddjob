@@ -8636,7 +8636,7 @@ async def make_grant(agent_id: int, body: GrantNew,
     if a is None:
         raise HTTPException(404, "no such ghost on this project")
 
-    username, password, hashed = proxyauth.new_grant()
+    username, password, hashed = await proxyauth.issue_grant()
     expires = None
     if body.expires_days:
         expires = datetime.now(UTC) + timedelta(days=body.expires_days)

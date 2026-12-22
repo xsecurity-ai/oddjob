@@ -95,6 +95,7 @@ check("the username is prefixed, so a leak is recognisable",
 check("...and is not something a person chose",
       len(user) > len(GRANT_PREFIX) + 8, user)
 check("the password is not stored in the clear", raw not in hashed)
+check("new proxy grants store an Argon2id verifier", hashed.startswith("$argon2id$"))
 u2, r2, _ = new_grant()
 check("two grants do not collide", user != u2 and raw != r2)
 
@@ -1132,6 +1133,25 @@ async def _vis_setup():
                     user=u1, pw=p1, user2=u2, pw2=p2)
 
 _aio.run(_vis_setup())
+
+
+async def _check_grant_verifiers():
+    async with _Sess() as s:
+        good, _ = await _pa.resolve(s, _VIS["user"], _VIS["pw"])
+        check("the issued password resolves its grant", good is not None and good.id == _VIS["gid"])
+        bad, why = await _pa.resolve(s, _VIS["user"], _VIS["pw"] + "x")
+        check("a wrong password for an issued grant is refused",
+              bad is None and why == "wrong password")
+        # Simulate a legacy row missed during a rolling upgrade. The app
+        # must fail closed even if the migration hasn't marked it revoked.
+        s.add(_PG(agent_id=_VIS["aid"], project_id=_VIS["pid"],
+                  username="oddsocks_legacy", password_hash="a" * 64))
+        await s.flush()
+        old, why = await _pa.resolve(s, "oddsocks_legacy", "fixture-only")
+        check("legacy proxy verifiers require reissue", old is None and "reissued" in why)
+
+
+_aio.run(_check_grant_verifiers())
 
 
 def _socks_session(port, user, pw, host, dport, payloads=(), gap=0.0):

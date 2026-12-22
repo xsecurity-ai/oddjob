@@ -25,13 +25,14 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from anyio import CapacityLimiter, to_thread
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import proxyhub, proxypolicy
 from .db import SessionLocal
 from .models import Agent, ProxyConnection, ProxyGrant
-from .security import _hash_key
+from .security import hash_password, verify_password
 from .socks import NOT_ALLOWED, OK
 
 #: Prefix so a leaked credential is recognisable for what it is in a
@@ -39,6 +40,9 @@ from .socks import NOT_ALLOWED, OK
 GRANT_PREFIX = "oddsocks_"
 
 log = logging.getLogger("oddjob.proxy")
+# Keep memory-hard proxy authentication off the event loop and bound its
+# concurrency separately from other worker-thread work.
+_grant_kdf = CapacityLimiter(2)
 
 
 @dataclass(frozen=True)
@@ -64,34 +68,39 @@ def new_grant() -> tuple[str, str, str]:
     """
     user = GRANT_PREFIX + secrets.token_hex(6)
     raw = secrets.token_urlsafe(32)
-    return user, raw, _hash_key(raw)
+    return user, raw, hash_password(raw)
+
+
+async def issue_grant() -> tuple[str, str, str]:
+    """Generate a grant without blocking the event loop."""
+    return await to_thread.run_sync(new_grant, limiter=_grant_kdf)
+
+
+def _grant_inactive(g: ProxyGrant) -> str:
+    if g.revoked_at is not None:
+        return "this credential was revoked"
+    if g.expires_at is not None and g.expires_at <= datetime.now(UTC):
+        return "this credential has expired"
+    return ""
 
 
 async def resolve(session: AsyncSession, username: str,
-                  password: str, *, fresh: bool = False) -> tuple[ProxyGrant | None, str]:
-    """Find and check a credential. -> (grant or None, why not).
-
-    Constant-time on the password. The username is a lookup and leaks
-    existence by timing regardless, which is why it carries 48 bits of
-    randomness instead of being something guessable.
-    """
+                  password: str) -> tuple[ProxyGrant | None, str]:
+    """Find and check a credential. -> (grant or None, why not)."""
     if not username or not password:
         return None, "no credential offered"
-    g = (await session.execute(
-        select(ProxyGrant)
-        .where(ProxyGrant.username == username)
-        .execution_options(populate_existing=fresh))).scalar_one_or_none()
+    g = await session.scalar(select(ProxyGrant).where(ProxyGrant.username == username))
     if g is None:
-        # Still do the work, so a missing username and a wrong
-        # password do not answer at visibly different speeds.
-        _hash_key(password)
+        # Usernames are random lookup IDs, not secrets. Don't spend KDF
+        # resources on arbitrary usernames from unauthenticated clients.
         return None, "no such proxy credential"
-    if not secrets.compare_digest(_hash_key(password), g.password_hash):
+    if why := _grant_inactive(g):
+        return None, why
+    if not g.password_hash.startswith("$argon2id$"):
+        return None, "this credential must be reissued"
+    if not await to_thread.run_sync(verify_password, password, g.password_hash,
+                                    limiter=_grant_kdf):
         return None, "wrong password"
-    if g.revoked_at is not None:
-        return None, "this credential was revoked"
-    if g.expires_at is not None and g.expires_at <= datetime.now(UTC):
-        return None, "this credential has expired"
     return g, ""
 
 
@@ -107,12 +116,19 @@ async def decide(session: AsyncSession, username: str, password: str,
     project = None
     if grant is not None:
         # Re-read authorization after any wait for another admission or
-        # administrator. SQLAlchemy otherwise reuses the first grant.
+        # administrator. Reuse verification only for the same credential,
+        # without running the KDF again while holding the project lock.
+        project_id, verifier = grant.project_id, grant.password_hash
         project = await proxypolicy.lock_project(session, grant.project_id)
         if project is None:
             grant, why = None, "the credential's project is gone"
         else:
-            grant, why = await resolve(session, username, password, fresh=True)
+            grant = await session.get(ProxyGrant, grant.id, populate_existing=True)
+            if (grant is None or grant.project_id != project_id or grant.username != username
+                    or grant.password_hash != verifier):
+                grant, why = None, "the credential changed during authorization"
+            elif why := _grant_inactive(grant):
+                grant = None
     if grant is None:
         # The username tried goes in the reason; the password never
         # does. Without the username "somebody failed to authenticate"
