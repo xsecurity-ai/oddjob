@@ -1187,6 +1187,9 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     changed, noted, refused = 0, 0, []
     per_project: dict[str, list[int]] = {}
     noted_per_project: dict[str, list[int]] = {}
+    #: (project_id, vuln_id) a person just moved INTO true_positive and no
+    #: validated_only channel has been told about yet (#11).
+    confirmed_now: list[tuple[int, int]] = []
     now = datetime.now(UTC)
     for vid in ids[:2000]:
         v = (await session.execute(
@@ -1205,6 +1208,8 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
             continue
         before = v.triage
         moved, was_noted = record_triage(v, triage, note, user.username, now)
+        if moved and triage == "true_positive" and v.slack_tp_announced_at is None:
+            confirmed_now.append((t.project_id, v.id))
         if moved:
             await timeline.record(
                 session, t.id, "vuln",
@@ -1227,7 +1232,44 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     await _record_judgement(session, user, "vuln.triage",
                             f"triage note added ({triage})",
                             noted_per_project, note)
+    if confirmed_now:
+        await _announce_confirmed(session, confirmed_now)
     return TriageOut(changed=changed, noted=noted, refused=refused)
+
+
+async def _announce_confirmed(session: AsyncSession,
+                              confirmed: list[tuple[int, int]]) -> None:
+    """Tell `validated_only` channels about findings a person confirmed.
+
+    After the triage commit, so the channel never hears of a verdict that
+    is not durable. The verbosity gate passes this line ONLY at
+    validated_only; where it was posted the finding is marked, so a later
+    true_positive -> false_positive -> true_positive is not announced
+    again. Where nothing was posted (another level, no channel) it is
+    left unmarked. Never raises: the verdict is already saved.
+    """
+    projects: dict[int, Project | None] = {}
+    for pid, vid in confirmed[:200]:
+        try:
+            if pid not in projects:
+                projects[pid] = await session.get(Project, pid)
+            pr = projects[pid]
+            v = await session.get(Vuln, vid)
+            if pr is None or v is None or v.slack_tp_announced_at is not None:
+                continue
+            t = await session.get(Target, v.target_id)
+            posted = await slack.announce_finding(
+                session, pr, severity=v.severity, host=t.host if t else "?",
+                title=v.title, port=v.port, protocol=v.protocol,
+                detail=v.description, vuln_id=v.id, verified=True,
+                triage_transition=True)
+            if any(p.ok for p in posted):
+                v.slack_tp_announced_at = datetime.now(UTC)
+                await session.commit()
+        except Exception as e:                    # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).warning(
+                "could not announce confirmed finding %s: %s", vid, e)
 
 
 @router.patch("/vulns/{vuln_id}/triage", response_model=TriageOut)
