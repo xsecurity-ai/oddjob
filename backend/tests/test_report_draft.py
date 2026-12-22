@@ -125,6 +125,32 @@ async def test_create_uses_only_selected_metadata_and_notes(setup, monkeypatch):
     assert provenance["finding_ids"] == [finding.id] and provenance["notes_sha256"]
 
 
+async def test_target_ids_default_to_the_findings_targets(setup, monkeypatch):
+    client, _, _, _, _, _, _, revision, _, finding, foreign = setup
+
+    async def model(token, model, system, messages, tools, runner, max_steps):
+        return providers.Reply("## Summary\n\nRetention policy review is pending.", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    url = "/api/reports/draft?project=DRAFT"
+    response = await client.post(url, json={
+        "pack_revision_id": revision.id, "title": "Derived", "finding_ids": [finding.id],
+    })
+    assert response.status_code == 201, response.text
+    assert [t["id"] for t in response.json()["targets"]] == [finding.target_id]
+
+    # Notes alone give nothing to derive from: refused, not guessed.
+    notes_only = await client.post(url, json={
+        "pack_revision_id": revision.id, "text": "Retention policy review is pending.",
+    })
+    assert notes_only.status_code == 422 and "target_ids" in notes_only.text
+    # A finding from another project is still refused, and never leaks its target.
+    foreign_only = await client.post(url, json={
+        "pack_revision_id": revision.id, "finding_ids": [foreign.id],
+    })
+    assert foreign_only.status_code == 404
+
+
 async def test_missing_or_out_of_project_sources_and_readonly_cannot_call_model(setup, monkeypatch):
     client, _, _, _, _, reader, _, revision, foreign_revision, finding, foreign = setup
 
