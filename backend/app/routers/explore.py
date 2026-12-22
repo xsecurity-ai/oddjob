@@ -19,6 +19,7 @@ from ..models import Project, Service, Target, User, Vuln
 from ..schemas import ExploreHost, ExploreOut, NameCount
 from ..security import get_current_user, visible_project_ids
 from ..targetshare import in_projects
+from ..triagecounts import counts_toward_totals
 from .projects import resolve_project
 
 router = APIRouter(prefix="/api/explore", tags=["explore"])
@@ -105,6 +106,7 @@ async def explore(
     pairs = select(sub.c.target_id, sub.c.port).distinct().subquery()
     vq = (select(Vuln.severity, func.count())
           .join(pairs, (pairs.c.target_id == Vuln.target_id) & (pairs.c.port == Vuln.port))
+          .where(counts_toward_totals())
           .group_by(Vuln.severity))
     by_sev = dict.fromkeys(SEV_ORDER, 0)
     for sev, n in (await session.execute(vq)).all():
@@ -116,6 +118,7 @@ async def explore(
         select(Vuln.target_id.label("tid"),
                func.count().label("n"),
                func.sum(case((Vuln.severity == "critical", 1), else_=0)).label("crit"))
+        .where(counts_toward_totals())
         .group_by(Vuln.target_id).subquery())
     rows = (await session.execute(
         select(Target.host, Project.code, sub.c.port, sub.c.protocol, sub.c.state,

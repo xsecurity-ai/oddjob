@@ -107,6 +107,7 @@ from ..targetshare import (
 )
 from ..tasking import tasked_subjects
 from ..timeline import describe_changes, record
+from ..triagecounts import counts_toward_totals
 from ..webtargets import (
     PROBE_KINDS,
     WEB_KINDS,
@@ -249,6 +250,7 @@ def _counts_query():
                 func.count().label("total_vulns"),
                 func.sum(case((Vuln.severity == "critical", 1), else_=0)).label("total_criticals"),
                 func.sum(case((Vuln.severity == "high", 1), else_=0)).label("total_highs"))
+         .where(counts_toward_totals())
          .group_by(Vuln.target_id).subquery())
     p = (select(Poc.target_id.label("tid"), func.count().label("total_pocs"))
          .group_by(Poc.target_id).subquery())

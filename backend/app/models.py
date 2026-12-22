@@ -78,6 +78,10 @@ SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: can produce; the other two are somebody's judgement.
 TRIAGE_STATES = ("needs_investigating", "true_positive", "false_positive",
                  "verified_benign")
+#: Verdicts that take a finding OUT of every count and rollup (#12). A
+#: host whose only critical was dismissed is not a critical host, and must
+#: not sort as one. The finding itself is kept: the list still shows it.
+DISMISSED_TRIAGE = ("false_positive", "verified_benign")
 
 #: How far the exploit was actually taken, worst-proof last. A
 #: proof-of-exploitation LEVEL is a different axis from `triage` (what

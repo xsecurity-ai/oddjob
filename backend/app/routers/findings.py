@@ -72,6 +72,7 @@ from ..security import (
     visible_project_ids,
 )
 from ..targetshare import in_project, in_projects, is_member, visible_to
+from ..triagecounts import counts_toward_totals, filters_mention_triage
 from ..vulnquery import (
     SEVERITY_OPERATOR,
     SEVERITY_SCANNER,
@@ -627,7 +628,10 @@ def _triage_counts() -> list:
         .label("triage_fp"),
         func.count(case((Vuln.triage == "true_positive", 1)))
         .label("triage_tp"),
-        func.count(case((Vuln.triage == "needs_investigating", 1)))
+        # "Needs investigating" is every finding nobody has ruled on:
+        # the explicit state and, defensively, a row with no verdict at all.
+        func.count(case((or_(Vuln.triage == "needs_investigating",
+                             Vuln.triage.is_(None)), 1)))
         .label("triage_untriaged"),
     ]
 
@@ -739,6 +743,11 @@ async def vulns_by_target(
             raise HTTPException(404, f"no project {project!r}")
         stmt = stmt.where(in_project(pr.id))
     stmt = apply_search(stmt, q, [Target.host, Vuln.title, Vuln.severity])
+    # Dismissed findings (false positive, verified benign) are left out
+    # unless the caller filters on triage itself (#12): a host whose
+    # findings were all dismissed drops out of the rollup.
+    if not filters_mention_triage(filters):
+        stmt = stmt.where(counts_toward_totals())
     # Before the GROUP BY: a filter on triage or severity changes which
     # findings count toward each host, and therefore which hosts appear.
     stmt = apply_filters(stmt, filters, _BY_TARGET_FILTERABLE, logic)
@@ -827,6 +836,9 @@ async def vulns_by_title(
             raise HTTPException(404, f"no project {project!r}")
         stmt = stmt.where(in_project(pr.id))
     stmt = apply_search(stmt, q, [Vuln.title, Target.host, Vuln.severity])
+    # Same default as the by-target rollup (#12).
+    if not filters_mention_triage(filters):
+        stmt = stmt.where(counts_toward_totals())
     # Before the GROUP BY: a filter on triage changes which findings
     # count toward each (title, severity) row, and therefore which
     # rows appear at all.
