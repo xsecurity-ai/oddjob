@@ -61,6 +61,7 @@ from .routers import (
     services,
     settings,
     skills,
+    slack_http,
     software,
     tags,
     targets,
@@ -875,7 +876,8 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           timeline.router,
           research.router,
           meta.router,
-          accountroutes.router, accountroutes.task_router):
+          accountroutes.router, accountroutes.task_router,
+          slack_http.router):
     app.include_router(r)
 
 

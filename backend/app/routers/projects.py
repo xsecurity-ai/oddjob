@@ -53,6 +53,7 @@ from ..security import get_current_user, require_project, visible_project_ids
 from ..slack import channel_for, normalise_channel
 from ..targetshare import in_project, leave, membership
 from ..timeline import record as timeline_record
+from ..triagecounts import counts_toward_totals
 from .settings import load_all
 
 log = logging.getLogger("oddjob.projects")
@@ -73,7 +74,7 @@ def _counts_query():
          .join(Service, Service.target_id == m.c.target_id)
          .group_by(m.c.pid).subquery())
     v = (select(m.c.pid, func.count(Vuln.id).label("n_vulns"))
-         .join(Vuln, Vuln.target_id == m.c.target_id)
+         .join(Vuln, (Vuln.target_id == m.c.target_id) & counts_toward_totals())
          .group_by(m.c.pid).subquery())
     p = (select(m.c.pid, func.count(Poc.id).label("n_pocs"))
          .join(Poc, Poc.target_id == m.c.target_id)

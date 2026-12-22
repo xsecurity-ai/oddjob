@@ -78,6 +78,10 @@ SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: can produce; the other two are somebody's judgement.
 TRIAGE_STATES = ("needs_investigating", "true_positive", "false_positive",
                  "verified_benign")
+#: Verdicts that take a finding OUT of every count and rollup (#12). A
+#: host whose only critical was dismissed is not a critical host, and must
+#: not sort as one. The finding itself is kept: the list still shows it.
+DISMISSED_TRIAGE = ("false_positive", "verified_benign")
 
 #: How far the exploit was actually taken, worst-proof last. A
 #: proof-of-exploitation LEVEL is a different axis from `triage` (what
@@ -114,7 +118,7 @@ PROJECT_STATUSES = ("active", "paused", "complete", "archived")
 #:   debug   -- everything, which is today's behaviour.
 #:   default -- findings, new users, and permission changes.
 #:   quality -- only findings that have been verified.
-SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality")
+SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality", "validated_only")
 
 #: What `Project.auto_web` may be.
 #:
@@ -1173,6 +1177,11 @@ class Vuln(Base, TimestampMixin):
     #: like `Event.actor`, so it still says who after the account is gone.
     triage_by: Mapped[str | None] = mapped_column(String(128))
     triage_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a `validated_only` channel was told a person confirmed this
+    #: finding (#11). Set once, so moving it out of true_positive and back
+    #: never announces it twice.
+    slack_tp_announced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
     port: Mapped[int | None] = mapped_column(Integer)
     protocol: Mapped[str | None] = mapped_column(String(8))
     description: Mapped[str | None] = mapped_column(Text)
@@ -3866,6 +3875,25 @@ class ReportRevision(Base):
     change_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SlackReportThread(Base):
+    """A Slack thread a report was drafted into (#8).
+
+    Replies in that thread are edit instructions for THIS report, so the
+    link is kept durably rather than guessed from the thread's text.
+    """
+    __tablename__ = "slack_report_threads"
+    __table_args__ = (
+        UniqueConstraint("channel", "thread_ts", name="uq_slack_report_thread"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    thread_ts: Mapped[str] = mapped_column(String(32))
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ReportRevisionTarget(Base):

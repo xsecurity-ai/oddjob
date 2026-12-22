@@ -212,6 +212,12 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
         # in a way that looks like a server fault rather than a mistake.
         if spec["type"] == "dsn" and (val is None or val == "" or is_masked(str(val))):
             continue
+        # The two Slack tokens have been pasted into each other's fields
+        # before, which silently broke every slash command (#10).
+        if key == "slack.bot_token" and not str(val).strip().startswith("xoxb-"):
+            raise HTTPException(422, "slack.bot_token must be a bot token (xoxb-…)")
+        if key == "slack.app_token" and not str(val).strip().startswith("xapp-"):
+            raise HTTPException(422, "slack.app_token must be an app-level token (xapp-…)")
         if spec["type"] == "bool":
             stored = "1" if val else "0"
         elif spec["type"] == "number":

@@ -62,14 +62,21 @@ function Severity({ value }: { value: string }) {
 /** A compact triage breakdown: FP / TP / untriaged counts in one cell.
  *  Zero is shown as a dash so the column reads "nothing here" rather
  *  than blank. The tooltip spells out what each number means. */
-function TriageBreakdown({ fp, tp, untriaged }: {
+function TriageBreakdown({ fp, tp, untriaged, showFp = true }: {
   fp: number; tp: number; untriaged: number
+  /** By Target shows only what is still live: true positive and needs
+   *  investigating (#12). Dismissed findings are not part of that tab. */
+  showFp?: boolean
 }) {
+  if (!showFp) fp = 0
   if (!fp && !tp && !untriaged) {
     return <Box sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
   }
+  const title = showFp
+    ? `${fp} false positive · ${tp} true positive · ${untriaged} needs investigating`
+    : `${tp} true positive · ${untriaged} needs investigating`
   return (
-    <Tooltip title={`${fp} false positive · ${tp} true positive · ${untriaged} untriaged`}>
+    <Tooltip title={title}>
       <Box sx={{ fontSize: 10.5, cursor: 'help', display: 'flex', gap: 0.5, alignItems: 'center' }}>
         {fp > 0 && (
           <Box component="span" sx={{ color: TRIAGE_COLOR['false_positive'], fontWeight: 700 }}>
@@ -374,12 +381,12 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
       renderCell: (p) => <Count n={p.value as number} color={SEV[s]} />,
     })),
     {
-      // Triage breakdown: FP / TP / untriaged at a glance.
-      field: 'triage_fp', headerName: 'Triage', width: 120, type: 'number',
+      // Triage breakdown: true positive and needs investigating only (#12).
+      field: 'triage_tp', headerName: 'Triage', width: 120, type: 'number',
       renderCell: (p) => {
         const r = p.row as VulnsByTargetRow
         const c = countsOf(r, r.host === open)
-        return <TriageBreakdown fp={c.fp} tp={c.tp} untriaged={c.untriaged} />
+        return <TriageBreakdown fp={c.fp} tp={c.tp} untriaged={c.untriaged} showFp={false} />
       },
     },
     { field: 'triage', headerName: 'Filter triage', width: 0,

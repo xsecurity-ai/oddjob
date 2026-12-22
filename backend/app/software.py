@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import fingerprints
+from .assetnames import looks_like_product_name
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
 from .targetshare import in_project
@@ -612,7 +613,9 @@ async def asset_observations(session: AsyncSession, project_id: int):
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
     for aid, url, name, version, observed in rows:
         await slicer.tick()
-        if name and name.strip():
+        # A bundler's hash, a video ID or a number is not a product (#13);
+        # older rows and older ghosts still carry such names.
+        if name and name.strip() and looks_like_product_name(name, url):
             host, port = url_host_port(url)
             yield Observation(name, url, version, f"Web asset {aid}", observed, (
                 f"Library inferred from asset: {name}\nReported version: {version or 'unknown'}"
