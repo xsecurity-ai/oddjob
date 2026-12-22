@@ -59,14 +59,25 @@ func TestCrawlRecordsAssets(t *testing.T) {
 	if jq := byName["jquery"]; jq.Version != "3.6.0" {
 		t.Errorf("jquery version %q, want 3.6.0", jq.Version)
 	}
-	if css := byName["site"]; css.Version != "2.1.0" || css.Kind != "stylesheet" {
+	byPath := map[string]asset{}
+	for _, a := range out.Assets {
+		if i := strings.Index(a.URL, "/css/"); i >= 0 {
+			byPath[a.URL[i:]] = a
+		} else if i := strings.Index(a.URL, "/static/"); i >= 0 {
+			byPath[a.URL[i:]] = a
+		}
+	}
+	// `site` and `app.*` name no product (#13): recorded with no name, so
+	// they never become a "library" on the Software page. The version read
+	// off the filename is still kept with the asset.
+	if css := byPath["/css/site-2.1.0.css"]; css.Name != "" || css.Version != "2.1.0" || css.Kind != "stylesheet" {
 		t.Errorf("stylesheet came back as %+v", css)
 	}
-	// A fingerprinted bundle: a name and NO version. Absent means
+	// A fingerprinted bundle: no name and NO version. Absent means
 	// unknown. Guessing here would put a wrong version in front of
 	// somebody who would act on it.
-	if b, ok := byName["app.a1b2c3"]; !ok || b.Version != "" {
-		t.Errorf("hashed bundle should carry no version, got %+v", b)
+	if b, ok := byPath["/static/app.a1b2c3.js"]; !ok || b.Name != "" || b.Version != "" {
+		t.Errorf("hashed bundle should carry no name or version, got %+v", b)
 	}
 
 	// `cdnHits` is deliberately not asserted to be zero here: both

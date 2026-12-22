@@ -865,6 +865,11 @@ func assetsFrom(doc *goquery.Document, pageURL string) []asset {
 		if raw == "" || strings.HasPrefix(raw, "data:") {
 			return
 		}
+		// Script text mistaken for a URL ('.concat(h, and the like) is not
+		// an asset (#13).
+		if strings.ContainsAny(raw, "'\"`(+") || strings.Contains(raw, "concat") {
+			return
+		}
 		ref, err := neturl.Parse(raw)
 		if err != nil {
 			return
@@ -880,6 +885,9 @@ func assetsFrom(doc *goquery.Document, pageURL string) []asset {
 		seen[u] = true
 		a := asset{URL: u, Kind: kind}
 		a.Name, a.Version = nameVersion(abs.Path, abs.RawQuery)
+		if !looksLikeProductName(a.Name, abs.Hostname(), abs.Path) {
+			a.Name = ""
+		}
 		out = append(out, a)
 	}
 	doc.Find("script[src]").Each(func(_ int, s *goquery.Selection) {
@@ -1235,4 +1243,66 @@ func registrableHost(host string) string {
 		return d
 	}
 	return h
+}
+
+// The asset-name gate (#13). Mirrors looks_like_product_name in
+// backend/app/assetnames.py, which is the gate that matters because old
+// ghosts keep sending names; this side keeps a new ghost from sending a
+// bundler's hash, a video ID or a number as a library name at all.
+var (
+	hexRunRe          = regexp.MustCompile(`(?i)[0-9a-f]{8,}`)
+	numericRe         = regexp.MustCompile(`^[\d._-]+$`)
+	longDigitPrefixRe = regexp.MustCompile(`^\d{6,}`)
+	badNameCharsRe    = regexp.MustCompile("[\\s'\"`()+,;<>{}=\\\\]")
+	cdnProductRe      = regexp.MustCompile(`(?i)/ajax/libs/[^/]+/\d|/npm/@?[^/@]+@\d`)
+	separatorRe       = regexp.MustCompile(`[-_.]`)
+	digitRe           = regexp.MustCompile(`\d`)
+	opaquePaths       = []string{"/_next/static/", "/litespeed/", "/rsrc.php/", "/chunks/"}
+	embedHosts        = []string{"youtube.com", "youtube-nocookie.com", "player.vimeo.com"}
+)
+
+// idToken: a random-looking token with no separators, 10+ characters and
+// digits, either mixed case or with letters and digits interleaved three
+// or more times.
+func idToken(n string) bool {
+	if len(n) < 10 || separatorRe.MatchString(n) || !digitRe.MatchString(n) {
+		return false
+	}
+	if n != strings.ToLower(n) && n != strings.ToUpper(n) {
+		return true
+	}
+	transitions := 0
+	for i := 1; i < len(n); i++ {
+		a, b := n[i-1] >= '0' && n[i-1] <= '9', n[i] >= '0' && n[i] <= '9'
+		if a != b {
+			transitions++
+		}
+	}
+	return transitions >= 3
+}
+
+func looksLikeProductName(name, host, path string) bool {
+	n := strings.TrimSpace(name)
+	if len(n) < 2 || badNameCharsRe.MatchString(n) || placeholderName(n) {
+		return false
+	}
+	if numericRe.MatchString(n) || longDigitPrefixRe.MatchString(n) ||
+		hexRunRe.MatchString(n) || idToken(n) {
+		return false
+	}
+	if cdnProductRe.MatchString(path) {
+		return true
+	}
+	host = strings.ToLower(host)
+	for _, h := range embedHosts {
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return false
+		}
+	}
+	for _, seg := range opaquePaths {
+		if strings.Contains(path, seg) {
+			return false
+		}
+	}
+	return true
 }
