@@ -56,6 +56,9 @@ HELP = (
     "(`all`: every project, site admins)\n"
     "• `tasks [queue [kind] | running | failed [hours] | ghost <name>]` — "
     "this project's Ghost tasks\n"
+    "• `audit ips [since]` · `audit events [since] [action]` · "
+    "`audit actor <user> [since]` — who did what, and Ghost IP history "
+    "(`since`: `24h`, `7d`, or a date)\n"
     "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
     " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
     "• `pause_operations` / `resume_operations` — stop/start this "
@@ -141,7 +144,7 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
     known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
              "vuln", "vulns",
              "get_ghosts", "pause_operations", "resume_operations",
-             "verbosity", "add_user", "health", "tasks"}
+             "verbosity", "add_user", "health", "tasks", "audit"}
     if sub not in known:
         await _respond(response_url,
                        f"Unknown subcommand `{sub}`.\n\n{HELP}")
@@ -191,6 +194,9 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
             elif sub == "verbosity":
                 await _respond(response_url,
                                await _cmd_verbosity(session, authz, rest, cfg))
+            elif sub == "audit":
+                await _respond(response_url,
+                               await _cmd_audit(session, authz, rest))
             elif sub == "tasks":
                 await _respond(response_url,
                                await _cmd_tasks(session, authz, rest, base))
@@ -1167,3 +1173,128 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
         return "\n".join(_cap(lines, len(listed)))
 
     return _TASKS_USAGE
+
+
+# ====================================================================
+# audit -- ghost IP history and project audit events (#9)
+# ====================================================================
+AUDIT_MAX_ROWS = 40
+_AUDIT_USAGE = ("_Usage:_ `/oddjob audit ips [since]` · `audit events [since] [action]` · "
+                "`audit actor <user> [since]`. `since` is `24h`, `7d`, `30m` or a date "
+                "like `2026-12-01`.")
+
+
+def parse_since(word: str | None, now):
+    """`24h` / `7d` / `30m` / an ISO date -> an aware datetime, or None if
+    `word` is not a since-expression (so it can be a filter instead)."""
+    import re
+    from datetime import UTC, datetime, timedelta
+    if not word:
+        return None
+    m = re.fullmatch(r"(\d{1,4})([mhd])", word.lower())
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        return now - {"m": timedelta(minutes=n), "h": timedelta(hours=n),
+                      "d": timedelta(days=n)}[unit]
+    try:
+        dt = datetime.fromisoformat(word)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _csv_block(header: str, rows: list[str], total: int) -> str:
+    body = "\n".join([header, *rows[:AUDIT_MAX_ROWS]])
+    more = (f"\n_…{total - AUDIT_MAX_ROWS} more; narrow `since` or export "
+            "from Oddjob._") if total > AUDIT_MAX_ROWS else ""
+    return f"```\n{body}\n```{more}"
+
+
+async def _cmd_audit(session, authz, rest) -> str:
+    """`/oddjob audit …` for the channel's project.
+
+    `ips` needs read-only access. `events` and `actor` reveal who did
+    what, so they need project admin. Audit events are kept for the
+    audit retention window (`audit.DEFAULT_RETAIN_DAYS` unless configured);
+    Ghost IP history is durable.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from . import ghostip
+    from .audit import DEFAULT_RETAIN_DAYS
+    from .models import AuditEvent
+
+    pr = authz.project
+    now = datetime.now(UTC)
+    words = rest.split()
+    view = words[0].lower() if words else ""
+
+    def esc(v) -> str:
+        return str(v if v is not None else "").replace(",", " ").replace("`", "'")
+
+    if view == "ips":
+        if not _need(authz.role, "readonly"):
+            return "You need at least read-only access to this project."
+        since = parse_since(words[1], now) if len(words) > 1 else None
+        if len(words) > 1 and since is None:
+            return _AUDIT_USAGE
+        rows = await ghostip.history_for_project(session, pr.id)
+        if since is not None:
+            rows = [r for r in rows if r.released_at is None
+                    or (r.released_at if r.released_at.tzinfo else
+                        r.released_at.replace(tzinfo=UTC)) >= since]
+        if not rows:
+            return f"No Ghost IPs recorded for *{pr.code}*" + (" in that window." if since else ".")
+        lines = [f"{esc(r.ghost_name)},{esc(r.ip)},"
+                 f"{r.allocated_at.isoformat() if r.allocated_at else ''},"
+                 f"{r.released_at.isoformat() if r.released_at else 'active'}" for r in rows]
+        return (f"*Ghost IPs for {pr.code}* ({len(rows)}):\n"
+                + _csv_block("ghost,ip,allocated_at,released_at", lines, len(rows)))
+
+    if view in ("events", "actor"):
+        if not authz.project_admin and not _need(authz.role, "admin"):
+            return "`audit events` and `audit actor` need project admin."
+        rest_words = words[1:]
+        actor = None
+        if view == "actor":
+            if not rest_words:
+                return _AUDIT_USAGE
+            actor = rest_words.pop(0).lstrip("@")
+        since = None
+        action = None
+        for w in rest_words:
+            t = parse_since(w, now)
+            if t is not None and since is None:
+                since = t
+            elif action is None and view == "events":
+                action = w
+            else:
+                return _AUDIT_USAGE
+        q = (select(AuditEvent).where(AuditEvent.project_code == pr.code)
+             .order_by(AuditEvent.at.desc(), AuditEvent.id.desc()))
+        if since is not None:
+            q = q.where(AuditEvent.at >= since)
+        if actor:
+            q = q.where(AuditEvent.username == actor)
+        if action:
+            q = q.where(AuditEvent.action.startswith(action))
+        else:
+            # Raw HTTP request lines drown the decisions people made.
+            q = q.where(AuditEvent.action != "request")
+        from sqlalchemy import func
+        total = int(await session.scalar(
+            select(func.count()).select_from(q.order_by(None).subquery())) or 0)
+        events = (await session.execute(q.limit(AUDIT_MAX_ROWS))).scalars().all()
+        if not events:
+            who = f" by `{actor}`" if actor else ""
+            return (f"No audit events{who} for *{pr.code}* in that window. Events are "
+                    f"kept {DEFAULT_RETAIN_DAYS} days by default.")
+        lines = [f"{e.at.isoformat(timespec='seconds')},{esc(e.username)},{esc(e.source)},"
+                 f"{esc(e.action)},{esc((e.detail or '')[:120])}" for e in events]
+        title = f"*Audit for {pr.code}*" + (f" by `{actor}`" if actor else "") + \
+            (f", action `{action}*`" if action else "") + f" ({total}, newest first):\n"
+        return title + _csv_block("at,user,source,action,detail", lines, total)
+
+    return _AUDIT_USAGE
