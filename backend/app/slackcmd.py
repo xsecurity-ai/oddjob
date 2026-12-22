@@ -48,7 +48,10 @@ HELP = (
     "• `get_target <host>` — what Oddjob knows about one host\n"
     "• `get_vulns <severity>` — findings at a severity "
     "(critical/high/medium/low/info)\n"
-    "• `get_vuln_by_id <id>` — everything about one finding\n"
+    "• `vuln <id>` — one finding, posted to the channel so people can "
+    "discuss it in its thread (`get_vuln_by_id` still works)\n"
+    "• `vulns <host|ip|target-id>` — every finding on a target, one "
+    "thread reply each, worst first\n"
     "• `health [all]` — this instance and this project's Ghosts "
     "(`all`: every project, site admins)\n"
     "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
@@ -134,6 +137,7 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
         return
 
     known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
+             "vuln", "vulns",
              "get_ghosts", "pause_operations", "resume_operations",
              "verbosity", "add_user", "health"}
     if sub not in known:
@@ -166,10 +170,14 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
             elif sub == "get_vulns":
                 await _respond(response_url,
                                await _cmd_get_vulns(session, authz, rest, base))
-            elif sub == "get_vuln_by_id":
-                await _respond(response_url,
-                               await _cmd_get_vuln_by_id(session, authz, rest,
-                                                         base))
+            elif sub in ("vuln", "get_vuln_by_id"):
+                await _cmd_vuln_thread(session, authz, rest, base,
+                                       bot_token=bot_token, channel_id=channel_id,
+                                       user_id=user_id, response_url=response_url)
+            elif sub == "vulns":
+                await _cmd_vulns_thread(session, authz, rest, base,
+                                        bot_token=bot_token, channel_id=channel_id,
+                                        user_id=user_id, response_url=response_url)
             elif sub == "get_ghosts":
                 await _respond(response_url,
                                await _cmd_get_ghosts(session, authz, rest, cfg,
@@ -906,3 +914,86 @@ async def _cmd_health(session, authz, rest, base) -> str:
     if link:
         lines.append(f"<{link}|open Ghosts in Oddjob>")
     return "\n".join(lines)
+
+
+# ====================================================================
+# vuln / vulns -- posted to the channel as a thread (#6)
+# ====================================================================
+#: Findings posted as thread replies before "more in Oddjob".
+VULNS_THREAD_PAGE = 20
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+_TRIAGE_RANK = {"true_positive": 0, "needs_investigating": 1,
+                "verified_benign": 2, "false_positive": 3}
+
+
+async def _post_or_reply(bot_token, channel_id, response_url, text, *,
+                         thread_ts=None):
+    """Post to the channel; if that fails, at least answer the asker."""
+    from . import slack
+    posted = await slack.post(bot_token, channel_id, text, thread_ts=thread_ts)
+    if not posted.ok and thread_ts is None:
+        await _respond(response_url, text + "\n_(could not post to the channel: "
+                       f"{posted.error})_")
+    return posted
+
+
+async def _cmd_vuln_thread(session, authz, rest, base, *, bot_token,
+                           channel_id, user_id, response_url) -> None:
+    """`/oddjob vuln <id>`: the finding as a channel message, so the room
+    can discuss it in its thread (replies there reach the bot)."""
+    text = await _cmd_get_vuln_by_id(session, authz, rest, base)
+    if not text.startswith("*#"):
+        # Usage or not-found: for the asker only, nothing to discuss.
+        await _respond(response_url, text)
+        return
+    await _post_or_reply(bot_token, channel_id, response_url,
+                         f"<@{user_id}> looked up:\n{text}")
+
+
+async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
+                            channel_id, user_id, response_url) -> None:
+    """`/oddjob vulns <host|ip|target-id>`: a parent message with the count,
+    then one thread reply per finding, worst severity first, true
+    positives before the rest."""
+    from sqlalchemy import select
+
+    from .models import Target, Vuln
+    from .targetshare import in_project
+
+    key = rest.strip().split()[0] if rest.strip() else ""
+    if not key:
+        await _respond(response_url, "_Usage:_ `/oddjob vulns <host|ip|target-id>`")
+        return
+    pr = authz.project
+    q = select(Target).where(in_project(pr.id))
+    q = q.where(Target.id == int(key)) if key.isdigit() else \
+        q.where(Target.host == key.lower())
+    target = (await session.execute(q.limit(1))).scalar_one_or_none()
+    if target is None:
+        await _respond(response_url,
+                       f"No target `{key}` in *{pr.code}* (or it is not yours to see).")
+        return
+    vulns = (await session.execute(
+        select(Vuln.id, Vuln.severity, Vuln.triage)
+        .where(Vuln.target_id == target.id))).all()
+    if not vulns:
+        await _respond(response_url, f"`{target.host}` has no findings in *{pr.code}*.")
+        return
+    vulns.sort(key=lambda r: (_SEV_RANK.get(r.severity, 9),
+                              _TRIAGE_RANK.get(r.triage, 9), r.id))
+    head = await _post_or_reply(
+        bot_token, channel_id, response_url,
+        f"<@{user_id}> asked: *{len(vulns)} finding(s) on `{target.host}`* "
+        f"({pr.code}). Details in the thread; reply there to ask about them.")
+    if not head.ok:
+        return
+    for r in vulns[:VULNS_THREAD_PAGE]:
+        await _post_or_reply(bot_token, channel_id, response_url,
+                             await _cmd_get_vuln_by_id(session, authz, str(r.id), base),
+                             thread_ts=head.ts)
+    if len(vulns) > VULNS_THREAD_PAGE:
+        link = _ui_target(base, pr.code, target.host)
+        more = f"…and {len(vulns) - VULNS_THREAD_PAGE} more"
+        await _post_or_reply(bot_token, channel_id, response_url,
+                             f"_{more}_" + (f" — <{link}|open in Oddjob>" if link else "."),
+                             thread_ts=head.ts)
