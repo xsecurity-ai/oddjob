@@ -49,6 +49,8 @@ HELP = (
     "• `get_vulns <severity>` — findings at a severity "
     "(critical/high/medium/low/info)\n"
     "• `get_vuln_by_id <id>` — everything about one finding\n"
+    "• `health [all]` — this instance and this project's Ghosts "
+    "(`all`: every project, site admins)\n"
     "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
     " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
     "• `pause_operations` / `resume_operations` — stop/start this "
@@ -133,7 +135,7 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
 
     known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
              "get_ghosts", "pause_operations", "resume_operations",
-             "verbosity", "add_user"}
+             "verbosity", "add_user", "health"}
     if sub not in known:
         await _respond(response_url,
                        f"Unknown subcommand `{sub}`.\n\n{HELP}")
@@ -179,6 +181,9 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
             elif sub == "verbosity":
                 await _respond(response_url,
                                await _cmd_verbosity(session, authz, rest, cfg))
+            elif sub == "health":
+                await _respond(response_url,
+                               await _cmd_health(session, authz, rest, base))
             elif sub == "add_user":
                 await _respond(response_url,
                                await _cmd_add_user(session, authz, rest,
@@ -750,3 +755,154 @@ async def _cmd_add_user(session, authz, rest, *, bot_token) -> str:
         "re-roled" if was else "granted")
     return (f"*{target.username}* ({email}) {how} *{role}* on "
             f"*{pr.code}*.{linked}")
+
+
+# ====================================================================
+# health -- the instance and this project's Ghosts (#5)
+# ====================================================================
+#: A heartbeat older than this is flagged on the ghost's row, the same
+#: line the fleet page draws between online and offline.
+HEALTH_STALE_BEAT_MINUTES = 10
+#: Rows listed before "and N more"; Slack messages are not a table.
+HEALTH_MAX_ROWS = 25
+
+
+def _age_text(seconds: float | None) -> str:
+    if seconds is None:
+        return "never"
+    s = int(seconds)
+    if s < 90:
+        return f"{s}s"
+    if s < 90 * 60:
+        return f"{s // 60}m"
+    if s < 48 * 3600:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
+async def _health_instance(session) -> list[str]:
+    """Version, uptime, database reachability and latency."""
+    import time
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from .routers.health import STARTED_AT
+    from .version import VERSION
+
+    up = (datetime.now(UTC) - STARTED_AT).total_seconds()
+    try:
+        t0 = time.perf_counter()
+        await session.execute(select(1))
+        db = f"ok ({(time.perf_counter() - t0) * 1000:.1f} ms)"
+    except Exception as e:                           # noqa: BLE001
+        db = f":red_circle: unreachable ({type(e).__name__})"
+    return [f"*Oddjob* `{VERSION}` · up {_age_text(up)} · database {db}"]
+
+
+async def _health_ghost_rows(session, project_id: int):
+    """(agent, state, running, queued) for every non-retired ghost."""
+    from sqlalchemy import func, select
+
+    from .models import Agent, AgentTask
+    from .routers.agents import _stale
+
+    agents = (await session.execute(
+        select(Agent).where(Agent.project_id == project_id,
+                            Agent.retired_at.is_(None))
+        .order_by(Agent.name))).scalars().all()
+    counts: dict[tuple[int, str], int] = {
+        (aid, st): int(n) for aid, st, n in (await session.execute(
+            select(AgentTask.agent_id, AgentTask.status, func.count())
+            .where(AgentTask.project_id == project_id,
+                   AgentTask.agent_id.is_not(None),
+                   AgentTask.status.in_(("queued", "claimed", "running")))
+            .group_by(AgentTask.agent_id, AgentTask.status))).all()}
+    rows = []
+    for a in agents:
+        running = counts.get((a.id, "claimed"), 0) + counts.get((a.id, "running"), 0)
+        queued = counts.get((a.id, "queued"), 0)
+        rows.append((a, _stale(a, running), running, queued))
+    return rows
+
+
+async def _cmd_health(session, authz, rest, base) -> str:
+    """`/oddjob health [all]`: is the instance up, and are the ghosts?
+
+    Read-only access to the channel's project is enough for that project.
+    `all` lists every project's ghost counts and needs site admin.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import func, select
+
+    from .autoscale import _is_stale
+    from .models import AgentTask
+    from .security import is_site_admin_member
+
+    if not _need(authz.role, "readonly"):
+        return "You need at least read-only access to this project."
+    arg = rest.strip().lower()
+    if arg not in ("", "all"):
+        return "_Usage:_ `/oddjob health` or `/oddjob health all` (site admins)."
+
+    lines = await _health_instance(session)
+    now = datetime.now(UTC)
+
+    if arg == "all":
+        if not await is_site_admin_member(session, authz.user.id):
+            return "`health all` is for site admins. Try `/oddjob health`."
+        from .models import Project
+        backlog = int(await session.scalar(
+            select(func.count()).select_from(AgentTask)
+            .where(AgentTask.status == "queued")) or 0)
+        lines.append(f"*Task backlog (all projects):* {backlog} queued")
+        projects = (await session.execute(
+            select(Project).order_by(Project.code))).scalars().all()
+        for pr in projects:
+            rows = await _health_ghost_rows(session, pr.id)
+            if not rows:
+                continue
+            by: dict[str, int] = {}
+            for _a, st, _r, _q in rows:
+                by[st] = by.get(st, 0) + 1
+            summary = " · ".join(f"{n} {st}" for st, n in sorted(by.items()))
+            lines.append(f"• *{pr.code}*: {len(rows)} ghost(s): {summary}")
+        return "\n".join(lines)
+
+    pr = authz.project
+    backlog = int(await session.scalar(
+        select(func.count()).select_from(AgentTask)
+        .where(AgentTask.project_id == pr.id, AgentTask.status == "queued")) or 0)
+    lines.append(f"*Task backlog ({pr.code}):* {backlog} queued")
+    rows = await _health_ghost_rows(session, pr.id)
+    if not rows:
+        lines.append(f"*{pr.code}* has no Ghosts enrolled.")
+    else:
+        by: dict[str, int] = {}
+        for _a, st, _r, _q in rows:
+            by[st] = by.get(st, 0) + 1
+        lines.append(f"*Ghosts ({pr.code}):* " + " · ".join(
+            f"{n} {st}" for st, n in sorted(by.items())))
+        for a, st, running, queued in rows[:HEALTH_MAX_ROWS]:
+            seen = a.last_seen
+            if seen is not None and seen.tzinfo is None:
+                seen = seen.replace(tzinfo=UTC)
+            age = (now - seen).total_seconds() if seen else None
+            flags = []
+            if _is_stale(a.version):
+                flags.append(":warning: stale version")
+            if age is not None and age > HEALTH_STALE_BEAT_MINUTES * 60:
+                flags.append(f":warning: no heartbeat for {_age_text(age)}")
+            row = (f"• `{a.name}` · {st} · {a.version or 'unknown version'} · "
+                   f"beat {_age_text(age)} ago · {running} running / {queued} queued · "
+                   f"{a.last_ip or 'no IP'}")
+            if flags:
+                row += " · " + " · ".join(flags)
+            lines.append(row)
+        if len(rows) > HEALTH_MAX_ROWS:
+            lines.append(f"_…and {len(rows) - HEALTH_MAX_ROWS} more._")
+    link = _ui_ghosts(base, pr.code)
+    if link:
+        lines.append(f"<{link}|open Ghosts in Oddjob>")
+    return "\n".join(lines)
