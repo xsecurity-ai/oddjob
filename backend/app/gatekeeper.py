@@ -45,6 +45,12 @@ PUBLIC_EXACT = {
     "/api/auth/google/start",
     "/api/auth/google/callback",
     "/api/auth/google/status",
+    # Slack HTTP mode (#10): Slack cannot hold a session. Each request is
+    # authenticated by its HMAC signature in routers/slack_http.py, and the
+    # routes answer 404 unless slack.inbound_mode is "http".
+    "/api/slack/events",
+    "/api/slack/commands",
+    "/api/slack/interactive",
     # See PUBLIC_PREFIX: these carry an agent key, not a session.
     "/api/ghosts/register",
     "/api/ghosts/heartbeat",

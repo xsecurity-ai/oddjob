@@ -530,7 +530,9 @@ SPEC = [
              "findings that have been verified. A project with its own level "
              "ignores this."},
     {"key": "slack.bot_token", "group": "Slack", "label": "Bot token", "type": "secret",
-     "help": "xoxb-… Used to create a channel per engagement."},
+     "help": "xoxb-… Used to create a channel per engagement and to post. "
+             "Must start with xoxb- (an xapp- app-level token here breaks "
+             "every command)."},
     {"key": "slack.channel_prefix", "group": "Slack", "label": "Channel prefix",
      "type": "text", "default": "eng-",
      "help": "A new project FALCON-1 would get #eng-falcon-1."},
@@ -540,11 +542,26 @@ SPEC = [
              "default is private. A project may override this individually."},
     {"key": "slack.auto_create_channel", "group": "Slack",
      "label": "Create a channel per new project", "type": "bool", "default": False},
+    {"key": "slack.inbound_mode", "group": "Slack", "label": "How Slack reaches Oddjob",
+     "type": "select", "options": ["socket", "http"], "default": "socket",
+     "help": "socket: Oddjob opens a websocket to Slack (needs the app-level "
+             "token below; nothing is exposed to the internet). http: Slack "
+             "calls this server's Request URLs (/api/slack/events and "
+             "/api/slack/commands), verified with the signing secret — one "
+             "token (the bot token) instead of two, but the server must be "
+             "reachable by Slack over public HTTPS. In the Slack app: turn "
+             "Socket Mode off and set the Event Subscriptions and slash "
+             "command Request URLs."},
+    {"key": "slack.signing_secret", "group": "Slack", "label": "Signing secret",
+     "type": "secret",
+     "help": "From the Slack app's Basic Information page. Used only in http "
+             "mode, to verify each request came from Slack. It grants no API "
+             "access."},
     {"key": "slack.app_token", "group": "Slack", "label": "App-level token",
      "type": "secret",
-     "help": "xapp-… with connections:write. Only needed to ANSWER questions: "
-             "the bot opens a websocket to Slack, so nothing has to be "
-             "exposed to the internet."},
+     "help": "xapp-… with connections:write. socket mode only: the bot opens "
+             "a websocket to Slack, so nothing has to be exposed to the "
+             "internet. Not needed in http mode."},
     {"key": "slack.answer_questions", "group": "Slack",
      "label": "Answer questions when mentioned", "type": "bool", "default": False,
      "help": "The bot replies in-thread when someone @-mentions it, using the "

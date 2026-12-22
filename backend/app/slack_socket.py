@@ -114,6 +114,18 @@ class Worker:
         while True:
             try:
                 app_token, bot_token, on, cfg = await self._config()
+                if str(cfg.get("slack.inbound_mode") or "socket") == "http":
+                    # Slack calls us (routers/slack_http.py); no websocket.
+                    # The identity is still resolved here so the HTTP
+                    # handlers know which user is the bot (#10).
+                    self.connected = False
+                    if bot_token:
+                        self.bot_user_id = await bot_identity(bot_token)
+                    self.last = ("http mode: Slack calls /api/slack/events and "
+                                 "/api/slack/commands" if self.bot_user_id
+                                 else "http mode: bot token not yet verified")
+                    await asyncio.sleep(60)
+                    continue
                 if not (on and app_token and bot_token):
                     self.connected = False
                     self.last = ("Slack is disabled" if not cfg.get(
@@ -152,6 +164,27 @@ class Worker:
                 log.warning("slack socket: %s — retrying in %.0fs", e, delay)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, BACKOFF_MAX)
+
+    def submit_event(self, event: dict, bot_token: str) -> bool:
+        """Queue one Events API event, exactly as the socket would. -> queued?
+
+        Shared with the HTTP Request-URL path so both modes filter, bound
+        and dispatch identically."""
+        from .slackchat import ignore_reason
+        if event.get("type") not in ("app_mention", "message"):
+            return False
+        if ignore_reason(event, self.bot_user_id):
+            return False
+        task = asyncio.create_task(self._dispatch(event, bot_token))
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+        return True
+
+    def submit_command(self, payload: dict, bot_token: str) -> None:
+        """Queue one slash command, exactly as the socket would."""
+        task = asyncio.create_task(self._dispatch_command(payload, bot_token))
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
 
     async def _envelope(self, ws, raw: str, bot_token: str) -> None:
         try:
