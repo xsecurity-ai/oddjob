@@ -54,6 +54,8 @@ HELP = (
     "thread reply each, worst first\n"
     "• `health [all]` — this instance and this project's Ghosts "
     "(`all`: every project, site admins)\n"
+    "• `tasks [queue [kind] | running | failed [hours] | ghost <name>]` — "
+    "this project's Ghost tasks\n"
     "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
     " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
     "• `pause_operations` / `resume_operations` — stop/start this "
@@ -139,7 +141,7 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
     known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
              "vuln", "vulns",
              "get_ghosts", "pause_operations", "resume_operations",
-             "verbosity", "add_user", "health"}
+             "verbosity", "add_user", "health", "tasks"}
     if sub not in known:
         await _respond(response_url,
                        f"Unknown subcommand `{sub}`.\n\n{HELP}")
@@ -189,6 +191,9 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
             elif sub == "verbosity":
                 await _respond(response_url,
                                await _cmd_verbosity(session, authz, rest, cfg))
+            elif sub == "tasks":
+                await _respond(response_url,
+                               await _cmd_tasks(session, authz, rest, base))
             elif sub == "health":
                 await _respond(response_url,
                                await _cmd_health(session, authz, rest, base))
@@ -997,3 +1002,168 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
         await _post_or_reply(bot_token, channel_id, response_url,
                              f"_{more}_" + (f" — <{link}|open in Oddjob>" if link else "."),
                              thread_ts=head.ts)
+
+
+# ====================================================================
+# tasks -- the project's ghost task queue (#7)
+# ====================================================================
+#: Rows listed before "and N more". Slack messages are not a table.
+TASKS_MAX_ROWS = 25
+_TASKS_USAGE = ("_Usage:_ `/oddjob tasks` · `tasks queue [kind]` · `tasks running` · "
+                "`tasks failed [hours]` · `tasks ghost <name>`")
+
+
+def _task_subject(args: str | None) -> str:
+    """The target a task was sent at, read from its JSON args."""
+    import json
+    try:
+        a = json.loads(args or "{}")
+    except (TypeError, ValueError):
+        return "?"
+    if not isinstance(a, dict):
+        return "?"
+    targets = a.get("targets") or ([a["target"]] if a.get("target") else []) \
+        or ([a["url"]] if a.get("url") else [])
+    if not targets:
+        return "-"
+    first = str(targets[0])[:80]
+    return first + (f" (+{len(targets) - 1})" if len(targets) > 1 else "")
+
+
+def _task_age(dt, now) -> str:
+    from datetime import UTC
+    if dt is None:
+        return "?"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return _age_text((now - dt).total_seconds())
+
+
+def _cap(lines: list[str], rows: int) -> list[str]:
+    if rows > TASKS_MAX_ROWS:
+        lines.append(f"_…and {rows - TASKS_MAX_ROWS} more; see the Ghosts page._")
+    return lines
+
+
+async def _cmd_tasks(session, authz, rest, base) -> str:
+    """`/oddjob tasks …`: read-only views of the channel project's queue."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import func, select
+
+    from .models import Agent, AgentTask
+    from .taskqueue import level_name, queue_order
+
+    if not _need(authz.role, "readonly"):
+        return "You need at least read-only access to this project."
+    pr = authz.project
+    now = datetime.now(UTC)
+    words = rest.split()
+    view = words[0].lower() if words else ""
+    names = dict((await session.execute(
+        select(Agent.id, Agent.name).where(Agent.project_id == pr.id))).all())
+
+    def row(t) -> str:
+        who = names.get(t.agent_id, "pool") if t.agent_id else "pool"
+        return f"`#{t.id}` · {t.kind} · {_task_subject(t.args)} · {who}"
+
+    if view == "":
+        day = now - timedelta(hours=24)
+        counts = dict((await session.execute(
+            select(AgentTask.status, func.count())
+            .where(AgentTask.project_id == pr.id,
+                   AgentTask.status.in_(("queued", "claimed", "running")))
+            .group_by(AgentTask.status))).all())
+        recent = dict((await session.execute(
+            select(AgentTask.status, func.count())
+            .where(AgentTask.project_id == pr.id, AgentTask.finished_at >= day,
+                   AgentTask.status.in_(("done", "failed", "cancelled")))
+            .group_by(AgentTask.status))).all())
+        kinds = (await session.execute(
+            select(AgentTask.kind, func.count())
+            .where(AgentTask.project_id == pr.id, AgentTask.status == "queued")
+            .group_by(AgentTask.kind).order_by(func.count().desc()).limit(8))).all()
+        oldest = await session.scalar(
+            select(func.min(AgentTask.created_at))
+            .where(AgentTask.project_id == pr.id, AgentTask.status == "queued"))
+        running = counts.get("claimed", 0) + counts.get("running", 0)
+        lines = [f"*Tasks for {pr.code}*",
+                 f"*Queued:* {counts.get('queued', 0)} · *Running:* {running}",
+                 f"*Last 24 h:* {recent.get('done', 0)} done · "
+                 f"{recent.get('failed', 0)} failed · {recent.get('cancelled', 0)} cancelled"]
+        if kinds:
+            lines.append("*Queued by kind:* " + " · ".join(f"{k} {n}" for k, n in kinds))
+        if oldest is not None:
+            lines.append(f"*Oldest queued:* {_task_age(oldest, now)} old")
+        link = _ui_ghosts(base, pr.code)
+        if link:
+            lines.append(f"<{link}|open Ghosts in Oddjob>")
+        return "\n".join(lines)
+
+    if view == "queue":
+        kind = words[1].lower() if len(words) > 1 else None
+        order = await queue_order(session, pr.id)
+        ids = [o[0] for o in order]
+        q = select(AgentTask).where(AgentTask.id.in_(ids)) if ids else None
+        tasks = {t.id: t for t in (await session.execute(q)).scalars()} if q is not None else {}
+        listed = [tasks[i] for i in ids if i in tasks and (kind is None or tasks[i].kind == kind)]
+        if not listed:
+            return f"Nothing queued in *{pr.code}*" + (f" of kind `{kind}`." if kind else ".")
+        lines = [f"*Queued in {pr.code}*" + (f" (`{kind}`)" if kind else "")
+                 + f": {len(listed)}, in dispatch order"]
+        lines += [f"• {row(t)} · {level_name(t.priority)} · {_task_age(t.created_at, now)} old"
+                  for t in listed[:TASKS_MAX_ROWS]]
+        return "\n".join(_cap(lines, len(listed)))
+
+    if view == "running":
+        listed = (await session.execute(
+            select(AgentTask).where(AgentTask.project_id == pr.id,
+                                    AgentTask.status.in_(("claimed", "running")))
+            .order_by(AgentTask.claimed_at, AgentTask.id))).scalars().all()
+        if not listed:
+            return f"Nothing running in *{pr.code}*."
+        lines = [f"*Running in {pr.code}:* {len(listed)}"]
+        lines += [f"• {row(t)} · started {_task_age(t.started_at or t.claimed_at, now)} ago"
+                  for t in listed[:TASKS_MAX_ROWS]]
+        return "\n".join(_cap(lines, len(listed)))
+
+    if view == "failed":
+        hours = 24
+        if len(words) > 1:
+            if not words[1].isdigit() or not 1 <= int(words[1]) <= 24 * 30:
+                return "_Usage:_ `/oddjob tasks failed [hours]` (1–720)."
+            hours = int(words[1])
+        listed = (await session.execute(
+            select(AgentTask).where(AgentTask.project_id == pr.id,
+                                    AgentTask.status == "failed",
+                                    AgentTask.finished_at >= now - timedelta(hours=hours))
+            .order_by(AgentTask.finished_at.desc()))).scalars().all()
+        if not listed:
+            return f"No failed tasks in *{pr.code}* in the last {hours} h."
+        lines = [f"*Failed in {pr.code}, last {hours} h:* {len(listed)}"]
+        for t in listed[:TASKS_MAX_ROWS]:
+            err = (t.error or t.stderr or "").strip().splitlines()
+            last = err[-1][:160] if err else "no error recorded"
+            lines.append(f"• {row(t)} · {_task_age(t.finished_at, now)} ago · _{last}_")
+        return "\n".join(_cap(lines, len(listed)))
+
+    if view == "ghost":
+        name = words[1] if len(words) > 1 else ""
+        if not name:
+            return "_Usage:_ `/oddjob tasks ghost <name>`"
+        agent = (await session.execute(
+            select(Agent).where(Agent.project_id == pr.id, Agent.name == name)
+        )).scalar_one_or_none()
+        if agent is None:
+            return f"No Ghost `{name}` in *{pr.code}*."
+        listed = (await session.execute(
+            select(AgentTask).where(AgentTask.agent_id == agent.id,
+                                    AgentTask.status.in_(("queued", "claimed", "running")))
+            .order_by(AgentTask.status.desc(), AgentTask.id))).scalars().all()
+        if not listed:
+            return f"`{name}` has nothing queued or running."
+        lines = [f"*{name}:* {len(listed)} queued or running"]
+        lines += [f"• {row(t)} · {t.status}" for t in listed[:TASKS_MAX_ROWS]]
+        return "\n".join(_cap(lines, len(listed)))
+
+    return _TASKS_USAGE
