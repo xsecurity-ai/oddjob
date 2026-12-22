@@ -56,6 +56,9 @@ HELP = (
     "(`all`: every project, site admins)\n"
     "• `tasks [queue [kind] | running | failed [hours] | ghost <name>]` — "
     "this project's Ghost tasks\n"
+    "• `report` — list report types · `report <type> [tp|all|<ids>] [title…]` — "
+    "draft a report into a thread (`tp`, the default, uses confirmed true "
+    "positives)\n"
     "• `audit ips [since]` · `audit events [since] [action]` · "
     "`audit actor <user> [since]` — who did what, and Ghost IP history "
     "(`since`: `24h`, `7d`, or a date)\n"
@@ -144,7 +147,7 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
     known = {"question", "get_target", "get_vulns", "get_vuln_by_id",
              "vuln", "vulns",
              "get_ghosts", "pause_operations", "resume_operations",
-             "verbosity", "add_user", "health", "tasks", "audit"}
+             "verbosity", "add_user", "health", "tasks", "audit", "report"}
     if sub not in known:
         await _respond(response_url,
                        f"Unknown subcommand `{sub}`.\n\n{HELP}")
@@ -194,6 +197,10 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
             elif sub == "verbosity":
                 await _respond(response_url,
                                await _cmd_verbosity(session, authz, rest, cfg))
+            elif sub == "report":
+                await _cmd_report(session, authz, rest, base, bot_token=bot_token,
+                                  channel_id=channel_id, user_id=user_id,
+                                  response_url=response_url)
             elif sub == "audit":
                 await _respond(response_url,
                                await _cmd_audit(session, authz, rest))
@@ -1303,3 +1310,152 @@ async def _cmd_audit(session, authz, rest) -> str:
         return title + _csv_block("at,user,source,action,detail", lines, total)
 
     return _AUDIT_USAGE
+
+
+# ====================================================================
+# report -- draft a report from Slack into a thread (#8, slice 1)
+# ====================================================================
+_REPORT_USAGE = ("_Usage:_ `/oddjob report` lists report types · "
+                 "`/oddjob report <type> [tp|all|<id>,<id>…] [title…]` drafts one. "
+                 "`tp` (default) = findings triaged true positive; `all` = every "
+                 "finding not dismissed; or a comma list of finding ids.")
+
+
+async def _report_types(session, project_id: int) -> list[tuple[str, str, int]]:
+    """(slug, name, latest revision id) usable by this project: its own
+    report types and the built-in starters, not archived."""
+    from sqlalchemy import func, or_, select
+
+    from .models import ReportPack, ReportPackRevision
+    latest = (select(ReportPackRevision.pack_id,
+                     func.max(ReportPackRevision.id).label("rid"))
+              .group_by(ReportPackRevision.pack_id).subquery())
+    rows = (await session.execute(
+        select(ReportPack.slug, ReportPack.name, latest.c.rid)
+        .join(latest, latest.c.pack_id == ReportPack.id)
+        .where(ReportPack.archived_at.is_(None),
+               or_(ReportPack.project_id == project_id,
+                   (ReportPack.project_id.is_(None)) & ReportPack.builtin.is_(True)))
+        .order_by(ReportPack.project_id.is_(None), ReportPack.slug))).all()
+    seen, out = set(), []
+    for slug, name, rid in rows:
+        # A project's own type shadows a starter with the same slug.
+        if slug not in seen:
+            seen.add(slug)
+            out.append((slug, name, rid))
+    return out
+
+
+async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] | str:
+    """The findings a `report` draws on, or an error line."""
+    from sqlalchemy import select
+
+    from .models import DISMISSED_TRIAGE, Target, Vuln
+    from .reports.drafting import MAX_FINDINGS
+    from .targetshare import in_project
+    if pick in ("tp", "all"):
+        q = (select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+             .where(in_project(project_id)))
+        if pick == "tp":
+            q = q.where(Vuln.triage == "true_positive")
+        else:
+            q = q.where(Vuln.triage.is_(None) | Vuln.triage.notin_(DISMISSED_TRIAGE))
+        ids = list((await session.execute(
+            q.order_by(Vuln.id).limit(MAX_FINDINGS + 1))).scalars())
+        if len(ids) > MAX_FINDINGS:
+            return (f"More than {MAX_FINDINGS} findings match `{pick}`; a draft takes at "
+                    f"most {MAX_FINDINGS}. Pass the ids to use instead.")
+        if not ids:
+            return ("No findings are triaged true positive yet." if pick == "tp"
+                    else "No open findings to draft from.")
+        return ids
+    try:
+        ids = [int(x) for x in pick.replace(" ", "").split(",") if x]
+    except ValueError:
+        return _REPORT_USAGE
+    if not ids or len(ids) > MAX_FINDINGS:
+        return f"Give between 1 and {MAX_FINDINGS} finding ids."
+    return ids
+
+
+def report_summary(detail, base: str | None, code: str) -> str:
+    """The thread reply for a finished draft: sections, size and lint."""
+    import re
+    heads = [m.group(1).strip() for m in
+             re.finditer(r"^#{1,2}\s+(.+)$", detail.markdown or "", re.M)][:15]
+    lines = [f"*Draft ready:* {detail.title} (report #{detail.number or detail.id})"]
+    if heads:
+        lines.append("*Sections:* " + " · ".join(heads))
+    lines.append(f"*Length:* {len(detail.markdown or ''):,} characters · "
+                 f"*Lint:* {detail.lint_errors} error(s), {detail.lint_warnings} warning(s)")
+    for issue in (detail.lint or {}).get("findings", [])[:5]:
+        msg = issue.get("message") if isinstance(issue, dict) else str(issue)
+        if msg:
+            lines.append(f"• {str(msg)[:200]}")
+    if base:
+        lines.append(f"<{base.rstrip('/')}/projects/{code.upper()}/reports|open Reports in Oddjob>")
+    return "\n".join(lines)
+
+
+async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
+                      user_id, response_url) -> None:
+    """`/oddjob report …`: list types, or draft one and post it in a thread.
+
+    The draft goes through `reports_draft.create_draft`, the same path as
+    the UI and MCP (same scope checks, budget, lint and audit; no
+    transaction held across the model call). Slice 1 of #8: the summary
+    is posted, not the file.
+    """
+    from fastapi import HTTPException
+
+    from .routers.reports_draft import DraftReport, create_draft
+
+    pr = authz.project
+    words = rest.split()
+    types = await _report_types(session, pr.id)
+    if not words:
+        if not types:
+            await _respond(response_url, f"No report types are available to *{pr.code}*.")
+            return
+        await _respond(response_url, f"*Report types for {pr.code}:*\n" + "\n".join(
+            f"• `{slug}` — {name}" for slug, name, _ in types) + "\n" + _REPORT_USAGE)
+        return
+    if not _need(authz.role, "user"):
+        await _respond(response_url, "Drafting a report needs the *user* role on this project.")
+        return
+    slug = words[0].lower()
+    match = next((t for t in types if t[0] == slug), None)
+    if match is None:
+        await _respond(response_url, f"No report type `{slug}`. Run `/oddjob report` "
+                                     "for the list.")
+        return
+    pick = words[1].lower() if len(words) > 1 else "tp"
+    title_words = words[2:]
+    # Anything starting with a digit is an id list (and is validated as
+    # one); otherwise the second word already belongs to the title.
+    if pick not in ("tp", "all") and not pick[:1].isdigit():
+        pick, title_words = "tp", words[1:]
+    ids = await _report_finding_ids(session, pr.id, pick)
+    if isinstance(ids, str):
+        await _respond(response_url, ids)
+        return
+    title = " ".join(title_words)[:200] or f"{match[1]} — {pr.code}"
+    parent = await _post_or_reply(
+        bot_token, channel_id, response_url,
+        f"<@{user_id}> is drafting a *{match[1]}* report from {len(ids)} finding(s)… "
+        "the result will be in this thread.")
+    thread = parent.ts if parent.ok else None
+    try:
+        detail = await create_draft(
+            DraftReport(pack_revision_id=match[2], title=title, finding_ids=ids),
+            pr.id, authz.user.id, session)
+        text = report_summary(detail, base, pr.code)
+    except HTTPException as e:
+        text = f"Could not draft the report: {e.detail}"
+    except Exception as e:                                # noqa: BLE001
+        log.exception("slack report draft failed")
+        text = f"Could not draft the report ({type(e).__name__})."
+    if thread:
+        await _post_or_reply(bot_token, channel_id, response_url, text, thread_ts=thread)
+    else:
+        await _respond(response_url, text)
