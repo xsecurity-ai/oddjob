@@ -30,7 +30,10 @@ class DraftReport(BaseModel):
     title: str | None = Field(None, max_length=store.MAX_TITLE)
     finding_ids: list[_PositiveId] = Field(default_factory=list, max_length=drafting.MAX_FINDINGS)
     text: str | None = Field(None, max_length=drafting.MAX_NOTES)
-    target_ids: list[_PositiveId] = Field(min_length=1, max_length=100)
+    #: Optional. Omitted, the report is linked to the targets of the selected
+    #: findings, in the order the findings were given. Required when the
+    #: draft is built from notes alone, since then there is nothing to derive from.
+    target_ids: list[_PositiveId] | None = Field(None, min_length=1, max_length=100)
     severity: store.Severity | None = None
 
 
@@ -45,6 +48,32 @@ async def _scope(session: AsyncSession, project_id: int, user_id: int) -> tuple[
     if ROLE_ORDER[role] < ROLE_ORDER["user"]:
         raise HTTPException(403, "user required on this project")
     return project, user
+
+
+MAX_TARGETS = 100
+
+
+async def _draft_target_ids(session: AsyncSession, project_id: int, body: DraftReport,
+                            finding_ids: list[int]) -> list[int]:
+    """The targets to link: as given, or derived from the selected findings."""
+    if body.target_ids is not None:
+        return list(body.target_ids)
+    if not finding_ids:
+        raise HTTPException(
+            422, "target_ids is required when no findings are selected: "
+                 "there are no findings to take the targets from")
+    rows = dict((await session.execute(
+        select(Vuln.id, Vuln.target_id)
+        .join(Target, Target.id == Vuln.target_id)
+        .where(Vuln.id.in_(finding_ids), in_project(project_id)))).all())
+    if len(rows) != len(finding_ids):
+        raise HTTPException(404, "one or more selected findings were not found in this project")
+    derived = list(dict.fromkeys(rows[i] for i in finding_ids))
+    if len(derived) > MAX_TARGETS:
+        raise HTTPException(
+            422, f"the selected findings span {len(derived)} targets; a report links at most "
+                 f"{MAX_TARGETS}, so pass target_ids explicitly")
+    return derived
 
 
 async def create_draft(body: DraftReport, project_id: int, user_id: int,
@@ -63,7 +92,8 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     project, _ = await _scope(session, project_id, user_id)
     pack_id = body.pack_revision_id
     pack = await store._project_pack_revision(session, project_id, pack_id)
-    await store._target_labels(session, project_id, body.target_ids)
+    target_ids = await _draft_target_ids(session, project_id, body, ids)
+    await store._target_labels(session, project_id, target_ids)
     digest = pack.sha256
     structure, omitted = drafting.type_structure(pack.manifest, pack.documents)
 
@@ -129,7 +159,7 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
 
     # Use the store's version, lint, activity, audit and SSE conventions. The
     # existing revision metadata records provenance without storing pasted notes.
-    targets = await store._target_labels(session, project_id, body.target_ids)
+    targets = await store._target_labels(session, project_id, target_ids)
     number = await store._allocate_number(session, project)
     report = Report(project_id=project_id, title=title, slug=store._slug_of(title),
                     revision=1, pack_revision_id=pack_id, created_by=user_id,
