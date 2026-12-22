@@ -20,7 +20,7 @@ def upgrade():
         sa.Column("thread_ts", sa.String(32), nullable=False),
         sa.Column("report_id", sa.Integer(),
                   sa.ForeignKey("reports.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True)),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("channel", "thread_ts", name="uq_slack_report_thread"))
     op.create_index("ix_slack_report_threads_report_id", "slack_report_threads", ["report_id"])
 
