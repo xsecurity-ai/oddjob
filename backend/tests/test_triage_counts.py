@@ -4,11 +4,12 @@ Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_triage_counts.py`
 """
 import json
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 if not os.environ.get("ODDJOB_DATABASE_URL"):
@@ -16,8 +17,10 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 
 from app.db import DATABASE_URL, engine, get_session
 from app.main import app
-from app.models import Base, Project, ProjectACL, Target, User, Vuln
+from app.models import Agent, Base, Project, ProjectACL, Target, User, Vuln, WebAsset
+from app.routers.scans import _assets
 from app.security import create_access_token
+from app.triagecounts import filters_mention_triage
 
 
 @pytest.fixture
@@ -138,6 +141,57 @@ async def test_rollups_hide_dismissed_unless_triage_is_filtered(setup):
     rows = {row["host"]: row for row in r.json()["items"]}
     assert rows["dismissed.example"]["triage_fp"] == 1
     assert rows["busy.example"]["triage_fp"] == 3
+
+
+async def test_empty_triage_filter_keeps_dismissed_hidden(setup):
+    client, _, _ = setup
+    empty = json.dumps([{"field": "triage", "op": "equals", "value": ""}])
+    for path in ("/api/vulns/by-target", "/api/vulns/by-title"):
+        r = await client.get(path, params={"project": "TRIAGE", "filters": empty})
+        assert sum(row["triage_fp"] for row in r.json()["items"]) == 0, path
+    # Value-free operators are real conditions.
+    for op in ("isEmpty", "isNotEmpty"):
+        assert filters_mention_triage(json.dumps([{"field": "triage", "op": op}]))
+
+
+@pytest.mark.parametrize(("group", "queued"), [
+    ({"host": "busy.example"}, 5),
+    ({"title": "Shared title", "severity": "critical"}, 1),
+    # An explicit triage filter reaches the dismissed ones, as the row does.
+    ({"host": "busy.example", "filters": json.dumps(
+        [{"field": "triage", "op": "equals", "value": "false_positive"}])}, 3),
+    ({"host": "busy.example", "q": "TP"}, 2),
+])
+async def test_proof_request_covers_what_the_rollup_counted(setup, monkeypatch, group, queued):
+    client, make_session, _ = setup
+
+    async def configured():
+        return True
+    monkeypatch.setattr("app.agent.pocworker._configured", configured)
+    async with make_session() as session:
+        project = (await session.execute(select(Project))).scalar_one()
+        session.add(Agent(project_id=project.id, name="ghost", status="online",
+                          callback_key_hash="0" * 64))
+        await session.commit()
+    r = await client.post("/api/vulns/poc/request", params={"project": "TRIAGE"}, json=group)
+    assert r.status_code == 200, r.text
+    assert r.json()["requested"] == queued
+
+
+async def test_asset_import_recovers_a_library_named_by_its_path(setup):
+    _, make_session, _ = setup
+    seen = [SimpleNamespace(url=f"https://busy.example{path}", name=name, version="5.3.1",
+                            page=None, kind="stylesheet", sha256=None, bytes=None,
+                            content_type=None, status_code=None, body=None)
+            for name, path in (("all", "/fontawesome-5.3.1/css/all.css"),
+                               (None, "/fontawesome/5.3.1/css/v4.css"),
+                               ("main", "/css/main.css"))]
+    async with make_session() as session:
+        project = (await session.execute(select(Project))).scalar_one()
+        await _assets(session, project, SimpleNamespace(assets=seen), None)
+        names = {a.url.rsplit("/", 1)[1]: a.name
+                 for a in (await session.execute(select(WebAsset))).scalars()}
+    assert names == {"all.css": "fontawesome", "v4.css": "fontawesome", "main.css": None}
 
 
 async def test_project_total_leaves_out_dismissed(setup):

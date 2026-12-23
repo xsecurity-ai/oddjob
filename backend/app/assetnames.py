@@ -45,18 +45,20 @@ _BAD_CHARS = re.compile(r"[\s'\"`()+,;<>{}=\\]")
 _OPAQUE_PATHS = ("/_next/static/", "/litespeed/", "/rsrc.php/", "/chunks/")
 _EMBED_HOSTS = ("youtube.com", "youtube-nocookie.com", "player.vimeo.com")
 #: A versioned CDN path names its product outright, whatever the file is.
-_CDN_PRODUCT = re.compile(r"/ajax/libs/[^/]+/\d|/npm/@?[^/@]+@\d", re.I)
+_CDN_PRODUCT = re.compile(r"/ajax/libs/[^/]+/\d|/npm/(?:@[^/]+/)?[^/@]+@\d", re.I)
 
 
 def _id_token(name: str) -> bool:
     """A random-looking token: no separators, 10+ characters, with digits,
-    and either mixed case (`35gDFrM7UGK`) or letters and digits interleaved
+    and either mixed case (`35gDFrM7UGK`, but not camelCase words around one
+    number such as `i18nextHttpBackend`) or letters and digits interleaved
     three or more times (`0boy20s5hzvfo`). Words (`moment-with-locales`,
     `html5shiv`) have separators, no digits, or one digit run."""
     if len(name) < 10 or re.search(r"[-_.]", name) or not re.search(r"\d", name):
         return False
     if name != name.lower() and name != name.upper():
-        return True
+        # Words: one number, and every capital starts 3+ letters.
+        return len(re.findall(r"\d+", name)) > 1 or bool(re.search(r"[A-Z](?![a-z]{2})", name))
     transitions = sum(1 for a, b in zip(name, name[1:], strict=False) if a.isdigit() != b.isdigit())
     return transitions >= 3
 

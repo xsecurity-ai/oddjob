@@ -2993,6 +2993,11 @@ class PocGroupRequest(BaseModel):
     #: `auth` — the key still works, which can only be shown by
     #: presenting it. Ignored for findings that are not credentials.
     mode: str = Field(default="exposure", pattern="^(exposure|auth)$")
+    #: The clicked rollup's search and filters, so a host or title group
+    #: is the findings that row counted. Ignored with `vuln_ids`.
+    q: str | None = None
+    filters: str | None = None
+    logic: str = Field(default="and", pattern="^(and|or)$")
 
 
 class PocGroupOut(BaseModel):
@@ -3069,13 +3074,21 @@ async def request_group_pocs(body: PocGroupRequest, project: str = Query(...),
                    .exists().label("proved"))
             .join(Target, Target.id == Vuln.target_id)
             .where(in_project(pr.id)))
-    if body.host:
-        stmt = stmt.where(Target.host == normalise_host(body.host))
-    elif body.title:
-        stmt = stmt.where(Vuln.title == body.title,
-                          Vuln.severity == body.severity)
+    if body.vuln_ids:
+        stmt = stmt.where(Vuln.id.in_(body.vuln_ids))
     else:
-        stmt = stmt.where(Vuln.id.in_(body.vuln_ids or []))
+        if body.host:
+            stmt = stmt.where(Target.host == normalise_host(body.host))
+            filterable = _BY_TARGET_FILTERABLE
+        else:
+            stmt = stmt.where(Vuln.title == body.title,
+                              Vuln.severity == body.severity)
+            filterable = _BY_TITLE_FILTERABLE
+        # The same scope the rollup counted (#12).
+        stmt = apply_search(stmt, body.q, [Target.host, Vuln.title, Vuln.severity])
+        if not filters_mention_triage(body.filters):
+            stmt = stmt.where(counts_toward_totals())
+        stmt = apply_filters(stmt, body.filters, filterable, body.logic)
     rows = (await session.execute(stmt)).all()
     if not rows:
         raise HTTPException(404, f"no findings in {pr.code} match that group")

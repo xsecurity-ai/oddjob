@@ -29,7 +29,7 @@ import { GhostDebugView } from '../src/views/GhostDebugView'
 import type { GhostAgent, Project, Vuln } from '../src/lib/api'
 import { api } from '../src/lib/api'
 import { useQuery } from '@tanstack/react-query'
-import { TriageButtons, useSetSeverity } from '../src/components/TriageButtons'
+import { TriageButtons, invalidateTriage, useSetSeverity } from '../src/components/TriageButtons'
 import { useOptimistic } from '../src/lib/useOptimistic'
 import { severityKey } from '../src/lib/severity'
 import type { VulnDetail } from '../src/lib/api'
@@ -401,6 +401,15 @@ async function mount(qc: QueryClient, ui: React.ReactNode) {
     await ui.done()
     globalThis.fetch = baseFetch
   }
+}
+
+// A verdict moves the finding counts on other pages too (#12).
+{
+  const qc = new QueryClient()
+  const keys = ['targets', 'target-detail', 'projects', 'project', 'explore']
+  for (const k of keys) qc.setQueryData([k, 'ACME'], 1)
+  await invalidateTriage(qc)
+  for (const k of keys) assert(qc.getQueryState([k, 'ACME'])?.isInvalidated, `${k} is refreshed`)
 }
 
 console.log('Optimistic toggles: immediate flip, rollback with an alert, and last click wins — standing orders, ghost debug and Vulns verdicts (group, partial refusal, out of order) and severity reconcile, passed.')

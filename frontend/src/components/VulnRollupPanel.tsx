@@ -454,8 +454,9 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
                ? ` ${q.data.total.toLocaleString()} hosts in all.` : '')}
     />
     {project && (
-      <ProveGroupDialog project={project} group={prove?.group ?? null}
-        total={prove?.total} onClose={() => setProve(null)} />
+      <ProveGroupDialog project={project} total={prove?.total}
+        group={prove && { ...prove.group, q: table.query.q || undefined,
+          filters: table.query.filters || undefined, logic: table.query.logic }} onClose={() => setProve(null)} />
     )}
     </>
   )
@@ -597,8 +598,9 @@ export function VulnsByTitle({ project, onFinding, expand, onExpand }: {
                ? ` ${q.data.total.toLocaleString()} in all.` : '')}
     />
     {project && (
-      <ProveGroupDialog project={project} group={prove?.group ?? null}
-        total={prove?.total} onClose={() => setProve(null)} />
+      <ProveGroupDialog project={project} total={prove?.total}
+        group={prove && { ...prove.group, q: table.query.q || undefined,
+          filters: table.query.filters || undefined, logic: table.query.logic }} onClose={() => setProve(null)} />
     )}
     </>
   )
