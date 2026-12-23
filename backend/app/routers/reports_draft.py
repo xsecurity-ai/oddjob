@@ -9,12 +9,22 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.taskbudget import Budget
 from ..db import get_session
-from ..models import ROLE_ORDER, Project, Report, ReportRevision, Target, User, Vuln
+from ..models import (
+    ROLE_ORDER,
+    Project,
+    Report,
+    ReportPackRevision,
+    ReportRevision,
+    Target,
+    User,
+    Vuln,
+)
 from ..reports import drafting
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
@@ -51,6 +61,15 @@ async def _scope(session: AsyncSession, project_id: int, user_id: int) -> tuple[
 
 
 MAX_TARGETS = 100
+
+
+async def _record_usage(session: AsyncSession, reply, **call) -> None:
+    """Committed at once: the tokens are spent even if the reply is refused or unsaved."""
+    session.add(llm_call_from_reply(reply, **call))
+    try:
+        await session.commit()
+    except IntegrityError:  # project or user deleted during the call
+        await session.rollback()
 
 
 async def _draft_target_ids(session: AsyncSession, project_id: int, body: DraftReport,
@@ -142,6 +161,9 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
         "report_type": structure, "findings": findings, "notes": notes or None,
     })
     finished = datetime.now(UTC)
+    await _record_usage(
+        session, reply, provider=provider, model=model, project_id=project_id,
+        user_id=user_id, kind="report_draft", started_at=started, finished_at=finished)
     markdown = drafting.markdown(reply, omitted)
 
     # Recheck access and lock the exact pin before writing. Archive/delete may
@@ -184,10 +206,6 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     store._store_lint(report, summary)
     await store._audit(session, user, "report.create", report, project.code,
                        f"Drafted report {report.id} under pack revision {pack_id}")
-    session.add(llm_call_from_reply(
-        reply, provider=provider, model=model, project_id=project_id, user_id=user_id,
-        kind="report_draft", started_at=started, finished_at=finished,
-    ))
     await session.commit()
     await session.refresh(report)
     await store._publish("create", project.code, report.id)
@@ -223,6 +241,12 @@ async def revise_report(report_id: int, edit_request: str, user_id: int,
     if current is None:
         raise HTTPException(409, "this report has no revision to edit")
     base_revision, draft, project_id = report.revision, current.markdown, project.id
+    # Procedure sections never reach the model, or `markdown` would refuse them.
+    omitted: list[str] = []
+    if report.pack_revision_id is not None:
+        pack = await session.get(ReportPackRevision, report.pack_revision_id)
+        omitted = drafting.type_structure(pack.manifest, pack.documents)[1]
+    draft, held = drafting.hold_sections(draft, omitted)
 
     chain = await _resolve_with_failover(session, project)
     configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
@@ -238,13 +262,14 @@ async def revise_report(report_id: int, edit_request: str, user_id: int,
     started = datetime.now(UTC)
     reply = await drafting.revise(provider, token, model, base_url, draft, request)
     finished = datetime.now(UTC)
-    markdown = drafting.markdown(reply, [])
+    await _record_usage(
+        session, reply, provider=provider, model=model, project_id=project_id,
+        user_id=user_id, kind="report_revise", started_at=started, finished_at=finished)
+    markdown = drafting.markdown(reply, omitted, held)
 
     user = await session.get(User, user_id)
-    session.add(llm_call_from_reply(
-        reply, provider=provider, model=model, project_id=project_id, user_id=user_id,
-        kind="report_revise", started_at=started, finished_at=finished,
-    ))
+    if user is None or not user.is_active:
+        raise HTTPException(401, "user not found or disabled")
     return await store.save_report(
         report_id, store.SaveReport(expected_revision=base_revision, markdown=markdown,
                                     change_note=f"Slack edit: {request[:300]}"),

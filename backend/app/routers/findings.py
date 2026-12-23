@@ -1243,33 +1243,52 @@ async def _announce_confirmed(session: AsyncSession,
 
     After the triage commit, so the channel never hears of a verdict that
     is not durable. The verbosity gate passes this line ONLY at
-    validated_only; where it was posted the finding is marked, so a later
-    true_positive -> false_positive -> true_positive is not announced
-    again. Where nothing was posted (another level, no channel) it is
-    left unmarked. Never raises: the verdict is already saved.
+    validated_only. The marker is claimed (one atomic UPDATE) before
+    posting, so concurrent confirmations post once, and released if
+    nothing was posted. A true_positive -> false_positive ->
+    true_positive is not announced again. Never raises: the verdict is
+    already saved.
     """
     projects: dict[int, Project | None] = {}
-    for pid, vid in confirmed[:200]:
+
+    async def mark(vid: int, value: datetime | None, *where) -> bool:
+        done = (await session.execute(
+            update(Vuln).where(Vuln.id == vid, *where)
+            .values(slack_tp_announced_at=value).returning(Vuln.id))).first()
+        await session.commit()
+        return done is not None
+
+    for pid, vid in confirmed:
+        claimed = sent = False
         try:
             if pid not in projects:
-                projects[pid] = await session.get(Project, pid)
+                pr = await session.get(Project, pid)
+                projects[pid] = pr if pr and await slack.hears_triage(session, pr) else None
             pr = projects[pid]
-            v = await session.get(Vuln, vid)
-            if pr is None or v is None or v.slack_tp_announced_at is not None:
+            if pr is None:
                 continue
+            claimed = await mark(vid, datetime.now(UTC),
+                                 Vuln.slack_tp_announced_at.is_(None),
+                                 Vuln.triage == "true_positive")
+            if not claimed:
+                continue
+            v = await session.get(Vuln, vid)
             t = await session.get(Target, v.target_id)
             posted = await slack.announce_finding(
                 session, pr, severity=v.severity, host=t.host if t else "?",
                 title=v.title, port=v.port, protocol=v.protocol,
                 detail=v.description, vuln_id=v.id, verified=True,
                 triage_transition=True)
-            if any(p.ok for p in posted):
-                v.slack_tp_announced_at = datetime.now(UTC)
-                await session.commit()
+            sent = any(p.ok for p in posted)
         except Exception as e:                    # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
                 "could not announce confirmed finding %s: %s", vid, e)
+            await session.rollback()
+            projects.clear()                      # rollback expired them
+        finally:
+            if claimed and not sent:
+                await mark(vid, None)
 
 
 @router.patch("/vulns/{vuln_id}/triage", response_model=TriageOut)

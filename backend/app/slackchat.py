@@ -1305,7 +1305,8 @@ async def on_event(event: dict, bot_token: str, bot_user_id: str | None,
                    in_thread=in_thread, history=history)
     try:
         text = None
-        if in_thread and bot_in_thread:
+        # Not gated on bot_in_thread: a failed history fetch leaves it False.
+        if in_thread:
             # A reply in a thread a report was drafted into is an edit
             # request for that report, not a question for the agent (#8).
             text = await report_thread(inc, bot_token, cfg)

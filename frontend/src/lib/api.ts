@@ -1493,6 +1493,7 @@ export interface SlackBotStatus {
   configured: boolean
   connected: boolean
   detail: string | null
+  mode: 'socket' | 'http'
 }
 
 export interface RemediationStatus {
