@@ -982,6 +982,12 @@ class FakeEc2:
                          for v, m in self.w.vpcs.items()
                          if not want_default or m.get("default")]}
 
+    def create_default_vpc(self):
+        self.calls.append(("create_default_vpc", None))
+        self._f("create_default_vpc")
+        self.w.vpcs["vpc-default"] = {"default": True}
+        return {"Vpc": {"VpcId": "vpc-default"}}
+
     def describe_subnets(self, SubnetIds=None):
         self.calls.append(("describe_subnets", SubnetIds))
         self._f("describe_subnets")
@@ -2226,6 +2232,7 @@ class FakeSts:
 class FakeQuotas:
     def __init__(self, deny, applied=None):
         self.deny, self.applied = deny, applied
+        self.history = []
 
     def get_service_quota(self, ServiceCode, QuotaCode):
         if self.deny:
@@ -2237,6 +2244,13 @@ class FakeQuotas:
 
     def get_aws_default_service_quota(self, ServiceCode, QuotaCode):
         return {"Quota": {"Value": 5.0}}
+
+    def list_requested_service_quota_change_history_by_quota(self, ServiceCode,
+                                                            QuotaCode):
+        return {"RequestedQuotas": list(self.history)}
+
+    def request_service_quota_increase(self, ServiceCode, QuotaCode, DesiredValue):
+        self.history.append({"Status": "PENDING", "DesiredValue": DesiredValue})
 
 
 QUOTA_DENY = [False]
@@ -2672,6 +2686,28 @@ check("ensure_ghost_sg: adds only the port the group is missing",
       _gid3 == _gid1 and _sgw.sgs[_gid1]["perms"] == set(_PORTS) | {10000}
       and _sgcalls[-1][0] == "authorize_security_group_ingress"
       and _sgcalls[-1][1]["ports"] == [10000], str(_sgcalls[-1]))
+# A region with no default VPC gets one.
+_sgw4 = FakeAws()
+_sgw4.vpcs.clear()
+_fleetd = cloudaws.AwsFleet(region="eu-north-1",
+                            ec2=FakeEc2(_sgw4, []), ssm=FakeSsm([]))
+_gid6 = _fleetd.ensure_ghost_sg((443,))
+check("ensure_ghost_sg: creates the default VPC when the region has none",
+      _sgw4.sgs[_gid6]["vpc"] == "vpc-default" and "vpc-default" in _sgw4.vpcs,
+      str(_sgw4.vpcs))
+# The quota increase is filed once, and only while the quota is short.
+def _quota_fleet(q):
+    return cloudaws.AwsFleet(region="eu-north-1", ec2=FakeEc2(FakeAws(), []),
+                             ssm=FakeSsm([]), quotas=lambda: q)
+_q = FakeQuotas(False)
+_qf = _quota_fleet(_q)
+check("ensure_eip_quota: asks for 20 once, not again on the next launch",
+      _qf.ensure_eip_quota() is None and _qf.ensure_eip_quota() is None
+      and [h["DesiredValue"] for h in _q.history] == [20.0], str(_q.history))
+_q2 = FakeQuotas(False, applied=20)
+check("ensure_eip_quota: asks for nothing when the quota is already there",
+      _quota_fleet(_q2).ensure_eip_quota() is None and not _q2.history, str(_q2.history))
+
 # InvalidGroup.Duplicate from create (another launch won the race) is success.
 _sgw2 = FakeAws()
 _fleetb = cloudaws.AwsFleet(region="ap-northeast-1",
