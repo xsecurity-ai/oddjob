@@ -36,9 +36,12 @@ offered as something to pick.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
+from collections import defaultdict
 from dataclasses import asdict
 from datetime import UTC, datetime
 
@@ -50,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import addresses as addr_mod
 from .. import audit, clouds, collateral, geoip, intel, lookups
 from .. import merge as merge_mod
-from ..db import get_session
+from ..db import SessionLocal, get_session
 from ..domains import registrable
 from ..events import broker
 from ..hosts import InvalidHost, dns_subject, validate_host
@@ -1077,50 +1080,77 @@ class AutoReport(BaseModel):
     deferred: dict[str, str] = {}
 
 
+# Each apply walks every pending lookup, so two at once do the same writes:
+# deadlocks, duplicate links and an empty connection pool. Every
+# apply-and-commit goes through `applying`. In-process is enough, as the app
+# is a single worker.
+_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+_wanted: set[int] = set()            # a result arrived while one was running
+_follow_ups: set[asyncio.Task] = set()
+
+
+@contextlib.asynccontextmanager
+async def applying(pid: int):
+    """Hold the project's apply lock; commit inside it."""
+    try:
+        async with _locks[pid]:
+            _wanted.discard(pid)
+            yield
+    finally:
+        if pid in _wanted:
+            task = asyncio.create_task(_drain(pid))
+            _follow_ups.add(task)
+            task.add_done_callback(_follow_ups.discard)
+
+
+async def _drain(pid: int) -> None:
+    """Apply what arrived too late for the run that was holding the lock."""
+    try:
+        async with _locks[pid]:
+            while pid in _wanted:
+                _wanted.discard(pid)
+                async with SessionLocal() as session:
+                    pr = await session.get(Project, pid)
+                    if pr is None:
+                        return
+                    await apply_auto(session, pr, actor="ghost:lookups")
+                    await session.commit()
+    except Exception:                            # noqa: BLE001
+        log.warning("follow-up lookup apply for project %s failed", pid,
+                    exc_info=True)
+
+
+async def apply_coalesced(session: AsyncSession, pr: Project, *,
+                          actor: str) -> AutoReport | None:
+    """`apply_auto` and commit for a Ghost result. If an apply is already
+    running, leave it the work and return None without waiting."""
+    pid = pr.id
+    if _locks[pid].locked():
+        _wanted.add(pid)
+        return None
+    async with applying(pid):
+        report = await apply_auto(session, pr, actor=actor)
+        await session.commit()
+    return report
+
+
 @router.post("/auto", response_model=AutoReport)
 async def auto(project: str = Query(...),
                pr: Project = Depends(require_project("user")),
                user: User = Depends(get_current_user),
                session: AsyncSession = Depends(get_session)):
     """Apply every lookup result whose answer is not in doubt."""
-    report = await apply_auto(session, pr, user=user)
-    if report.renamed or report.merged or report.created or report.addresses_added:
-        await session.commit()
+    async with applying(pr.id):
+        report = await apply_auto(session, pr, user=user)
+        changed = bool(report.renamed or report.merged or report.created
+                       or report.addresses_added)
+        if changed:
+            await session.commit()
+    if changed:
         await broker.publish("targets", action="update", project=pr.code)
         for ch in ("services", "vulns", "web"):
             await broker.publish(ch, action="merge", project=pr.code)
     return report
-
-
-#: project id -> did another result arrive while its apply was running.
-_applying: dict[int, bool] = {}
-_APPLY_PASSES = 3
-
-
-async def apply_coalesced(session: AsyncSession, pr: Project, *,
-                          actor: str) -> AutoReport | None:
-    """`apply_auto` and commit, one at a time per project.
-
-    Each call walks every pending lookup, so results arriving together did
-    the same writes at once: deadlocks, duplicate links and an empty
-    connection pool. A caller that finds one running leaves a flag and
-    returns None; the runner makes another pass for it. In-process is
-    enough, as the app is a single worker.
-    """
-    pid = pr.id
-    if pid in _applying:
-        _applying[pid] = True
-        return None
-    try:
-        for _ in range(_APPLY_PASSES):
-            _applying[pid] = False
-            report = await apply_auto(session, pr, actor=actor)
-            await session.commit()
-            if not _applying[pid]:
-                break
-        return report
-    finally:
-        _applying.pop(pid, None)
 
 
 async def apply_auto(session: AsyncSession, pr: Project, *,
