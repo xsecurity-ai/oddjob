@@ -330,6 +330,18 @@ def _split(criteria: str) -> list[str]:
     return re.split(r"(?<!\\):", criteria)
 
 
+def _too_coarse(version: str, bound: str) -> bool:
+    """Is `version` only a major ("10") while `bound` splits that major?
+
+    Then where the install sits relative to the bound is unknown: reading "10"
+    as 10.0.0 filed every CVE fixed in a later 10.x.
+    """
+    if not version.isdigit():
+        return False
+    nums = [int(t) for t in _tokens(bound) if isinstance(t, int)]
+    return bool(nums) and nums[0] == int(version) and any(nums[1:])
+
+
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
     """One `cpe_ranges` entry against a product and a clean version.
 
@@ -348,21 +360,23 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
             return ANY_VERSION
         full = ver + (update if update not in ("*", "-", "") else "")
         c = compare(version, full)
-        if c is None:
+        if c is None or _too_coarse(version, full):
             return INDETERMINATE
         return AFFECTED if c == 0 else NOT_AFFECTED
     if not bounds:
         return ANY_VERSION
     if not version:
         return ANY_VERSION
+    unsure = False
     for k, bound in bounds:
         c = compare(version, bound)
-        if c is None:
-            return INDETERMINATE
+        if c is None or _too_coarse(version, str(bound)):
+            unsure = True                     # another bound may still rule it out
+            continue
         ok = {"si": c >= 0, "se": c > 0, "ei": c <= 0, "ee": c < 0}[k]
         if not ok:
             return NOT_AFFECTED
-    return AFFECTED
+    return INDETERMINATE if unsure else AFFECTED
 
 
 def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
@@ -377,7 +391,7 @@ def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str
         return ANY_VERSION
     full = ver + (update if update not in ("*", "-", "") else "")
     c = compare(version, full)
-    if c is None:
+    if c is None or _too_coarse(version, full):
         return INDETERMINATE
     return AFFECTED if c == 0 else NOT_AFFECTED
 
