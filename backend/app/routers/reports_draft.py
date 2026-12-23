@@ -65,11 +65,14 @@ MAX_TARGETS = 100
 
 async def _record_usage(session: AsyncSession, reply, **call) -> None:
     """Committed at once: the tokens are spent even if the reply is refused or unsaved."""
-    session.add(llm_call_from_reply(reply, **call))
-    try:
-        await session.commit()
-    except IntegrityError:  # project or user deleted during the call
-        await session.rollback()
+    for attempt in (call, {**call, "user_id": None}):
+        session.add(llm_call_from_reply(reply, **attempt))
+        try:
+            await session.commit()
+            return
+        except IntegrityError:  # project or user deleted during the call
+            # Without the user the spend still counts against the project.
+            await session.rollback()
 
 
 async def _draft_target_ids(session: AsyncSession, project_id: int, body: DraftReport,
