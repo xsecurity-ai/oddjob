@@ -262,6 +262,14 @@ def _tokens(v: str) -> list[int | str]:
     return [int(t) if t.isdigit() else t for t in re.findall(r"\d+|[a-z]+", v.lower())]
 
 
+def _release(v: str) -> list[int | str]:
+    """`_tokens` without OpenSSH's portable suffix: "7.4p1" is release 7.4."""
+    t = _tokens(v)
+    if len(t) >= 2 and t[-2] == "p" and isinstance(t[-1], int):
+        return t[:-2]
+    return t
+
+
 def compare(a: str, b: str) -> int | None:
     """-1, 0 or 1; None when the two cannot be ordered honestly.
 
@@ -272,13 +280,7 @@ def compare(a: str, b: str) -> int | None:
     letter against a number at the same position (1.0.2k vs 1.0.2.1)
     has no meaning to compare -- None, not a guess.
     """
-    x, y = _tokens(a), _tokens(b)
-    # OpenSSH portable suffix: "7.4p1" is release 7.4.
-    def strip_p(t):
-        if len(t) >= 2 and t[-2] == "p" and isinstance(t[-1], int):
-            return t[:-2]
-        return t
-    x, y = strip_p(x), strip_p(y)
+    x, y = _release(a), _release(b)
     for i in range(max(len(x), len(y))):
         p = x[i] if i < len(x) else None
         q = y[i] if i < len(y) else None
@@ -330,16 +332,31 @@ def _split(criteria: str) -> list[str]:
     return re.split(r"(?<!\\):", criteria)
 
 
+#: A major and nothing else: "10", or with a release-train letter, "X15".
+_MAJOR_ONLY = re.compile(r"[a-z]?[0-9]+", re.I)
+
+
+def major_only(version: str) -> bool:
+    return bool(_MAJOR_ONLY.fullmatch(version or ""))
+
+
 def _too_coarse(version: str, bound: str) -> bool:
-    """Is `version` only a major ("10") while `bound` splits that major?
+    """Is `version` only a major while `bound` splits that major?
 
     Then where the install sits relative to the bound is unknown: reading "10"
     as 10.0.0 filed every CVE fixed in a later 10.x.
     """
-    if not version.isdigit():
+    if not major_only(version):
         return False
-    nums = [int(t) for t in _tokens(bound) if isinstance(t, int)]
-    return bool(nums) and nums[0] == int(version) and any(nums[1:])
+    head = _tokens(version)
+    return _tokens(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
+
+
+def _more_precise(version: str, bound: str) -> bool:
+    """Does `bound` compare equal to a major-only `version` yet name a release
+    inside it? "10" may be any 10.x, not only the "10.0.0" it equals."""
+    return (major_only(version) and compare(version, bound) == 0
+            and len(_release(bound)) > len(_release(version)))
 
 
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
@@ -360,7 +377,7 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
             return ANY_VERSION
         full = ver + (update if update not in ("*", "-", "") else "")
         c = compare(version, full)
-        if c is None or _too_coarse(version, full):
+        if c is None or _too_coarse(version, full) or _more_precise(version, full):
             return INDETERMINATE
         return AFFECTED if c == 0 else NOT_AFFECTED
     if not bounds:
@@ -370,7 +387,10 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
     unsure = False
     for k, bound in bounds:
         c = compare(version, bound)
-        if c is None or _too_coarse(version, str(bound)):
+        # At a bound equal to the major, only "including from" and "up to
+        # (excluding)" hold for every release in it.
+        if (c is None or _too_coarse(version, str(bound))
+                or (k in ("ei", "se") and _more_precise(version, str(bound)))):
             unsure = True                     # another bound may still rule it out
             continue
         ok = {"si": c >= 0, "se": c > 0, "ei": c <= 0, "ee": c < 0}[k]
@@ -391,7 +411,7 @@ def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str
         return ANY_VERSION
     full = ver + (update if update not in ("*", "-", "") else "")
     c = compare(version, full)
-    if c is None or _too_coarse(version, full):
+    if c is None or _too_coarse(version, full) or _more_precise(version, full):
         return INDETERMINATE
     return AFFECTED if c == 0 else NOT_AFFECTED
 

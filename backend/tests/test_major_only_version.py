@@ -29,3 +29,23 @@ def test_exact_cpe():
     exact = "cpe:2.3:a:acme:cms:10.2.1:*:*:*:*:*:*:*"
     assert norm.entry_verdict({"c": exact}, CPE, "10") == norm.INDETERMINATE
     assert norm.legacy_verdict(exact, CPE, "10") == norm.INDETERMINATE
+
+
+@pytest.mark.parametrize("version,bounds,want", [
+    ("10", {"ei": "10.0.0"}, norm.INDETERMINATE),
+    ("10", {"se": "10.0.0"}, norm.INDETERMINATE),
+    ("10", {"si": "10.0.0"}, norm.AFFECTED),
+    ("10", {"ee": "10.0.0"}, norm.NOT_AFFECTED),
+    ("10", {"ee": "10.0.0k"}, norm.INDETERMINATE),
+    ("7", {"si": "7.0p1"}, norm.AFFECTED),
+    ("X15", {"ee": "X15.5.1"}, norm.INDETERMINATE),
+    ("\u00b2", {"ee": "2.5"}, norm.AFFECTED),
+])
+def test_edges(version, bounds, want):
+    assert verdict(version, **bounds) == want
+
+
+def test_exact_cpe_naming_the_first_release():
+    exact = "cpe:2.3:a:acme:cms:10.0.0:*:*:*:*:*:*:*"
+    assert norm.entry_verdict({"c": exact}, CPE, "10") == norm.INDETERMINATE
+    assert norm.legacy_verdict(exact, CPE, "10") == norm.INDETERMINATE
