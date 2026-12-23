@@ -1288,7 +1288,16 @@ async def _announce_confirmed(session: AsyncSession,
             projects.clear()                      # rollback expired them
         finally:
             if claimed and not sent:
-                await mark(vid, None)
+                try:
+                    await mark(vid, None)
+                except Exception:                 # noqa: BLE001
+                    # The verdicts are committed; never fail them over this.
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "could not release the announcement claim on %s", vid,
+                        exc_info=True)
+                    await session.rollback()
+                    projects.clear()
 
 
 @router.patch("/vulns/{vuln_id}/triage", response_model=TriageOut)

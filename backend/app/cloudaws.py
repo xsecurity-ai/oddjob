@@ -541,7 +541,9 @@ class AwsFleet:
         readably lower and this region has never had a request, so a refused
         one is not refiled on every launch. -> why it could not, or None."""
         h = self.eip_headroom()
-        if h["quota_source"] == "assumed" or h["quota"] >= EIP_QUOTA_TARGET:
+        if h["quota_source"] == "assumed":
+            return f"Elastic IP quota increase not requested: {h['note']}"
+        if h["quota"] >= EIP_QUOTA_TARGET:
             return None
         key = {"ServiceCode": "ec2", "QuotaCode": EIP_QUOTA_CODE}
         try:
@@ -1638,8 +1640,6 @@ async def _provision_one(session: AsyncSession, pr: Project,
     # that same default VPC. Never fatal: a Ghost with no inbound group still
     # scans, so a failure here (a missing ec2:CreateSecurityGroup permission,
     # no default VPC) is noted on the Ghost and the launch goes on.
-    # A success no longer clears these: that is how a key that could not
-    # create the group went unnoticed.
     notes: list[str] = []
     subnet_id = account.subnet_id if home else None
     sg_id = account.security_group_id if home else None
@@ -1655,7 +1655,6 @@ async def _provision_one(session: AsyncSession, pr: Project,
                 fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
         except Exception as e:   # noqa: BLE001 — provider errors are opaque
             notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
-            agent.cloud_note = notes[-1][:500]
             sg_id = None
     try:
         quota_note = await asyncio.to_thread(fleet.ensure_eip_quota)
@@ -1663,6 +1662,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
         quota_note = f"Elastic IP quota not checked: {_err_code(e)}"
     if quota_note:
         notes.append(quota_note)
+    agent.cloud_setup_note = "; ".join(notes)[:500] or None
     try:
         iid = await asyncio.to_thread(
             fleet.launch, ami=ami, instance_type=account.instance_type,
@@ -1706,7 +1706,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
     agent.outbound_ip = ip
     agent.outbound_ip_source = "cloud-provision"
     agent.cloud_state = "running"
-    agent.cloud_note = "; ".join(notes)[:500] or None
+    agent.cloud_note = None
     # Start the rotation clock at provision, so the first scheduled
     # rotation is a full interval away rather than immediate on the
     # next sweep.

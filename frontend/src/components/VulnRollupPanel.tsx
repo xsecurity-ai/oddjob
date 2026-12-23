@@ -405,10 +405,13 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
         return <ProofCell proofs={r.proofs} requested={r.requested}
           total={r.total}
           onProve={canWrite(project) ? () => setProve({
-            group: { host: r.host }, total: r.total }) : undefined} />
+            group: { host: r.host, q: table.query.q || undefined,
+            filters: table.query.filters || undefined, logic: table.query.logic },
+            total: r.total }) : undefined} />
       },
     },
-  ], [canWrite, project, countsOf, open])
+  ], [canWrite, project, countsOf, open, table.query.q, table.query.filters,
+      table.query.logic])
 
   return (
     <>
@@ -455,8 +458,7 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
     />
     {project && (
       <ProveGroupDialog project={project} total={prove?.total}
-        group={prove && { ...prove.group, q: table.query.q || undefined,
-          filters: table.query.filters || undefined, logic: table.query.logic }} onClose={() => setProve(null)} />
+        group={prove && prove.group} onClose={() => setProve(null)} />
     )}
     </>
   )
@@ -550,7 +552,8 @@ export function VulnsByTitle({ project, onFinding, expand, onExpand }: {
           // pair, so proving "this row" without the severity would
           // reach the other row that shares the title.
           onProve={canWrite(project) ? () => setProve({
-            group: { title: r.title, severity: r.severity },
+            group: { title: r.title, severity: r.severity, q: table.query.q || undefined,
+            filters: table.query.filters || undefined, logic: table.query.logic },
             total: r.total }) : undefined} />
       },
     },
@@ -599,8 +602,7 @@ export function VulnsByTitle({ project, onFinding, expand, onExpand }: {
     />
     {project && (
       <ProveGroupDialog project={project} total={prove?.total}
-        group={prove && { ...prove.group, q: table.query.q || undefined,
-          filters: table.query.filters || undefined, logic: table.query.logic }} onClose={() => setProve(null)} />
+        group={prove && prove.group} onClose={() => setProve(null)} />
     )}
     </>
   )
