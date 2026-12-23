@@ -309,6 +309,11 @@ SUITES = [
 ]
 
 
+# `tests/test_*.py` are pytest modules. Discovered rather than listed: a
+# hand-kept list left eleven of them written, merged and never run.
+SUITES += sorted(f"tests/{p.name}" for p in (HERE / "tests").glob("test_*.py"))
+
+
 #: Server environment a suite needs beyond the defaults below. Kept to
 #: the suites that test the thing being switched.
 SUITE_ENV = {
@@ -523,7 +528,10 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
             # The suite process only, never the server: several suites
             # drive `app` in-process with one asyncio.run() per section,
             # and a pooled asyncpg connection cannot cross loops.
-            r = subprocess.run([sys.executable, suite], cwd=HERE,
+            cmd = [sys.executable, suite]
+            if is_pytest(suite):
+                cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", suite]
+            r = subprocess.run(cmd, cwd=HERE,
                                env={**env, "ODDJOB_DB_NULLPOOL": "1"},
                                capture_output=True, text=True, timeout=SUITE_TIMEOUT)
         except subprocess.TimeoutExpired as e:
@@ -550,12 +558,30 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
         for line in body.splitlines():
             if line.startswith("INTEL_BENCHMARK "):
                 print(line, flush=True)
+    if is_pytest(suite):
+        return pytest_counts(r.returncode, r.stdout)
     m = re.findall(r"(\d+) passed, (\d+) failed", body)
     if not m:
         return 0, 1, body[-2500:]
     p, f = int(m[-1][0]), int(m[-1][1])
     detail = "\n".join(ln for ln in body.splitlines() if "FAIL" in ln)
     return p, f, detail
+
+
+def is_pytest(suite: str) -> bool:
+    return suite.rsplit("/", 1)[-1].startswith("test_")
+
+
+def pytest_counts(code: int, body: str) -> tuple[int, int, str]:
+    """pytest's summary as (passed, failed, detail). A skip is a failure here:
+    the database these modules skip without is always provided."""
+    tail = body.strip().splitlines()[-1:] or [""]
+    n = {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|errors?|skipped)", tail[0])}
+    passed = n.get("passed", 0)
+    failed = sum(v for k, v in n.items() if k != "passed")
+    if code or not passed:
+        failed = failed or 1
+    return passed, failed, body[-4000:] if failed else ""
 
 
 def _shard(args: list[str]) -> tuple[list[str], int | None]:
