@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 if not os.environ.get("ODDJOB_DATABASE_URL"):
@@ -13,7 +13,19 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 
 from app import slack, slackcmd
 from app.db import DATABASE_URL, engine
-from app.models import Base, Project, ReportPack, ReportPackRevision, Target, User, Vuln
+from app.models import (
+    Base,
+    Project,
+    ProjectACL,
+    Report,
+    ReportEvent,
+    ReportPack,
+    ReportPackRevision,
+    ReportRevision,
+    Target,
+    User,
+    Vuln,
+)
 from app.routers import reports_draft
 from app.slack import Posted
 from app.slackchat import Authz
@@ -132,3 +144,28 @@ async def test_errors_and_permissions(db):
     assert "No report type `secret`" in replies[-1]
     await run(db, "pentest 1,abc")
     assert len(drafts) == 1
+
+
+async def test_final_asks_for_review_and_approves_nothing(db):
+    make_session, pr, user, *_ = db
+    async with make_session() as s:
+        s.add(ProjectACL(project_id=pr.id, user_id=user.id, role="user"))
+        report = Report(project_id=pr.id, title="R", revision=1, created_by=user.id)
+        s.add(report)
+        await s.flush()
+        s.add(ReportRevision(report_id=report.id, revision=1, title="R",
+                             markdown="# R", sha256="0" * 64))
+        await s.commit()
+        rid = report.id
+    authz = Authz(ok=True, user=user, project=pr, role="user")
+    async with make_session() as s:
+        said = await slackcmd.report_thread_reply(s, authz, rid, "`Final`.", None)
+    assert "marked for review" in said
+    async with make_session() as s:
+        kinds = (await s.execute(select(ReportEvent.kind))).scalars().all()
+    assert kinds == ["review_requested"]
+
+    authz = Authz(ok=True, user=user, project=pr, role="readonly")
+    async with make_session() as s:
+        said = await slackcmd.report_thread_reply(s, authz, rid, "final", None)
+    assert "role" in said
