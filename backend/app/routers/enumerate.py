@@ -1089,6 +1089,16 @@ _wanted: set[int] = set()            # a result arrived while one was running
 _follow_ups: set[asyncio.Task] = set()
 
 
+async def publish_applied(code: str, report: AutoReport) -> None:
+    """Tell open pages to refetch, if the apply changed the inventory."""
+    if not (report.renamed or report.merged or report.created
+            or report.addresses_added):
+        return
+    await broker.publish("targets", action="update", project=code)
+    for ch in ("services", "vulns", "web"):
+        await broker.publish(ch, action="merge", project=code)
+
+
 @contextlib.asynccontextmanager
 async def applying(pid: int):
     """Hold the project's apply lock; commit inside it."""
@@ -1113,8 +1123,10 @@ async def _drain(pid: int) -> None:
                     pr = await session.get(Project, pid)
                     if pr is None:
                         return
-                    await apply_auto(session, pr, actor="ghost:lookups")
+                    report = await apply_auto(session, pr, actor="ghost:lookups")
                     await session.commit()
+                    code = pr.code
+                await publish_applied(code, report)
     except Exception:                            # noqa: BLE001
         log.warning("follow-up lookup apply for project %s failed", pid,
                     exc_info=True)
@@ -1142,14 +1154,8 @@ async def auto(project: str = Query(...),
     """Apply every lookup result whose answer is not in doubt."""
     async with applying(pr.id):
         report = await apply_auto(session, pr, user=user)
-        changed = bool(report.renamed or report.merged or report.created
-                       or report.addresses_added)
-        if changed:
-            await session.commit()
-    if changed:
-        await broker.publish("targets", action="update", project=pr.code)
-        for ch in ("services", "vulns", "web"):
-            await broker.publish(ch, action="merge", project=pr.code)
+        await session.commit()
+    await publish_applied(pr.code, report)
     return report
 
 

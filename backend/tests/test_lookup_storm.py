@@ -14,13 +14,18 @@ from app.routers import agents, enumerate
 async def test_concurrent_applies_coalesce(monkeypatch):
     running, peak, runs = [0], [0], [0]
 
+    published = []
+
+    async def publish(channel, **kw):
+        published.append((channel, kw["project"]))
+
     async def slow(session, pr, **kw):
         running[0] += 1
         runs[0] += 1
         peak[0] = max(peak[0], running[0])
         await asyncio.sleep(0.05)
         running[0] -= 1
-        return "report"
+        return enumerate.AutoReport(created=["a.acme.example"])
 
     async def commit():
         pass
@@ -36,9 +41,10 @@ async def test_concurrent_applies_coalesce(monkeypatch):
             pass
 
         async def get(self, *a):
-            return SimpleNamespace(id=1)
+            return SimpleNamespace(id=1, code="STORM")
 
     monkeypatch.setattr(enumerate, "apply_auto", slow)
+    monkeypatch.setattr(enumerate.broker, "publish", publish)
     monkeypatch.setattr(enumerate, "SessionLocal", Session)
     got = await asyncio.gather(*(enumerate.apply_coalesced(
         Session(), SimpleNamespace(id=1), actor="t") for _ in range(20)))
@@ -48,6 +54,8 @@ async def test_concurrent_applies_coalesce(monkeypatch):
     assert peak[0] == 1 and runs[0] == 2
     assert got.count(None) == 19
     assert not enumerate._wanted
+    # Only the follow-up announces here; the caller announces its own run.
+    assert ("targets", "STORM") in published
 
 
 async def test_failed_apply_still_accepts_the_result(monkeypatch):
