@@ -246,20 +246,21 @@ async def _cmd_question(session, authz, rest, *, cfg, bot_token, bot_user_id,
         return
 
     from . import slack
-    from .slackchat import Incoming, handle
+    from .slackchat import Incoming, handle, sanitise_outgoing
 
     # A visible root for the thread, so the answer has somewhere to hang
     # and the room sees what was asked. Ephemeral would thread under
     # nothing.
     head = await slack.post(bot_token, channel_id,
-                            f":question: <@{user_id}> asked: {q}")
+                            f":question: <@{user_id}> asked: {sanitise_outgoing(q)}")
     thread = head.ts or None
     inc = Incoming(channel=channel_id, ts=head.ts or "",
                    thread_ts=head.ts or "", user=user_id, text=q,
                    history=[{"user": user_id, "text": q}])
     answer = await handle(inc, bot_token, bot_user_id, cfg)
     if answer:
-        await slack.post(bot_token, channel_id, answer, thread_ts=thread)
+        await slack.post(bot_token, channel_id, sanitise_outgoing(answer),
+                         thread_ts=thread)
     # Nothing ephemeral: the thread carries the whole exchange.
 
 
