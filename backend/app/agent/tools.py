@@ -2451,7 +2451,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def apply_lookup_results(**_) -> dict:
         """Apply the lookup results that are not in doubt. Report the rest."""
-        from ..routers.enumerate import apply_auto, lookup_decisions
+        from ..routers.enumerate import apply_auto, applying, lookup_decisions
         if pid is None or project is None:
             return {"error": "applying lookup results needs one engagement "
                              "in view; pick a project and ask again"}
@@ -2460,8 +2460,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
         # path could disagree about what scope allows, that difference
         # would be the bug, and sharing the function is the only way to
         # be sure there is no difference to find.
-        report = await apply_auto(session, project)
-        await session.commit()
+        async with applying(pid):
+            report = await apply_auto(session, project)
+            await session.commit()
 
         # What is LEFT is reported, never guessed at. An agent quietly
         # deciding which of four hostnames takes over an address-named
