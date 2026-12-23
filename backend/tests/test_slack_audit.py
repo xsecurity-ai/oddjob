@@ -2,6 +2,8 @@
 
 Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_slack_audit.py`.
 """
+import csv
+import io
 import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -15,7 +17,15 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 
 from app import slackcmd
 from app.db import DATABASE_URL, engine
-from app.models import AuditEvent, Base, GhostIpHistory, Project, User
+from app.models import (
+    AuditEvent,
+    Base,
+    GhostIpHistory,
+    Project,
+    User,
+    UserSlackIdentity,
+)
+from app.slack import workspace_key
 from app.slackchat import Authz
 from app.slackcmd import _cmd_audit, parse_since
 
@@ -34,7 +44,9 @@ async def db():
             await conn.run_sync(lambda c: Base.metadata.create_all(c, checkfirst=False))
         now = datetime.now(UTC)
         async with make_session() as s:
-            pr, other = Project(code="AUD", name="Audit"), Project(code="ELSE", name="Else")
+            born = now - timedelta(days=30)
+            pr = Project(code="AUD", name="Audit", created_at=born)
+            other = Project(code="ELSE", name="Else", created_at=born)
             user = User(username="auditor")
             s.add_all([pr, other, user])
             await s.flush()
@@ -106,3 +118,44 @@ async def test_actor_and_cap(db, monkeypatch):
     capped = await run(db, "events")
     assert "(2, newest first)" in capped and "1 more" in capped
     assert "_Usage:_" in await run(db, "nonsense")
+
+
+async def add_event(db, **kw):
+    async with db[0]() as s:
+        s.add(AuditEvent(source="ui", action="vuln.triage", project_code="AUD",
+                         **{"at": datetime.now(UTC), "username": "alice", **kw}))
+        await s.commit()
+
+
+async def test_a_reused_code_does_not_inherit_history(db):
+    await add_event(db, at=datetime.now(UTC) - timedelta(days=40), username="former",
+                    detail="previous engagement")
+    assert "previous engagement" not in await run(db, "events")
+    assert "No audit events" in await run(db, "actor former")
+
+
+async def test_events_are_real_csv(db):
+    note = 'first, "quoted"\nsecond'
+    await add_event(db, detail=note)
+    out = await run(db, "events")
+    rows = list(csv.reader(io.StringIO(out.split("```")[1].strip())))
+    assert rows[1][4] == note
+
+
+async def test_actor_accepts_a_slack_mention(db):
+    async with db[0]() as s:
+        alice = User(username="alice")
+        s.add(alice)
+        await s.flush()
+        s.add(UserSlackIdentity(user_id=alice.id, workspace_key=workspace_key("xoxb-t"),
+                                handle="al", slack_user_id="U7",
+                                confirmed_at=datetime.now(UTC)))
+        await s.commit()
+    make_session, pr, user = db
+    authz = Authz(ok=True, user=user, project=pr, role="admin")
+    async with make_session() as s:
+        for mention in ("<@U7>", "<@U7|al>", "<@U7|Al Smith>"):
+            out = await _cmd_audit(s, authz, f"actor {mention} 24h", bot_token="xoxb-t")
+            assert "by `alice`" in out and "#5" in out
+        out = await _cmd_audit(s, authz, "actor <@U8>", bot_token="xoxb-t")
+    assert "not linked" in out

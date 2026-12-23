@@ -346,6 +346,8 @@ def sanitise_outgoing(text: str) -> str:
     # breaking the opener leaves it as text. `<url|label>` links, which
     # have no `!`, are untouched.
     t = t.replace("<!", "<​!")
+    # `<<@U1>>` splices back into a live mention, as above.
+    t = t.replace("<@", "<​@")
     t = t.replace("@here", "@​here").replace("@channel", "@​channel")
     t = t.replace("@everyone", "@​everyone")
     return t.strip()[:3500]

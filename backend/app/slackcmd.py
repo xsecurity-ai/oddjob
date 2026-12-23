@@ -203,7 +203,8 @@ async def on_command(payload: dict, bot_token: str, bot_user_id: str | None,
                                   response_url=response_url)
             elif sub == "audit":
                 await _respond(response_url,
-                               await _cmd_audit(session, authz, rest))
+                               await _cmd_audit(session, authz, rest,
+                                                bot_token=bot_token))
             elif sub == "tasks":
                 await _respond(response_url,
                                await _cmd_tasks(session, authz, rest, base))
@@ -413,10 +414,14 @@ async def _cmd_get_vuln_by_id(session, authz, rest, base) -> str:
         d = v.description.strip()
         lines.append(d[:1500] + ("\n…(truncated — see Oddjob)"
                                  if len(d) > 1500 else ""))
+    from .slackchat import sanitise_outgoing
+
+    # Posted to the channel: stored finding text must not ping anyone.
+    out = sanitise_outgoing("\n".join(lines))
     link = _ui_vuln(base, pr.code, v.id)
     if link:
-        lines.append(f"<{link}|open #{v.id} in Oddjob>")
-    return "\n".join(lines)
+        out += f"\n<{link}|open #{v.id} in Oddjob>"
+    return out
 
 
 # ====================================================================
@@ -811,8 +816,8 @@ def _age_text(seconds: float | None) -> str:
     return f"{s // 86400}d"
 
 
-async def _health_instance(session) -> list[str]:
-    """Version, uptime, database reachability and latency."""
+async def _health_instance(session) -> tuple[str, bool]:
+    """(version/uptime/database line, database reachable)."""
     import time
     from datetime import UTC, datetime
 
@@ -822,13 +827,15 @@ async def _health_instance(session) -> list[str]:
     from .version import VERSION
 
     up = (datetime.now(UTC) - STARTED_AT).total_seconds()
+    ok = True
     try:
         t0 = time.perf_counter()
         await session.execute(select(1))
         db = f"ok ({(time.perf_counter() - t0) * 1000:.1f} ms)"
     except Exception as e:                           # noqa: BLE001
         db = f":red_circle: unreachable ({type(e).__name__})"
-    return [f"*Oddjob* `{VERSION}` · up {_age_text(up)} · database {db}"]
+        ok = False
+    return f"*Oddjob* `{VERSION}` · up {_age_text(up)} · database {db}", ok
 
 
 async def _health_ghost_rows(session, project_id: int):
@@ -877,7 +884,11 @@ async def _cmd_health(session, authz, rest, base) -> str:
     if arg not in ("", "all"):
         return "_Usage:_ `/oddjob health` or `/oddjob health all` (site admins)."
 
-    lines = await _health_instance(session)
+    line, db_ok = await _health_instance(session)
+    if not db_ok:
+        # Querying on would raise and lose the diagnosis.
+        return f"{line}\nBacklog and Ghost data unavailable."
+    lines = [line]
     now = datetime.now(UTC)
 
     if arg == "all":
@@ -893,6 +904,7 @@ async def _cmd_health(session, authz, rest, base) -> str:
         for pr in projects:
             rows = await _health_ghost_rows(session, pr.id)
             if not rows:
+                lines.append(f"• *{pr.code}*: 0 ghost(s)")
                 continue
             by: dict[str, int] = {}
             for _a, st, _r, _q in rows:
@@ -927,7 +939,7 @@ async def _cmd_health(session, authz, rest, base) -> str:
                 flags.append(f":warning: no heartbeat for {_age_text(age)}")
             row = (f"• `{a.name}` · {st} · {a.version or 'unknown version'} · "
                    f"beat {_age_text(age)} ago · {running} running / {queued} queued · "
-                   f"{a.last_ip or 'no IP'}")
+                   f"egress IP {a.outbound_ip or 'unknown'}")
             if flags:
                 row += " · " + " · ".join(flags)
             lines.append(row)
@@ -960,6 +972,22 @@ async def _post_or_reply(bot_token, channel_id, response_url, text, *,
     return posted
 
 
+#: A `response_url` takes five replies; long text is truncated by Slack.
+_REPLY_CHARS = 30_000
+
+
+async def _respond_batched(response_url: str, lead: str, blocks: list[str]) -> None:
+    """Privately deliver what could not be posted, in as few replies as fit."""
+    chunks = [lead]
+    for block in blocks:
+        if len(chunks[-1]) + len(block) + 2 > _REPLY_CHARS:
+            chunks.append(block)
+        else:
+            chunks[-1] += "\n\n" + block
+    for chunk in chunks[:5]:
+        await _respond(response_url, chunk)
+
+
 async def _cmd_vuln_thread(session, authz, rest, base, *, bot_token,
                            channel_id, user_id, response_url) -> None:
     """`/oddjob vuln <id>`: the finding as a channel message, so the room
@@ -980,6 +1008,8 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
     positives before the rest."""
     from sqlalchemy import select
 
+    from . import slack
+    from .addresses import normalise_address, targets_sharing
     from .models import Target, Vuln
     from .targetshare import in_project
 
@@ -989,13 +1019,26 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
         return
     pr = authz.project
     q = select(Target).where(in_project(pr.id))
+    ip = None if key.isdigit() else normalise_address(key)
     q = q.where(Target.id == int(key)) if key.isdigit() else \
-        q.where(Target.host == key.lower())
-    target = (await session.execute(q.limit(1))).scalar_one_or_none()
-    if target is None:
+        q.where(Target.host == (ip or key.lower()))
+    found = {t.id: t for t in (await session.execute(q)).scalars()}
+    if ip:
+        # A named target keeps its addresses apart from `host`.
+        found.update({t.id: t for t in await targets_sharing(session, pr.id, ip)})
+    if not found:
         await _respond(response_url,
                        f"No target `{key}` in *{pr.code}* (or it is not yours to see).")
         return
+    if len(found) > 1:
+        names = [f"• `{t.id}` — `{t.host}`" for t in
+                 sorted(found.values(), key=lambda t: t.host)]
+        more = [f"_…and {len(names) - 20} more._"] if len(names) > 20 else []
+        await _respond(response_url, "\n".join(
+            [f"{len(names)} targets answer at `{key}`. Run `/oddjob vulns <target-id>`:",
+             *names[:20], *more]))
+        return
+    target = next(iter(found.values()))
     vulns = (await session.execute(
         select(Vuln.id, Vuln.severity, Vuln.triage)
         .where(Vuln.target_id == target.id))).all()
@@ -1004,22 +1047,30 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
         return
     vulns.sort(key=lambda r: (_SEV_RANK.get(r.severity, 9),
                               _TRIAGE_RANK.get(r.triage, 9), r.id))
-    head = await _post_or_reply(
-        bot_token, channel_id, response_url,
-        f"<@{user_id}> asked: *{len(vulns)} finding(s) on `{target.host}`* "
-        f"({pr.code}). Details in the thread; reply there to ask about them.")
-    if not head.ok:
-        return
-    for r in vulns[:VULNS_THREAD_PAGE]:
-        await _post_or_reply(bot_token, channel_id, response_url,
-                             await _cmd_get_vuln_by_id(session, authz, str(r.id), base),
-                             thread_ts=head.ts)
+    summary = f"*{len(vulns)} finding(s) on `{target.host}`* ({pr.code})"
+    details = [await _cmd_get_vuln_by_id(session, authz, str(r.id), base)
+               for r in vulns[:VULNS_THREAD_PAGE]]
     if len(vulns) > VULNS_THREAD_PAGE:
         link = _ui_target(base, pr.code, target.host)
-        more = f"…and {len(vulns) - VULNS_THREAD_PAGE} more"
-        await _post_or_reply(bot_token, channel_id, response_url,
-                             f"_{more}_" + (f" — <{link}|open in Oddjob>" if link else "."),
-                             thread_ts=head.ts)
+        details.append(f"_…and {len(vulns) - VULNS_THREAD_PAGE} more_"
+                       + (f" — <{link}|open in Oddjob>" if link else "."))
+    head = await slack.post(
+        bot_token, channel_id,
+        f"<@{user_id}> asked: {summary}. Details in the thread; reply there "
+        "to ask about them.")
+    if not head.ok:
+        await _respond_batched(
+            response_url, f"{summary}\n_(could not post to the channel: {head.error})_",
+            details)
+        return
+    for i, text in enumerate(details):
+        posted = await slack.post(bot_token, channel_id, text, thread_ts=head.ts)
+        if not posted.ok:
+            await _respond_batched(
+                response_url,
+                f"{summary}\n_(could not post to the thread: {posted.error}. These "
+                "were not posted there.)_", details[i:])
+            return
 
 
 # ====================================================================
@@ -1031,17 +1082,22 @@ _TASKS_USAGE = ("_Usage:_ `/oddjob tasks` · `tasks queue [kind]` · `tasks runn
                 "`tasks failed [hours]` · `tasks ghost <name>`")
 
 
-def _task_subject(args: str | None) -> str:
+def _task_subject(kind: str, args: str | None) -> str:
     """The target a task was sent at, read from its JSON args."""
     import json
+
+    from . import browserkinds
     try:
         a = json.loads(args or "{}")
     except (TypeError, ValueError):
         return "?"
     if not isinstance(a, dict):
         return "?"
-    targets = a.get("targets") or ([a["target"]] if a.get("target") else []) \
-        or ([a["url"]] if a.get("url") else [])
+    a = browserkinds.task_args(kind, a)  # replay URLs are cut to their origin
+    one = next((a[k] for k in ("target", "domain", "url", "dest_url", "host")
+                if a.get(k)), None)
+    targets = a.get("targets") or a.get("domains") or a.get("urls") \
+        or ([one] if one else [])
     if not targets:
         return "-"
     first = str(targets[0])[:80]
@@ -1055,6 +1111,22 @@ def _task_age(dt, now) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return _age_text((now - dt).total_seconds())
+
+
+async def _task_page(session, where, order, *extra):
+    """-> (total, first page). Result bodies run to megabytes: never load them."""
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import load_only
+
+    from .models import AgentTask as T
+
+    total = int(await session.scalar(
+        select(func.count()).select_from(T).where(*where)) or 0)
+    q = (select(T, *extra).where(*where).order_by(*order).limit(TASKS_MAX_ROWS)
+         .options(load_only(T.kind, T.args, T.agent_id, T.priority, T.status,
+                            T.created_at, T.claimed_at, T.started_at,
+                            T.finished_at, raiseload=True)))
+    return total, (await session.execute(q)).all()
 
 
 def _cap(lines: list[str], rows: int) -> list[str]:
@@ -1083,7 +1155,7 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
 
     def row(t) -> str:
         who = names.get(t.agent_id, "pool") if t.agent_id else "pool"
-        return f"`#{t.id}` · {t.kind} · {_task_subject(t.args)} · {who}"
+        return f"`#{t.id}` · {t.kind} · {_task_subject(t.kind, t.args)} · {who}"
 
     if view == "":
         day = now - timedelta(hours=24)
@@ -1120,30 +1192,34 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
 
     if view == "queue":
         kind = words[1].lower() if len(words) > 1 else None
-        order = await queue_order(session, pr.id)
-        ids = [o[0] for o in order]
-        q = select(AgentTask).where(AgentTask.id.in_(ids)) if ids else None
-        tasks = {t.id: t for t in (await session.execute(q)).scalars()} if q is not None else {}
-        listed = [tasks[i] for i in ids if i in tasks and (kind is None or tasks[i].kind == kind)]
-        if not listed:
+        ids = [o[0] for o in await queue_order(session, pr.id)]
+        if kind and ids:
+            of_kind = set((await session.execute(select(AgentTask.id).where(
+                AgentTask.project_id == pr.id, AgentTask.status == "queued",
+                AgentTask.kind == kind))).scalars())
+            ids = [i for i in ids if i in of_kind]
+        if not ids:
             return f"Nothing queued in *{pr.code}*" + (f" of kind `{kind}`." if kind else ".")
+        _, page = await _task_page(
+            session, [AgentTask.id.in_(ids[:TASKS_MAX_ROWS])], [])
+        tasks = {r[0].id: r[0] for r in page}
         lines = [f"*Queued in {pr.code}*" + (f" (`{kind}`)" if kind else "")
-                 + f": {len(listed)}, in dispatch order"]
+                 + f": {len(ids)}, in dispatch order"]
         lines += [f"• {row(t)} · {level_name(t.priority)} · {_task_age(t.created_at, now)} old"
-                  for t in listed[:TASKS_MAX_ROWS]]
-        return "\n".join(_cap(lines, len(listed)))
+                  for t in (tasks[i] for i in ids[:TASKS_MAX_ROWS] if i in tasks)]
+        return "\n".join(_cap(lines, len(ids)))
 
     if view == "running":
-        listed = (await session.execute(
-            select(AgentTask).where(AgentTask.project_id == pr.id,
-                                    AgentTask.status.in_(("claimed", "running")))
-            .order_by(AgentTask.claimed_at, AgentTask.id))).scalars().all()
-        if not listed:
+        total, page = await _task_page(
+            session, [AgentTask.project_id == pr.id,
+                      AgentTask.status.in_(("claimed", "running"))],
+            [AgentTask.claimed_at, AgentTask.id])
+        if not total:
             return f"Nothing running in *{pr.code}*."
-        lines = [f"*Running in {pr.code}:* {len(listed)}"]
+        lines = [f"*Running in {pr.code}:* {total}"]
         lines += [f"• {row(t)} · started {_task_age(t.started_at or t.claimed_at, now)} ago"
-                  for t in listed[:TASKS_MAX_ROWS]]
-        return "\n".join(_cap(lines, len(listed)))
+                  for (t,) in page]
+        return "\n".join(_cap(lines, total))
 
     if view == "failed":
         hours = 24
@@ -1151,38 +1227,45 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
             if not words[1].isdigit() or not 1 <= int(words[1]) <= 24 * 30:
                 return "_Usage:_ `/oddjob tasks failed [hours]` (1–720)."
             hours = int(words[1])
-        listed = (await session.execute(
-            select(AgentTask).where(AgentTask.project_id == pr.id,
-                                    AgentTask.status == "failed",
-                                    AgentTask.finished_at >= now - timedelta(hours=hours))
-            .order_by(AgentTask.finished_at.desc()))).scalars().all()
-        if not listed:
+        # Only the end of the error is shown, so only the end is fetched.
+        tail = func.right(func.coalesce(
+            func.nullif(AgentTask.error, ""), AgentTask.stderr, ""), 2000)
+        total, page = await _task_page(
+            session, [AgentTask.project_id == pr.id, AgentTask.status == "failed",
+                      AgentTask.finished_at >= now - timedelta(hours=hours)],
+            [AgentTask.finished_at.desc()], tail)
+        if not total:
             return f"No failed tasks in *{pr.code}* in the last {hours} h."
-        lines = [f"*Failed in {pr.code}, last {hours} h:* {len(listed)}"]
-        for t in listed[:TASKS_MAX_ROWS]:
-            err = (t.error or t.stderr or "").strip().splitlines()
+        lines = [f"*Failed in {pr.code}, last {hours} h:* {total}"]
+        for t, text in page:
+            err = text.strip().splitlines()
             last = err[-1][:160] if err else "no error recorded"
             lines.append(f"• {row(t)} · {_task_age(t.finished_at, now)} ago · _{last}_")
-        return "\n".join(_cap(lines, len(listed)))
+        return "\n".join(_cap(lines, total))
 
     if view == "ghost":
-        name = words[1] if len(words) > 1 else ""
+        # Ghost names may hold spaces and need not be unique.
+        name = rest.split(maxsplit=1)[1].strip() if len(words) > 1 else ""
         if not name:
             return "_Usage:_ `/oddjob tasks ghost <name>`"
-        agent = (await session.execute(
-            select(Agent).where(Agent.project_id == pr.id, Agent.name == name)
-        )).scalar_one_or_none()
-        if agent is None:
+        ids = list((await session.execute(
+            select(Agent.id).where(Agent.project_id == pr.id, Agent.name == name)
+            .order_by(Agent.id))).scalars())
+        if not ids:
             return f"No Ghost `{name}` in *{pr.code}*."
-        listed = (await session.execute(
-            select(AgentTask).where(AgentTask.agent_id == agent.id,
-                                    AgentTask.status.in_(("queued", "claimed", "running")))
-            .order_by(AgentTask.status.desc(), AgentTask.id))).scalars().all()
-        if not listed:
-            return f"`{name}` has nothing queued or running."
-        lines = [f"*{name}:* {len(listed)} queued or running"]
-        lines += [f"• {row(t)} · {t.status}" for t in listed[:TASKS_MAX_ROWS]]
-        return "\n".join(_cap(lines, len(listed)))
+        total, page = await _task_page(
+            session, [AgentTask.agent_id.in_(ids),
+                      AgentTask.status.in_(("queued", "claimed", "running"))],
+            [AgentTask.status.desc(), AgentTask.id])
+        shared = (f" ({len(ids)} Ghosts share this name: "
+                  f"{', '.join(f'ghost {i}' for i in ids)})") if len(ids) > 1 else ""
+        if not total:
+            return f"`{name}` has nothing queued or running{shared}."
+        lines = [f"*{name}:* {total} queued or running{shared}"]
+        lines += [f"• {row(t)} · {t.status}"
+                  + (f" · ghost {t.agent_id}" if len(ids) > 1 else "")
+                  for (t,) in page]
+        return "\n".join(_cap(lines, total))
 
     return _TASKS_USAGE
 
@@ -1222,7 +1305,7 @@ def _csv_block(header: str, rows: list[str], total: int) -> str:
     return f"```\n{body}\n```{more}"
 
 
-async def _cmd_audit(session, authz, rest) -> str:
+async def _cmd_audit(session, authz, rest, *, bot_token: str = "") -> str:
     """`/oddjob audit …` for the channel's project.
 
     `ips` needs read-only access. `events` and `actor` reveal who did
@@ -1230,6 +1313,9 @@ async def _cmd_audit(session, authz, rest) -> str:
     audit retention window (`audit.DEFAULT_RETAIN_DAYS` unless configured);
     Ghost IP history is durable.
     """
+    import csv
+    import io
+    import re
     from datetime import UTC, datetime
 
     from sqlalchemy import select
@@ -1243,8 +1329,11 @@ async def _cmd_audit(session, authz, rest) -> str:
     words = rest.split()
     view = words[0].lower() if words else ""
 
-    def esc(v) -> str:
-        return str(v if v is not None else "").replace(",", " ").replace("`", "'")
+    def csv_row(*values) -> str:
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="").writerow(
+            str(v if v is not None else "").replace("`", "'") for v in values)
+        return buf.getvalue()
 
     if view == "ips":
         if not _need(authz.role, "readonly"):
@@ -1259,9 +1348,10 @@ async def _cmd_audit(session, authz, rest) -> str:
                         r.released_at.replace(tzinfo=UTC)) >= since]
         if not rows:
             return f"No Ghost IPs recorded for *{pr.code}*" + (" in that window." if since else ".")
-        lines = [f"{esc(r.ghost_name)},{esc(r.ip)},"
-                 f"{r.allocated_at.isoformat() if r.allocated_at else ''},"
-                 f"{r.released_at.isoformat() if r.released_at else 'active'}" for r in rows]
+        lines = [csv_row(r.ghost_name, r.ip,
+                         r.allocated_at.isoformat() if r.allocated_at else "",
+                         r.released_at.isoformat() if r.released_at else "active")
+                 for r in rows]
         return (f"*Ghost IPs for {pr.code}* ({len(rows)}):\n"
                 + _csv_block("ghost,ip,allocated_at,released_at", lines, len(rows)))
 
@@ -1273,7 +1363,21 @@ async def _cmd_audit(session, authz, rest) -> str:
         if view == "actor":
             if not rest_words:
                 return _AUDIT_USAGE
-            actor = rest_words.pop(0).lstrip("@")
+            actor = rest_words.pop(0)
+            mention = re.match(r"<@([A-Z0-9]+)[|>]", actor)
+            if mention:
+                # A display label may hold spaces and spill into later words.
+                while ">" not in actor and rest_words:
+                    actor = rest_words.pop(0)
+                from .slack import workspace_key
+                from .slackchat import resolve_actor
+                user = await resolve_actor(session, workspace_key(bot_token),
+                                           mention[1])
+                if user is None:
+                    return "That Slack user is not linked to an Oddjob account."
+                actor = user.username
+            else:
+                actor = actor.lstrip("@")
         since = None
         action = None
         for w in rest_words:
@@ -1284,7 +1388,10 @@ async def _cmd_audit(session, authz, rest) -> str:
                 action = w
             else:
                 return _AUDIT_USAGE
-        q = (select(AuditEvent).where(AuditEvent.project_code == pr.code)
+        # A code can be reused after a delete, and audit rows outlive their
+        # project: nothing older than this one is its history.
+        q = (select(AuditEvent).where(AuditEvent.project_code == pr.code,
+                                      AuditEvent.at >= pr.created_at)
              .order_by(AuditEvent.at.desc(), AuditEvent.id.desc()))
         if since is not None:
             q = q.where(AuditEvent.at >= since)
@@ -1303,8 +1410,8 @@ async def _cmd_audit(session, authz, rest) -> str:
             who = f" by `{actor}`" if actor else ""
             return (f"No audit events{who} for *{pr.code}* in that window. Events are "
                     f"kept {DEFAULT_RETAIN_DAYS} days by default.")
-        lines = [f"{e.at.isoformat(timespec='seconds')},{esc(e.username)},{esc(e.source)},"
-                 f"{esc(e.action)},{esc((e.detail or '')[:120])}" for e in events]
+        lines = [csv_row(e.at.isoformat(timespec="seconds"), e.username, e.source,
+                         e.action, (e.detail or "")[:120]) for e in events]
         title = f"*Audit for {pr.code}*" + (f" by `{actor}`" if actor else "") + \
             (f", action `{action}*`" if action else "") + f" ({total}, newest first):\n"
         return title + _csv_block("at,user,source,action,detail", lines, total)
@@ -1370,7 +1477,7 @@ async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] 
                     else "No open findings to draft from.")
         return ids
     try:
-        ids = [int(x) for x in pick.replace(" ", "").split(",") if x]
+        ids = [int(x) for x in pick.split(",")]
     except ValueError:
         return _REPORT_USAGE
     if not ids or len(ids) > MAX_FINDINGS:
@@ -1381,6 +1488,9 @@ async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] 
 def report_summary(detail, base: str | None, code: str) -> str:
     """The thread reply for a finished draft: sections, size and lint."""
     import re
+
+    from .slackchat import sanitise_outgoing
+
     heads = [m.group(1).strip() for m in
              re.finditer(r"^#{1,2}\s+(.+)$", detail.markdown or "", re.M)][:15]
     lines = [f"*Draft ready:* {detail.title} (report #{detail.number or detail.id})"]
@@ -1392,9 +1502,10 @@ def report_summary(detail, base: str | None, code: str) -> str:
         msg = issue.get("message") if isinstance(issue, dict) else str(issue)
         if msg:
             lines.append(f"• {str(msg)[:200]}")
+    out = sanitise_outgoing("\n".join(lines))
     if base:
-        lines.append(f"<{base.rstrip('/')}/projects/{code.upper()}/reports|open Reports in Oddjob>")
-    return "\n".join(lines)
+        out += f"\n<{base.rstrip('/')}/projects/{code.upper()}/reports|open Reports in Oddjob>"
+    return out
 
 
 async def _link_report_thread(session, channel: str, thread: str, report_id: int) -> bool:
@@ -1425,6 +1536,7 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
     from fastapi import HTTPException
 
     from .routers.reports_draft import DraftReport, create_draft
+    from .slackchat import sanitise_outgoing
 
     pr = authz.project
     words = rest.split()
@@ -1458,8 +1570,8 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
     title = " ".join(title_words)[:200] or f"{match[1]} — {pr.code}"
     parent = await _post_or_reply(
         bot_token, channel_id, response_url,
-        f"<@{user_id}> is drafting a *{match[1]}* report from {len(ids)} finding(s)… "
-        "the result will be in this thread.")
+        f"<@{user_id}> is drafting a *{sanitise_outgoing(match[1])}* report "
+        f"from {len(ids)} finding(s)… the result will be in this thread.")
     thread = parent.ts if parent.ok else None
     try:
         detail = await create_draft(
@@ -1470,12 +1582,16 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
             text += ("\n_Reply in this thread with what to change "
                      "(e.g. \"make the summary shorter\") and I will save a new revision._")
     except HTTPException as e:
-        text = f"Could not draft the report: {e.detail}"
+        text = sanitise_outgoing(f"Could not draft the report: {e.detail}")
     except Exception as e:                                # noqa: BLE001
         log.exception("slack report draft failed")
         text = f"Could not draft the report ({type(e).__name__})."
     if thread:
-        await _post_or_reply(bot_token, channel_id, response_url, text, thread_ts=thread)
+        posted = await _post_or_reply(bot_token, channel_id, response_url, text,
+                                      thread_ts=thread)
+        if not posted.ok:
+            await _respond(response_url,
+                           f"{text}\n_(could not post to the thread: {posted.error})_")
     else:
         await _respond(response_url, text)
 
