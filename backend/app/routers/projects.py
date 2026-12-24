@@ -501,7 +501,8 @@ async def create_project(body: ProjectCreateFull,
             asked = sorted(await slack.targets_for(session, pr))
             made = await slack.ensure_channel(token, pr.slack_channel, private)
             # Moved while Slack answered: that id belongs to the old place.
-            if made.ok and await slack.destinations_now(session, pr) == asked:
+            if (made.ok and (token, pr.slack_channel.strip()) in asked
+                    and await slack.destinations_now(session, pr) == asked):
                 # Creating it IS the verification -- Slack just handed over
                 # the id -- so record it here exactly as the settings path
                 # does. Dropping it left the row reading "never checked"
@@ -1978,7 +1979,8 @@ async def write_slack_config(body: SlackConfigIn,
         asked = sorted(dests)
         r = await slack.ensure_channel(token, out.channel, out.private)
         # Moved while Slack answered: that id belongs to the old place.
-        if r.ok and await slack.destinations_now(session, pr) == asked:
+        if (r.ok and (token, out.channel) in asked
+                and await slack.destinations_now(session, pr) == asked):
             # Creating it IS the verification — Slack just told us the
             # id — so the row is marked without a second round trip.
             pr.slack_channel_id = r.channel

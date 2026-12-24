@@ -1113,7 +1113,12 @@ async def announce(session, project, text: str,
     except Exception as e:                       # noqa: BLE001
         log.warning("could not resolve slack destinations: %s", e)
         return []
-    return [await post(tok, ch, text, thread_ts=thread) for tok, ch in dests]
+    sent: list[Posted] = []
+    for tok, ch in dests:
+        if sent and await disabled_now(session, project):   # thrown mid-send
+            break
+        sent.append(await post(tok, ch, text, thread_ts=thread))
+    return sent
 
 
 # ------------------------------------------------- the target digest
@@ -1512,9 +1517,12 @@ async def announce_finding(session, project, *, severity: str, host: str,
                         getattr(project, "code", None), vuln_id)
     results = []
     for tok, ch in await targets_for(session, project):
+        # Checked before every message: the switch can be thrown mid-send.
+        if results and await disabled_now(session, project):
+            break
         head = await post(tok, ch, finding_line(severity, host, title))
         results.append(head)
-        if head.ok and head.ts:
+        if head.ok and head.ts and not await disabled_now(session, project):
             results.append(await post(
                 tok, head.channel or ch,
                 finding_thread(port, protocol, detail, url, link),
