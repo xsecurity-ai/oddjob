@@ -6697,7 +6697,7 @@ class DecepticonLink(Base, TimestampMixin):
 class DecepticonFile(Base, TimestampMixin):
     """One file of a synced engagement folder, deflated."""
     __tablename__ = "decepticon_files"
-    __table_args__ = (UniqueConstraint("project_id", "engagement", "path",
+    __table_args__ = (UniqueConstraint("project_id", "path_hash",
                                        name="uq_decepticon_file"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -6705,6 +6705,8 @@ class DecepticonFile(Base, TimestampMixin):
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     engagement: Mapped[str] = mapped_column(String(120))
     path: Mapped[str] = mapped_column(String(700))
+    #: sha256 of engagement and path, which together can pass a btree's limit.
+    path_hash: Mapped[str] = mapped_column(String(64))
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
     note: Mapped[str] = mapped_column(String(200), default="stored")

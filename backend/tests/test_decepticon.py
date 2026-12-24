@@ -43,10 +43,10 @@ def test_a_folder_syncs_into_one_project_and_credentials_stay_home(tmp_path):
 
         # No target yet: kept, and offered again on the next pass.
         assert client.sync(BASE, token, folder)[0] == 3
-        assert client.sync(BASE, token, folder)[0] == 1
+        assert client.sync(BASE, token, folder)[0] == 2       # finding and timeline
         r = web.post("/api/targets?project=DCPT", json={"host": "web.acme.example"})
         assert r.status_code < 300, r.text
-        assert client.sync(BASE, token, folder)[0] == 1
+        assert client.sync(BASE, token, folder)[0] == 2
         assert client.sync(BASE, token, folder)[0] == 0
 
         state = web.get("/api/projects/DCPT/decepticon").json()
@@ -70,3 +70,12 @@ def test_frontmatter_reads_json_values():
 
     meta, body = frontmatter(FINDING)
     assert meta["assets"][0].startswith("web.acme") and body.startswith("## Summary")
+
+
+def test_tokens_are_blanked_and_only_this_machine_may_use_plain_http():
+    made_up = [p + "A" * 30 for p in ("ghost_", "ghp_", "sk-", "github_pat_", "msk_")]
+    for token in made_up:
+        assert client.SECRET.sub(b"[redacted]", token.encode()) == b"[redacted]", token
+    assert client.safe_server("http://127.0.0.1:8000") and client.safe_server("https://a.example")
+    for url in ("http://localhost.acme.example", "http://127.0.0.1.acme.example", "ftp://x"):
+        assert not client.safe_server(url), url

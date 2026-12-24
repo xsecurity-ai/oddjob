@@ -506,7 +506,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
       </Paper>
 
       <ProjectSlackCard project={data.project.code} />
-      <DecepticonCard project={data.project.code} />
+      <DecepticonCard key={data.project.code} project={data.project.code} />
         </>) },
         /* Its own section, next to Scope, because they are the two
            halves of one document: the scope list says which hosts,

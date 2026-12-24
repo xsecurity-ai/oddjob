@@ -13,6 +13,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .hosts import canonical_ip
 from .models import LogbookEntry, Project, Target, Vuln
 from .targetshare import in_project
 from .vulnquery import scanner_says, upsert_vuln
@@ -20,6 +21,13 @@ from .vulnquery import scanner_says, upsert_vuln
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: One class, one quantifier: nothing for a crafted file to make it backtrack.
 _WORD = re.compile(r"[\w.-]+")
+_V6 = re.compile(r"[0-9A-Fa-f:.]+")
+
+
+def _clean(value) -> str:
+    """Text the database will take: JSON escapes can put a NUL back."""
+    return str(value).replace("\x00", "")
+
 #: Kept on a result so the client sends the file again once targets exist.
 UNMATCHED = "no matching target"
 
@@ -45,7 +53,8 @@ def frontmatter(text: str) -> tuple[dict, str]:
 
 async def _targets(session: AsyncSession, pr: Project, text: str) -> list[Target]:
     words = (w.strip(".-").lower() for w in _WORD.findall(text))
-    names = sorted({w for w in words if "." in w and "_" not in w})[:500]
+    v6 = (canonical_ip(w.rstrip(".")) for w in _V6.findall(text) if w.count(":") > 1)
+    names = sorted({w for w in words if "." in w and "_" not in w} | {a for a in v6 if a})[:500]
     if not names:
         return []
     return list((await session.execute(
@@ -61,10 +70,10 @@ def _assets(meta: dict, body: str) -> str:
     return found.group(1) if found else str(meta.get("title") or "")
 
 
-async def finding(session: AsyncSession, pr: Project, text: str) -> str:
+async def finding(session: AsyncSession, pr: Project, text: str, source: str) -> str:
     """File one `findings/*.md`. -> what happened, for the file's row."""
     meta, body = frontmatter(text)
-    title = str(meta.get("title") or "").strip()
+    title = _clean(meta.get("title") or "").strip()
     severity = str(meta.get("severity") or meta.get("cvss_severity") or "").lower()
     if not title or severity not in (*SEVERITIES, "informational"):
         return "stored"                     # notes and roll-ups, not a finding
@@ -82,9 +91,10 @@ async def finding(session: AsyncSession, pr: Project, text: str) -> str:
     targets = await _targets(session, pr, _assets(meta, body))
     if not targets:
         return UNMATCHED
-    key = str(meta.get("slug") or title).lower()
+    # Decepticon's own id, else the file: two findings may share a title.
+    key = str(meta.get("document_uuid") or source)
     external_id = "decepticon:" + hashlib.sha256(key.encode()).hexdigest()[:32]
-    verified = str(meta.get("verification_status") or "not stated")
+    verified = _clean(meta.get("verification_status") or "not stated")
     description = f"Imported from Decepticon (verification: {verified}).\n\n{body}"
 
     def amend(v: Vuln) -> None:
@@ -105,32 +115,38 @@ async def finding(session: AsyncSession, pr: Project, text: str) -> str:
 
 async def timeline(session: AsyncSession, pr: Project, text: str) -> str:
     """Log book entries for `timeline.jsonl` lines that name a target."""
-    added = 0
+    added, waiting = 0, False
     for line in text.splitlines():
         try:
             row = json.loads(line)
             named = " ".join(map(str, row.get("targets") or []))
         except (ValueError, TypeError, AttributeError):
             continue
-        for t in await _targets(session, pr, named):
+        matched = await _targets(session, pr, named)
+        wanted = row.get("targets") or []
+        waiting = waiting or len(matched) < len({str(w).lower() for w in wanted})
+        for t in matched:
             key = "dcp:" + hashlib.sha256(f"{pr.id}|{t.id}|{line}".encode()).hexdigest()[:48]
             if await session.scalar(select(LogbookEntry.id).where(LogbookEntry.auto_key == key)):
                 continue
-            action = str(row.get("technique") or row.get("summary") or "Decepticon activity")
-            detail = "\n\n".join(str(row[k]) for k in ("ts", "result", "summary", "evidence")
+            action = _clean(row.get("technique") or row.get("summary") or "Decepticon activity")
+            detail = "\n\n".join(_clean(row[k]) for k in ("ts", "result", "summary", "evidence")
                                  if row.get(k))
             session.add(LogbookEntry(
                 target_id=t.id, project_id=pr.id, source="system",
-                actor=f"decepticon:{row.get('agent') or 'agent'}"[:128],
+                actor=_clean(f"decepticon:{row.get('agent') or 'agent'}")[:128],
                 action=action[:200], outcome="info", detail=detail[:20000], auto_key=key))
             added += 1
+    if waiting:
+        return UNMATCHED                    # sent again until the targets exist
     return f"stored; {added} log book entr{'y' if added == 1 else 'ies'} added"
 
 
-async def apply(session: AsyncSession, pr: Project, path: str, data: bytes) -> str:
+async def apply(session: AsyncSession, pr: Project, engagement: str, path: str,
+                data: bytes) -> str:
     text = data.decode("utf-8", "replace").replace("\x00", "")
     if re.fullmatch(r"findings/[^/]+\.md", path):
-        return await finding(session, pr, text)
+        return await finding(session, pr, text, f"{engagement}/{path}")
     if path == "timeline.jsonl":
         return await timeline(session, pr, text)
     return "stored"

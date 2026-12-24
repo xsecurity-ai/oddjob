@@ -96,11 +96,13 @@ async def set_link(body: LinkIn, pr: Project = Depends(require_project("admin"))
 @router.get("/projects/{project}/decepticon/files", response_model=list[FileOut])
 async def list_files(pr: Project = Depends(require_project("user")),
                      session: AsyncSession = Depends(get_session),
-                     limit: int = Query(5000, ge=1, le=20000)):
+                     limit: int = Query(5000, ge=1, le=5000),
+                     offset: int = Query(0, ge=0)):
     rows = (await session.execute(
         select(DecepticonFile).options(defer(DecepticonFile.content))
         .where(DecepticonFile.project_id == pr.id)
-        .order_by(DecepticonFile.engagement, DecepticonFile.path).limit(limit))).scalars()
+        .order_by(DecepticonFile.engagement, DecepticonFile.path)
+        .offset(offset).limit(limit))).scalars()
     return [FileOut.model_validate(r, from_attributes=True) for r in rows]
 
 
@@ -110,7 +112,8 @@ async def download_file(file_id: int, pr: Project = Depends(require_project("use
     row = await session.get(DecepticonFile, file_id)
     if row is None or row.project_id != pr.id:
         raise HTTPException(404, "no such file")
-    name = re.sub(r"[^\w.-]", "_", row.path.rsplit("/", 1)[-1]) or "file"
+    # ASCII only: a response header cannot carry the rest.
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", row.path.rsplit("/", 1)[-1]) or "file"
     # Always a download: these are a target's responses, not pages to render.
     return Response(zlib.decompress(row.content), media_type="application/octet-stream",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -166,19 +169,23 @@ async def ingest(request: Request, engagement: str = Engagement,
     data = bytes(data)
 
     # One writer per project: two passes must not both insert a path.
+    token_hash = link.token_hash
     await session.refresh(link, with_for_update=True)
+    if not link.enabled or link.token_hash != token_hash:
+        raise HTTPException(401, "not a live Decepticon sync token")
     pr = await session.get(Project, link.project_id)
+    path_hash = _digest(f"{engagement}\x00{path}")
     row = await session.scalar(select(DecepticonFile).options(defer(DecepticonFile.content))
                                .where(DecepticonFile.project_id == pr.id,
-                                      DecepticonFile.engagement == engagement,
-                                      DecepticonFile.path == path))
+                                      DecepticonFile.path_hash == path_hash))
     total = await session.scalar(select(func.coalesce(func.sum(DecepticonFile.size), 0))
                                  .where(DecepticonFile.project_id == pr.id))
     if total - (row.size if row else 0) + len(data) > PROJECT_LIMIT:
         raise HTTPException(413, "this project's Decepticon storage is full")
-    note = await decepticon.apply(session, pr, path, data)
+    note = await decepticon.apply(session, pr, engagement, path, data)
     if row is None:
-        row = DecepticonFile(project_id=pr.id, engagement=engagement, path=path)
+        row = DecepticonFile(project_id=pr.id, engagement=engagement, path=path,
+                             path_hash=path_hash)
         session.add(row)
     row.sha256, row.size = hashlib.sha256(data).hexdigest(), len(data)
     row.content, row.note = zlib.compress(data, 6), note[:200]

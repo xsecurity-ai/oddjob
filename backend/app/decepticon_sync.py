@@ -26,8 +26,17 @@ MAX_BYTES = 16 * 1024 * 1024
 SKIP_DIRS = {"creds", "credentials", ".ssh", "__pycache__", "node_modules", ".git"}
 SKIP_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".env")
 SECRET = re.compile(
-    rb"(?:odc|msk)_[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}"
+    rb"(?:odc|msk|ghost|ghp|gho|ghs|ghu|github_pat|glpat|xox[abprs])[-_][A-Za-z0-9_-]{12,}"
+    rb"|\b(?:sk|rk)[-_][A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    rb"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}"
     rb"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
+
+
+def safe_server(url: str) -> bool:
+    """https, or plain http to this machine and nothing that merely looks like it."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" or (
+        parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1"))
 
 
 def files(folder: Path):
@@ -78,7 +87,7 @@ def main() -> int:
     if not token or not folder.is_dir():
         print("need ODDJOB_DECEPTICON_TOKEN and an existing --folder", file=sys.stderr)
         return 2
-    if not args.server.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+    if not safe_server(args.server):
         print("--server must be https", file=sys.stderr)
         return 2
     while True:

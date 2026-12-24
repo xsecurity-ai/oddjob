@@ -41,12 +41,14 @@ def upgrade() -> None:
                       nullable=False),
             sa.Column("engagement", sa.String(120), nullable=False),
             sa.Column("path", sa.String(700), nullable=False),
+            # The unique key: the two names together can pass a btree entry's limit.
+            sa.Column("path_hash", sa.String(64), nullable=False),
             sa.Column("sha256", sa.String(64), nullable=False),
             sa.Column("size", sa.Integer(), nullable=False),
             sa.Column("note", sa.String(200), nullable=False),
             sa.Column("content", sa.LargeBinary(), nullable=False),
             *stamps(),
-            sa.UniqueConstraint("project_id", "engagement", "path", name="uq_decepticon_file"))
+            sa.UniqueConstraint("project_id", "path_hash", name="uq_decepticon_file"))
         op.create_index("ix_decepticon_files_project_id", "decepticon_files", ["project_id"])
 
 
