@@ -4341,6 +4341,7 @@ async def required_tools(_: User = Depends(get_current_user)):
 
 @router.get("/queue", response_model=list[QueuedOut])
 async def list_queue(limit: int = Query(200, le=1000),
+                     offset: int = Query(0, ge=0),
                      pr: Project = Depends(require_project("readonly")),
                      _: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
@@ -4359,7 +4360,7 @@ async def list_queue(limit: int = Query(200, le=1000),
     used to be `ORDER BY id`, which was only true until the first
     priority task.
     """
-    order = (await taskqueue.queue_order(session, pr.id))[:limit]
+    order = (await taskqueue.queue_order(session, pr.id))[offset:offset + limit]
     byid = {t.id: t for t in (await session.execute(
         select(AgentTask).where(AgentTask.id.in_([o[0] for o in order]))))
         .scalars()} if order else {}
@@ -4371,7 +4372,7 @@ async def list_queue(limit: int = Query(200, le=1000),
             {t.requested_by for t in rows if t.requested_by}))))
         .scalars()} if rows else {}
     out = []
-    for n, (tid, qrank, brank, bsize) in enumerate(order, 1):
+    for n, (tid, qrank, brank, bsize) in enumerate(order, offset + 1):
         t = byid.get(tid)
         if t is None:
             continue
@@ -4512,6 +4513,7 @@ def _state(t: AgentTask) -> str:
 
 @router.get("/tasks", response_model=list[TaskRow])
 async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
+                             offset: int = Query(0, ge=0),
                              pr: Project = Depends(require_project("readonly")),
                              _: User = Depends(get_current_user),
                              session: AsyncSession = Depends(get_session)):
@@ -4549,7 +4551,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     rows = (await session.execute(
         select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
         .options(*heavy)
-        .order_by(AgentTask.id.desc()).limit(limit))).all()
+        .order_by(AgentTask.id.desc()).offset(offset).limit(limit))).all()
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
     who = {u.id: u.username for u in (await session.execute(
