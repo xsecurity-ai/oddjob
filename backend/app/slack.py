@@ -903,6 +903,22 @@ async def refresh_channels(session, projects) -> dict[int, str]:
     for tok in by_token:
         listings[tok] = await list_channels(tok)
 
+    # The listing took a while. An answer about a bot or channel that is no
+    # longer the destination must not be stored: it would undo whoever
+    # forgot it. Read in a session of its own, so nothing held here is stale.
+    from .db import SessionLocal
+    from .models import Project
+    stale = set()
+    async with SessionLocal() as fresh:
+        for pr in projects:
+            if pr in no_token:
+                continue
+            now = await fresh.get(Project, pr.id)
+            asked = [(tok, ch) for tok, rows in by_token.items()
+                     for p, ch in rows if p is pr]
+            if now is None or sorted(await targets_for(fresh, now)) != sorted(asked):
+                stale.add(pr.id)
+
     #: project id -> (state, id, error). Worst outcome across the
     #: project's destinations wins, missing being worse than unknown
     #: because it is actionable and unknown is not.
@@ -930,6 +946,9 @@ async def refresh_channels(session, projects) -> dict[int, str]:
             # stamping checked_at would claim a lookup that never
             # happened. The absent token is the finding.
             out[pr.id] = CHANNEL_NO_TOKEN
+            continue
+        if pr.id in stale:
+            out[pr.id] = CHANNEL_UNKNOWN
             continue
         state, cid, err = verdict.get(
             pr.id, (CHANNEL_UNKNOWN, None, "no destination resolved"))
