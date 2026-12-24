@@ -147,7 +147,29 @@ async def generate(provider: str, token: str, model: str, base_url: str | None,
             503, "The model provider could not complete this report draft.") from None
 
 
-def markdown(reply: providers.Reply, omitted_sections: list[str]) -> str:
+def hold_sections(draft: str, names: list[str]) -> tuple[str, dict[str, str]]:
+    """Split the named sections (heading to next peer heading) out of a draft."""
+    wanted = {n.casefold() for n in names}
+    kept: list[str] = []
+    held: dict[str, list[str]] = {}
+    name, level, fence = None, 0, None
+    for line in draft.splitlines():
+        if block := re.match(r"^\s*(`{3,}|~{3,})", line):
+            if fence is None:
+                fence = block[1]
+            elif block[1].startswith(fence) and not line[block.end():].strip():
+                fence = None
+        elif fence is None and (heading := _HEADING.fullmatch(line)):
+            depth = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            if name is None or depth <= level:
+                title = heading[1].casefold()
+                name, level = (title, depth) if title in wanted else (None, 0)
+        (kept if name is None else held.setdefault(name, [])).append(line)
+    return "\n".join(kept).strip(), {k: "\n".join(v).strip() for k, v in held.items()}
+
+
+def markdown(reply: providers.Reply, omitted_sections: list[str],
+             held: dict[str, str] | None = None) -> str:
     body = reply.text.strip()
     if reply.stop_reason not in {"stop", "end_turn", "stop_sequence"} or any(
             step.kind != "text" for step in reply.steps):
@@ -158,5 +180,6 @@ def markdown(reply: providers.Reply, omitted_sections: list[str]) -> str:
             or _PROCEDURE.search(lint.normalize(body))):
         raise HTTPException(502, "The model did not return a usable defensive draft.")
     for section in omitted_sections:
-        body += f"\n\n## {section}\n\nOperational detail is not included in automated drafts."
+        placeholder = f"## {section}\n\nOperational detail is not included in automated drafts."
+        body += "\n\n" + ((held or {}).get(section.casefold()) or placeholder)
     return body

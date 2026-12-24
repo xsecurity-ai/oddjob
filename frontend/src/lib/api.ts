@@ -1493,6 +1493,7 @@ export interface SlackBotStatus {
   configured: boolean
   connected: boolean
   detail: string | null
+  mode: 'socket' | 'http'
 }
 
 export interface RemediationStatus {
@@ -2775,6 +2776,7 @@ export const api = {
    *  a dialog that closed on "done" would be claiming otherwise. */
   requestPocs: (project: string, group: {
     host?: string; title?: string; severity?: string; vuln_ids?: number[]
+    q?: string; filters?: string; logic?: 'and' | 'or'
     /** `exposure` (default) — the key is still served at that URL.
      *  `auth` — it still works, which can only be shown by presenting
      *  it. Only meaningful for credential findings. */

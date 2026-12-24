@@ -136,7 +136,7 @@ from ..taskqueue import (
 )
 from ..timeline import record
 from ..webtargets import WEB_TASK_KINDS
-from .enumerate import apply_auto
+from .enumerate import apply_coalesced
 from .scans import HostDecision
 
 router = APIRouter(prefix="/api/ghosts", tags=["ghosts"])
@@ -1172,7 +1172,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         autoscaled=bool(a.autoscaled),
         cloud_instance_id=a.cloud_instance_id,
         cloud_region=a.cloud_region, cloud_state=a.cloud_state,
-        cloud_note=a.cloud_note,
+        cloud_note="; ".join(filter(None, [a.cloud_note, a.cloud_setup_note])) or None,
         cloud_eip_leaked=[x for x in (a.cloud_eip_leaked or "").split(",") if x],
         cloud_ip_cycled_at=a.cloud_ip_cycled_at,
         cloud_ip_cycles=a.cloud_ip_cycles or 0,
@@ -7755,9 +7755,8 @@ async def submit_result(task_id: int, body: ResultIn,
     if t.status == "done" and t.kind in LOOKUP_KINDS and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         try:
-            rep = await apply_auto(session, pr, actor=f"ghost:{a.name}")
-            await session.commit()
-            resolved = rep.model_dump()
+            rep = await apply_coalesced(session, pr, actor=f"ghost:{a.name}")
+            resolved = rep.model_dump() if rep else {"deferred": True}
         except Exception:                        # noqa: BLE001
             # Never fail the result submission over this. The agent has
             # delivered its work and that must land; a lookup that could
@@ -7773,13 +7772,16 @@ async def submit_result(task_id: int, body: ResultIn,
             #
             # The agent gets a stable marker instead: enough to know
             # the lookup did not apply and to say so, and useless to
-            # anyone who has got hold of a ghost's key. The id is read
-            # before the rollback for the reason the replay branch gives:
-            # the rollback expires `t`, and the log line would lazy-load.
-            tid = t.id
+            # anyone who has got hold of a ghost's key.
+            # `task_id`, not `t.id`: after a failed flush the object
+            # cannot be read at all.
             await session.rollback()
             log.warning("applying lookup results for task %s failed",
-                        tid, exc_info=True)
+                        task_id, exc_info=True)
+            # Reload what the rollback expired: reading it below raised,
+            # answered 500, and the ghost re-sent the result forever.
+            await session.refresh(t)
+            await session.refresh(a)
             resolved = {"error": "could not be applied; see the server log"}
         imported = {**(imported or {}), "lookup": resolved}
 

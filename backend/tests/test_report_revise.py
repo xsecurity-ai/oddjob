@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 if not os.environ.get("ODDJOB_DATABASE_URL"):
@@ -17,7 +17,18 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 from app.agent import providers, reporttools
 from app.db import DATABASE_URL, engine, get_session
 from app.main import app
-from app.models import Base, Project, ProjectACL, ReportPack, ReportPackRevision, Target, User, Vuln
+from app.models import (
+    Base,
+    LlmCall,
+    Project,
+    ProjectACL,
+    Report,
+    ReportPack,
+    ReportPackRevision,
+    Target,
+    User,
+    Vuln,
+)
 from app.security import create_access_token
 
 
@@ -198,3 +209,87 @@ async def test_reply_text_rules(setup, monkeypatch):
             s, authz, 1, "<@UBOT>", None)
         assert "needs the *user* role" in await slackcmd.report_thread_reply(
             s, authz, 1, "shorter", None)
+
+
+@pytest.mark.parametrize("body", [
+    "Operational detail is not included in automated drafts.",
+    "Written by a person.\n\n### Detail\n\nKept as typed.",
+], ids=["placeholder", "human"])
+async def test_revise_holds_procedure_sections_out(setup, monkeypatch, body):
+    from app.routers.reports_draft import revise_report
+    client, make_session, _, _, user, _, _, revision, _, finding, _ = setup
+    report_id = await _draft(client, monkeypatch, revision, finding)
+    draft = f"## Summary\n\nPending.\n\n## Reproduction\n\n{body}"
+    r = await client.put(f"/api/reports/{report_id}",
+                         json={"expected_revision": 1, "markdown": draft})
+    assert r.status_code == 200, r.text
+    seen = []
+
+    async def model(token, model, system, messages, tools, runner, max_steps):
+        seen.append(json.loads(messages[0]["content"])["draft"])
+        return providers.Reply("## Summary\n\nReview pending.", turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    async with make_session() as s:
+        detail = await revise_report(report_id, "shorter", user.id, s)
+    assert seen == ["## Summary\n\nPending."]
+    assert detail.markdown == f"## Summary\n\nReview pending.\n\n## Reproduction\n\n{body}"
+
+
+async def _calls(make_session) -> list[str]:
+    async with make_session() as s:
+        return list((await s.execute(select(LlmCall.kind).order_by(LlmCall.id))).scalars())
+
+
+@pytest.mark.parametrize("failure, status", [("output", 502), ("stale", 409), ("disabled", 401)])
+async def test_revise_records_usage_and_saves_nothing(setup, monkeypatch, failure, status):
+    from fastapi import HTTPException
+
+    from app.routers.reports_draft import revise_report
+    client, make_session, _, _, user, _, _, revision, _, finding, _ = setup
+    report_id = await _draft(client, monkeypatch, revision, finding)
+
+    async def model(*args):
+        if failure == "stale":
+            r = await client.put(f"/api/reports/{report_id}",
+                                 json={"expected_revision": 1, "markdown": "Edited meanwhile."})
+            assert r.status_code == 200, r.text
+        if failure == "disabled":
+            async with make_session() as other:
+                (await other.get(User, user.id)).is_active = False
+                await other.commit()
+        reply = "```\nx\n```" if failure == "output" else "## Summary\n\nReview pending."
+        return providers.Reply(reply, turns=1)
+
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    async with make_session() as s:
+        with pytest.raises(HTTPException) as e:
+            await revise_report(report_id, "shorter", user.id, s)
+    assert e.value.status_code == status
+    assert await _calls(make_session) == ["report_draft", "report_revise"]
+    async with make_session() as s:
+        assert (await s.get(Report, report_id)).revision == (2 if failure == "stale" else 1)
+
+
+async def test_edit_reply_is_routed_when_history_fetch_fails(monkeypatch):
+    from app import slack, slackchat
+    seen = []
+
+    async def no_history(*args):
+        return []
+
+    async def report_thread(inc, token, cfg):
+        seen.append(inc.text)
+        return "saved"
+
+    async def post(*args, **kwargs):
+        seen.append("posted")
+
+    monkeypatch.setattr(slackchat, "budget", slackchat.Budget())
+    monkeypatch.setattr(slackchat, "fetch_thread", no_history)
+    monkeypatch.setattr(slackchat, "report_thread", report_thread)
+    monkeypatch.setattr(slack, "post", post)
+    await slackchat.on_event({"type": "app_mention", "channel": "C1", "ts": "2.0",
+                              "thread_ts": "1.0", "user": "U1", "text": "<@UBOT> shorter"},
+                             "xoxb-t", "UBOT", {})
+    assert seen == ["<@UBOT> shorter", "posted"]

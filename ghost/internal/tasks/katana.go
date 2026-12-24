@@ -867,7 +867,7 @@ func assetsFrom(doc *goquery.Document, pageURL string) []asset {
 		}
 		// Script text mistaken for a URL ('.concat(h, and the like) is not
 		// an asset (#13).
-		if strings.ContainsAny(raw, "'\"`(+") || strings.Contains(raw, "concat") {
+		if strings.ContainsAny(raw, "'\"`(+") {
 			return
 		}
 		ref, err := neturl.Parse(raw)
@@ -1254,22 +1254,25 @@ var (
 	numericRe         = regexp.MustCompile(`^[\d._-]+$`)
 	longDigitPrefixRe = regexp.MustCompile(`^\d{6,}`)
 	badNameCharsRe    = regexp.MustCompile("[\\s'\"`()+,;<>{}=\\\\]")
-	cdnProductRe      = regexp.MustCompile(`(?i)/ajax/libs/[^/]+/\d|/npm/@?[^/@]+@\d`)
+	cdnProductRe      = regexp.MustCompile(`(?i)/ajax/libs/[^/]+/\d|/npm/(?:@[^/]+/)?[^/@]+@\d`)
 	separatorRe       = regexp.MustCompile(`[-_.]`)
 	digitRe           = regexp.MustCompile(`\d`)
-	opaquePaths       = []string{"/_next/static/", "/litespeed/", "/rsrc.php/", "/chunks/"}
-	embedHosts        = []string{"youtube.com", "youtube-nocookie.com", "player.vimeo.com"}
+	digitRunRe        = regexp.MustCompile(`\d+`)
+	// A capital that does not start a 3+ letter word.
+	strayCapRe  = regexp.MustCompile(`[A-Z](?:[^a-z]|[a-z](?:[^a-z]|$)|$)`)
+	opaquePaths = []string{"/_next/static/", "/litespeed/", "/rsrc.php/", "/chunks/"}
+	embedHosts  = []string{"youtube.com", "youtube-nocookie.com", "player.vimeo.com"}
 )
 
 // idToken: a random-looking token with no separators, 10+ characters and
-// digits, either mixed case or with letters and digits interleaved three
+// digits, either mixed case (not camelCase words around one number) or with letters and digits interleaved three
 // or more times.
 func idToken(n string) bool {
 	if len(n) < 10 || separatorRe.MatchString(n) || !digitRe.MatchString(n) {
 		return false
 	}
 	if n != strings.ToLower(n) && n != strings.ToUpper(n) {
-		return true
+		return len(digitRunRe.FindAllString(n, -1)) > 1 || strayCapRe.MatchString(n)
 	}
 	transitions := 0
 	for i := 1; i < len(n); i++ {

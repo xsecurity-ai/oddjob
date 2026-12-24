@@ -864,7 +864,9 @@ async def provision(body: ProvisionIn, request: Request,
             "server_url": server_url, "ghost_insecure": bool(acct.ghost_insecure),
             "warning": warning,
             "agents": [{"id": a.id, "name": a.name, "state": a.cloud_state,
-                        "ip": a.outbound_ip, "note": a.cloud_note,
+                        "ip": a.outbound_ip,
+                        "note": "; ".join(filter(None, [a.cloud_note,
+                                                        a.cloud_setup_note])) or None,
                         "has_eip": bool(a.cloud_eip_alloc_id)}
                        for a in agents]}
 

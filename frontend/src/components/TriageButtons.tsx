@@ -45,6 +45,11 @@ export async function invalidateTriage(qc: QueryClient): Promise<void> {
   await Promise.all(['vulns', 'vulns-of-host', 'vulns-of-title', 'secrets',
                      'vuln', 'stats']
     .map((key) => qc.invalidateQueries({ queryKey: [key] })))
+  // Counts elsewhere that leave out dismissed findings (#12). Not awaited:
+  // no optimistic verdict is waiting on them.
+  for (const key of ['targets', 'target-detail', 'projects', 'project', 'explore']) {
+    void qc.invalidateQueries({ queryKey: [key] })
+  }
 }
 
 /** The bulk route stops at 2,000 ids and says nothing about the rest

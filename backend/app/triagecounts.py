@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from .filtering import _NO_VALUE
 from .models import DISMISSED_TRIAGE, Vuln
 
 
@@ -34,4 +35,8 @@ def filters_mention_triage(raw: str | None) -> bool:
     if isinstance(items, dict):
         items = [items]
     return isinstance(items, list) and any(
-        isinstance(i, dict) and str(i.get("field") or "") == "triage" for i in items)
+        isinstance(i, dict) and str(i.get("field") or "") == "triage"
+        # An unfilled row is skipped by `apply_filters`, so it asks nothing.
+        and (str(i.get("op") or i.get("operator") or "contains") in _NO_VALUE
+             or i.get("value") not in (None, "", []))
+        for i in items)

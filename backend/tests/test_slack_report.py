@@ -169,3 +169,35 @@ async def test_final_asks_for_review_and_approves_nothing(db):
     async with make_session() as s:
         said = await slackcmd.report_thread_reply(s, authz, rid, "final", None)
     assert "role" in said
+
+
+@pytest.mark.parametrize("pick", ["1,,2", "1,", "1, 2"])
+async def test_malformed_id_list_drafts_nothing(db, pick):
+    *_, replies, drafts = db
+    await run(db, f"pentest {pick}")
+    assert not drafts and "_Usage:_" in replies[-1]
+
+
+async def test_channel_text_cannot_notify(db):
+    make_session, *_, posts, _replies, _drafts = db
+    async with make_session() as s:
+        await s.execute(text("UPDATE report_packs SET name = '<!channel> memo' "
+                             "WHERE slug = 'memo'"))
+        await s.commit()
+    await run(db, "memo all <!here> <@U999> <<@U998>>")
+    parent, reply = posts[0][0], posts[1][0]
+    assert "<!" not in parent + reply
+    assert parent.count("<@") == 1 and "<@U1>" in parent  # the asker only
+    assert "<@" not in reply and "<https://oddjob.example/projects/RP/reports|" in reply
+
+
+async def test_result_goes_to_the_asker_when_the_thread_post_fails(db, monkeypatch):
+    *_, replies, _drafts = db
+
+    async def flaky(token, channel, msg, thread_ts=None, blocks=None):
+        return Posted(thread_ts is None, "111.1", channel,
+                      None if thread_ts is None else "ratelimited")
+
+    monkeypatch.setattr(slack, "post", flaky)
+    await run(db, "pentest")
+    assert "Draft ready" in replies[-1] and "ratelimited" in replies[-1]

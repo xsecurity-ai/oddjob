@@ -94,7 +94,42 @@ async def test_url_verification_and_event_dispatch(app):
     r = await post(a, "/api/slack/events", body, sign(body))
     assert r.status_code == 200 and fake.events == [(ev, "xoxb-1")]
     r = await post(a, "/api/slack/events", body, {**sign(body), "X-Slack-Retry-Num": "1"})
-    assert r.status_code == 200 and len(fake.events) == 1
+    # A retry may be the first delivery to arrive; on_event de-duplicates.
+    assert r.status_code == 200 and len(fake.events) == 2
+
+
+async def test_event_is_retryable_until_identity_is_known(app):
+    a, _cfg, fake = app
+    fake.bot_user_id = None
+    body = json.dumps({"type": "event_callback", "event": {"type": "app_mention"}}).encode()
+    r = await post(a, "/api/slack/events", body, sign(body))
+    assert r.status_code == 503 and fake.events == []
+
+
+async def test_oversized_body_is_refused_without_reading_it_all(app):
+    a, _cfg, _fake = app
+    sent = []
+
+    async def upload():
+        for _ in range(64):
+            sent.append(1)
+            yield b"x" * (256 * 1024)
+
+    r = await post(a, "/api/slack/events", upload(), {})
+    assert r.status_code == 413 and len(sent) < 8
+
+
+@pytest.mark.parametrize("mode, credential", [
+    ("http", "slack.signing_secret"), ("socket", "slack.app_token")])
+async def test_status_is_mode_aware(app, mode, credential):
+    from app.routers.agent import slack_status
+    _a, cfg, fake = app
+    fake.connected, fake.last = False, None
+    cfg.update({"slack.inbound_mode": mode, "slack.signing_secret": "",
+                "slack.app_token": "", credential: "set"})
+    status = await slack_status(None, None)
+    assert status.mode == mode and status.configured
+    assert status.connected is (mode == "http")
 
 
 async def test_command_dispatch(app):
