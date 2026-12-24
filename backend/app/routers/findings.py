@@ -38,7 +38,7 @@ from .. import (
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
-from ..hosts import normalise_host, with_scheme
+from ..hosts import normalise_host, url_args
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
     POE_LEVELS,
@@ -3476,7 +3476,7 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
 
     url = ((body.url if body and body.url else None)
            or poc.target_url or target.host)
-    url = with_scheme(str(url))
+    queued = url_args(str(url))
     # The scope list, at queue time. The heartbeat checks `url` again
     # before handing the task over (it is one of `scopegate.TARGET_KEYS`),
     # but a URL naming a host the engagement may not touch is better
@@ -3485,7 +3485,7 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     # parse is left to that later check rather than refused on a
     # technicality: the runner also accepts a bare host.
     try:
-        dest = parse_url(str(url))
+        dest = parse_url(queued["url"])
     except BadUrl:
         dest = None
     if dest is not None:
@@ -3498,7 +3498,7 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     task = AgentTask(
         agent_id=None, project_id=pr.id, requested_by=user.id,
         kind="poc", priority=PRIORITY, status="queued",
-        args=json.dumps({"poc_id": poc.id, "url": poc.target_url,
+        args=json.dumps({"poc_id": poc.id, **queued,
                          "template": poc.template,
                          "language": poc.language or "nuclei"}))
     session.add(task)

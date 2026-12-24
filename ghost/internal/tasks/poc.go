@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -210,7 +211,7 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 
 	// Only now that something is going to be sent: finding the scheme
 	// is itself a request.
-	if t := withScheme(ctx, target); t != target {
+	if t := withScheme(ctx, bare(args, target)); t != target {
 		target = t
 		runArgv[3] = t // the value of -u
 	}
@@ -311,11 +312,21 @@ func validateDetail(v execResult) string {
 	return tail(joined, 600)
 }
 
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// bare undoes a scheme the server only guessed, so withScheme can try both.
+func bare(args map[string]any, target string) string {
+	if boolArg(args, "scheme_inferred", false) {
+		return strings.TrimPrefix(target, "https://")
+	}
+	return target
+}
+
 // withScheme gives a bare "host" or "host:port" a scheme: https if it
 // answers there, else http. Without one no request is ever sent, and the
 // proof reports that the host did not answer.
 func withScheme(ctx context.Context, target string) string {
-	if strings.Contains(target, "://") {
+	if scheme.MatchString(target) {
 		return target
 	}
 	if ip := net.ParseIP(target); ip != nil && strings.Contains(target, ":") {
