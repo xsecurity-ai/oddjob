@@ -117,6 +117,23 @@ def _better(a: _Seen, b: _Seen) -> bool:
     return (bool(a.version.clean), a.rank, when(a)) > (bool(b.version.clean), b.rank, when(b))
 
 
+#: An exact report this much older than a major-only one is not current.
+REFINES_WITHIN_DAYS = 30
+
+
+def _refines(a: _Seen, b: _Seen) -> bool:
+    """Is `a` the precise release behind `b`'s bare major, seen recently?"""
+    fine, coarse = a.version.clean, b.version.clean
+    if not fine or not coarse or norm.major_only(fine) or not norm.major_only(coarse):
+        return False
+    if norm.compare(fine.split(".")[0], coarse) != 0:
+        return False
+    if not (hasattr(a.observed, "timestamp") and hasattr(b.observed, "timestamp")):
+        return True
+    age = b.observed.timestamp() - a.observed.timestamp()
+    return age <= REFINES_WITHIN_DAYS * 86400
+
+
 async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = True):
     """-> ({(host, port, key): _Seen}, {(key, host, port): (sid, did)}).
 
@@ -144,7 +161,11 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
         if old is None:
             seen[key] = cand
             old = cand
-        elif _better(cand, old):
+        elif _refines(old, cand):
+            old.rank = max(old.rank, cand.rank)      # it speaks for both
+        elif _refines(cand, old) or _better(cand, old):
+            if _refines(cand, old):
+                cand.rank = max(cand.rank, old.rank)
             cand.sources, cand.versions_seen = old.sources, old.versions_seen
             seen[key] = cand
             old = cand

@@ -274,6 +274,12 @@ def _release(v: str) -> list[int | str]:
     return t
 
 
+def _split_release(t: list[int | str]) -> tuple[list, list]:
+    """Tokens -> (the leading numbers, everything from the first letter on)."""
+    n = next((i for i, v in enumerate(t) if not isinstance(v, int)), len(t))
+    return t[:n], t[n:]
+
+
 def compare(a: str, b: str) -> int | None:
     """-1, 0 or 1; None when the two cannot be ordered honestly.
 
@@ -287,17 +293,23 @@ def compare(a: str, b: str) -> int | None:
     x, y = _release(a), _release(b)
     if not x or not y:
         return None                               # nothing readable to order
+    # Against a pre-release the numbers decide first, zero-padded:
+    # 10.0.1rc1 > 10.0rc9, and 10.0.0 > 10.0rc1.
+    (rx, tx), (ry, ty) = _split_release(x), _split_release(y)
+    pre_x, pre_y = tx[:1] and tx[0] in _EXPLICIT_PRE, ty[:1] and ty[0] in _EXPLICIT_PRE
+    if rx and ry and (pre_x or pre_y):
+        width = max(len(rx), len(ry))
+        rx, ry = rx + [0] * (width - len(rx)), ry + [0] * (width - len(ry))
+        if rx != ry:
+            return -1 if rx < ry else 1
+        if not (pre_x and pre_y):
+            return -1 if pre_x else 1
+        x, y = rx + tx, ry + ty
     for i in range(max(len(x), len(y))):
         p = x[i] if i < len(x) else None
         q = y[i] if i < len(y) else None
         if p == q:
             continue
-        # A numeric continuation is after a pre-release of the shared prefix:
-        # "10.0.0" and "10.0.1" are both after "10.0rc1".
-        if q in _EXPLICIT_PRE and all(isinstance(t, int) for t in x[i:]):
-            return 1
-        if p in _EXPLICIT_PRE and all(isinstance(t, int) for t in y[i:]):
-            return -1
         if p is None or q is None:
             rest, sign = (y[i:], -1) if p is None else (x[i:], 1)
             head = rest[0]

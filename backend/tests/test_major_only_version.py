@@ -1,6 +1,10 @@
 """A major-only version must not satisfy a minor or patch bound."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
 import pytest
 
+from app import softwareexposure as sx
 from app import softwarenorm as norm
 
 CPE = (("acme", "cms"),)
@@ -88,3 +92,19 @@ def test_exact_entries_with_prereleases_and_letters():
     assert _exact("10.0.0rc1", "10") == norm.NOT_AFFECTED
     assert _exact("1.0.2k", "1.0.2.0", se="1.0.2") == norm.NOT_AFFECTED
     assert _exact("1.0.2k", "1.0.2.0") == norm.INDETERMINATE
+
+
+def test_release_numbers_decide_before_prerelease_tags():
+    assert norm.compare("10.0.1rc1", "10.0rc9") == 1
+    assert norm.compare("10.0.0rc1", "10.0rc2") == -1
+    assert norm.compare("10.1.2", "rc20") is None
+
+
+def test_an_exact_report_refines_a_bare_major():
+    def seen(version, days):
+        return SimpleNamespace(version=SimpleNamespace(clean=version),
+                               observed=datetime(2026, 1, 1) + timedelta(days=days))
+
+    assert sx._refines(seen("10.1.2", 0), seen("10", 1))
+    assert not sx._refines(seen("11.1.2", 0), seen("10", 1))
+    assert not sx._refines(seen("10.1.2", 0), seen("10", 90))
