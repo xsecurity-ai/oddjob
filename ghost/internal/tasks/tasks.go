@@ -20,7 +20,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1094,10 +1093,18 @@ func nseEnabled(extra []string) bool {
 // nmap takes exactly one, so the runner's own -sS must then stay out.
 func namesTCPScan(extra []string) bool {
 	// Bundled too: "-sTV" is a connect scan with version detection.
-	return slices.ContainsFunc(extra, tcpScanFlag.MatchString)
+	for i, a := range extra {
+		if a == "-s" && i+1 < len(extra) { // nmap also takes "-s T"
+			a += extra[i+1]
+		}
+		if tcpScanFlag.MatchString(a) {
+			return true
+		}
+	}
+	return false
 }
 
-var tcpScanFlag = regexp.MustCompile(`^-s[A-Za-z]*[STAWMNFXIY][A-Za-z]*$`)
+var tcpScanFlag = regexp.MustCompile(`^-s[A-Za-z]*[STAWMNFXI][A-Za-z]*$`)
 
 // hasFlag reports whether any of `flags` appears in `extra`, bare or
 // as `--flag=value`. Variadic because tools spell the same option two
