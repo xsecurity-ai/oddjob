@@ -4984,6 +4984,9 @@ class Agent(Base, TimestampMixin):
     #: The last thing the provider told us when something went wrong, for a
     #: tooltip. Prose, not parsed.
     cloud_note: Mapped[str | None] = mapped_column(String(500))
+    #: What region setup could not do at launch. Its own column because IP
+    #: cycles rewrite `cloud_note`.
+    cloud_setup_note: Mapped[str | None] = mapped_column(String(500))
     #: When this Ghost's public IP was last cycled, and how many times over
     #: its life. The count is a cost and a nuisance signal both: a Ghost
     #: cycling every few minutes is one the target is winning against, and

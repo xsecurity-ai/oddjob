@@ -1408,6 +1408,13 @@ async def announce_ghost(session, project, line_for, *, name: str,
         return []
 
 
+async def hears_triage(session, project) -> bool:
+    """Would this project's channel be told of a human-confirmed finding?"""
+    from .routers.settings import load_all
+    level = await _verbosity_for(session, project, await load_all(session))
+    return _verbosity_allows(level, "finding", triage_transition=True)
+
+
 async def announce_finding(session, project, *, severity: str, host: str,
                            title: str, port=None, protocol=None,
                            detail=None, url=None, vuln_id=None,

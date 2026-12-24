@@ -43,6 +43,7 @@ from .. import (
     trafficcrypto,
 )
 from ..assetnames import looks_like_product_name
+from ..assetwork import is_placeholder_name, library_identity
 from ..db import SessionLocal, get_session
 from ..events import broker
 from ..hosts import InvalidHost, normalise_host
@@ -2209,6 +2210,11 @@ async def _assets(session: AsyncSession, project: Project,
         # A hash, ID or number read off the filename is not a product
         # name (#13): stored as no name rather than as a fake library.
         name = pa.name if looks_like_product_name(pa.name, u.url) else None
+        # `all.css` under `fontawesome-5.3.1/` still names its product, and
+        # `library_leads` never sees a row with no name.
+        if name is None and is_placeholder_name(pa.name):
+            found = library_identity(pa.name, pa.version, u.url)
+            name = found if looks_like_product_name(found) else None
 
         row = existing.get(u.url)
         if row is None:

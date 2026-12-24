@@ -19,7 +19,9 @@ export function GateView() {
   // so is the difference between "sign in" and "why am I on this page".
   const wanted = pendingNext()
   // Unauthenticated endpoint: the page has to know whether to offer the button.
-  const methods = useQuery({ queryKey: ['auth-methods'], queryFn: api.authMethods, retry: false })
+  const methods = useQuery({ queryKey: ['auth-methods'], queryFn: api.authMethods,
+    // One failure used to hide email sign-in until a reload.
+    retry: 5, retryDelay: (n) => Math.min(1000 * 2 ** n, 10_000) })
   const [magicSent, setMagicSent] = useState<string | null>(null)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')

@@ -60,9 +60,13 @@ async def _verified(request: Request) -> tuple[bytes, dict]:
     secret = str(cfg.get("slack.signing_secret") or "").strip()
     if not secret:
         raise HTTPException(503, "slack http mode has no signing secret configured")
-    body = await request.body()
-    if len(body) > MAX_BODY:
-        raise HTTPException(413, "too large")
+    # Counted as it arrives: these routes are public, so never buffer first.
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks += chunk
+        if len(chunks) > MAX_BODY:
+            raise HTTPException(413, "too large")
+    body = bytes(chunks)
     if not verify(secret, request.headers.get("X-Slack-Request-Timestamp"),
                   request.headers.get("X-Slack-Signature"), body):
         raise HTTPException(401, "bad signature")
@@ -82,14 +86,14 @@ async def events(request: Request):
         raise HTTPException(400, "not json") from None
     if payload.get("type") == "url_verification":
         return JSONResponse({"challenge": payload.get("challenge", "")})
-    # Slack retries when an ack is late. We ack at once, so a retry is a
-    # duplicate of something already being handled.
-    if request.headers.get("X-Slack-Retry-Num"):
-        return Response(status_code=200)
-    if payload.get("type") == "event_callback":
+    # Retries are dispatched too: one may be the first delivery to reach us.
+    # `slackchat.budget.first_time` drops those already handled.
+    if payload.get("type") == "event_callback" and cfg.get("slack.answer_questions", False):
         from ..slack_socket import worker
-        if bool(cfg.get("slack.answer_questions", False)) and worker.bot_user_id:
-            worker.submit_event(payload.get("event") or {}, _bot_token(cfg))
+        if not worker.bot_user_id:
+            # A 200 would lose the message; a 503 makes Slack redeliver.
+            raise HTTPException(503, "slack bot identity not resolved yet")
+        worker.submit_event(payload.get("event") or {}, _bot_token(cfg))
     return Response(status_code=200)
 
 

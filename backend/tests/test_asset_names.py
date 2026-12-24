@@ -27,6 +27,7 @@ REJECT = [
     ("framework", "https://x.example/_next/static/chunks/framework.js"),
     ("webpack-runtime", "https://x.example/_next/static/chunks/webpack-runtime.js"),
     ("player", "https://www.youtube-nocookie.com/embed/player"),
+    ("aBcDe1fGhIj", None),
 ]
 
 KEEP = [
@@ -37,6 +38,9 @@ KEEP = [
     ("socket.io", None), ("d3", None), ("chart.js", None),
     # a versioned CDN path names the product even under an opaque-looking path
     ("lodash", "https://cdn.example/npm/lodash@4.17.21/chunks/lodash.js"),
+    ("widget", "https://cdn.example/npm/@acme/widget@1.2.3/chunks/widget.js"),
+    ("i18nextHttpBackend", "https://cdn.example/npm/i18next-http-backend@2.0.0/i18nextHttpBackend.min.js"),
+    ("i18nextBrowserLanguageDetector", None),
 ]
 
 

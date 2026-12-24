@@ -202,6 +202,21 @@ func TestAssetsFromIsPure(t *testing.T) {
 	}
 }
 
+// "concat" in a real URL is not script text; `'.concat(h,` is.
+func TestAssetsFromKeepsURLsNamedConcat(t *testing.T) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head>
+<script src="/js/concatenated.js"></script>
+<script src="/polyfill.js?features=Array.prototype.concat"></script>
+<script src="'.concat(h,"></script>
+</head></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := assetsFrom(doc, "https://site.acme.example/page"); len(got) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 // Fetching an asset sends a request to whoever is serving it, and
 // most asset URLs are on hosts the engagement does not have. The
 // references are kept either way; only the fetch is scoped.
