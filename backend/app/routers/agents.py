@@ -321,7 +321,9 @@ async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
     # A scan somebody addressed to one ghost stays on it: the hosts may only be
     # reachable from there.
     pinned = _task_args(t).get("addressed_to")
-    holder = await session.get(Agent, pinned) if pinned else None
+    holder = await session.get(Agent, pinned) if isinstance(pinned, int) else None
+    if holder is not None and holder.project_id != t.project_id:
+        holder = None                   # args are a caller's; never cross projects
     for args in rest:
         session.add(AgentTask(
             agent_id=holder.id if holder else None, project_id=t.project_id,
@@ -7532,6 +7534,8 @@ async def submit_result(task_id: int, body: ResultIn,
     if t.kind == "nmap":
         # Two reports, or a report and the sweep, must not both split it.
         await session.refresh(t, with_for_update=True)
+        if t.agent_id != a.id:
+            raise HTTPException(404, "no such task for this agent")
     if (t.status == "failed" and (t.error or "").startswith(SPLIT_MARK)
             and body.status != "done"):
         # Already queued again. A first report with finished hosts in it is

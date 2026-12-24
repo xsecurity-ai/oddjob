@@ -127,7 +127,7 @@ def _unfinished(target: str, done: set[str]) -> list[str]:
     """`target` less the hosts that finished; a network comes back as networks."""
     net = _network(target)
     if net is None:
-        return [] if _key(target) in {_key(d) for d in done} else [target]
+        return [] if _key(target) in done else [target]
     hit = []
     for name in done:
         try:
@@ -164,7 +164,8 @@ def narrow(args: dict, done: set[str]) -> list[dict]:
     """The args of the tasks that finish a timed-out one; [] when it cannot
     be cut any smaller."""
     given = _given(args)
-    left = [u for t in given for u in _unfinished(t, done)]
+    keys = {_key(d) for d in done}
+    left = [u for t in given for u in _unfinished(t, keys)]
     if not left:
         return []
     base = {k: v for k, v in args.items() if k != "target"}
