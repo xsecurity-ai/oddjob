@@ -777,6 +777,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
     # production before this existed.
     ok = True
     real = {i: path for i, path, _ in items}
+    bodies = {i: body for i, _, body in items}
 
     with tempfile.TemporaryDirectory(prefix="oddjob-scan-") as d:
         by_name: dict[str, int] = {}
@@ -822,7 +823,8 @@ async def scan_batch(items: list[tuple[int, str, str]]
                             se[-200:])
             for f in assetscan.parse_opengrep(so, ""):
                 fid = owner(f.path)
-                if fid is not None:
+                if fid is not None and not assetscan.public_token_match(
+                        f, bodies[fid]):
                     out[fid].append(_reseat(f, real[fid]))
 
         # trufflehog over the whole directory, one invocation like
