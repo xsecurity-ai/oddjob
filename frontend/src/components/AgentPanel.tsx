@@ -82,7 +82,17 @@ const ALL_PROJECTS = '*'
 
 /** The chat page: the conversations listed down the left, the open one
  *  beside them. The threads are the engagement's and live on the server. */
-export function AgentView({ project }: { project: string | null }) {
+export function AgentView({ project, shown = true }: {
+  project: string | null
+  /** False while the page is kept mounted behind another view. */
+  shown?: boolean
+}) {
+  const qc = useQueryClient()
+  // Nothing refreshes the conversation list while it is out of sight, and a
+  // colleague may have opened or closed one.
+  useEffect(() => {
+    if (shown) void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+  }, [shown, project, qc])
   const status = useQuery({
     queryKey: ['agent-status', project],
     queryFn: () => api.agentStatus(project ?? ALL_PROJECTS),
@@ -204,6 +214,8 @@ function AgentConversations({ project, s }: {
       qc.setQueryData(['agent-session', project, sess.id], sess)
       void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
       setActive(sess.id)
+      // A search would filter the new, unnamed chat out of its own list.
+      setSearch('')
     },
   })
 

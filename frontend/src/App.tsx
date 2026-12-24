@@ -784,7 +784,7 @@ export default function App() {
               <ViewBoundary>
                 <Suspense fallback={<CircularProgress aria-label="Opening chat" size={22}
                   sx={{ m: 'auto' }} />}>
-                  <AgentView project={scope} />
+                  <AgentView project={scope} shown={agentOpen} />
                 </Suspense>
               </ViewBoundary>
             </Box>
