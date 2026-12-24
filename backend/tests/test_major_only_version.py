@@ -43,6 +43,7 @@ def test_exact_cpe():
     ("\uff11\uff10", {"ee": "10.2.5"}, norm.INDETERMINATE),
     ("10", {"ei": "10"}, norm.INDETERMINATE),
     ("10", {"se": "10"}, norm.INDETERMINATE),
+    ("10,", {"ee": "10.2.5"}, norm.INDETERMINATE),
     ("P10", {"si": "P9.0", "ee": "P11.0"}, norm.AFFECTED),
 ])
 def test_edges(version, bounds, want):
@@ -59,3 +60,10 @@ def test_bounds_beside_a_named_version_still_apply():
     cpe = (("acme", "widget"),)
     entry = {"c": "cpe:2.3:a:acme:widget:10:*:*:*:*:*:*:*", "ee": "10.2.5"}
     assert norm.entry_verdict(entry, cpe, "10") == norm.INDETERMINATE
+
+
+def test_an_equal_exact_entry_does_not_confirm_a_bare_major():
+    cpe = (("acme", "widget"),)
+    c = "cpe:2.3:a:acme:widget:10:*:*:*:*:*:*:*"
+    assert norm.entry_verdict({"c": c}, cpe, "10") == norm.INDETERMINATE
+    assert norm.legacy_verdict(c, cpe, "10") == norm.INDETERMINATE

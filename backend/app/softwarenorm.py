@@ -335,11 +335,14 @@ def _split(criteria: str) -> list[str]:
 
 
 #: A major and nothing else: "10", or with a release-train letter, "X15".
-_MAJOR_ONLY = re.compile(r"[a-z]?\d+", re.I)
 
 
 def major_only(version: str) -> bool:
-    return bool(_MAJOR_ONLY.fullmatch(version or ""))
+    # By tokens, so punctuation ("10,") is not read as release detail.
+    t = _release(version or "")
+    if len(t) == 2 and isinstance(t[0], str) and len(t[0]) == 1:
+        t = t[1:]                                             # "P10"
+    return len(t) == 1 and isinstance(t[0], int)
 
 
 def _too_coarse(version: str, bound: str) -> bool:
@@ -352,13 +355,6 @@ def _too_coarse(version: str, bound: str) -> bool:
         return False
     head = _tokens(version)
     return _tokens(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
-
-
-def _more_precise(version: str, bound: str) -> bool:
-    """Does `bound` compare equal to a major-only `version` yet name a release
-    inside it? "10" may be any 10.x, not only the "10.0.0" it equals."""
-    return (major_only(version) and compare(version, bound) == 0
-            and len(_release(bound)) > len(_release(version)))
 
 
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
@@ -374,21 +370,25 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
         return None
     ver, update = bits[5], bits[6] if len(bits) > 6 else "*"
     bounds = [(k, entry[k]) for k in ("si", "se", "ei", "ee") if entry.get(k)]
+    unsure = False
     if ver not in ("*", "-", ""):
         if not version:
             return ANY_VERSION
         full = ver + (update if update not in ("*", "-", "") else "")
         c = compare(version, full)
-        if c is None or _too_coarse(version, full) or _more_precise(version, full):
+        # A major alone may be any release in it, so equal is not a match.
+        unsure = c == 0 and major_only(version)
+        if c is None or _too_coarse(version, full):
             return INDETERMINATE
-        if c != 0 or not bounds:
-            return AFFECTED if c == 0 else NOT_AFFECTED
+        if c != 0:
+            return NOT_AFFECTED
+        if not bounds:
+            return INDETERMINATE if unsure else AFFECTED
         # Bounds beside a named version still apply: fall through to them.
     elif not bounds:
         return ANY_VERSION
     if not version:
         return ANY_VERSION
-    unsure = False
     for k, bound in bounds:
         c = compare(version, bound)
         # At a bound equal to the major, only "including from" and "up to
@@ -415,7 +415,7 @@ def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str
         return ANY_VERSION
     full = ver + (update if update not in ("*", "-", "") else "")
     c = compare(version, full)
-    if c is None or _too_coarse(version, full) or _more_precise(version, full):
+    if c is None or _too_coarse(version, full) or (c == 0 and major_only(version)):
         return INDETERMINATE
     return AFFECTED if c == 0 else NOT_AFFECTED
 
