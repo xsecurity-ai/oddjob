@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -203,7 +202,6 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 		mu     sync.Mutex
 		open   []Open
 		probes int
-		unsent = map[netip.Addr]int{}
 		sent   = map[netip.Addr]int{}
 		wg     sync.WaitGroup
 	)
@@ -237,7 +235,6 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 				mu.Lock()
 				defer mu.Unlock()
 				if !left {
-					unsent[a]++
 					return
 				}
 				sent[a]++
@@ -257,13 +254,13 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 		return open[i].Port < open[j].Port
 	})
 	res := &Result{Open: open, Probes: probes}
+	// Counted from what did go out, so an address or port never reached
+	// (the task was cancelled) is unknown too.
 	for _, a := range addrs {
-		switch {
-		case unsent[a] == 0:
-		case sent[a] == 0:
+		if sent[a] == 0 {
 			res.Untested = append(res.Untested, a)
-		default:
-			res.Unsent += unsent[a]
+		} else {
+			res.Unsent += len(ports) - sent[a]
 		}
 	}
 	return res, nil
@@ -278,7 +275,7 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 func probe(ctx context.Context, a netip.Addr, p uint16, timeout time.Duration) (bool, bool) {
 	c, err := dial(ctx, net.JoinHostPort(a.String(), fmt.Sprint(p)), timeout)
 	if err != nil {
-		return false, !localFailure(err)
+		return false, ctx.Err() == nil && !localFailure(err)
 	}
 	_ = c.Close()
 	return true, true
@@ -290,12 +287,10 @@ var dial = func(ctx context.Context, address string, timeout time.Duration) (net
 	return d.DialContext(ctx, "tcp", address)
 }
 
-// localFailure: the errors that mean no packet was sent. Not
-// EHOSTUNREACH, which a router on the path can answer with.
+// localFailure: the errors that mean no packet was sent. The numbers are
+// per platform, hence `localErrnos`.
 func localFailure(err error) bool {
-	for _, e := range []syscall.Errno{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS,
-		syscall.ENOMEM, syscall.EADDRNOTAVAIL, syscall.ENETUNREACH, syscall.EACCES,
-		syscall.EPERM, syscall.EAFNOSUPPORT} {
+	for _, e := range localErrnos {
 		if errors.Is(err, e) {
 			return true
 		}

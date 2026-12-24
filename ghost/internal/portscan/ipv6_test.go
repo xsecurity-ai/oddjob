@@ -2,6 +2,7 @@ package portscan
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -25,8 +26,12 @@ func TestIPv6WithoutARouteIsUntestedNotClosed(t *testing.T) {
 }
 
 func TestSYNSweepConnectScansIPv6(t *testing.T) {
-	wasRoute, wasSYN := routable6, synRun
-	defer func() { routable6, synRun = wasRoute, wasSYN }()
+	wasRoute, wasSYN, wasDial := routable6, synRun, dial
+	defer func() { routable6, synRun, dial = wasRoute, wasSYN, wasDial }()
+	// A refusal: the test host need not have IPv6.
+	dial = func(context.Context, string, time.Duration) (net.Conn, error) {
+		return nil, errors.New("connection refused")
+	}
 	routable6 = func(context.Context, netip.Addr) bool { return true }
 	synRun = func(_ context.Context, a []netip.Addr, p []uint16, _ *limiter,
 		_ time.Duration) (*Result, string) {
@@ -59,5 +64,17 @@ func TestADialThatNeverLeftIsNotATest(t *testing.T) {
 	}
 	if res.Addrs != 0 || res.Probes != 0 || len(res.Untested) != 1 {
 		t.Fatalf("addrs %d probes %d untested %v", res.Addrs, res.Probes, res.Untested)
+	}
+}
+
+func TestACancelledScanTestsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := Run(ctx, Config{Targets: []string{"127.0.0.1"}, Ports: "80"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Addrs != 0 || len(res.Untested) != 1 {
+		t.Fatalf("addrs %d untested %v", res.Addrs, res.Untested)
 	}
 }
