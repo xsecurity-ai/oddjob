@@ -334,7 +334,9 @@ def compare(a: str, b: str) -> int | None:
         if isinstance(p, str) and isinstance(q, str):
             pp, qq = _PRE.get(p), _PRE.get(q)
             if pp is not None and qq is not None:
-                return -1 if pp < qq else (1 if pp > qq else 0)
+                if pp != qq:
+                    return -1 if pp < qq else 1
+                continue                          # same stage: its number decides
             if pp is None and qq is None:
                 return -1 if p < q else 1
             return None

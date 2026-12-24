@@ -125,6 +125,16 @@ _UNFILED_SOURCES = ("asset", "registered")
 _FILED_CONFIDENCE = ("established", "reported")
 
 
+def _major_key(version: str) -> tuple:
+    """"10,", "10.1.2" -> (10,); a train letter stays: "X15.2" -> ("x", 15)."""
+    out: list = []
+    for t in norm._release(version or ""):
+        out.append(t)
+        if isinstance(t, int):
+            break
+    return tuple(out)
+
+
 def _refines(a: _Seen, b: _Seen) -> bool:
     """Is `a` the precise release behind `b`'s bare major, seen recently?"""
     fine, coarse = a.version.clean, b.version.clean
@@ -132,7 +142,9 @@ def _refines(a: _Seen, b: _Seen) -> bool:
         return False
     if a.kind in _UNFILED_SOURCES or a.confidence not in _FILED_CONFIDENCE:
         return False
-    if norm.compare(fine.split(".")[0], coarse) != 0 or norm._before_major(coarse, fine):
+    if b.confidence == "distro build":       # backports: upstream bounds lie
+        return False
+    if _major_key(fine) != _major_key(coarse) or norm._before_major(coarse, fine):
         return False
     if not (hasattr(a.observed, "timestamp") and hasattr(b.observed, "timestamp")):
         return True
@@ -150,7 +162,7 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
     test that proves it.
     """
     seen: dict[tuple, _Seen] = {}
-    exact: dict[tuple, _Seen] = {}
+    exact: dict[tuple, list[_Seen]] = {}
 
     def take(host, port, endpoint, name, version, kind, observed, source, *,
              cpes=None, banner=None, rank=None, service_name=None, tunnel=None,
@@ -178,11 +190,9 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
             old.versions_seen.add(fine)
         if (fine and not norm.major_only(fine) and kind not in _UNFILED_SOURCES
                 and cand.confidence in _FILED_CONFIDENCE):
-            # The best precise report per major, judged on its own rank and
-            # age; applied once everything has been seen.
-            slot = (key, fine.split(".")[0])
-            if slot not in exact or _better(cand, exact[slot]):
-                exact[slot] = cand
+            # Every precise report per major: which of them is current depends
+            # on the bare major that wins, known once everything is seen.
+            exact.setdefault((key, _major_key(fine)), []).append(cand)
 
     def take_obs(o):
         kind = "manual" if o.kind == "service" and o.method == "manual" else o.kind
@@ -253,8 +263,12 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
         major = coarse.version.clean
         if not major or not norm.major_only(major):
             continue
-        fine = exact.get((key, major))
-        if fine and _refines(fine, coarse):
+        usable = [c for c in exact.get((key, _major_key(major)), ()) if _refines(c, coarse)]
+        if usable:
+            fine = usable[0]
+            for other in usable[1:]:
+                if _better(other, fine):
+                    fine = other
             fine.sources, fine.versions_seen = coarse.sources, coarse.versions_seen
             seen[key] = fine
     return seen, links
