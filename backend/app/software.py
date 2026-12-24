@@ -705,6 +705,49 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
     return True
 
 
+async def retract_versions(session: AsyncSession, project_id: int,
+                           rejected: dict[str, str]) -> int:
+    """Withdraw versions imported for `rejected` (endpoint -> version). -> count.
+
+    Only the untouched, automatically imported claim: anything a person or an
+    agent has since assessed stays as they left it.
+    """
+    urls, ids = sorted(rejected), set()
+    for i in range(0, len(urls), 200):
+        ids.update((await session.execute(select(KnownSoftware.id).where(
+            KnownSoftware.project_id == project_id,
+            or_(*(KnownSoftware.document.contains(u, autoescape=True)
+                  for u in urls[i:i + 200]))))).scalars())
+    done = 0
+    for rid in sorted(ids):                      # each dossier once
+        for _attempt in range(3):
+            row = (await session.execute(
+                select(KnownSoftware.revision, KnownSoftware.document)
+                .where(KnownSoftware.id == rid))).first()
+            if row is None:
+                break
+            doc = await parse_dossier(row.document)
+            stale = [d for d in doc.deployments
+                     if rejected.get(d.endpoint) == d.version
+                     and d.basis == "Imported inventory · unverified"]
+            if not stale:
+                break
+            for d in stale:
+                d.version = "Unknown"
+            _doc, document = await revalidate(doc)
+            # Revision-guarded: an edit committed meanwhile is read again,
+            # never overwritten.
+            wrote = await session.execute(update(KnownSoftware).where(
+                KnownSoftware.id == rid, KnownSoftware.revision == row.revision)
+                .values(document=document, revision=row.revision + 1,
+                        updated_at=utcnow())
+                .execution_options(synchronize_session=False))
+            if wrote.rowcount == 1:
+                done += len(stale)
+                break
+    return done
+
+
 class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
 

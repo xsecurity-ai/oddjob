@@ -120,7 +120,7 @@ def _out(row, cfg: dict | None = None) -> ProjectOut:
     site_token = bool(str(cfg.get("slack.bot_token") or "").strip())
     delivery = (p.slack_delivery or "site").lower()
     own = bool((p.slack_token or "").strip())
-    has_token = bool(cfg.get("slack.enabled", True)) and (
+    has_token = bool(cfg.get("slack.enabled", True)) and not p.slack_disabled and (
         (delivery in ("site", "both") and site_token)
         or (delivery in ("override", "both") and own))
     # A token is half the answer. Posting to a channel nobody created
@@ -498,8 +498,11 @@ async def create_project(body: ProjectCreateFull,
             # channel whenever the site default was public.
             private = (bool(cfg.get("slack.default_private", True))
                        if pr.slack_private is None else bool(pr.slack_private))
+            asked = sorted(await slack.targets_for(session, pr))
             made = await slack.ensure_channel(token, pr.slack_channel, private)
-            if made.ok:
+            # Moved while Slack answered: that id belongs to the old place.
+            if (made.ok and (token, pr.slack_channel.strip()) in asked
+                    and await slack.destinations_now(session, pr) == asked):
                 # Creating it IS the verification -- Slack just handed over
                 # the id -- so record it here exactly as the settings path
                 # does. Dropping it left the row reading "never checked"
@@ -509,6 +512,13 @@ async def create_project(body: ProjectCreateFull,
                 pr.slack_channel_checked_at = utcnow()
                 pr.slack_channel_error = None
                 await session.commit()
+                # Only one workspace was created in; "both" needs both seen.
+                if (pr.slack_delivery or "site") == "both":
+                    # An unanswered lookup would leave one workspace's id.
+                    _forget_channel(pr)
+                    await session.commit()
+                    await slack.refresh_channels(session, [pr])
+                await broker.publish("projects", action="update", project=pr.code)
                 # A channel we just made is empty, so the first message
                 # is the one that orients whoever is added to it: what
                 # this is, who to ask, what is in scope, where to go.
@@ -518,7 +528,7 @@ async def create_project(body: ProjectCreateFull,
                 await slack.opened(session, pr, token,
                                    made.channel or pr.slack_channel,
                                    created=made.created)
-            else:
+            elif not made.ok:
                 log.warning("could not create #%s: %s", pr.slack_channel, made.error)
 
     # Members named on the create form. Silent until now: three places in
@@ -1255,6 +1265,14 @@ async def update_project(project: str, body: ProjectUpdate,
     # Captured before the setattr loop overwrites them.
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
+    # A moved destination has not been seen yet, so nobody is asked about it.
+    moving = ["slack_channel", "slack_token", "slack_delivery"]
+    if not data.get("slack_channel", pr.slack_channel):
+        moving.append("codename")            # the channel is derived from it
+    if any(k in data and (k != "slack_token" or data[k])
+           and data[k] != getattr(pr, k)
+           for k in moving):
+        _forget_channel(pr)
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
         # show the stored value, so saving any other field would wipe it.
@@ -1763,6 +1781,8 @@ class SlackConfigOut(BaseModel):
     #: Slack on for this project" — a token on its own still posts into
     #: a channel_not_found.
     active: bool
+    #: Slack is switched off for this engagement.
+    disabled: bool = False
     #: Whether a token resolves at all, which is the half of `active`
     #: that is fixed by configuration rather than by making a channel.
     token_resolves: bool = False
@@ -1793,6 +1813,8 @@ class SlackConfigIn(BaseModel):
     #: existing DELETE route.
     token: str | None = None
     private: bool | None = None
+    #: Turn Slack off (or back on) for this engagement.
+    disabled: bool | None = None
     #: Create the channel in Slack if it is not there yet.
     create: bool = False
 
@@ -1822,7 +1844,9 @@ async def _slack_config(session: AsyncSession, pr: Project) -> SlackConfigOut:
 
     state = (slack.channel_state(pr) if dests else slack.CHANNEL_NO_TOKEN)
     why = ""
-    if not dests:
+    if pr.slack_disabled:
+        why = "Slack is turned off for this project"
+    elif not dests:
         if delivery == "site" and not site:
             why = ("no site-wide bot token is configured, and this project "
                    "is set to use it")
@@ -1844,6 +1868,7 @@ async def _slack_config(session: AsyncSession, pr: Project) -> SlackConfigOut:
                   f"notification would arrive is not known")
     return SlackConfigOut(
         active=bool(dests) and state == slack.CHANNEL_PRESENT,
+        disabled=pr.slack_disabled,
         token_resolves=bool(dests), channel_state=state,
         channel_checked_at=pr.slack_channel_checked_at, channel=channel,
         channel_is_explicit=bool(explicit), delivery=delivery,
@@ -1920,6 +1945,8 @@ async def write_slack_config(body: SlackConfigIn,
         pr.slack_token = body.token.strip()
     if body.private is not None:
         pr.slack_private = body.private
+    if body.disabled is not None:
+        pr.slack_disabled = body.disabled
     # Pointing somewhere new invalidates what was known about the old
     # destination. Carrying the previous channel's id forward would
     # report a channel as verified on the strength of a lookup against
@@ -1934,6 +1961,13 @@ async def write_slack_config(body: SlackConfigIn,
                               f"token={'set' if pr.slack_token else 'site'}")
     await session.commit()
     await session.refresh(pr)
+    # Nobody is asked to join a channel that has not been seen, so a saved
+    # connection is checked here rather than waiting for a manual refresh.
+    if not body.create and pr.slack_channel_id is None and not pr.slack_disabled:
+        await slack.refresh_channels(session, [pr])
+        await session.refresh(pr)
+    # Other browsers cache who to ask about joining; tell them it changed.
+    await broker.publish("projects", action="update", project=pr.code)
 
     out = await _slack_config(session, pr)
     if body.create:
@@ -1942,14 +1976,23 @@ async def write_slack_config(body: SlackConfigIn,
             raise HTTPException(
                 409, f"cannot create the channel: {out.inactive_reason}")
         token = dests[0][0]
+        asked = sorted(dests)
         r = await slack.ensure_channel(token, out.channel, out.private)
-        if r.ok:
+        # Moved while Slack answered: that id belongs to the old place.
+        if (r.ok and (token, out.channel) in asked
+                and await slack.destinations_now(session, pr) == asked):
             # Creating it IS the verification — Slack just told us the
             # id — so the row is marked without a second round trip.
             pr.slack_channel_id = r.channel
             pr.slack_channel_checked_at = utcnow()
             pr.slack_channel_error = None
             await session.commit()
+            if len(dests) > 1:                   # "both": see the other one too
+                _forget_channel(pr)              # an unanswered lookup keeps it
+                await session.commit()
+                await slack.refresh_channels(session, [pr])
+            # The event above went out before the channel existed.
+            await broker.publish("projects", action="update", project=pr.code)
             # Same rule as the create path: only a channel this call
             # actually made gets an opener.
             await slack.opened(session, pr, token,
@@ -2052,6 +2095,9 @@ async def slack_me(pr: Project = Depends(require_project("readonly")),
                   if (i := ids.get(slack.workspace_key(tok))) is None
                   or (i.confirmed_at is None and i.declined_at is None)]
     known = next((i for i in ids.values() if i.confirmed_at), None)
+    # Ask only about a channel known to exist: one Oddjob created, or one
+    # found when the connection was saved or refreshed.
+    there = bool(dests) and bool(pr.slack_channel_id)
     return SlackMeOut(
         slack_enabled=bool(dests),
         # A "no" given for THIS engagement is final for it, whatever the
@@ -2059,10 +2105,10 @@ async def slack_me(pr: Project = Depends(require_project("readonly")),
         # workspace look unanswered again -- a rotated token is a new
         # workspace key, a project gaining its own token adds one --
         # re-asked someone who had already said no here.
-        prompt=(bool(dests) and bool(unanswered)
+        prompt=(there and bool(unanswered)
                 and not (m and m.declined_at)),
         # Known here, but not yet joined to this engagement's channel.
-        can_adopt=(bool(dests) and not unanswered and known is not None
+        can_adopt=(there and not unanswered and known is not None
                    and not (m and (m.invite_result or m.declined_at))),
         default_handle=user.slack_handle,
         # What they said for this workspace, falling back to this

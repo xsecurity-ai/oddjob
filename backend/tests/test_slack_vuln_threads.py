@@ -186,6 +186,10 @@ async def test_vulns_sends_unposted_findings_privately(db, monkeypatch, fails_af
 
 async def test_private_fallback_fits_slack_reply_limits(db):
     *_, replies = db
-    await slackcmd._respond_batched("https://hook", "lead", ["x" * 3600] * 20)
+
+    async def on():
+        return False
+
+    await slackcmd._respond_batched("https://hook", "lead", ["x" * 3600] * 20, on)
     assert 1 < len(replies) <= 5 and all(len(r) <= 30_000 for r in replies)
     assert sum(r.count("x" * 3600) for r in replies) == 20

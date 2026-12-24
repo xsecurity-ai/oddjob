@@ -669,6 +669,45 @@ async def welcome(session, project, token: str) -> str:
     return "\n".join(lines)
 
 
+async def disabled_now(session, project) -> bool:
+    """The stored switch: a long request keeps the instance it loaded, and
+    must fall silent when the switch is thrown under it."""
+    off = getattr(project, "slack_disabled", False)
+    if getattr(project, "id", None) is None:
+        return off
+    from sqlalchemy import select
+
+    from .models import Project
+    stored = await session.scalar(
+        select(Project.slack_disabled).where(Project.id == project.id))
+    return off if stored is None else stored
+
+
+async def destinations_now(session, project) -> list[tuple[str, str]]:
+    """`targets_for` as stored now, for work that waited on Slack.
+
+    Over the caller's connection (a second session can exhaust the pool), with
+    `populate_existing` so nothing already loaded is believed.
+    """
+    from sqlalchemy import select
+
+    from .models import Project, Setting
+    await session.execute(select(Setting).execution_options(populate_existing=True))
+    now = (await session.execute(
+        select(Project).where(Project.id == project.id)
+        .execution_options(populate_existing=True))).scalar_one_or_none()
+    return [] if now is None else sorted(await targets_for(session, now))
+
+
+async def stored_off(session, project_id: int) -> bool:
+    """The switch as stored now, for work that took a while."""
+    from sqlalchemy import select
+
+    from .models import Project
+    return bool(await session.scalar(
+        select(Project.slack_disabled).where(Project.id == project_id)))
+
+
 async def opened(session, project, token: str, channel: str | None,
                  *, created: bool) -> list[Posted]:
     """Say the right thing in the right workspace after ensure_channel.
@@ -682,13 +721,14 @@ async def opened(session, project, token: str, channel: str | None,
     """
     results: list[Posted] = []
     line = engagement_started(project.codename or project.code)
-    if created and channel:
-        results.append(await post(token, channel,
-                                  await welcome(session, project, token)))
-    else:
-        results.append(await post(token, channel, line))
+    text = await welcome(session, project, token) if created and channel else line
+    if await disabled_now(session, project):     # switched off while we worked
+        return results
+    results.append(await post(token, channel, text))
     for tok, ch in await targets_for(session, project):
         if tok != token:
+            if await disabled_now(session, project):
+                break
             results.append(await post(tok, ch, line))
     return results
 
@@ -813,7 +853,7 @@ async def targets_for(session, project) -> list[tuple[str, str]]:
     """
     from .routers.settings import load_all
     cfg = await load_all(session)
-    if not cfg.get("slack.enabled", True):
+    if not cfg.get("slack.enabled", True) or await disabled_now(session, project):
         return []
     site_token = str(cfg.get("slack.bot_token") or "").strip()
     prefix = str(cfg.get("slack.channel_prefix") or "eng-")
@@ -890,6 +930,20 @@ async def refresh_channels(session, projects) -> dict[int, str]:
     for tok in by_token:
         listings[tok] = await list_channels(tok)
 
+    # The listing took a while. An answer about a bot or channel that is no
+    # longer the destination must not be stored: it would undo whoever
+    # forgot it. Read in a session of its own, so nothing held here is stale.
+    # Re-read over this same connection (a second session can exhaust the
+    # pool); `populate_existing` so nothing already loaded is believed.
+    stale = set()
+    for pr in projects:
+        if pr in no_token:
+            continue
+        asked = [(tok, ch) for tok, rows in by_token.items()
+                 for p, ch in rows if p is pr]
+        if await destinations_now(session, pr) != sorted(asked):
+            stale.add(pr.id)
+
     #: project id -> (state, id, error). Worst outcome across the
     #: project's destinations wins, missing being worse than unknown
     #: because it is actionable and unknown is not.
@@ -917,6 +971,9 @@ async def refresh_channels(session, projects) -> dict[int, str]:
             # stamping checked_at would claim a lookup that never
             # happened. The absent token is the finding.
             out[pr.id] = CHANNEL_NO_TOKEN
+            continue
+        if pr.id in stale:
+            out[pr.id] = CHANNEL_UNKNOWN
             continue
         state, cid, err = verdict.get(
             pr.id, (CHANNEL_UNKNOWN, None, "no destination resolved"))
@@ -1045,7 +1102,12 @@ async def announce(session, project, text: str,
     except Exception as e:                       # noqa: BLE001
         log.warning("could not resolve slack destinations: %s", e)
         return []
-    return [await post(tok, ch, text, thread_ts=thread) for tok, ch in dests]
+    sent: list[Posted] = []
+    for tok, ch in dests:
+        if sent and await disabled_now(session, project):   # thrown mid-send
+            break
+        sent.append(await post(tok, ch, text, thread_ts=thread))
+    return sent
 
 
 # ------------------------------------------------- the target digest
@@ -1220,7 +1282,11 @@ async def _tick_project(session, project, now: datetime) -> str:
     if ports:
         lines.append(port_digest(ports, port_hosts))
     text = "\n".join(lines)
-    results = [await post(tok, ch, text) for tok, ch in dests]
+    results = []
+    for tok, ch in dests:
+        if results and await disabled_now(session, project):   # thrown mid-send
+            break
+        results.append(await post(tok, ch, text))
     if not any(r.ok for r in results):
         # Slack was down. Hold the window; next tick re-counts this one
         # plus the new one and the numbers simply come out larger. This
@@ -1426,9 +1492,12 @@ async def announce_finding(session, project, *, severity: str, host: str,
                         getattr(project, "code", None), vuln_id)
     results = []
     for tok, ch in await targets_for(session, project):
+        # Checked before every message: the switch can be thrown mid-send.
+        if results and await disabled_now(session, project):
+            break
         head = await post(tok, ch, finding_line(severity, host, title))
         results.append(head)
-        if head.ok and head.ts:
+        if head.ok and head.ts and not await disabled_now(session, project):
             results.append(await post(
                 tok, head.channel or ch,
                 finding_thread(port, protocol, detail, url, link),

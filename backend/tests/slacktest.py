@@ -858,6 +858,14 @@ print("\n== the slack-handle prompt endpoints are actually reachable ==")
 call("/api/projects", "POST",
      {"code": "SLKME", "name": "Slack me"}, token=admin)
 
+def seen(code):
+    """Save the connection, which confirms the channel: nobody is asked about
+    one that has not been seen."""
+    CHANNELS.setdefault(f"eng-{code.lower()}", f"C-{code}")
+    call(f"/api/projects/{code}/slack", "PUT", {}, token=admin)
+
+
+seen("SLKME")
 st, me = call("/api/projects/SLKME/slack/me", token=admin)
 check("GET slack/me resolves the project from the path", st == 200,
       f"status={st} {str(me)[:90]}")
@@ -918,6 +926,7 @@ CHANNELS.setdefault("eng-wsb", "C901")
 call("/api/users", "POST", {"username": "wsu", "password": "wsu-password-123"},
      token=admin)
 for p in ("WSA", "WSB"):
+    seen(p)
     call(f"/api/projects/{p}/acl", "POST", {"username": "wsu", "role": "user"},
          token=admin)
 wsu = call("/api/auth/login", "POST",
@@ -957,6 +966,7 @@ print("-- saying no to the offer is remembered for that engagement --")
 call("/api/projects", "POST", {"code": "WSD", "name": "Workspace D"}, token=admin)
 call("/api/projects/WSD/acl", "POST", {"username": "wsu", "role": "user"},
      token=admin)
+seen("WSD")
 st, d = call("/api/projects/WSD/slack/me", token=wsu)
 check("a known handle is offered for the new engagement",
       (d or {}).get("can_adopt") is True, str(d)[:140])
@@ -1053,8 +1063,8 @@ print("-- moving the destination forgets the old verification --")
 st, _ = call("/api/projects/GHOST/slack", "PUT",
              {"channel": "eng-ghost-moved"}, token=admin)
 st, p = call("/api/projects/GHOST", token=admin)
-check("a new channel name is unknown, not inherited as present",
-      p.get("slack_channel_state") == "unknown",
+check("a new channel name is looked up, not inherited as present",
+      p.get("slack_channel_state") == "missing",
       str(p.get("slack_channel_state")))
 check("and the project is no longer claimed to be live",
       p.get("slack_active") is False, str(p.get("slack_active")))

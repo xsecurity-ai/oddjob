@@ -80,7 +80,7 @@ const KIND_KEYS: Record<string, string[]> = {
   c2: [...DATA, 'c2', 'proxy-grants'],
   credentials: [...DATA, 'credentials', 'secret', 'test-accounts', 'test-account-recordings'],
   tags: [...DATA, 'tags', 'tagged'],
-  projects: [...DATA, 'exploration-coverage', 'intel', 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots'],
+  projects: [...DATA, 'exploration-coverage', 'intel', 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots', 'slack-me', 'project-slack'],
   intel: ['intel', 'target-detail', 'exploration-coverage'],
   reports: ['report', 'pack-history', 'pack-usage'],
   // A log book write also lands on the target's timeline (DATA).
