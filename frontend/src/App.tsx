@@ -48,6 +48,7 @@ const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
+const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
@@ -351,6 +352,7 @@ export default function App() {
   const NAV: NavNode[] = [
     { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" /> },
     { key: 'agent', label: 'Chat', icon: <SmartToyIcon fontSize="small" /> },
+    { key: 'skills', label: 'Skills', icon: <DescriptionIcon fontSize="small" /> },
     { key: 'targets', label: 'Targets', icon: <DnsIcon fontSize="small" /> },
     // Services is a group, not a leaf: a URL is one protocol's view of a
     // port, and SMB shares, SNMP trees and database instances will want
@@ -467,6 +469,7 @@ export default function App() {
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
     health: <HealthView />,
+    skills: <SkillsView siteAdmin={siteAdmin} project={scope} />,
     users: <UsersView />,
     profile: <ProfileView />,
   }

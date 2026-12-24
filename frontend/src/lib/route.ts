@@ -156,7 +156,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  screen and is global: `/projects/ACME/config` would read as a
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
-export const SCOPED_VIEWS = ['targets', 'intel', 'services', 'web', 'software', 'vulns',
+export const SCOPED_VIEWS = ['skills', 'targets', 'intel', 'services', 'web', 'software', 'vulns',
                              // The exploration coverage ledger: which
                              // in-scope hosts have been looked at. Scoped,
                              // because the denominator is one engagement's

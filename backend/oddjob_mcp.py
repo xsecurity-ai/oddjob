@@ -1720,7 +1720,8 @@ async def list_skills(query: str = "", host: str | None = None,
     the recon reads; or a query to search; or neither to browse. Rows are
     one-liners — call get_skill(slug) for the method once you pick one.
     """
-    cat = await _req("GET", "/api/skills", params={"q": query or None})
+    cat = await _req("GET", "/api/skills",
+                     params={"q": query or None, "via": "mcp"})
     if _failed(cat):
         return cat
     if not host:
@@ -1743,10 +1744,24 @@ async def list_skills(query: str = "", host: str | None = None,
 
 
 @tool(agent_equivalent="get_skill")
-async def get_skill(slug: str) -> Any:
+async def get_skill(slug: str, file: str | None = None) -> Any:
     """One technique playbook in full, by slug (from list_skills): the
-    payloads, the verify step and the RoE tier."""
-    return await _req("GET", f"/api/skills/{slug}")
+    payloads, the verify step and the RoE tier. `file` reads one of the
+    other files the skill lists."""
+    return await _req("GET", f"/api/skills/{quote(slug, safe='')}",
+                      params={"via": "mcp", "file": file})
+
+
+@tool(agent_equivalent="run_skill", writes=True)
+async def run_skill(slug: str, host: str, ghosts: str = "",
+                    confirm: bool = False, project: str | None = None) -> Any:
+    """Run a skill on the project's ghosts: queues its Ghost tasks for `host`
+    ahead of normal work. `ghosts` is "" (routing picks one), "all" (every
+    online ghost) or comma-separated names. An active skill needs confirm=true,
+    only after the operator says to; operator-go skills are never queued."""
+    return await _req("POST", f"/api/skills/{quote(slug, safe='')}/run",
+                      params={"project": project, "via": "mcp"},
+                      json={"host": host, "ghosts": ghosts, "confirm": confirm})
 
 
 @tool(agent_equivalent="plan_campaign")

@@ -836,7 +836,7 @@ project" may mean "not yours".
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_lint` `report_save` `report_attach` `reports_guide` |
-| **Skills** | `list_skills` `get_skill` |
+| **Skills** | `list_skills` `get_skill` `run_skill` |
 | **Working memory** | `read_facts` `record_fact` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
 | **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
