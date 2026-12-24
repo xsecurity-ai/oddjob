@@ -8,12 +8,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 if not os.environ.get("ODDJOB_DATABASE_URL"):
     pytest.skip("needs a PostgreSQL database", allow_module_level=True)
 
+from app import slackcmd
 from app.db import DATABASE_URL, engine
 from app.models import Agent, AgentTask, Base, Project, User
 from app.slackchat import Authz
@@ -103,3 +104,59 @@ async def test_bad_arguments_get_usage(db):
     assert "_Usage:_" in await run(db, "bogus")
     assert "_Usage:_" in await run(db, "failed abc")
     assert "_Usage:_" in await run(db, "ghost")
+
+
+async def add(db, *rows):
+    async with db[0]() as s:
+        s.add_all(rows)
+        await s.commit()
+
+
+@pytest.mark.parametrize("view", ["queue", "running", "failed", "ghost g-one"])
+async def test_lists_are_limited_and_skip_result_bodies(db, view, monkeypatch):
+    monkeypatch.setattr(slackcmd, "TASKS_MAX_ROWS", 1)
+    seen = []
+
+    def spy(conn, cursor, statement, params, context, many):
+        seen.append(statement)
+
+    bind = db[0].kw["bind"].sync_engine
+    event.listen(bind, "before_cursor_execute", spy)
+    try:
+        await run(db, f"{view} 48" if view == "failed" else view)
+    finally:
+        event.remove(bind, "before_cursor_execute", spy)
+    full = [q for q in seen if "agent_tasks.args" in q]
+    assert full and all("LIMIT" in q for q in full)
+    for column in ("output", "summary", "import_result"):
+        assert not any(f"agent_tasks.{column}" in q for q in full)
+
+
+async def test_capped_views_still_report_the_total(db, monkeypatch):
+    monkeypatch.setattr(slackcmd, "TASKS_MAX_ROWS", 1)
+    out = await run(db, "failed 48")
+    assert "last 48 h:* 2" in out and "1 more" in out
+    assert "2, in dispatch order" in await run(db, "queue")
+
+
+async def test_subject_of_every_argument_shape(db):
+    pid = db[1].project.id
+    await add(db, *(AgentTask(project_id=pid, kind=k, status="queued", args=json.dumps(a))
+                    for k, a in (("amass", {"domain": "d.example"}),
+                                 ("replay", {"dest_url": "https://r.example/x"}),
+                                 ("replay", {"host": "h.example"}))))
+    out = await run(db, "queue")
+    assert "d.example" in out and "https://r.example/x" in out and "h.example" in out
+
+
+async def test_ghost_names_with_spaces_and_duplicates(db):
+    pid = db[1].project.id
+    twins = [Agent(project_id=pid, name="scanner  east", callback_key_hash=k)
+             for k in ("a", "b")]
+    await add(db, *twins)
+    assert "nothing queued or running (2 Ghosts share" in await run(db, "ghost scanner  east")
+    await add(db, *(AgentTask(project_id=pid, kind="httpx", status="queued", agent_id=g.id)
+                    for g in twins))
+    out = await run(db, "ghost scanner  east")
+    assert "2 queued or running" in out
+    assert all(f"ghost {g.id}" in out for g in twins)

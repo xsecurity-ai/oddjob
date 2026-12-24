@@ -267,7 +267,18 @@ async def fetch(client: httpx.AsyncClient, url: str, *,
         pretty = beautify(body)
         if pretty and pretty != body:
             out.files.append(("beautified", name + ".pretty", pretty))
+    _strip_nul(out)
     return out
+
+
+def _strip_nul(out: Recovered) -> None:
+    """Postgres text refuses NUL, and one refusal loses the whole batch,
+    which then gets fetched again on every cycle."""
+    def clean(s):
+        return s.replace("\x00", "") if s else s
+    out.files = [(o, clean(p), clean(b)) for o, p, b in out.files]
+    out.content_type = clean(out.content_type)
+    out.sourcemap_url = clean(out.sourcemap_url)
 
 
 def beautify(body: str) -> str:

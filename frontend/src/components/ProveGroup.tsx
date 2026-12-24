@@ -32,9 +32,12 @@ import { neon } from '../theme'
 
 /** What to prove, phrased the way the clicked row names it. */
 export type Group =
-  | { host: string }
-  | { title: string; severity: string }
+  | ({ host: string } & RollupScope)
+  | ({ title: string; severity: string } & RollupScope)
   | { vuln_ids: number[] }
+
+/** The rollup's search and filters, so the request matches the row. */
+type RollupScope = { q?: string; filters?: string; logic?: 'and' | 'or' }
 
 export function describe(g: Group): string {
   if ('host' in g) return g.host

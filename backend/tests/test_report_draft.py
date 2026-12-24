@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 if not os.environ.get("ODDJOB_DATABASE_URL"):
@@ -18,7 +18,17 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 from app.agent import providers, reporttools
 from app.db import DATABASE_URL, engine, get_session
 from app.main import app
-from app.models import Base, Project, ProjectACL, ReportPack, ReportPackRevision, Target, User, Vuln
+from app.models import (
+    Base,
+    LlmCall,
+    Project,
+    ProjectACL,
+    ReportPack,
+    ReportPackRevision,
+    Target,
+    User,
+    Vuln,
+)
 from app.security import create_access_token
 
 
@@ -217,7 +227,7 @@ async def test_tool_is_write_gated_and_creates_through_same_service(setup, monke
 
 
 async def test_invalid_model_output_does_not_create_report(setup, monkeypatch):
-    client, _, _, _, _, _, _, revision, _, finding, _ = setup
+    client, make_session, _, _, _, _, _, revision, _, finding, _ = setup
 
     async def model(*args):
         return providers.Reply("## Summary\n\n```\nNON_PROSE\n```", turns=1)
@@ -228,6 +238,8 @@ async def test_invalid_model_output_does_not_create_report(setup, monkeypatch):
     })
     assert response.status_code == 502, response.text
     assert (await client.get("/api/reports?project=DRAFT")).json() == []
+    async with make_session() as session:
+        assert (await session.scalars(select(LlmCall.kind))).all() == ["report_draft"]
 
 
 async def test_workspace_scope_versions_order_and_pdf(setup):

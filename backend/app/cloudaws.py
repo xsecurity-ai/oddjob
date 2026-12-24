@@ -358,6 +358,8 @@ QUOTA_FULL = "AddressLimitExceeded"
 #: The AWS default "EC2-VPC Elastic IPs" quota per region, assumed when the
 #: account's own quota cannot be read (and said to be assumed).
 DEFAULT_EIP_QUOTA = 5
+#: What Oddjob asks AWS for the first time it launches in a region.
+EIP_QUOTA_TARGET = 20
 
 #: The note a Ghost carries while it has no Elastic IP because the quota is
 #: full. Kept constant so a rotation that fails the same way again leaves
@@ -523,10 +525,36 @@ class AwsFleet:
         r = self._ec2.describe_vpcs(
             Filters=[{"Name": "isDefault", "Values": ["true"]}])
         vpcs = r.get("Vpcs") or []
-        if not vpcs:
-            raise CloudError(
-                f"no default VPC in {self.region}; set a subnet on the account")
-        return str(vpcs[0]["VpcId"])
+        if vpcs:
+            return str(vpcs[0]["VpcId"])
+        # A region whose default VPC was deleted cannot take a Ghost at all.
+        try:
+            return str(self._ec2.create_default_vpc()["Vpc"]["VpcId"])
+        except Exception as e:  # noqa: BLE001 — provider errors are opaque
+            if _err_code(e) == "DefaultVpcAlreadyExists":
+                return self._vpc_for(subnet_id)
+            raise CloudError(f"no default VPC in {self.region} and could not "
+                             f"create one ({_err_code(e)})") from e
+
+    def ensure_eip_quota(self) -> str | None:
+        """Ask for EIP_QUOTA_TARGET addresses, once: only when the quota is
+        readably lower and this region has never had a request, so a refused
+        one is not refiled on every launch. -> why it could not, or None."""
+        h = self.eip_headroom()
+        if h["quota_source"] == "assumed":
+            return f"Elastic IP quota increase not requested: {h['note']}"
+        if h["quota"] >= EIP_QUOTA_TARGET:
+            return None
+        key = {"ServiceCode": "ec2", "QuotaCode": EIP_QUOTA_CODE}
+        try:
+            sq = self._quotas()
+            if not sq.list_requested_service_quota_change_history_by_quota(
+                    **key).get("RequestedQuotas"):
+                sq.request_service_quota_increase(
+                    DesiredValue=float(EIP_QUOTA_TARGET), **key)
+        except Exception as e:  # noqa: BLE001 — provider errors are opaque
+            return f"Elastic IP quota increase not requested: {_err_code(e)}"
+        return None
 
     def _find_ghost_sg(self, vpc_id: str) -> tuple[str | None, set[int]]:
         """The ghost group's id and the TCP ports it already opens to
@@ -1612,6 +1640,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
     # that same default VPC. Never fatal: a Ghost with no inbound group still
     # scans, so a failure here (a missing ec2:CreateSecurityGroup permission,
     # no default VPC) is noted on the Ghost and the launch goes on.
+    notes: list[str] = []
     subnet_id = account.subnet_id if home else None
     sg_id = account.security_group_id if home else None
     if not sg_id:
@@ -1625,9 +1654,15 @@ async def _provision_one(session: AsyncSession, pr: Project,
             sg_id = await asyncio.to_thread(
                 fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
         except Exception as e:   # noqa: BLE001 — provider errors are opaque
-            agent.cloud_note = (
-                f"inbound not opened (decoy/callbacks will be dark): {e}")[:500]
+            notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
             sg_id = None
+    try:
+        quota_note = await asyncio.to_thread(fleet.ensure_eip_quota)
+    except Exception as e:      # noqa: BLE001 — never worth failing a launch
+        quota_note = f"Elastic IP quota not checked: {_err_code(e)}"
+    if quota_note:
+        notes.append(quota_note)
+    agent.cloud_setup_note = "; ".join(notes)[:500] or None
     try:
         iid = await asyncio.to_thread(
             fleet.launch, ami=ami, instance_type=account.instance_type,

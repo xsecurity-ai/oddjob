@@ -1,5 +1,6 @@
 """The validated_only Slack level (#11): announce only human-confirmed
 true positives, once each; never gate inbound chat or commands."""
+import asyncio
 import os
 from uuid import uuid4
 
@@ -111,6 +112,54 @@ async def test_other_levels_do_not_hear_triage(db):
     _ms, _admin, (_, wid), posts = db
     await triage(db, wid, "true_positive")
     assert posts == []
+
+
+async def test_concurrent_confirmations_post_once(db, monkeypatch):
+    make_session, _admin, (vid, _), posts = db
+
+    async def slow_post(token, channel, msg, thread_ts=None, blocks=None):
+        await asyncio.sleep(0.2)
+        posts.append(msg)
+        return Posted(True, "1.0", channel, None)
+
+    monkeypatch.setattr(slack, "post", slow_post)
+    async with make_session() as s:
+        v = await s.get(Vuln, vid)
+        v.triage = "true_positive"
+        pid = (await s.get(Target, v.target_id)).project_id
+        await s.commit()
+
+    async def announce():
+        async with make_session() as s:
+            await findings._announce_confirmed(s, [(pid, vid)])
+
+    await asyncio.gather(announce(), announce())
+    assert len([p for p in posts if "SQLi" in p]) == 1
+
+
+async def test_failed_post_leaves_the_finding_unannounced(db, monkeypatch):
+    make_session, _admin, (vid, _), _posts = db
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("slack is down")
+
+    monkeypatch.setattr(slack, "post", broken)
+    await triage(db, vid, "true_positive")
+    async with make_session() as s:
+        assert (await s.get(Vuln, vid)).slack_tp_announced_at is None
+
+
+async def test_bulk_triage_announces_past_200(db):
+    make_session, admin, (vid, _), posts = db
+    async with make_session() as s:
+        target_id = (await s.get(Vuln, vid)).target_id
+        rows = [Vuln(target_id=target_id, title=f"Bulk {i}", severity="low") for i in range(205)]
+        s.add_all(rows)
+        await s.commit()
+        ids = [r.id for r in rows]
+    async with make_session() as s:
+        await findings._set_triage(s, await s.get(User, admin.id), ids, "true_positive")
+    assert any("Bulk 204" in p for p in posts)
 
 
 def test_inbound_paths_ignore_verbosity():

@@ -260,10 +260,19 @@ its free Elastic IPs, and launches in the one chosen; the default is the
 account's region. A Ghost records the region it was launched in, and its
 IP cycles and its terminate go there. The account's subnet, security
 group, key pair and pinned AMI are ids in its default region, so a Ghost
-launched anywhere else gets that region's default VPC, no security group
-or key pair, and that region's current Amazon Linux image. A key without
+launched anywhere else gets that region's default VPC, no key pair, and
+that region's current Amazon Linux image. A key without
 `ec2:DescribeRegions` is offered only the default region, and the dialog
 says why.
+
+**First launch in a region.** Nothing has to be prepared there by hand.
+Oddjob creates the default VPC if the region has none, creates the
+`oddjob-ghost-inbound` security group (TCP 80, 443, 8000, 8080, 8443,
+9443 and 10000 **open to the internet**, for the decoy page and
+callbacks) and, if the Elastic IP quota is under 20 and none was ever
+requested there, asks AWS for 20. AWS approves that on its own schedule.
+Anything Oddjob could not do is noted on the Ghost. If you make the group
+yourself, tag it `oddjob=ghost` so Oddjob can add ports to it.
 
 **One Ghost, one Elastic IP: the count is capped at the free addresses
 in the region.** Provision re-reads the quota and the addresses in use
@@ -292,28 +301,124 @@ permission. If the policy also allows `servicequotas:GetServiceQuota`
 (and `GetAWSDefaultServiceQuota`), it shows how much Elastic IP quota is
 left as well.
 
-Give the key this policy and nothing more:
+Create an IAM user for Oddjob with this policy and nothing more:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
-    { "Effect": "Allow", "Resource": "*", "Action": [
-        "ec2:RunInstances", "ec2:DescribeInstances", "ec2:DescribeImages",
-        "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
-        "ec2:DescribeAddresses", "ec2:AllocateAddress",
-        "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces",
-        "ec2:DescribeRegions"] },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
-      "Condition": { "StringEquals": {
-        "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
-      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:DeleteNetworkInterface",
-      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
-    { "Effect": "Allow", "Action": "ssm:GetParameter",
-      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
+    {
+      "Sid": "Ghosts",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:DescribeInstances",
+        "ec2:DescribeImages",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRegions",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:DisassociateAddress",
+        "ec2:ReleaseAddress"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TagOnCreateOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "RunInstances",
+            "AllocateAddress",
+            "CreateSecurityGroup"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RemoveOnlyOurs",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteNetworkInterface"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/oddjob": "ghost"
+        }
+      }
+    },
+    {
+      "Sid": "CreateOurSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:*:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/oddjob": "ghost"
+        }
+      }
+    },
+    {
+      "Sid": "SecurityGroupInAVpc",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:*:*:vpc/*"
+    },
+    {
+      "Sid": "OpenOnlyOurSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:AuthorizeSecurityGroupIngress",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/oddjob": "ghost"
+        }
+      }
+    },
+    {
+      "Sid": "DefaultVpcWhereMissing",
+      "Effect": "Allow",
+      "Action": "ec2:CreateDefaultVpc",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ElasticIpQuota",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:GetServiceQuota",
+        "servicequotas:GetAWSDefaultServiceQuota",
+        "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota",
+        "servicequotas:RequestServiceQuotaIncrease"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "QuotaServiceRole",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "servicequotas.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "LatestAmazonLinux",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*"
+    }
   ]
 }
 ```
