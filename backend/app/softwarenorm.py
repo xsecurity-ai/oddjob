@@ -381,8 +381,10 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
         c = compare(version, full)
         if c is None or _too_coarse(version, full) or _more_precise(version, full):
             return INDETERMINATE
-        return AFFECTED if c == 0 else NOT_AFFECTED
-    if not bounds:
+        if c != 0 or not bounds:
+            return AFFECTED if c == 0 else NOT_AFFECTED
+        # Bounds beside a named version still apply: fall through to them.
+    elif not bounds:
         return ANY_VERSION
     if not version:
         return ANY_VERSION

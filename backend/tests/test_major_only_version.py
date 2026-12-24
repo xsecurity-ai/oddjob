@@ -53,3 +53,9 @@ def test_exact_cpe_naming_the_first_release():
     exact = "cpe:2.3:a:acme:cms:10.0.0:*:*:*:*:*:*:*"
     assert norm.entry_verdict({"c": exact}, CPE, "10") == norm.INDETERMINATE
     assert norm.legacy_verdict(exact, CPE, "10") == norm.INDETERMINATE
+
+
+def test_bounds_beside_a_named_version_still_apply():
+    cpe = (("acme", "widget"),)
+    entry = {"c": "cpe:2.3:a:acme:widget:10:*:*:*:*:*:*:*", "ee": "10.2.5"}
+    assert norm.entry_verdict(entry, cpe, "10") == norm.INDETERMINATE
