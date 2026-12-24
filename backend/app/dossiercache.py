@@ -145,6 +145,11 @@ def summarize(row_id: int, revision: int, updated_at: datetime, document: str) -
             assessed_at=deployment.assessed_at))
         summary = deployment_summary(deployment)
         version, confidence = summary["version"], summary["confidence"]
+        # A banner's version is not an assessment, but "Not established" alone
+        # reads as nothing being known.
+        reported = summary["reported_version"]
+        if version == "Not established" and reported not in ("", "Unknown"):
+            version = f"Not established (reported {reported})"
         versions.append(f"{version} ({confidence}% estimate)"
                         if confidence is not None else version)
         rows.append(((doc.name + " " + deployment.endpoint).casefold(), {

@@ -329,7 +329,8 @@ async def bulk_import(payload: BulkPayload,
     if rows:
         ids = [tid[h] for h, _ in rows if h in tid]
         have = (await session.execute(select(Vuln).where(Vuln.target_id.in_(ids)))).scalars().all()
-        by_ext = {v.external_id: v for v in have if v.external_id}
+        # Per target: the same scanner id on another host is another finding.
+        by_ext = {(v.target_id, v.external_id): v for v in have if v.external_id}
         by_title = {(v.target_id, v.title): v for v in have}
         for host, data in rows:
             if host not in tid:
@@ -342,7 +343,7 @@ async def bulk_import(payload: BulkPayload,
             # "Coverage record — ..." style titles repeat constantly. That
             # silently destroyed 443 findings on the first real import.
             if data.get("external_id"):
-                cur = by_ext.get(data["external_id"])
+                cur = by_ext.get((t_id, data["external_id"]))
             else:
                 cur = by_title.get((t_id, data["title"]))
             if cur is None and data.get("external_id"):
@@ -360,7 +361,7 @@ async def bulk_import(payload: BulkPayload,
 
                 cur, was_created = await upsert_vuln(
                     session, t_id, ext, _build, _amend)
-                by_ext[ext] = cur
+                by_ext[(t_id, ext)] = cur
                 by_title[(t_id, data["title"])] = cur
                 if was_created:
                     created["vulns"] += 1

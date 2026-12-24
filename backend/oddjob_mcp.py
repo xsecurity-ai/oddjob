@@ -2878,7 +2878,7 @@ QUEUE_PAGE_MAX = 1000
 
 
 @tool(agent_equivalent="ghost_queue")
-async def ghost_queue(project: str, limit: int = 100) -> Any:
+async def ghost_queue(project: str, limit: int = 100, offset: int = 0) -> Any:
     """Work waiting to start, in the order it will go out.
 
     By priority band (critical, high, normal, low) across the project;
@@ -2893,7 +2893,7 @@ async def ghost_queue(project: str, limit: int = 100) -> Any:
     `total` is the real queue depth and `by_kind` counts it per kind;
     pass limit=0 for just those counts, without rows. The API lists at
     most 1,000 rows, so a larger limit is clamped and `limit_applied`
-    says so.
+    says so. Page through the rest with `offset`.
     """
     # `total` cannot come from the list: /queue caps it at 1,000 rows and
     # answers with a bare array, so _bare's len(rows) is the page size.
@@ -2907,14 +2907,15 @@ async def ghost_queue(project: str, limit: int = 100) -> Any:
     rows: Any = []
     if applied:
         rows = await _req("GET", "/api/ghosts/queue",
-                          params={"project": project, "limit": applied})
+                          params={"project": project, "limit": applied,
+                                  "offset": max(0, int(offset))})
     out = _bare(rows, ("id", "kind", "subject", "priority", "queue_rank",
                        "agent_id", "agent_name", "region",
                        "requested_by", "created_at"), applied)
     if _failed(out) or not isinstance(out, dict):
         return out
     out["total"] = max(int(summary.get("total", 0)), out["returned"])
-    out["truncated"] = out["returned"] < out["total"]
+    out["truncated"] = max(0, int(offset)) + out["returned"] < out["total"]
     out["pooled"] = summary.get("pooled")
     out["by_kind"] = summary.get("by_kind", {})
     if applied != want:
@@ -2923,16 +2924,18 @@ async def ghost_queue(project: str, limit: int = 100) -> Any:
 
 
 @tool(agent_equivalent="list_ghost_tasks")
-async def list_ghost_tasks(project: str, limit: int = 100) -> Any:
+async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0) -> Any:
     """Ghost tasks across the whole engagement, newest first.
 
     Includes pooled tasks no ghost ever took. `state` is the readable
     form — awaiting, in progress, complete, failed — and `raw_status` is
     the stored one. `notes` carries why a task failed or why it went back
-    in the queue, which is the field worth reading first.
+    in the queue, which is the field worth reading first. `offset` skips the
+    newest rows; `total` counts from there, at most 5,000.
     """
     return _bare(await _req("GET", "/api/ghosts/tasks",
-                            params={"project": project, "limit": 5000}),
+                            params={"project": project, "limit": 5000,
+                                    "offset": max(0, int(offset))}),
                  ("id", "kind", "subject", "state", "raw_status", "priority",
                   "queue_rank", "agent_id",
                   "agent_name", "attempts", "created_at", "started_at",
