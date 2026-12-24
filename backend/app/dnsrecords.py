@@ -14,7 +14,8 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .lookups import parse_records
@@ -51,31 +52,39 @@ async def store(session: AsyncSession, project_id: int, output: str | None) -> i
     """Record what an nslookup task answered. -> rows added or refreshed."""
     now = datetime.now(UTC)
     n = 0
+    # Everything the output says, collected before anything is written: one
+    # order across all targets is what stops two results deadlocking.
+    rows: dict[tuple, dict] = {}
+    targets: dict[str, int | None] = {}
     for rec in parse_records(output):
         q = str(rec.get("query") or "").strip().lower().rstrip(".")
         recs = records_of(rec)
         if not q or not recs:
             continue
-        t = (await session.execute(
-            select(Target).where(in_project(project_id), Target.host == q)
-        )).scalars().first()
-        if t is None:
+        if q not in targets:
+            targets[q] = (await session.execute(
+                select(Target.id).where(in_project(project_id), Target.host == q)
+            )).scalars().first()
+        tid = targets[q]
+        if tid is None:
             continue
-        have = {(r.rtype, r.name, r.value_sha): r for r in (await session.execute(
-            select(DnsRecord).where(DnsRecord.target_id == t.id))).scalars()}
         for rtype, name, value, ttl in recs:
-            key = (rtype, name, _sha(value))
-            row = have.get(key)
-            if row is None:
-                row = DnsRecord(target_id=t.id, rtype=rtype, name=name, value=value,
-                                value_sha=key[2], ttl=ttl, first_seen=now, last_seen=now)
-                session.add(row)
-                have[key] = row
-            else:
-                row.last_seen = now
-                if ttl is not None:
-                    row.ttl = ttl
+            key = (tid, rtype, name, _sha(value))
+            if ttl is None and key in rows:
+                ttl = rows[key]["ttl"]
+            rows[key] = {"target_id": tid, "rtype": rtype, "name": name, "value": value,
+                         "value_sha": key[3], "ttl": ttl, "first_seen": now,
+                         "last_seen": now}
             n += 1
+    ordered = [rows[k] for k in sorted(rows)]
+    # An upsert, because two results can record the same name at once.
+    # Chunked to stay under the driver's parameter limit.
+    for i in range(0, len(ordered), 1000):
+        stmt = insert(DnsRecord).values(ordered[i:i + 1000])
+        await session.execute(stmt.on_conflict_do_update(
+            constraint="uq_dns_record",
+            set_={"last_seen": stmt.excluded.last_seen,
+                  "ttl": func.coalesce(stmt.excluded.ttl, DnsRecord.ttl)}))
     return n
 
 
