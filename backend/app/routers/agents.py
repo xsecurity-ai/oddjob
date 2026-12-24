@@ -4341,7 +4341,7 @@ async def required_tools(_: User = Depends(get_current_user)):
 
 @router.get("/queue", response_model=list[QueuedOut])
 async def list_queue(limit: int = Query(200, le=1000),
-                     offset: int = Query(0, ge=0),
+                     offset: Annotated[int, Query(ge=0)] = 0,
                      pr: Project = Depends(require_project("readonly")),
                      _: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
@@ -4513,7 +4513,7 @@ def _state(t: AgentTask) -> str:
 
 @router.get("/tasks", response_model=list[TaskRow])
 async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
-                             offset: int = Query(0, ge=0),
+                             offset: Annotated[int, Query(ge=0)] = 0,
                              pr: Project = Depends(require_project("readonly")),
                              _: User = Depends(get_current_user),
                              session: AsyncSession = Depends(get_session)):
