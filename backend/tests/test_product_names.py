@@ -68,3 +68,14 @@ def test_only_what_the_importer_wrote_is_prunable():
     assert not _pristine(evidence, doc.name)
     row.endpoint = "https://b.acme.example/a.js"
     assert not _as_imported(row, by_id)
+
+
+def test_a_described_readme_is_work():
+    from app.software import Dossier, _untouched, add_observation, utcnow
+
+    doc = Dossier(name="accordion")
+    add_observation(doc, "https://a.acme.example/a.js", None, "Web asset 1", utcnow(), "seen")
+    row = Dossier.model_validate_json(doc.model_dump_json()).deployments[0]
+    assert _untouched(row)
+    row.intelligence.artifacts[0].description = "Seen on the sign-in page"
+    assert not _untouched(row)

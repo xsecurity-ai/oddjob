@@ -580,8 +580,9 @@ def _untouched(d: Deployment) -> bool:
             and not d.reasoning and d.unknowns in ("", _AUTO_UNKNOWNS)
             and d.documentation.status == "not_started" and not d.documentation.notes
             and not (i.related_links or i.templates or i.runs or i.assessments)
-            # Every deployment gets a blank README; only a written one is work.
-            and all(a.filename == "README.md" and not a.content for a in i.artifacts))
+            # Every deployment gets a blank README; anything said on it is work.
+            and all((a.filename, a.content, a.description, a.added_by)
+                    == ("README.md", "", "Folder entrypoint", "Oddjob") for a in i.artifacts))
 
 
 def _pristine(e: Evidence, name: str) -> bool:
@@ -1225,12 +1226,6 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     # most refreshes touch no product at all, and reading every dossier's
     # document up front -- tens of MB on a large project, thousands of
     # evidence entries each -- became most of what a refresh cost (#520).
-    count = 0
-    if full or project_id not in _pruned:
-        count = await prune_false_products(session, project_id)
-        _pruned.add(project_id)
-        if count:
-            log.info("pruned %d false software deployments, project %d", count, project_id)
     rows = {r.name_key: r for r in (await session.execute(
         select(KnownSoftware.id, KnownSoftware.name_key, KnownSoftware.revision)
         .where(KnownSoftware.project_id == project_id))).all()}
@@ -1364,7 +1359,14 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
         after = frozenset({(-1, -1)})
     await web_done(after)
     result = {"created": created, "updated": len(changed) - created, "observations": observations}
+    # Last, once the merge is in: a merge that fails leaves nothing deleted,
+    # and a removal is always in a result the caller announces.
+    count = 0
+    if full or project_id not in _pruned:
+        count = await prune_false_products(session, project_id)
+        _pruned.add(project_id)
     if count:
+        log.info("pruned %d false software deployments, project %d", count, project_id)
         result["removed"] = count       # callers invalidate and announce on it too
     return result
 
