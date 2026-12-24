@@ -324,7 +324,7 @@ r = call("/api/scans/import?project=ACME", "POST",
          {"content": nuc, "format": "nuclei", "mode": "open"}, admin)
 check("nuclei results imported", r.status_code == 200, r.text[:300])
 tc = wait_for(lambda: next((d for d in deployments(search="app.acme.example")
-                            if d["software"] == "Apache Tomcat"), None))
+                            if d["software"] == "Apache Tomcat" and "://" in d["target"]), None))
 check("a tech template's product reaches Known Software", tc is not None,
       [d["software"] for d in deployments()])
 if tc:
@@ -340,7 +340,7 @@ if tc:
         check("...marked as the scanner's claim", "Scanner observation" in detail
               and "tomcat-detect" in detail and "not verified" in detail, detail)
 ng = wait_for(lambda: next((d for d in deployments(search="app.acme.example")
-                            if d["software"].lower() == "nginx"), None))
+                            if d["software"].lower() == "nginx" and "://" in d["target"]), None))
 check("tech-detect's matcher name is the product", ng is not None)
 if ng:
     intel = call(f"/api/software/{ng['software_id']}/intel?deployment_id={ng['deployment_id']}",

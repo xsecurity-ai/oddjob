@@ -483,6 +483,11 @@ SPEC = [
      "help": "One finding at a time, worst first, in the background. Does "
              "nothing until an agent is configured. Existing remediation "
              "from a scanner is never overwritten."},
+    {"key": "agent.auto_vendor", "group": "Agent",
+     "label": "Look up the vendor of software that has none", "type": "bool",
+     "default": True,
+     "help": "Sends product names to the configured model, in batches, in the "
+             "background. Does nothing until an agent is configured."},
     {"key": "agent.remediation_min_severity", "group": "Agent",
      "label": "Lowest severity to write remediation for", "type": "select",
      "options": ["critical", "high", "medium", "low", "info"], "default": "low",

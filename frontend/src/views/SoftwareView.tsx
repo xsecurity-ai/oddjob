@@ -1,32 +1,17 @@
-import { useMemo, useRef, useState } from 'react'
-import { Alert, Box, Button, Link } from '@mui/material'
+import { useRef, useState } from 'react'
+import { Alert, Box, Button } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { SoftwareExposure } from '../components/SoftwareExposure'
 import { SoftwarePivot } from '../components/SoftwarePivot'
+import { SoftwareVersions } from '../components/SoftwareVersions'
 import { SoftwareIntelligence } from '../components/SoftwareIntelligence'
 import type { ColumnDef } from '../lib/columns'
-import { build, useRouteParam, parse, replace } from '../lib/route'
-import { DOCUMENTATION_LABELS, softwareApi, type SoftwareCatalogRow, type SoftwareDeploymentRow } from '../lib/software'
-import { glow, neon } from '../theme'
+import { useRouteParam, parse, replace } from '../lib/route'
+import { softwareApi, type SoftwareCatalogRow } from '../lib/software'
 
 function details(id: string, tab = 'documentation') {
   return { ...parse(window.location.pathname), expand: id, tab, section: undefined }
-}
-
-function ProductLink({ row }: { row: SoftwareDeploymentRow }) {
-  const route = details(row.id)
-  return <Link href={build(route)} underline="hover" title={`View ${row.software} on ${row.target}`}
-    aria-label={`${row.software} on ${row.target}`}
-    onClick={e => {
-      e.stopPropagation()
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-      e.preventDefault()
-      replace(route)
-    }} sx={{ font: 'inherit', fontWeight: 600, color: neon.pink, textShadow: glow(neon.pink, 0.35),
-      '&:hover': { textShadow: glow(neon.pink, 1) }, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-    {row.software}
-  </Link>
 }
 
 const catalogColumns: ColumnDef<SoftwareCatalogRow>[] = [
@@ -48,36 +33,16 @@ export function SoftwareView({ project }: {project: string | null}) {
   const [paneHeight, setPaneHeight] = useState(36)
   const query = useQuery({
     queryKey: ['software-deployments', project], queryFn: () => softwareApi.deployments(project),
-    enabled: mode !== 'exposure' && mode !== 'catalog',
+    enabled: mode === 'byversion' || mode === 'bytarget' || !!selectedId,
   })
   const catalog = useQuery({ queryKey: ['software-catalog', project], queryFn: () => softwareApi.catalog(project),
-    enabled: mode === 'catalog' || mode === 'deployments' })
+    enabled: mode === 'catalog' })
   const selected = query.data?.items.find(r => r.id === selectedId)
-  const rows = useMemo(() => {
-    const vendors = new Map(catalog.data?.items.map(r => [r.id, r.vendor]))
-    return (query.data?.items ?? []).filter(r => !product || r.software_id === product.id)
-      .map(r => ({ ...r, vendor: vendors.get(r.software_id) || '—' }))
-  }, [query.data, catalog.data, product])
   const showInventory = () => {
     setProduct(null)
     replace({ ...parse(window.location.pathname), expand: undefined, section: undefined, tab: undefined })
   }
   const openIntel = (id: string) => replace(details(id, 'links'))
-  const columns = useMemo<ColumnDef<SoftwareDeploymentRow>[]>(() => [
-    { field: 'software', headerName: 'Product', flex: 1, minWidth: 155, renderCell: p => <ProductLink row={p.row} /> },
-    { field: 'reported_version', headerName: 'Reported version', flex: 0.75, minWidth: 200 },
-    { field: 'target', headerName: 'Target', flex: 1.4, minWidth: 195 },
-    { field: 'vendor', headerName: 'Vendor', flex: 1, minWidth: 145 },
-    { field: 'version', headerName: 'Established', width: 165 },
-    { field: 'documentation_status', headerName: 'Documentation', width: 160, type: 'singleSelect',
-      valueOptions: Object.entries(DOCUMENTATION_LABELS).map(([value, label]) => ({ value, label })),
-      renderCell: p => DOCUMENTATION_LABELS[p.row.documentation_status] ?? '—' },
-    { field: 'project_code', headerName: 'Engagement', width: 130 },
-    { field: 'confidence', headerName: 'Confidence', width: 125, type: 'number',
-      renderCell: p => p.row.confidence === null ? '—' : `${p.row.confidence}%` },
-    { field: 'source_count', headerName: 'Source links', width: 125, type: 'number' },
-    { field: 'binary_count', headerName: 'Binary links', width: 125, type: 'number' },
-  ], [])
   const resize = (clientY: number) => {
     const rect = container.current?.getBoundingClientRect()
     if (rect?.height) setPaneHeight(Math.max(25, Math.min(70, 100 * (rect.bottom - clientY) / rect.height)))
@@ -95,17 +60,11 @@ export function SoftwareView({ project }: {project: string | null}) {
         <SoftwarePivot axis={mode === 'byversion' ? 'version' : 'target'}
           rows={query.data?.items ?? []} loading={query.isLoading} error={query.error} onIntel={openIntel} />
       ) : <>
-        {catalog.error && <Alert severity="warning">Could not refresh vendors: {catalog.error.message}</Alert>}
-        {query.error && query.data && <Alert severity="warning">Showing cached inventory: {query.error.message}</Alert>}
+        {selectedId && query.error && <Alert severity="error">Could not open the page details: {query.error.message}</Alert>}
         {selectedId && query.isSuccess && !query.isFetching && !selected &&
           <Alert severity="info" onClose={showInventory}>This deployment is no longer in the inventory.</Alert>}
-        <DataTable rows={rows} columns={columns as ColumnDef[]}
-          loading={query.isLoading} error={query.data ? null : query.error} tableId="software-deployments"
-          hiddenColumns={{ project_code: !project, version: false, documentation_status: false,
-            confidence: false, source_count: false, binary_count: false }}
-          initialSort={{ field: 'software', sort: 'asc' }} activeRowId={selected?.id}
-          extraActions={product && <Button size="small" onClick={() => setProduct(null)}>Clear product: {product.name}</Button>}
-          onRowClick={(row: SoftwareDeploymentRow) => replace(details(row.id))} />
+        <SoftwareVersions project={project} product={product} onClearProduct={() => setProduct(null)}
+          onOpen={page => replace(details(page.id))} />
       </>}
       {selected && <>
         <Box role="separator" aria-label="Resize software details" aria-orientation="horizontal"

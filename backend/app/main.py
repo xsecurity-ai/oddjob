@@ -193,6 +193,8 @@ async def lifespan(app: FastAPI):
     # it. `ODDJOB_SOFTWARE_REFRESH=0` switches it off. See softwarework.py.
     from .softwarework import worker as software_refresh
     software_refresh.start()
+    from .agent.vendorworker import worker as vendors
+    vendors.start()
 
     # Version-signature matches as findings, and their nuclei
     # confirmations (#543). Paced, change-driven, one project at a time.
@@ -686,6 +688,7 @@ async def lifespan(app: FastAPI):
     cloud_rotate_task.cancel()
     shell_reaper_task.cancel()
     await software_refresh.stop()
+    await vendors.stop()
     await version_match.stop()
     await worker.stop()
     # The asset sweep's detect-secrets process (#518). It would exit on

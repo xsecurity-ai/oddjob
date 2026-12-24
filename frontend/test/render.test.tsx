@@ -443,11 +443,9 @@ software.setQueryData(['software-deployments', 'ACME'], { items: [softwareRow, {
 const split = renderToString(<QueryClientProvider client={software}><AuthProvider>
   <SoftwareView project="ACME" />
 </AuthProvider></QueryClientProvider>)
-check('selection opens a separate resizable pane with no inline dropdown',
+check('selection opens a separate resizable pane',
       split.includes('aria-label="Resize software details"') && split.includes('aria-label="Software details"')
-      && !split.includes('class="detail"') && !split.includes('class="chev"'))
-check('selected deployment is highlighted without per-row template controls',
-      !split.includes('No template') && split.includes('aria-selected="true"'))
+      && !split.includes('No template'))
 software.setQueryData(['software-catalog', 'ACME'], {
   items: [{ id: 4, project_code: 'ACME', name: 'Drupal', vendor: 'Drupal Association', deployments: 2, documented: 1 }], total: 1,
 })
@@ -480,15 +478,17 @@ software.setQueryData(['software-exposure', 'ACME', false], { items: [apacheRow,
   caveat: 'Ranked from what this engagement has RECORDED.', summary: { groups: 2, with_affected_cves: 1, kev: 1,
   version_unknown: 1, ranges_missing: true } })
 window.location.search = ''
+software.setQueryData(['software-versions', 'ACME'], { items: [
+  { id: '4:10.3', project_code: 'ACME', software_id: 4, software: 'Drupal', version: '10.3', pages: 7 },
+  { id: '5:Unknown', project_code: 'ACME', software_id: 5, software: 'nginx', version: 'Unknown', pages: 3 },
+], total: 2 })
 const inventory = renderToString(<QueryClientProvider client={software}><AuthProvider>
   <SoftwareView project="ACME" />
 </AuthProvider></QueryClientProvider>)
-check('inventory joins vendor by product ID and links each deployment to documentation',
-      inventory.includes('Drupal Association') && inventory.includes('www.acme.example')
-      && inventory.includes('Reported version') && !inventory.includes('>Established<')
-      && !inventory.includes('>Documentation<') && !inventory.includes('Software view')
-      && inventory.includes('tab=documentation') && inventory.includes('expand=4%3ADRUPAL-1')
-      && inventory.includes('>nginx<') && !inventory.includes('By Version'))
+check('inventory is one expandable row per product and version',
+      inventory.includes('>Drupal<') && inventory.includes('>10.3<') && inventory.includes('>nginx<')
+      && inventory.includes('>Unknown<') && inventory.includes('>7<') && inventory.includes('class="chev"')
+      && !inventory.includes('www.acme.example') && !inventory.includes('By Version'))
 // Two products on one target collapse to one row in the target summary.
 const byTarget = renderToString(<QueryClientProvider client={software}>
   <SoftwarePivot axis="target" loading={false} error={null} onIntel={() => {}}
