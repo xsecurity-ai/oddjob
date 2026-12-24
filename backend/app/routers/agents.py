@@ -7704,6 +7704,10 @@ async def submit_result(task_id: int, body: ResultIn,
                         and _timed_out(t, body.error or "", body.resource)):
         t.output, done_hosts = nmaptimeout.salvage(body.output or "")
         partial = bool(t.output)
+        if partial and t.import_as:
+            # Owed in the same commit as the output: a restart before the
+            # import then loses nothing, and a resend finds it already owed.
+            t.import_state = "pending"
         await _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
     elif oom:
         # The kernel killed the scanner for memory. Not an attempt --
@@ -7980,7 +7984,11 @@ async def submit_result(task_id: int, body: ResultIn,
             resolved = {"error": "could not be applied; see the server log"}
         imported = {**(imported or {}), "lookup": resolved}
 
-    if (t.status == "done" or partial) and t.import_as and (t.output or "").strip():
+    if partial and t.import_state == "pending":
+        from .. import importwork
+        importwork.worker.wake()
+        imported = {**(imported or {}), "deferred": True}
+    if t.status == "done" and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         from .. import importwork
         # Parsing a scan file is the expensive, memory-heavy part of this
