@@ -2,11 +2,13 @@ package portscan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -59,6 +61,9 @@ type Result struct {
 	// Untested are addresses nothing could be learned about. Their ports
 	// are unknown, not closed.
 	Untested []netip.Addr
+	// Unsent counts probes this machine could not send to addresses that
+	// were otherwise tested: those ports are unknown too.
+	Unsent int
 	// Connected6 counts IPv6 addresses that a SYN sweep connect-scanned,
 	// the SYN scanner being IPv4 only.
 	Connected6 int
@@ -152,7 +157,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		r.Addrs, r.Ports, r.Mode = len(to), len(ports), "connect"
+		r.Addrs, r.Ports, r.Mode = len(to)-len(r.Untested), len(ports), "connect"
 		return r, nil
 	}
 
@@ -173,7 +178,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				}
 				res.Open = append(res.Open, r6.Open...)
 				res.Probes += r6.Probes
-				res.Connected6 = len(v6)
+				res.Untested = append(res.Untested, r6.Untested...)
+				res.Unsent += r6.Unsent
+				res.Addrs -= len(r6.Untested)
+				res.Connected6 = r6.Addrs
 			}
 			return res, nil
 		}
@@ -184,7 +192,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Fallback, r.Untested = fallback, untested
+	r.Fallback, r.Untested = fallback, append(untested, r.Untested...)
 	return r, nil
 }
 
@@ -195,6 +203,8 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 		mu     sync.Mutex
 		open   []Open
 		probes int
+		unsent = map[netip.Addr]int{}
+		sent   = map[netip.Addr]int{}
 		wg     sync.WaitGroup
 	)
 	sem := make(chan struct{}, conc)
@@ -223,13 +233,18 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 			go func(a netip.Addr, p uint16) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ok := probe(ctx, a, p, timeout)
+				ok, left := probe(ctx, a, p, timeout)
 				mu.Lock()
+				defer mu.Unlock()
+				if !left {
+					unsent[a]++
+					return
+				}
+				sent[a]++
 				probes++
 				if ok {
 					open = append(open, Open{Addr: a, Port: p})
 				}
-				mu.Unlock()
 			}(a, p)
 		}
 	}
@@ -241,22 +256,49 @@ func runConnect(ctx context.Context, addrs []netip.Addr, ports []uint16,
 		}
 		return open[i].Port < open[j].Port
 	})
-	return &Result{Open: open, Probes: probes}, nil
+	res := &Result{Open: open, Probes: probes}
+	for _, a := range addrs {
+		switch {
+		case unsent[a] == 0:
+		case sent[a] == 0:
+			res.Untested = append(res.Untested, a)
+		default:
+			res.Unsent += unsent[a]
+		}
+	}
+	return res, nil
 }
 
-// probe is one connect attempt.
+// probe is one connect attempt. -> (open, left this machine).
 //
 // Only a completed connection counts as open. A refusal is a closed
 // port and a timeout is no answer, and neither is evidence of a
 // service — conflating them is how a scan reports a firewall as an
-// estate.
-func probe(ctx context.Context, a netip.Addr, p uint16, timeout time.Duration) bool {
-	d := net.Dialer{Timeout: timeout}
-	c, err := d.DialContext(ctx, "tcp",
-		net.JoinHostPort(a.String(), fmt.Sprint(p)))
+// estate. A dial that failed HERE is no answer about anything.
+func probe(ctx context.Context, a netip.Addr, p uint16, timeout time.Duration) (bool, bool) {
+	c, err := dial(ctx, net.JoinHostPort(a.String(), fmt.Sprint(p)), timeout)
 	if err != nil {
-		return false
+		return false, !localFailure(err)
 	}
 	_ = c.Close()
-	return true
+	return true, true
+}
+
+// Swapped by tests.
+var dial = func(ctx context.Context, address string, timeout time.Duration) (net.Conn, error) {
+	d := net.Dialer{Timeout: timeout}
+	return d.DialContext(ctx, "tcp", address)
+}
+
+// localFailure: the errors that mean no packet was sent. Not
+// EHOSTUNREACH, which a router on the path can answer with.
+func localFailure(err error) bool {
+	for _, e := range []syscall.Errno{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS,
+		syscall.ENOMEM, syscall.EADDRNOTAVAIL, syscall.ENETUNREACH, syscall.EACCES,
+		syscall.EPERM, syscall.EAFNOSUPPORT} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }

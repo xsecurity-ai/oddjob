@@ -2,7 +2,10 @@ package portscan
 
 import (
 	"context"
+	"net"
 	"net/netip"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -41,5 +44,20 @@ func TestSYNSweepConnectScansIPv6(t *testing.T) {
 	}
 	if res.Mode != "syn" || res.Connected6 != 1 || res.Addrs != 2 || res.Probes != 2 {
 		t.Fatalf("mode %s v6 %d addrs %d probes %d", res.Mode, res.Connected6, res.Addrs, res.Probes)
+	}
+}
+
+func TestADialThatNeverLeftIsNotATest(t *testing.T) {
+	was := dial
+	defer func() { dial = was }()
+	dial = func(context.Context, string, time.Duration) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("socket", syscall.EMFILE)}
+	}
+	res, err := Run(context.Background(), Config{Targets: []string{"127.0.0.1"}, Ports: "80,443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Addrs != 0 || res.Probes != 0 || len(res.Untested) != 1 {
+		t.Fatalf("addrs %d probes %d untested %v", res.Addrs, res.Probes, res.Untested)
 	}
 }

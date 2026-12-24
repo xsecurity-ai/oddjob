@@ -78,8 +78,15 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 
 	untested := ""
 	if n := len(res.Untested); n > 0 {
+		names := make([]string, n)
+		for i, a := range res.Untested {
+			names[i] = a.String()
+		}
+		// Named: an untested address and one with nothing open are both
+		// absent from the output, and only this tells them apart.
 		untested = fmt.Sprintf("NOT TESTED: %d address(es), no IPv6 route or the "+
-			"probe could not be sent; their ports are unknown, not closed", n)
+			"probe could not be sent; their ports are unknown, not closed: %s",
+			n, strings.Join(names, " "))
 		if res.Addrs == 0 {
 			return failed("portscan: %s", untested)
 		}
@@ -159,6 +166,9 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 	}
 	if note != "" {
 		summary += "; " + note
+	}
+	if res.Unsent > 0 {
+		summary += fmt.Sprintf("; %d probe(s) could not be sent, those ports are unknown", res.Unsent)
 	}
 	if untested != "" {
 		summary += "; " + untested
