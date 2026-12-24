@@ -18,7 +18,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import skillindex, skills
+from . import skillindex, skillstore
 from . import tags as taglib
 from .models import Service, Tag, Target, WebAddress
 
@@ -42,13 +42,20 @@ async def _signals(session: AsyncSession, target_id: int):
         [{"url": w.url, "title": w.title, "webserver": w.webserver} for w in webs])
 
 
+async def hint_index(session: AsyncSession) -> list[dict]:
+    """The index hints are ranked against; build it once for a batch of hosts."""
+    return skillindex.index(await skillstore.catalogue(session, "agent"))
+
+
 async def reconcile(session: AsyncSession, target: Target, *,
-                    user_id: int | None = None) -> dict:
+                    user_id: int | None = None,
+                    index: list[dict] | None = None) -> dict:
     """Sync `skill:<slug>` tags on `target` to the skills its fingerprint
     matches now. Caller commits. Returns {added, removed, hints}."""
     exp, blob = await _signals(session, target.id)
-    matched = {r["slug"] for r in skillindex.rank(
-        skillindex.index(skills.load_all()), exp, blob)}
+    if index is None:
+        index = await hint_index(session)
+    matched = {r["slug"] for r in skillindex.rank(index, exp, blob)}
     desired = {PREFIX + slug for slug in matched}
 
     rows = (await session.execute(

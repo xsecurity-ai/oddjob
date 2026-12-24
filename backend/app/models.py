@@ -35,6 +35,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -51,6 +52,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -6711,3 +6713,30 @@ class DecepticonFile(Base, TimestampMixin):
     size: Mapped[int] = mapped_column(Integer)
     note: Mapped[str] = mapped_column(String(200), default="stored")
     content: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class SkillEntry(Base, TimestampMixin):
+    """A custom skill, or the visibility setting of a shipped one."""
+
+    __tablename__ = "skill_entries"
+
+    slug: Mapped[str] = mapped_column(String(64), primary_key=True)
+    #: {path: text} for a custom skill; null when the row only hides a shipped one.
+    files: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    for_agent: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    for_mcp: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+
+
+class SkillCall(Base):
+    """One time a model asked for a skill."""
+
+    __tablename__ = "skill_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), index=True)
+    via: Mapped[str] = mapped_column(String(8))
+    found: Mapped[bool] = mapped_column(Boolean)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True)

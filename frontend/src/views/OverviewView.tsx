@@ -1,0 +1,158 @@
+import { useState, type ReactNode } from 'react'
+import {
+  Alert, Box, Card, CardActionArea, CardContent, CircularProgress, Dialog, DialogContent,
+  DialogTitle, IconButton, Stack, Table, TableBody, TableCell, TableHead, TableRow,
+  Typography, alpha, MenuItem, TextField,
+} from '@mui/material'
+import CloseIcon from '@mui/icons-material/Close'
+import { useQuery } from '@tanstack/react-query'
+import { req } from '../lib/api'
+import { neon, glow } from '../theme'
+import { Globe, type Arc, type Base, type Point } from '../components/Globe'
+
+interface Overview {
+  totals: { projects: number; targets: number; hacked: number; services: number
+    open_ports: number; vulns: number; pocs: number
+    by_severity: Record<string, number> } | null
+  triage: Record<string, number>
+  tasks: Record<string, number>
+  findings: { id: number; title: string; severity: string; host: string; at: string }[]
+  events: { at: string; kind: string; summary: string; actor: string | null; host: string }[]
+  usage: { day: string | null; prompt: number; completion: number; cache_read: number
+    calls: number }[]
+  ghosts: (Base & { country: string | null })[]
+  running: { id: number; kind: string; status: string; subject: string
+    ghost: string | null; started_at: string | null }[]
+  map: { points: Point[]; arcs: Arc[] }
+}
+
+const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—')
+const short = (n: number) => new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n)
+
+function Grid({ head, rows, empty }: { head: string[]; rows: ReactNode[][]; empty: string }) {
+  if (!rows.length) return <Typography color="text.secondary">{empty}</Typography>
+  return (
+    <Table size="small" stickyHeader>
+      <TableHead><TableRow>{head.map((h) => <TableCell key={h}>{h}</TableCell>)}</TableRow></TableHead>
+      <TableBody>
+        {rows.map((r, i) => (
+          <TableRow key={i}>{r.map((c, j) => <TableCell key={j}>{c}</TableCell>)}</TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
+/** Everything at once, refreshed live. Each card opens its detail. */
+export function OverviewView({ project }: { project: string | null }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const [spot, setSpot] = useState<Point | null>(null)
+  const q = useQuery({
+    queryKey: ['overview', project], refetchInterval: 10_000,
+    queryFn: () => req<Overview>('/api/overview'
+      + (project ? `?project=${encodeURIComponent(project)}` : '')),
+  })
+  const d = q.data
+  if (q.error) return <Alert severity="error" sx={{ m: 2 }}>{(q.error as Error).message}</Alert>
+  if (!d) return <CircularProgress aria-label="Loading overview" sx={{ m: 'auto' }} />
+
+  const t = d.totals
+  const sev = t?.by_severity ?? {}
+  const active = (d.tasks.claimed ?? 0) + (d.tasks.running ?? 0)
+  const online = d.ghosts.filter((g) => g.online).length
+  const tokens = d.usage.reduce((n, u) => n + u.prompt + u.completion, 0)
+
+  const cards: { key: string; title: string; value: ReactNode; sub: string; body: ReactNode }[] = [
+    { key: 'tasks', title: 'Active tasks', value: active,
+      sub: `${d.tasks.queued ?? 0} queued · ${d.tasks.done ?? 0} done · ${d.tasks.failed ?? 0} failed`,
+      body: <Grid empty="Nothing is running."
+        head={['Task', 'Kind', 'Subject', 'Ghost', 'Started']}
+        rows={d.running.map((r) => [r.id, r.kind, r.subject, r.ghost ?? '—', when(r.started_at)])} /> },
+    { key: 'findings', title: 'Findings', value: t?.vulns ?? 0,
+      sub: ['critical', 'high', 'medium', 'low'].map((k) => `${sev[k] ?? 0} ${k}`).join(' · '),
+      body: <>
+        <Typography variant="body2" sx={{ mb: 1 }}>
+          Triage: {Object.entries(d.triage).map(([k, n]) => `${n} ${k}`).join(' · ') || 'none'}
+        </Typography>
+        <Grid empty="No findings yet." head={['Severity', 'Title', 'Host', 'Found']}
+          rows={d.findings.map((f) => [f.severity, f.title, f.host, when(f.at)])} />
+      </> },
+    { key: 'assets', title: 'Assets', value: t?.targets ?? 0,
+      sub: `${t?.services ?? 0} services · ${t?.open_ports ?? 0} open · ${t?.hacked ?? 0} compromised`,
+      body: <Grid empty="No located assets." head={['Country', 'Addresses', 'Hosts']}
+        rows={[...d.map.points].sort((a, b) => b.count - a.count).slice(0, 100)
+          .map((p) => [p.country ?? '—', p.count, p.hosts.join(', ')])} /> },
+    { key: 'ghosts', title: 'Ghosts', value: `${online}/${d.ghosts.length}`, sub: 'online',
+      body: <Grid empty="No ghosts enrolled." head={['Name', 'State', 'Country']}
+        rows={d.ghosts.map((g) => [g.name, g.online ? 'online' : 'offline', g.country ?? '—'])} /> },
+    { key: 'usage', title: 'LLM tokens (30 days)', value: short(tokens),
+      sub: `${d.usage.reduce((n, u) => n + u.calls, 0)} calls`,
+      body: <Grid empty="No model calls recorded."
+        head={['Day', 'Calls', 'Input', 'Output', 'Cache read']}
+        rows={[...d.usage].reverse().map((u) =>
+          [u.day, u.calls, short(u.prompt), short(u.completion), short(u.cache_read)])} /> },
+    { key: 'activity', title: 'Activity', value: d.events.length,
+      sub: d.events[0]?.summary ?? 'quiet',
+      body: <Grid empty="Nothing has happened yet." head={['When', 'Kind', 'Host', 'What', 'Who']}
+        rows={d.events.map((e) => [when(e.at), e.kind, e.host, e.summary, e.actor ?? '—'])} /> },
+  ]
+  const shown = cards.find((c) => c.key === open)
+
+  return (
+    <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
+      <Stack spacing={1.5}>
+        <Box sx={{ display: 'grid', gap: 1.5,
+                   gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))' }}>
+          {cards.map((c) => (
+            <Card key={c.key} variant="outlined">
+              <CardActionArea onClick={() => setOpen(c.key)} sx={{ height: '100%' }}>
+                <CardContent>
+                  <Typography variant="caption" color="text.secondary">{c.title}</Typography>
+                  <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 26,
+                    color: neon.cyan, textShadow: glow(neon.cyan, 0.4) }}>{c.value}</Typography>
+                  <Typography variant="caption" noWrap sx={{ display: 'block' }}>{c.sub}</Typography>
+                </CardContent>
+              </CardActionArea>
+            </Card>
+          ))}
+        </Box>
+        <Box sx={{ height: { xs: 360, md: 560 }, position: 'relative', borderRadius: 1,
+                   border: `1px solid ${alpha(neon.cyan, 0.3)}` }}>
+          <Globe arcs={d.map.arcs} points={d.map.points} ghosts={d.ghosts} onPick={setSpot} />
+          <Typography variant="caption" sx={{ position: 'absolute', left: 10, bottom: 8,
+            color: neon.muted, pointerEvents: 'none' }}>
+            {d.map.arcs.filter((a) => a.live).length} live · {d.map.arcs.length} in the last 30 min
+            {!d.map.points.length && ' · no located addresses: set up GeoIP in Site Config'}
+          </Typography>
+          {/* Every dot, for a keyboard or a screen reader. */}
+          {d.map.points.length > 0 && (
+            <TextField select size="small" label="Open a location" value=""
+              sx={{ position: 'absolute', right: 8, top: 8, width: 210 }}
+              onChange={(e) => setSpot(d.map.points[Number(e.target.value)])}>
+              {d.map.points.map((q, i) => (
+                <MenuItem key={`${q.lat},${q.lon}`} value={i}>
+                  {q.country ?? '—'} · {q.hosts[0]}{q.count > 1 ? ` +${q.count - 1}` : ''}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+        </Box>
+      </Stack>
+      <Dialog open={!!shown || !!spot} onClose={() => { setOpen(null); setSpot(null) }}
+        fullWidth maxWidth="lg">
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
+          <Box sx={{ flex: 1 }}>
+            {shown?.title ?? `${spot?.country ?? 'Location'} · ${spot?.count} addresses`}
+          </Box>
+          <IconButton aria-label="Close" onClick={() => { setOpen(null); setSpot(null) }}>
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          {shown?.body ?? <Grid empty="No hosts." head={['Host']}
+            rows={(spot?.hosts ?? []).map((h) => [h])} />}
+        </DialogContent>
+      </Dialog>
+    </Box>
+  )
+}

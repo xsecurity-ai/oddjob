@@ -186,6 +186,7 @@ SUITES = [
     "tests/skillsapitest.py",
     "tests/facttest.py",
     "tests/orchestratortest.py",
+    "tests/skillspagetest.py",
     "tests/slacktest.py",
     "tests/slackchattest.py",
     # Server + DB: the /oddjob slash command's handlers (confined reads,

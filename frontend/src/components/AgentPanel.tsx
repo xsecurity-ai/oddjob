@@ -1,22 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Box, Chip, CircularProgress, Collapse, Drawer, IconButton, Stack,
-  Tab, Tabs, TextField, Tooltip, Typography, alpha,
+  Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, List,
+  ListItemButton, ListItemText, Stack, Tab, Tabs, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import SendIcon from '@mui/icons-material/Send'
 import BuildIcon from '@mui/icons-material/BuildCircle'
 import AddIcon from '@mui/icons-material/Add'
-import OpenInFullIcon from '@mui/icons-material/OpenInFull'
-import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import CloseFullscreenIcon from '@mui/icons-material/CloseFullscreen'
 import { lazy, Suspense } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type AgentSessionBrief, type AgentStatus,
          type AgentStep } from '../lib/api'
 import { ApprovalsPanel } from './ApprovalsPanel'
-import { useStoredFlag } from '../lib/useStoredFlag'
-import { neon, glow, TAB_SX } from '../theme'
+import { neon, TAB_SX } from '../theme'
 
 // Lazy: the usage table pulls in DataTable (and the table stack), and
 // this file is in the first-load bundle -- see test/bundle.check.mjs.
@@ -26,8 +22,7 @@ const AgentUsagePanel = lazy(() =>
   import('./AgentUsagePanel').then((m) => ({ default: m.AgentUsagePanel })))
 
 /**
- * A chat about the open engagement, docked to the right or filling the
- * window.
+ * A chat about the open engagement, on a page of its own.
  *
  * **The transcript belongs to the ENGAGEMENT, not to this browser.**
  * It used to live here, on the reasoning that it was already in front
@@ -85,106 +80,21 @@ interface Turn {
 const READING_WIDTH = 920
 const ALL_PROJECTS = '*'
 
-export function AgentPanel({ project, open, onClose }: {
-  project: string | null; open: boolean; onClose: () => void
+/** The chat page: the conversations listed down the left, the open one
+ *  beside them. The threads are the engagement's and live on the server. */
+export function AgentView({ project, shown = true }: {
+  project: string | null
+  /** False while the page is kept mounted behind another view. */
+  shown?: boolean
 }) {
-  // Popped out or docked, remembered per device. Whoever reads long
-  // answers full-screen reads the next one that way too, and having
-  // to say so on every page load is the kind of friction that makes
-  // the feature not get used.
-  const [full, toggleFull] = useStoredFlag('oddjob.agent.fullscreen', false)
-
-  const status = useQuery({
-    queryKey: ['agent-status', project],
-    queryFn: () => api.agentStatus(project ?? ALL_PROJECTS),
-    enabled: open,
-  })
-  const s = status.data
-
-  return (
-    <>
-      <Drawer anchor="right" open={open} onClose={onClose} variant="persistent"
-        slotProps={{ paper: { sx: {
-          // Popped out is the same Drawer at full width, deliberately:
-          // swapping to a Dialog would remount everything below and
-          // discard the drafts and in-flight questions that the whole
-          // mounted-but-hidden arrangement exists to keep.
-          width: full ? '100vw' : { xs: '100vw', sm: 420, md: 480 },
-          backgroundColor: alpha(neon.bgDeep, 0.97), backgroundImage: 'none',
-          borderLeft: `1px solid ${alpha(neon.cyan, 0.35)}`,
-          boxShadow: `-16px 0 44px ${alpha('#000', 0.5)}`,
-        } } }}>
-        <Stack sx={{ height: '100%' }}>
-          {/* header */}
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{
-              alignItems: "center",
-              px: 1.5,
-              py: 1,
-              borderBottom: `1px solid ${alpha(neon.cyan, 0.25)}`
-            }}>
-            <Typography sx={{
-              fontFamily: `'Orbitron', sans-serif`, fontSize: 11.5,
-              letterSpacing: '0.16em', color: neon.cyan, textShadow: glow(neon.cyan, 0.5),
-            }}>AGENT</Typography>
-            <Chip size="small" label={project ?? 'All projects'} sx={{
-              height: 18, fontSize: 10, bgcolor: alpha(neon.pink, 0.14),
-              color: neon.pink, border: `1px solid ${alpha(neon.pink, 0.45)}` }} />
-            <Box sx={{ flex: 1 }} />
-            {/* A real second window, not a wider drawer: the threads
-                are the ENGAGEMENT's and live on the server, so one
-                opened here is the same conversation read there. That
-                is what makes a second window worth having — the agent
-                on one screen while the table it is talking about
-                stays on the other.
-
-                Named, so clicking twice focuses the window already
-                open rather than opening a second copy of it. */}
-            {project && (
-              <Tooltip title="Open the conversations in a window of their own.
-                              They are the engagement's threads either way —
-                              the same ones, in both places.">
-                <IconButton size="small"
-                  onClick={() => { popOut(project) }}
-                  sx={{ color: neon.muted, '&:hover': { color: neon.cyan } }}>
-                  <OpenInNewIcon sx={{ fontSize: 16 }} />
-                </IconButton>
-              </Tooltip>
-            )}
-            <Tooltip title={full ? 'Dock the agent back to the side'
-                                 : 'Fill this window with the agent'}>
-              <IconButton size="small" onClick={toggleFull}
-                sx={{ color: full ? neon.cyan : neon.muted,
-                      '&:hover': { color: neon.cyan } }}>
-                {full ? <CloseFullscreenIcon sx={{ fontSize: 15 }} />
-                      : <OpenInFullIcon sx={{ fontSize: 15 }} />}
-              </IconButton>
-            </Tooltip>
-            <IconButton size="small" onClick={onClose} sx={{ color: neon.muted }}>
-              <CloseIcon sx={{ fontSize: 17 }} />
-            </IconButton>
-          </Stack>
-
-          <ProviderLine s={s} />
-          <AgentConversations project={project} s={s} full={full}
-            enabled={open} />
-        </Stack>
-      </Drawer>
-    </>
-  );
-}
-
-/** The agent filling a page of its own, which is what the pop-out
- *  window loads.
- *
- *  Not a second implementation of the panel: the same conversations
- *  component, without the drawer around it. The threads are the
- *  engagement's and live on the server, so this window and the docked
- *  panel are two views of one thing — ask here and the answer is in
- *  the sidebar on the other screen. */
-export function AgentView({ project }: { project: string | null }) {
+  const qc = useQueryClient()
+  // Nothing refreshes the conversation list while it is out of sight, and a
+  // colleague may have opened or closed one.
+  useEffect(() => {
+    if (!shown) return
+    void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+    void qc.invalidateQueries({ queryKey: ['agent-session', project] })
+  }, [shown, project, qc])
   const status = useQuery({
     queryKey: ['agent-status', project],
     queryFn: () => api.agentStatus(project ?? ALL_PROJECTS),
@@ -209,9 +119,12 @@ export function AgentView({ project }: { project: string | null }) {
         <Tab value="usage" label="Usage" sx={{ minHeight: 36 }} />
       </Tabs>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {tab === 'chat'
-          ? <AgentConversations project={project} s={status.data} full enabled />
-          : <Suspense fallback={
+        {/* Hidden, not unmounted: drafts and questions in flight live in it. */}
+        <Box sx={{ flex: 1, minHeight: 0, flexDirection: 'column',
+                   display: tab === 'chat' ? 'flex' : 'none' }}>
+          <AgentConversations project={project} s={status.data} />
+        </Box>
+        {tab === 'usage' && <Suspense fallback={
               <Box sx={{ flex: 1, display: 'flex', alignItems: 'center',
                          justifyContent: 'center', p: 4 }}>
                 <CircularProgress size={22} sx={{ color: neon.cyan }} />
@@ -222,24 +135,6 @@ export function AgentView({ project }: { project: string | null }) {
       </Box>
     </Stack>
   )
-}
-
-/** Open — or re-focus — the agent's own window for this engagement.
- *
- *  Named after the project, so a second click lands on the window
- *  already open instead of stacking copies of it. Falls back to the
- *  current tab when a popup blocker refuses: the alternative is a
- *  button that silently does nothing. */
-function popOut(project: string): void {
-  const url = `/projects/${encodeURIComponent(project)}/agent`
-  // Deliberately NOT `noopener`: with it the call returns null and
-  // there is no handle to focus, so a second click would reopen
-  // rather than raise the window already there. Same origin, so the
-  // opener reference it keeps is our own page.
-  const w = window.open(url, `oddjob-agent-${project}`,
-                        'width=1100,height=900')
-  if (w) w.focus()
-  else window.location.assign(url)
 }
 
 /** The provider, model and tool count. Shown in both places, because
@@ -289,16 +184,16 @@ function ProviderLine({ s }: { s: AgentStatus | undefined }) {
  * two windows on two screens are two views of one conversation rather
  * than two conversations.
  */
-function AgentConversations({ project, s, full, enabled }: {
+function AgentConversations({ project, s }: {
   project: string | null
   s: AgentStatus | undefined
-  full: boolean
-  /** False while the docked panel is shut, so a closed sidebar is not
-   *  polling for threads nobody is looking at. */
-  enabled: boolean
 }) {
   const qc = useQueryClient()
+  const [search, setSearch] = useState('')
   const [active, setActive] = useState<number | null>(null)
+  /** The project's first question is being asked. Its thread stays until the
+   *  answer is back, though the server lists the conversation before that. */
+  const [opening, setOpening] = useState(false)
   /** The thread being renamed, and what is in the box. Null is "not
    *  renaming" — distinct from an empty draft, which is somebody
    *  clearing the name back to its number. */
@@ -310,7 +205,7 @@ function AgentConversations({ project, s, full, enabled }: {
   const sessions = useQuery({
     queryKey: ['agent-sessions', project],
     queryFn: () => api.agentSessions(project!),
-    enabled: enabled && !!project,
+    enabled: !!project,
   })
   const list = useMemo<AgentSessionBrief[]>(
     () => sessions.data ?? [], [sessions.data])
@@ -324,6 +219,8 @@ function AgentConversations({ project, s, full, enabled }: {
       qc.setQueryData(['agent-session', project, sess.id], sess)
       void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
       setActive(sess.id)
+      // A search would filter the new, unnamed chat out of its own list.
+      setSearch('')
     },
   })
 
@@ -364,116 +261,83 @@ function AgentConversations({ project, s, full, enabled }: {
   // A stale selection must not survive a project change even for the
   // moment before the new list lands — an id from one engagement can
   // never address a thread in another.
-  useEffect(() => { setActive(null); setEditing(null) }, [project])
+  useEffect(() => { setActive(null); setEditing(null); setOpening(false) }, [project])
 
   // Keep the selection on a thread that still exists. Newest first,
   // so a panel opened cold lands on the most recent conversation.
   useEffect(() => {
     if (!list.length) { setActive((cur) => (cur === null ? cur : null)); return }
     setActive((cur) => (cur !== null && list.some((s_) => s_.id === cur)
-                        ? cur : list[0].id))
-  }, [list])
+                        ? cur : opening ? null : list[0].id))
+  }, [list, opening])
 
   const configured = !!s?.configured
 
-  return (
-    <>
-      {/* One tab per OPEN thread on the engagement, and a `+` at the
-          end that opens another.
+  const shown = list.filter((t) =>
+    threadLabel(t).toLowerCase().includes(search.trim().toLowerCase()))
 
-          The strip shows from the first thread rather than the
-          second, which it did not: the `+` lives in it now, and a
-          control that only appears once you already have two of the
-          thing it creates is a control nobody finds. */}
-      {project && list.length > 0 && (
-        <Tabs value={list.some((t) => t.id === active) ? active : false}
-          variant="scrollable"
-          scrollButtons="auto" allowScrollButtonsMobile
-          onChange={(_, v: number | 'new') => {
-            if (v === 'new') { fresh.mutate(); return }
-            setActive(v)
-          }}
-          sx={{ minHeight: 34, borderBottom: `1px solid ${alpha(neon.cyan, 0.2)}`,
-                '& .MuiTabs-indicator': { backgroundColor: neon.cyan } }}>
-          {list.map((t) => (
-            <Tab key={t.id} value={t.id}
-              sx={{ ...TAB_SX, minWidth: 0, maxWidth: 220, pr: 0.5 }}
-              label={
-                editing?.id === t.id ? (
-                  /* Renaming in place rather than in a dialog. The
-                     name is a label on a tab; asking for a modal to
-                     change one is more ceremony than the thing is
-                     worth. */
-                  <TextField
-                    autoFocus variant="standard" value={editing.text}
+  return (
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex',
+               flexDirection: { xs: 'column', sm: 'row' } }}>
+      {project && (
+        <Stack sx={{ width: { xs: '100%', sm: 260 }, maxHeight: { xs: 180, sm: 'none' },
+                     flexShrink: 0, minHeight: 0,
+                     borderRight: { sm: `1px solid ${alpha(neon.cyan, 0.2)}` },
+                     borderBottom: { xs: `1px solid ${alpha(neon.cyan, 0.2)}`, sm: 'none' } }}>
+          <Stack spacing={1} sx={{ p: 1 }}>
+            <Button size="small" variant="outlined" startIcon={<AddIcon />}
+              disabled={fresh.isPending} onClick={() => fresh.mutate()}>
+              New chat
+            </Button>
+            <TextField size="small" placeholder="Search chats" value={search}
+              onChange={(e) => setSearch(e.target.value)} />
+          </Stack>
+          <List dense sx={{ flex: 1, minHeight: 0, overflow: 'auto', py: 0 }}
+            aria-label="Conversations">
+            {shown.map((t) => (
+              <ListItemButton key={t.id} selected={t.id === active}
+                onClick={() => setActive(t.id)}
+                onDoubleClick={() => setEditing({ id: t.id, text: t.title ?? '' })}
+                sx={{ gap: 1 }}>
+                {editing?.id === t.id ? (
+                  <TextField autoFocus fullWidth variant="standard" value={editing.text}
+                    placeholder={`Session ${t.ordinal || ''}`.trim()}
                     onChange={(e) => setEditing({ id: t.id, text: e.target.value })}
                     onClick={(e) => e.stopPropagation()}
+                    // Selecting a word must not restart the rename.
+                    onDoubleClick={(e) => e.stopPropagation()}
                     onBlur={commitRename}
                     onKeyDown={(e) => {
                       e.stopPropagation()
                       if (e.key === 'Enter') { e.preventDefault(); commitRename() }
-                      // Escape abandons it. A rename is the kind of
-                      // thing people start and change their mind
-                      // about, and blur-to-save with no way out means
-                      // the mind-change is still a write.
+                      // Escape abandons it: blur-to-save with no way out
+                      // would make changing your mind a write.
                       if (e.key === 'Escape') { e.preventDefault(); setEditing(null) }
-                    }}
-                    placeholder={`Session ${t.ordinal || ''}`.trim()}
-                    sx={{ width: 150,
-                          '& .MuiInput-input': { fontSize: 11, py: 0 } }} />
+                    }} />
                 ) : (
-                <Stack direction="row" spacing={0.5}
-                  sx={{ alignItems: 'center', minWidth: 0 }}>
-                  <Tooltip title={threadTooltip(t)}>
-                    <Box component="span"
-                      onDoubleClick={(e) => {
-                        e.stopPropagation()
-                        setEditing({ id: t.id, text: t.title ?? '' })
-                      }}
-                      sx={{
-                        maxWidth: 150, overflow: 'hidden',
-                        textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                      }}>{threadLabel(t)}</Box>
+                  <Tooltip title={threadTooltip(t)} placement="right">
+                    <ListItemText primary={threadLabel(t)}
+                      secondary={t.at ? new Date(t.at).toLocaleString() : null}
+                      slotProps={{ primary: { noWrap: true, sx: { fontSize: 12.5 } },
+                                   secondary: { noWrap: true, sx: { fontSize: 10.5 } } }} />
                   </Tooltip>
-                  {/* A span, not a button: a Tab is already a
-                      button and nesting one inside it is invalid
-                      markup that browsers resolve by unnesting it. */}
-                  <Tooltip title="Close this conversation. It closes for
-                                  everyone on the engagement — it is the
-                                  engagement's, not your tab — and it is
-                                  kept, not deleted.">
-                    <Box component="span" role="button" aria-label="Close thread"
-                      onClick={(e) => { e.stopPropagation(); shut.mutate(t.id) }}
-                      sx={{ display: 'flex', alignItems: 'center',
-                            borderRadius: '50%', p: 0.2, color: alpha(neon.muted, 0.8),
-                            '&:hover': { color: neon.pink } }}>
-                      <CloseIcon sx={{ fontSize: 13 }} />
-                    </Box>
-                  </Tooltip>
-                </Stack>
-                )
-              } />
-          ))}
-          {/* Last, and a Tab rather than a button beside the strip so
-              it scrolls with the tabs it belongs to. It opens a
-              thread ALONGSIDE the others: the conversation is the
-              engagement's and somebody else may be mid-question in
-              it, so ending theirs to start yours is not a thing a
-              "new chat" control should do. */}
-          <Tab value="new" disabled={fresh.isPending}
-            aria-label="New conversation"
-            sx={{ ...TAB_SX, minWidth: 40, px: 1 }}
-            label={
-              <Tooltip title={`Start another conversation — it will be Session
-                               ${list.length + 1} until you name it. The ones
-                               already open stay open; they belong to the
-                               engagement, and others on it may be using them.`}>
-                <AddIcon sx={{ fontSize: 16 }} />
-              </Tooltip>
-            } />
-        </Tabs>
+                )}
+                <Tooltip title="Close this conversation. It closes for everyone on
+                                the engagement, and it is kept, not deleted.">
+                  <Box component="span" role="button" aria-label="Close thread"
+                    onClick={(e) => { e.stopPropagation(); shut.mutate(t.id) }}
+                    sx={{ display: 'flex', color: alpha(neon.muted, 0.8),
+                          '&:hover': { color: neon.pink } }}>
+                    <CloseIcon sx={{ fontSize: 13 }} />
+                  </Box>
+                </Tooltip>
+              </ListItemButton>
+            ))}
+          </List>
+        </Stack>
       )}
-
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex',
+                 flexDirection: 'column' }}>
       {/* The approval gate: a thread's held actions and its turbo
           switch, above the chat that triggered them (feat-03). */}
       {project && (
@@ -485,7 +349,7 @@ function AgentConversations({ project, s, full, enabled }: {
       {/* body — one per open thread, only one of them visible */}
       {!project && (
         <AgentThread key="all-projects" project={ALL_PROJECTS} thread={null}
-          configured={configured} active full={full}
+          configured={configured} active full
           intro={s?.tools.includes('create_project')
             ? 'Ask the agent to create a new project. To edit an existing project, select it first.'
             : 'Ask about the projects you can read. Project creation requires agent writes to be enabled.'}
@@ -501,21 +365,25 @@ function AgentConversations({ project, s, full, enabled }: {
       )}
       {project && list.map((t) => (
         <AgentThread key={t.id} project={project} thread={t.id}
-          configured={configured} active={t.id === active} full={full} />
+          configured={configured} active={t.id === active} full />
       ))}
       {/* Nothing has been asked on this project yet. The thread is
           not created on load — a project with no conversation says
           so rather than being given an empty one — so this stands
           in until the first question opens one. */}
-      {project && !list.length && (
-        <AgentThread key="first" project={project} thread={null}
-          configured={configured} active full={full}
-          onOpened={() => {
-            void qc.invalidateQueries({
-              queryKey: ['agent-sessions', project] })
+      {project && (opening || !list.length) && (
+        <AgentThread key={`first-${project}`} project={project} thread={null}
+          configured={configured} active={active === null} full
+          onAsk={() => setOpening(true)}
+          onOpened={(id) => {
+            void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+            void qc.invalidateQueries({ queryKey: ['agent-session', project, id] })
+            setActive((cur) => cur ?? id)
+            setOpening(false)
           }} />
       )}
-    </>
+      </Box>
+    </Box>
   )
 }
 
@@ -551,7 +419,7 @@ function threadTooltip(t: AgentSessionBrief): string {
  * is the right answer for a client with no tab strip and the wrong one
  * for a client that has three of them open.
  */
-export function AgentThread({ project, thread, configured, active, full, onOpened,
+export function AgentThread({ project, thread, configured, active, full, onOpened, onAsk,
                               intro, suggestions, placeholder }: {
   project: string
   /** Null before the project has any thread at all; the first question
@@ -561,6 +429,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   active: boolean
   full: boolean
   onOpened?: (id: number) => void
+  onAsk?: () => void
   /** What an empty thread says, and the questions it offers. A
    *  target's session is about one machine, and "what are the
    *  critical findings" is the wrong first question for it. */
@@ -572,6 +441,8 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   const [turns, setTurns] = useState<Turn[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  /** A transcript refetched mid-question would drop the question on screen. */
+  const asking = useRef(false)
   const endRef = useRef<HTMLDivElement>(null)
   const shared = project !== ALL_PROJECTS
 
@@ -582,7 +453,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   })
 
   useEffect(() => {
-    if (!shared) return
+    if (!shared || asking.current) return
     const t = data.data
     if (!t) { setTurns([]); return }
     setTurns(t.turns.map((x) => ({
@@ -607,6 +478,8 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     setInput('')
     setTurns((t) => [...t, { role: 'user', text: msg }])
     setBusy(true)
+    asking.current = true
+    onAsk?.()
     try {
       // Project threads are server-owned. All-projects chat is local
       // to the panel, so send its previous text turns for follow-ups.
@@ -623,7 +496,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     } catch (e) {
       setTurns((t) => [...t, { role: 'agent', text: '',
                                error: e instanceof Error ? e.message : String(e) }])
-    } finally { setBusy(false) }
+    } finally { asking.current = false; setBusy(false) }
   }
 
   // The column, not the window. See READING_WIDTH.

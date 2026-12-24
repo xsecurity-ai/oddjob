@@ -369,6 +369,8 @@ type execResult struct {
 	// cancelled: an operator asked for the task to stop and this child
 	// was stopped for it. See cancel.go.
 	cancelled bool
+	// timedOut: the run reached its limit.
+	timedOut bool
 }
 
 func runCmd(ctx context.Context, limit time.Duration, name string,
@@ -446,6 +448,7 @@ func runCmd(ctx context.Context, limit time.Duration, name string,
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		r.err = fmt.Errorf("timed out after %s", limit)
+		r.timedOut = true
 	}
 	// Last, so it wins over the deadline: a cancel that lands as the
 	// budget runs out is still the operator's.
@@ -1219,6 +1222,11 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 		// done is "we looked and found nothing" for the half that
 		// never ran.
 		if rr.code != 0 || rr.err != nil {
+			// The first leg's time limit still happened, and the server
+			// queues what is left on the strength of it.
+			if r.timedOut && !rr.cancelled && rr.killed == nil {
+				rr.timedOut, rr.err = true, r.err
+			}
 			r = rr
 		} else {
 			r.stderr += rr.stderr
@@ -1232,7 +1240,9 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	// mistake that makes a coverage report actively misleading.
 	if r.code != 0 || r.err != nil {
 		detail := firstLine(r.stderr)
-		if r.killed != nil || (detail == "" && r.err != nil) {
+		// The timeout outranks whatever nmap last warned about: the server
+		// reads it to queue what is left.
+		if r.killed != nil || r.timedOut || (detail == "" && r.err != nil) {
 			detail = r.err.Error()
 		}
 		return Result{Status: "failed", Output: xml, Stderr: tail(r.stderr, 4000),
