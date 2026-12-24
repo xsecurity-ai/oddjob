@@ -221,8 +221,11 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
                 task = TaskIn(kind=kind, args={"targets": _targets(kind, body.host)},
                               priority=PRIORITY_CRITICAL)
                 # A rule on tasking holds here too, or a skill is a way round it.
+                # The ghost is named as `task_ghost` names it, so a rule
+                # about one ghost holds here too.
                 decision = await approvals.decide(
-                    "task_ghost", {"kind": kind, "targets": [body.host]})
+                    "task_ghost", {"kind": kind, "targets": [body.host],
+                                   **({"agent": name} if name else {})})
                 if decision is not None and not decision.allow:
                     errors.append({"kind": kind, "ghost": name, "error": decision.reason,
                                    "approval_id": decision.approval_id})
