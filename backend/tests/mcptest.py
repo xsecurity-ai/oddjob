@@ -985,6 +985,11 @@ q2 = run(M.ghost_queue("MCPT", limit=2))
 check("a short page reports the whole depth and says it was cut",
       q2.get("total") == 3 and q2.get("returned") == 2
       and q2.get("truncated") is True, q2)
+q3 = run(M.ghost_queue("MCPT", limit=2, offset=2))
+check("the last page: the rest of the queue, full depth, not cut",
+      q3.get("total") == 3 and q3.get("returned") == 1
+      and q3.get("truncated") is False
+      and q3["items"][0]["id"] not in {i["id"] for i in q2["items"]}, q3)
 q0 = run(M.ghost_queue("MCPT", limit=0))
 check("limit=0 is the counts alone",
       q0.get("items") == [] and q0.get("total") == 3

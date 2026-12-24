@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import SessionLocal
 from ..events import broker
+from ..hosts import url_args
 from ..models import (
     SEVERITIES,
     Agent,
@@ -123,7 +124,7 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
         session.add(AgentTask(
             agent_id=None, project_id=project.id, requested_by=None,
             kind="poc", priority=PRIORITY, status="queued",
-            args=json.dumps({"poc_id": poc.id, "url": poc.target_url,
+            args=json.dumps({"poc_id": poc.id, **url_args(poc.target_url or target.host),
                              "template": poc.template,
                              "language": poc.language or "nuclei",
                              "needs_secret": poc.needs_secret,

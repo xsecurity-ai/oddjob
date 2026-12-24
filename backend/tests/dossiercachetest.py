@@ -133,6 +133,9 @@ async def old_catalog(s, user, project):
         for deployment in doc.deployments:
             summary = sw.deployment_summary(deployment)
             version, confidence = summary["version"], summary["confidence"]
+            reported = summary["reported_version"]
+            if version == "Not established" and reported not in ("", "Unknown"):
+                version = f"Not established (reported {reported})"
             versions.append(f"{version} ({confidence}% estimate)"
                             if confidence is not None else version)
         items.append({"id": row.id, "project_code": code, "name": doc.name, "vendor": doc.vendor,
