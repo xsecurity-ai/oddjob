@@ -51,6 +51,7 @@ def test_exact_cpe():
     ("1", {"si": "1.0.0a"}, norm.INDETERMINATE),
     ("10.0", {"si": "10.0rc1", "ee": "11.0"}, norm.AFFECTED),
     ("10.0.0", {"si": "10.0rc1", "ee": "11.0"}, norm.AFFECTED),
+    ("10.0.1", {"si": "10.0rc1", "ee": "11.0"}, norm.AFFECTED),
     ("10", {"si": "10.1.0rc1", "ee": "11.0.0"}, norm.INDETERMINATE),
     ("P10", {"si": "P9.0", "ee": "P11.0"}, norm.AFFECTED),
 ])
@@ -75,3 +76,15 @@ def test_an_equal_exact_entry_does_not_confirm_a_bare_major():
     c = "cpe:2.3:a:acme:widget:10:*:*:*:*:*:*:*"
     assert norm.entry_verdict({"c": c}, cpe, "10") == norm.INDETERMINATE
     assert norm.legacy_verdict(c, cpe, "10") == norm.INDETERMINATE
+
+
+def _exact(named, version, **bounds):
+    cpe = (("acme", "widget"),)
+    c = f"cpe:2.3:a:acme:widget:{named}:*:*:*:*:*:*:*"
+    return norm.entry_verdict({"c": c, **bounds}, cpe, version)
+
+
+def test_exact_entries_with_prereleases_and_letters():
+    assert _exact("10.0.0rc1", "10") == norm.NOT_AFFECTED
+    assert _exact("1.0.2k", "1.0.2.0", se="1.0.2") == norm.NOT_AFFECTED
+    assert _exact("1.0.2k", "1.0.2.0") == norm.INDETERMINATE

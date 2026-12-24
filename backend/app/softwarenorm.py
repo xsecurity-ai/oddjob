@@ -292,10 +292,11 @@ def compare(a: str, b: str) -> int | None:
         q = y[i] if i < len(y) else None
         if p == q:
             continue
-        # Zero padding against a pre-release tag: "10.0.0" is after "10.0rc1".
-        if p == 0 and q in _EXPLICIT_PRE and all(t == 0 for t in x[i:]):
+        # A numeric continuation is after a pre-release of the shared prefix:
+        # "10.0.0" and "10.0.1" are both after "10.0rc1".
+        if q in _EXPLICIT_PRE and all(isinstance(t, int) for t in x[i:]):
             return 1
-        if q == 0 and p in _EXPLICIT_PRE and all(t == 0 for t in y[i:]):
+        if p in _EXPLICIT_PRE and all(isinstance(t, int) for t in y[i:]):
             return -1
         if p is None or q is None:
             rest, sign = (y[i:], -1) if p is None else (x[i:], 1)
@@ -365,7 +366,7 @@ def _too_coarse(version: str, bound: str) -> bool:
     Then where the install sits relative to the bound is unknown: reading "10"
     as 10.0.0 filed every CVE fixed in a later 10.x.
     """
-    if not major_only(version):
+    if not major_only(version) or _before_major(version, bound):
         return False
     head = _release(version)
     return _release(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
@@ -403,11 +404,11 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
         full = ver + (update if update not in ("*", "-", "") else "")
         c = compare(version, full)
         # A major alone may be any release in it, so equal is not a match.
-        unsure = c == 0 and major_only(version)
-        if c is None or _too_coarse(version, full):
-            return INDETERMINATE
-        if c != 0:
+        coarse = _too_coarse(version, full)
+        unsure = c is None or coarse or (c == 0 and major_only(version))
+        if c not in (0, None) and not coarse:
             return NOT_AFFECTED
+        # Unsure about the name itself; a bound may still rule it out.
         if not bounds:
             return INDETERMINATE if unsure else AFFECTED
         # Bounds beside a named version still apply: fall through to them.
