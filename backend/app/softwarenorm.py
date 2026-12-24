@@ -353,8 +353,8 @@ def _too_coarse(version: str, bound: str) -> bool:
     """
     if not major_only(version):
         return False
-    head = _tokens(version)
-    return _tokens(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
+    head = _release(version)
+    return _release(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
 
 
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:

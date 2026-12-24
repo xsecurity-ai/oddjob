@@ -44,6 +44,7 @@ def test_exact_cpe():
     ("10", {"ei": "10"}, norm.INDETERMINATE),
     ("10", {"se": "10"}, norm.INDETERMINATE),
     ("10,", {"ee": "10.2.5"}, norm.INDETERMINATE),
+    ("7p1", {"ee": "7.4"}, norm.INDETERMINATE),
     ("P10", {"si": "P9.0", "ee": "P11.0"}, norm.AFFECTED),
 ])
 def test_edges(version, bounds, want):
