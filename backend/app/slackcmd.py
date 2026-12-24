@@ -484,6 +484,7 @@ async def _cmd_verbosity(session, authz, rest, cfg) -> str:
     site_default = (cfg.get("slack.verbosity") or "debug")
     if not want:
         cur = pr.slack_verbosity or f"{site_default} (site default)"
+        cur = cur.replace("quality", "validated_only")        # retired level
         return (f"*{pr.code}* verbosity: *{cur}*\n"
                 f"Set with `/oddjob verbosity <{'|'.join(SLACK_VERBOSITY_LEVELS)}>`"
                 f".\n_debug_ = everything · _default_ = findings, new users, "
