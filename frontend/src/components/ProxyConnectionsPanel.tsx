@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useDeferredValue, useMemo, useState } from 'react'
 import {
   Alert, Box, Chip, FormControlLabel, MenuItem, Stack, Switch, TextField,
@@ -209,6 +210,13 @@ export function ProxyConnectionsPanel({ project, agent }: {
 
       <DataTable
         tableId="proxy-connections"
+        exportAll={() => allPages(async (limit, offset) => {
+          const filters = { outcome: outcome || undefined, host: host || undefined, limit, offset }
+          const page = unscoped ? await api.proxyConnectionsUnscoped(filters)
+            : await api.proxyConnections(project, {
+              agent_id: which === 'ghost' ? agent.id : undefined, ...filters })
+          return { items: page.rows }
+        })}
         rows={rows}
         columns={columns as ColumnDef[]}
         loading={q.isLoading}

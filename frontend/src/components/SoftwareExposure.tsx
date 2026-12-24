@@ -167,6 +167,7 @@ export function SoftwareExposure({ project, onIntel }: {
       </Alert>}
       <DataTable rows={data?.items ?? []} columns={columns as ColumnDef[]}
         loading={query.isLoading} error={query.error} tableId="software-exposure"
+        exportAll={() => softwareApi.exposureAll(project, includeNoise)}
         initialSort={{ field: 'priority', sort: 'desc' }}
         expanded={open} onExpand={setOpen}
         renderDetail={(row: ExposureRow) => <ExposureDetail row={row} project={project}

@@ -1,3 +1,4 @@
+import { ExportMenu } from './ExportMenu'
 import { useMemo, useState } from 'react'
 import { Box, Chip, Collapse, Stack, Tooltip, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
@@ -156,7 +157,9 @@ function Provenance({ origins, pending }: {
  * an open port is a finding — the ephemeral PTR simply is not its
  * name, which is the only thing being said here.
  */
-export function CloudTargetsPanel({ rows, project, onOpen }: {
+export function CloudTargetsPanel({ rows, project, onOpen, exportAll }: {
+  /** Every cloud target, not the page in `rows`. */
+  exportAll: () => Promise<Target[]>
   rows: Target[]
   /** The project the view is scoped to, or null for every visible
    *  one. Only used to narrow the provenance fetch. */
@@ -212,6 +215,13 @@ export function CloudTargetsPanel({ rows, project, onOpen }: {
 
   return (
     <Box sx={{ height: '100%', overflowY: 'auto', px: 2, py: 1.5 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <ExportMenu getTable={async () => ({
+          title: 'cloud-targets', columns: ['Host', 'IP', 'Provider', 'Service', 'Project'],
+          rows: (await exportAll()).map(t => [t.host, t.ip_address ?? '', t.cloud_provider ?? t.provider ?? '',
+            t.cloud_family ?? '', t.project_code ?? '']),
+        })} />
+      </Box>
       <Box sx={{ fontSize: 11.5, color: alpha(neon.muted, 0.9), mb: 1.5 }}>
         {rows.length.toLocaleString()} name(s) assigned by a provider, in{' '}
         {groups.length} template{groups.length === 1 ? '' : 's'}. These are the

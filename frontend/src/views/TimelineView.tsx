@@ -9,6 +9,7 @@
  * in the same windows the rest of the app uses, so there is one way to
  * read each thing.
  */
+import { allPages } from '../lib/tableExport'
 import { useMemo, useState } from 'react'
 import { Box, Chip, Tooltip, Typography, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
@@ -176,6 +177,10 @@ export function TimelineView({ project }: { project: string | null }) {
         error={error as Error | null}
         initialSort={{ field: 'at', sort: 'desc' }}
         server={table}
+        exportAll={() => allPages((limit, offset) => api.timelinePage({
+          project: project!, q: table.query.q || undefined, order: table.query.order,
+          filters: table.query.filters || undefined, logic: table.query.logic, limit, offset,
+        }))}
         project={project}
         onRowClick={(r) => go(r as unknown as TimelineItem)}
         note="Everything that happened on this engagement, newest first. Times are UTC. Click a row to open it."

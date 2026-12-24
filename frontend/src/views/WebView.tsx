@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Alert, Box, Chip, Menu, MenuItem, Snackbar, Stack, Tab, Tabs, ToggleButton,
@@ -182,9 +183,7 @@ export function WebView({ project }: { project: string | null }) {
                  'content_type', 'notes', 'sources'],
   })
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['web', project, filter, foundBy, tab, table.query],
-    queryFn: () => api.webGrouped({
+  const webPage = (limit: number, offset: number) => api.webGrouped({
       project: project ?? undefined,
       crawled: filter === 'crawled' ? true : undefined,
       found_by: foundBy === 'any' ? undefined : foundBy,
@@ -199,9 +198,13 @@ export function WebView({ project }: { project: string | null }) {
       order: table.query.order,
       filters: table.query.filters || undefined,
       logic: table.query.logic,
-      limit: table.query.pageSize,
-      offset: table.query.page * table.query.pageSize,
-    }),
+      limit,
+      offset,
+  })
+
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['web', project, filter, foundBy, tab, table.query],
+    queryFn: () => webPage(table.query.pageSize, table.query.page * table.query.pageSize),
   })
 
   // The three numbers behind the chooser. Deliberately NOT given
@@ -615,6 +618,7 @@ export function WebView({ project }: { project: string | null }) {
           ...(project ? { project_code: false } : {}),
         }}
         server={table}
+        exportAll={async () => (await allPages(webPage)).map((g, i) => ({ ...g, __seq: i + 1 }))}
         // A group row and the exchange it stands for share an id — the
         // group IS that exchange. The grid keys rows by id, so without a
         // distinct key the parent vanishes the moment it is expanded.

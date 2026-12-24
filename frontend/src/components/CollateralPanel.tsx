@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Box, Chip, Dialog, DialogContent, DialogTitle, IconButton, Menu, MenuItem,
@@ -307,6 +308,11 @@ export function CollateralPanel({ project, canWrite }: {
           loading={isLoading}
           error={(error ?? scope.error) as Error | null}
           server={table}
+          exportAll={() => allPages((limit, offset) => api.collateral({
+            project: project ?? undefined, kind: kind === 'all' ? undefined : kind,
+            q: table.query.q || undefined, sort: table.query.sort, order: table.query.order,
+            limit, offset,
+          }))}
           getRowId={(r) => (r as Collateral).id}
           tableId="collateral"
           project={project}

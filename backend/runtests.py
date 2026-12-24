@@ -295,6 +295,7 @@ SUITES = [
     "tests/assettest.py",
     "tests/c2test.py",
     "tests/softwaretest.py",
+    "tests/exporttest.py",
     "tests/fingerprinttest.py",
     # Response headers per exchange and across the estate (#431).
     "tests/webheaderstest.py",

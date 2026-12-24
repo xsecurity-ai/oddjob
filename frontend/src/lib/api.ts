@@ -2877,7 +2877,8 @@ export const api = {
    *  search across every column and would also match a banner. */
   servicesWhere: (o: { project?: string; port?: number; name?: string }) =>
     req<Page<Service>>('/api/services' + qs({ ...o, limit: 100000 })),
-  explore: (o: { dimension: 'port' | 'service'; value: string; project?: string; protocol?: string }) =>
+  explore: (o: { dimension: 'port' | 'service'; value: string; project?: string; protocol?: string
+                 limit_hosts?: number }) =>
     req<Explore>('/api/explore' + qs(o)),
   targetDetail: (project: string, host: string) =>
     req<TargetDetail>(`/api/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}/detail`),
@@ -3205,7 +3206,8 @@ export const api = {
   /** Names in this engagement pointing at something unclaimed.
    *  Reads rows already decided; it resolves nothing itself. */
   takeovers: (p: { project?: string; verdict?: string; state?: string
-                   q?: string; sort?: string; order?: string } = {}) =>
+                   q?: string; sort?: string; order?: string
+                   limit?: number; offset?: number } = {}) =>
     req<Page<Takeover>>('/api/web/takeovers' + qs({ limit: 1000, ...p })),
 
   /** Re-derive the table from the CNAMEs currently on record. Sends
@@ -3287,8 +3289,8 @@ export const api = {
   /** Every task on the engagement, newest first. The per-agent list
    *  answers "what has this scanner done"; this answers "what is
    *  happening here", which is the question with a queue in it. */
-  ghostTasks: (project: string) =>
-    req<GhostTaskRow[]>('/api/ghosts/tasks' + qs({ project })),
+  ghostTasks: (project: string, page: { limit?: number; offset?: number } = {}) =>
+    req<GhostTaskRow[]>('/api/ghosts/tasks' + qs({ project, ...page })),
 
   /** One task with its raw tool output and import result. The tasks
    *  table lists flags only — `has_output`, `import_as` — because the
@@ -3386,9 +3388,10 @@ export const api = {
   /** Every LLM call this engagement made, newest first. `thread` limits
    *  it to one conversation, `kind` to one task kind. The call-log
    *  feat-08 exposes -- what each model call cost, on what model, when. */
-  agentUsage: (project: string, opts?: { thread?: number; kind?: string }) =>
+  agentUsage: (project: string, opts?: { thread?: number; kind?: string
+                                         limit?: number; offset?: number }) =>
     req<LlmCall[]>('/api/agent/usage'
-                   + qs({ project, thread: opts?.thread, kind: opts?.kind })),
+                   + qs({ project, ...opts })),
   /** This engagement's spend, totalled -- the shape a budget reads.
    *  `days` windows it the way a daily or monthly cap would. */
   agentUsageSummary: (project: string, opts?: { thread?: number; days?: number }) =>
@@ -3809,7 +3812,8 @@ export const api = {
    *  `filters` narrows the set server-side (triage, severity,
    *  detector, host, …) so "hide the false positives" works on
    *  this list the same way it does on the findings table. */
-  secrets: (project?: string, o: { filters?: string; logic?: 'and' | 'or' } = {}) =>
+  secrets: (project?: string, o: { filters?: string; logic?: 'and' | 'or'
+                                   limit?: number; offset?: number } = {}) =>
     req<SecretRow[]>('/api/secrets' + qs({ project, ...o })),
 
   /** The source around a credential. Same guards as `revealSecret`:
@@ -4364,6 +4368,8 @@ export const api = {
   /** The export is a download, not a fetch: it carries the filters so the
    *  file matches the table that was on screen, and the browser handles
    *  the Content-Disposition. */
+  auditPage: (f: AuditFilter & { before?: number } = {}) =>
+    req<{ next_before: number | null; entries: Record<string, unknown>[] }>('/audit/json' + qs({ ...f })),
   auditCsvUrl: (f: AuditFilter = {}) => '/audit/csv' + qs({ ...f }),
 }
 

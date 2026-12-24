@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Stack, Tooltip, alpha, Chip } from '@mui/material'
 import { RestartAlt as RestartAltIcon } from '@mui/icons-material'
@@ -557,6 +558,18 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
   return (
     <>
     <DataTable
+      // The rows here are a tree with collapsed branches, so the export is
+      // built from the findings themselves. Credential values are left out.
+      exportTable={async () => {
+        const all = await allPages(async (limit, offset) => ({
+          items: await api.secrets(project ?? undefined, { ...secretFilters, limit, offset }) }))
+        return {
+          title: 'secrets',
+          columns: ['Host', 'URL', 'Path', 'Line', 'Type', 'Title', 'Severity', 'Triage', 'Live', 'Proof', 'Project'],
+          rows: all.map(r => [r.host, r.asset_url, r.path, r.line, r.detector, r.title, r.severity, r.triage,
+            r.live ?? r.validation, r.poc_state, r.project_code].map(v => String(v ?? ''))),
+        }
+      }}
       rows={rows}
       columns={columns as ColumnDef[]}
       loading={isLoading}
