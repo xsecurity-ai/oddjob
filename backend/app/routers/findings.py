@@ -373,6 +373,19 @@ async def _vuln_on_target(session, vuln_id: int, target_id: int) -> None:
             422, f"finding {vuln_id} is on a different target than this proof")
 
 
+def _without_retired(raw: str | None) -> str | None:
+    """`filters` minus those on a column that no longer exists."""
+    if not raw or "verification_status" not in raw:
+        return raw
+    try:
+        items = json.loads(raw)
+        return json.dumps([i for i in items
+                           if not isinstance(i, dict)
+                           or i.get("field") != "verification_status"])
+    except (ValueError, TypeError):
+        return raw                       # apply_filters says what is wrong
+
+
 @router.get("/vulns", response_model=Page[VulnOut])
 async def list_vulns(
     project: str | None = Query(None),
@@ -438,6 +451,11 @@ async def list_vulns(
                                   Vuln.status, Vuln.description, Vuln.external_id])
     if triage:
         stmt = stmt.where(Vuln.triage == triage)
+    # A browser restores its saved table, which may still name the retired
+    # verification column: forget that part rather than refuse the page.
+    filters = _without_retired(filters)
+    if sort == "verification_status":
+        sort, order = "severity", "asc"
     stmt = apply_filters(stmt, filters, FILTERABLE, logic)
     # `SORTABLE`, not a dict written out here. The two were the same
     # literal in two places and `severity` in this one sorted the
