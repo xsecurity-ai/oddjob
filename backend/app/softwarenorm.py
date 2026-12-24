@@ -257,6 +257,10 @@ def parse_version(raw: str | None, kind_hint: str | None = None) -> Version:
 #: Pre-release markers sort BEFORE the release they precede.
 _PRE = {"dev": -4, "alpha": -3, "a": -3, "beta": -2, "b": -2, "pre": -1, "rc": -1}
 
+#: Tags that are only ever pre-releases; a bare "a" or "b" may be a patch
+#: letter, as in OpenSSL 1.0.0a.
+_EXPLICIT_PRE = ("dev", "alpha", "beta", "pre", "rc")
+
 
 def _tokens(v: str) -> list[int | str]:
     return [int(t) if t.isdigit() else t for t in re.findall(r"\d+|[a-z]+", v.lower())]
@@ -295,6 +299,11 @@ def compare(a: str, b: str) -> int | None:
                 if all(t == 0 for t in rest if isinstance(t, int)) and all(
                         isinstance(t, int) for t in rest):
                     return 0                      # 2.4 == 2.4.0
+                tail = rest
+                while tail and tail[0] == 0:
+                    tail = tail[1:]
+                if tail[0] in _EXPLICIT_PRE:
+                    return -sign                  # 10.0.0rc1 < 10.0
                 return sign
             if head in _PRE:
                 return -sign                      # 2.0rc1 < 2.0
@@ -366,7 +375,7 @@ def _before_major(version: str, bound: str) -> bool:
     rest = full[len(head):]
     while rest and rest[0] == 0:
         rest = rest[1:]
-    return full[:len(head)] == head and bool(rest) and rest[0] in _PRE
+    return full[:len(head)] == head and bool(rest) and rest[0] in _EXPLICIT_PRE
 
 
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:

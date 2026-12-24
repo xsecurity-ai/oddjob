@@ -47,6 +47,8 @@ def test_exact_cpe():
     ("7p1", {"ee": "7.4"}, norm.INDETERMINATE),
     ("10", {"si": "10.0.0rc1", "ee": "11.0.0"}, norm.AFFECTED),
     ("10", {"ee": "10.0.0rc1"}, norm.NOT_AFFECTED),
+    ("10.0", {"si": "10.0.0rc1", "ee": "11.0.0"}, norm.AFFECTED),
+    ("1", {"si": "1.0.0a"}, norm.INDETERMINATE),
     ("10", {"si": "10.1.0rc1", "ee": "11.0.0"}, norm.INDETERMINATE),
     ("P10", {"si": "P9.0", "ee": "P11.0"}, norm.AFFECTED),
 ])
