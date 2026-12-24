@@ -2320,27 +2320,26 @@ async def list_secrets(project: str | None = Query(None),
     # the same row set as one that can.
     stmt = apply_filters(stmt, filters, await _secrets_filterable(session),
                          logic)
+    # The role check is per project, and in the query: dropping rows after
+    # LIMIT would hand back short pages that look like the last one.
+    allowed: list[int] = []
+    for pid in (await session.execute(
+            stmt.with_only_columns(Target.project_id).distinct())).scalars().all():
+        role = await effective_role(session, user, pid)
+        if ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER["user"]:
+            allowed.append(pid)
+    stmt = stmt.where(Target.project_id.in_(allowed))  # holder only: whose role reveals a value
     # Newest first: the reason to open this list is almost always a
     # sweep that just finished.
     stmt = stmt.order_by(FindingSecret.id.desc()).limit(limit).offset(offset)
     rows = (await session.execute(stmt)).all()
 
-    # The role check is per project and the result is cached, because
-    # the alternative is one ACL lookup per credential and these
-    # arrive in the hundreds.
-    allowed: dict[int, bool] = {}
     out: list[SecretRow] = []
     # One query for the whole list, not one per credential: these
     # arrive in the hundreds and a lookup each would be hundreds of
     # round trips for a column.
     pocs = await _pocs_for(session, [v.id for _, v, _, _ in rows])
     for sec, vuln, host, code in rows:
-        pid = (await session.get(Target, vuln.target_id)).project_id
-        if pid not in allowed:
-            role = await effective_role(session, user, pid)
-            allowed[pid] = ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER["user"]
-        if not allowed[pid]:
-            continue
         out.append(SecretRow(
             vuln_id=vuln.id, secret=_reveal_display(sec),
             detector=secretdetector.canonical_detector(sec.detector),

@@ -20,6 +20,7 @@ import {
   type ColumnDef, type FilterModel, type RowIdGetter,
 } from '../lib/columns'
 import { TableFooter } from './TableFooter'
+import type { ExportTable } from '../lib/tableExport'
 import { TableToolbar } from './TableToolbar'
 import { EmptyRows, TableGrid } from './TableGrid'
 import type { ServerTable } from '../lib/useServerTable'
@@ -37,18 +38,21 @@ const NO_ROWS: readonly never[] = []
  *  Sheets, and these tables carry attacker-controlled text: a page title,
  *  a banner, a URL scraped off a host under test. Exporting one unquoted
  *  turns "download the findings" into running whatever the target wrote. */
-function csvCell(v: unknown): string {
-  const s = v == null ? '' : String(v)
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
-  return `"${safe.replace(/"/g, '""')}"`;
-}
-
 export function DataTable({
   rows: result, columns, loading, error, initialSort, hiddenColumns, note,
   kind, project, canWrite = false, extraActions, tableId, server, getRowId,
   renderDetail, expanded, onExpand,
-  onSelectionChange, onRowClick, activeRowId, onRowContextMenu,
+  onSelectionChange, onRowClick, activeRowId, onRowContextMenu, exportAll, exportTable, siteWideExport,
 }: {
+  /** The rows belong to no project; see ExportMenu. */
+  siteWideExport?: boolean
+  /** For a table whose rows are not flat records, such as a tree: what to
+   *  export, in full, in place of the columns. */
+  exportTable?: (matching: <T>(records: T[]) => T[]) => Promise<ExportTable>
+  /** Every row behind this table, when `rows` is only part of it: one page
+   *  of a server table, or a list the API caps. In server mode it applies
+   *  the server query itself; otherwise the table's filters are applied here. */
+  exportAll?: () => Promise<any[]>
   /** `any` because a row is whatever the view's query returned; this is
    *  what `GridRowsProp` defaulted to and the views rely on it. */
   rows: readonly any[]
@@ -236,21 +240,20 @@ export function DataTable({
     server?.reset()
   }
 
-  const exportCsv = () => {
+  const getExport = async (): Promise<ExportTable> => {
+    if (exportTable) {
+      return exportTable(<T,>(records: T[]) =>
+        filterRows(records as Record<string, unknown>[], view.filter, columns) as T[])
+    }
     const cols = shownColumns.filter((c) => view.columns[c.field] !== false)
-    const lines = [
-      cols.map((c) => csvCell(c.headerName || c.field)).join(','),
-      ...shown.rows.map((r) => cols
-        .map((c) => csvCell(cellValue(r as Record<string, unknown>, c, c.field)))
-        .join(',')),
-    ]
-    const url = URL.createObjectURL(
-      new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${tableId ?? kind ?? 'table'}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+    let all: readonly any[] = exportAll ? await exportAll() : rows
+    // Every match, not the page on screen.
+    if (!server) all = sortRows(filterRows(all as Record<string, unknown>[], view.filter, columns), view.sort, columns)
+    return {
+      title: tableId ?? kind ?? 'table',
+      columns: cols.map((c) => c.headerName || c.field),
+      rows: all.map((r) => cols.map((c) => String(cellValue(r as Record<string, unknown>, c, c.field) ?? ''))),
+    }
   }
 
   // Creating needs a single project to create *into*; "All projects" is
@@ -335,7 +338,8 @@ export function DataTable({
         onColumnVisibility={view.setColumns}
         density={view.density}
         onDensity={view.setDensity}
-        onExport={loading || (error && !rows.length) ? undefined : exportCsv}
+        siteWideExport={siteWideExport}
+        getExport={loading || (error && !rows.length) || (server && !exportAll) ? undefined : getExport}
         serverSide={!!server}
         actions={
           <>

@@ -248,6 +248,15 @@ function ExploreBody({ subject }: { subject: Subject }) {
         <Label>Hosts — worst first{data.truncated ? ' (truncated)' : ''}</Label>
         <DataTable
           tableId="explore-detail"
+          exportAll={async () => {
+            const all = await api.explore({
+              dimension: subject.dimension, value: subject.value,
+              project: subject.project ?? undefined, protocol: subject.protocol, limit_hosts: 20000,
+            })
+            // Refused rather than handed over short.
+            if (all.truncated) throw new Error('More than 20,000 hosts: pick a project or protocol first.')
+            return all.hosts
+          }}
           // The server returns these already ordered worst-first and the
           // list is truncated, so the index IS the ranking — and the only
           // id these rows have.

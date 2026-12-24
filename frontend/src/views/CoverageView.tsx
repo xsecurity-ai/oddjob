@@ -114,7 +114,11 @@ export function CoverageView({ project }: { project: string | null }) {
         </Typography>
         {query.data?.truncated && <Alert severity="warning">Showing the {rows.length} targets with the most logged attempts, out of {query.data.total_in_scope}. Intel and traffic rankings compare only these rows. Surface totals cover the whole project.</Alert>}
         <DataTable rows={rows} columns={columns as ColumnDef[]} loading={query.isLoading} error={query.error}
-          tableId="coverage-overview" getRowId={(r: CoverageRow) => r.host}
+          tableId="coverage-overview"
+          // A cut-off list is refused rather than exported as if it were all.
+          exportAll={query.data?.truncated ? async () => {
+            throw new Error('Too many targets to export completely: the server returns only part of them.')
+          } : undefined} getRowId={(r: CoverageRow) => r.host}
           expanded={expanded} onExpand={setExpanded} onRowClick={(r: CoverageRow) => setExpanded(expanded === r.host ? null : r.host)}
           renderDetail={(r: CoverageRow) => <CoverageDetail row={r} project={project} />}
           initialSort={{ field: 'attempts', sort: 'desc' }} />

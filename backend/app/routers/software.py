@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -245,6 +245,7 @@ async def software_exposure(project: str = Query(...),
                             include_noise: bool = Query(False),
                             search: str = Query("", max_length=200),
                             limit: int = Query(500, ge=1, le=5000),
+                            offset: Annotated[int, Query(ge=0)] = 0,
                             pr: Project = Depends(require_project("readonly")),
                             session: AsyncSession = Depends(get_session)):
     """Software grouped by product+version across the project, ranked.
@@ -265,7 +266,7 @@ async def software_exposure(project: str = Query(...),
     from ..softwareexposure import exposure
     out = await exposure(session, pr.id, include_noise=include_noise,
                          min_priority=min_priority, search=search)
-    out["items"] = out["items"][:limit]
+    out["items"] = out["items"][offset:offset + limit]
     out["returned"] = len(out["items"])
     out["project_code"] = pr.code
     return out

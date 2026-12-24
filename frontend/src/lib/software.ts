@@ -1,3 +1,4 @@
+import { allPages } from './tableExport'
 import { req } from './api'
 
 export interface VersionKnowledge {
@@ -112,6 +113,13 @@ export const softwareApi = {
     const out = await req<ExposureResult>(`/api/software/exposure?${params}`)
     return { ...out, items: out.items.map(i => ({ ...i, id: i.key })) }
   },
+  /** Every group of the ranking, past what one response holds. */
+  exposureAll: (project: string, includeNoise: boolean) => allPages(async (limit, offset) => {
+    const params = new URLSearchParams({ project, include_noise: String(includeNoise),
+      limit: String(limit), offset: String(offset) })
+    const out = await req<ExposureResult>(`/api/software/exposure?${params}`)
+    return { items: out.items.map(i => ({ ...i, id: i.key })), total: out.total }
+  }),
   /** Queue a confirmation through the ordinary task route: the scope
    *  gate and rules of engagement are applied there, not here. */
   queueConfirm: (project: string, task: ConfirmTask) => req<{ id: number; warning?: string | null }>(

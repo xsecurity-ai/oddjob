@@ -18,6 +18,7 @@
  * hand-rolled lists; that made them the only tables in the app that
  * looked different and did less.
  */
+import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState } from 'react'
 import { Box, Chip, CircularProgress, Stack, Tooltip, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
@@ -422,6 +423,11 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
       error={q.error as Error | null}
       tableId="vulns-by-target"
       server={table}
+      exportAll={() => allPages((limit, offset) => api.vulnsByTarget(project as string, {
+        sort: table.query.sort, order: table.query.order, limit, offset,
+        q: table.query.q || undefined,
+        filters: table.query.filters || undefined, logic: table.query.logic,
+      }))}
       // The host IS the identity here; the rollup has one row each.
       getRowId={(r) => (r as VulnsByTargetRow).host}
       initialSort={{ field: 'total', sort: 'desc' }}
@@ -568,6 +574,11 @@ export function VulnsByTitle({ project, onFinding, expand, onExpand }: {
       error={q.error as Error | null}
       tableId="vulns-by-title"
       server={table}
+      exportAll={() => allPages((limit, offset) => api.vulnsByTitle(project as string, {
+        sort: table.query.sort, order: table.query.order, limit, offset,
+        q: table.query.q || undefined,
+        filters: table.query.filters || undefined, logic: table.query.logic,
+      }))}
       getRowId={(r) => {
         const v = r as VulnsByTitleRow
         // NUL as the separator: a finding title can contain anything

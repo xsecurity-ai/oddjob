@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert, Badge, Box, Button, ButtonBase, Checkbox, Chip, Dialog, DialogContent,
@@ -307,6 +308,11 @@ export function TargetsView({ project }: { project: string | null }) {
   const choices = useMemo(() => openChoices(pending.data), [pending.data])
 
   const rows = useMemo(() => data?.items ?? [], [data])
+  const allTargetRows = (cloud: boolean) => allPages((limit, offset) => api.targetPage({
+    project: project ?? undefined, q: table.query.q || undefined,
+    sort: table.query.sort, order: table.query.order, cloud,
+    filters: table.query.filters || undefined, logic: table.query.logic, limit, offset,
+  }))
 
   // The jailed terminal the URL says is open (`?jail=<target id>`), its host
   // looked up from the rows on screen. A pasted link can name a target that
@@ -1115,6 +1121,7 @@ export function TargetsView({ project }: { project: string | null }) {
           {/* The same paged fetch: `cloud: tab === 'cloud'` above
               means `rows` already IS the cloud page here. */}
           <CloudTargetsPanel rows={rows} project={project}
+            exportAll={() => allTargetRows(true)}
             onOpen={(t) => open(t.project_code, t.host)} />
         </Box>
       ) : (
@@ -1135,6 +1142,7 @@ export function TargetsView({ project }: { project: string | null }) {
         loading={isLoading}
         error={error as Error | null}
         server={table}
+        exportAll={() => allTargetRows(false)}
         initialSort={{ field: 'host', sort: 'asc' }}
         hiddenColumns={{ ...HIDDEN_WAF_COLUMNS, ...(project ? { project_code: false } : {}) }}
         kind="targets"

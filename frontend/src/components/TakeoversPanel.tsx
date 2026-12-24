@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useMemo } from 'react'
 import { Box, Button, MenuItem, Select, Stack, Tooltip, alpha } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -356,6 +357,8 @@ export function TakeoversPanel({ project }: { project: string | null }) {
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex',
                  flexDirection: 'column' }}>
         <DataTable
+          exportAll={() => allPages((limit, offset) => api.takeovers({
+            project: project ?? undefined, limit, offset }))}
           rows={rows}
           columns={columns as ColumnDef[]}
           loading={isLoading}

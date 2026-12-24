@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState } from 'react'
 import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Tooltip, alpha } from '@mui/material'
 import ReplayIcon from '@mui/icons-material/ReplayOutlined'
@@ -459,6 +460,8 @@ export function GhostTasksTable({ project }: { project: string }) {
         // remembered per browser and separately from the fleet table
         // above it.
         tableId="ghost-tasks"
+        exportAll={() => allPages(async (limit, offset) => ({
+          items: await api.ghostTasks(project, { limit, offset }) }))}
         rows={q.data ?? []}
         columns={columns as ColumnDef[]}
         loading={q.isLoading}

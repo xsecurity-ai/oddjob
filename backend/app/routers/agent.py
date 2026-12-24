@@ -39,6 +39,7 @@ import json
 import logging
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -1384,6 +1385,7 @@ async def list_usage(project: str = Query(...),
                      kind: str | None = Query(
                          None, description="chat | remediation | poc | slack"),
                      limit: int = Query(500, ge=1, le=2000),
+                     offset: Annotated[int, Query(ge=0)] = 0,
                      pr: Project = Depends(require_project("readonly")),
                      _: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
@@ -1398,7 +1400,7 @@ async def list_usage(project: str = Query(...),
     q = (select(LlmCall)
          .where(LlmCall.project_id == pr.id)
          .order_by(LlmCall.created_at.desc(), LlmCall.id.desc())
-         .limit(limit))
+         .offset(offset).limit(limit))
     if thread is not None:
         q = q.where(LlmCall.session_id == thread)
     if kind is not None:

@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useMemo } from 'react'
 import { Box, Chip, Stack, Tooltip, Typography, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
@@ -165,6 +166,8 @@ export function AgentUsagePanel({ project }: { project: string | null }) {
       <UsageTotals s={summary.data} />
       <DataTable
         tableId="agent-usage"
+        exportAll={() => allPages(async (limit, offset) => ({
+          items: await api.agentUsage(project!, { limit, offset }) }))}
         rows={rows}
         columns={columns as ColumnDef[]}
         loading={usage.isLoading}

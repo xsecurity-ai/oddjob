@@ -225,7 +225,7 @@ const model: FilterModel = {
 const bar = renderToString(
   <TableToolbar columns={columns} filter={model} onFilter={() => {}} search=""
     onSearch={() => {}} columnVisibility={{}} onColumnVisibility={() => {}}
-    density="compact" onDensity={() => {}} onExport={() => {}} />)
+    density="compact" onDensity={() => {}} getExport={async () => ({ title: 't', columns: [], rows: [] })} />)
 check('both conditions are chipped — a filtered table that looks '
       + 'unfiltered is the failure this exists to prevent',
       bar.includes('Status ≥ 500') && bar.includes('Host contains acme'))
@@ -238,7 +238,7 @@ const half: FilterModel = {
 const halfBar = renderToString(
   <TableToolbar columns={columns} filter={half} onFilter={() => {}} search=""
     onSearch={() => {}} columnVisibility={{}} onColumnVisibility={() => {}}
-    density="compact" onDensity={() => {}} onExport={() => {}} />)
+    density="compact" onDensity={() => {}} getExport={async () => ({ title: 't', columns: [], rows: [] })} />)
 check('a half-typed condition is not chipped, because it is not filtering',
       halfBar.includes('Host contains acme') && !halfBar.includes('Port ='))
 

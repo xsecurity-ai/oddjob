@@ -16,6 +16,8 @@
  * reason: "when did this start" is the next question after every single
  * row above it, and it should not be a navigation.
  */
+import { ExportMenu } from '../components/ExportMenu'
+import type { ExportTable } from '../lib/tableExport'
 import { useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Collapse, Divider, IconButton,
@@ -23,7 +25,6 @@ import {
   TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/Refresh'
-import DownloadIcon from '@mui/icons-material/Download'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import SearchIcon from '@mui/icons-material/Search'
@@ -378,6 +379,21 @@ function counts(b: HealthBlock): Array<[string, React.ReactNode]> {
     ['last ok', b.last_ok ? when(b.last_ok) : 'never'],
     ['sent / failed', `${b.ok_count ?? 0} / ${b.error_count ?? 0}`],
   ]
+}
+
+const AUDIT_COLUMNS = ['at', 'source', 'action', 'username', 'ip', 'method', 'path', 'status', 'ms',
+  'project', 'detail']
+
+/** Every entry matching the filters, not the number the table is showing. */
+async function auditTable(filter: Parameters<typeof api.auditPage>[0]): Promise<ExportTable> {
+  const rows: string[][] = []
+  let before: number | undefined
+  do {
+    const page = await api.auditPage({ ...filter, limit: 1000, before })
+    rows.push(...page.entries.map(e => AUDIT_COLUMNS.map(c => String(e[c] ?? ''))))
+    before = page.next_before ?? undefined
+  } while (before !== undefined)
+  return { title: 'audit-log', columns: AUDIT_COLUMNS, rows }
 }
 
 export function HealthView() {
@@ -897,14 +913,9 @@ function AuditTable() {
           onChange={(e) => setLimit(Number(e.target.value))} sx={{ minWidth: 100 }}>
           {[100, 200, 500, 1000, 5000].map((n) => <MenuItem key={n} value={n}>{n}</MenuItem>)}
         </TextField>
-        {/* A plain link, not a fetch: it carries the same filters, so the
-            file matches the table on screen rather than being a second,
-            differently-shaped export of everything. */}
-        <Button
-          size="small" variant="outlined" startIcon={<DownloadIcon />}
-          component="a" href={api.auditCsvUrl(filter)}
-          sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 11 }}
-        >Export CSV</Button>
+        {/* The server's CSV carries the same filters, so the file matches
+            the table rather than being a second shape of export. */}
+        <ExportMenu siteWide getTable={() => auditTable(filter)} />
       </Stack>
 
       {log.isFetching ? <LinearProgress sx={{ height: 2, mb: 1 }} /> : null}

@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState } from 'react'
 import { Box, Button, Chip, CircularProgress, MenuItem, Select, Stack, Tab, Tabs, Tooltip, TextField, alpha } from '@mui/material'
 import ScienceIcon from '@mui/icons-material/Science'
@@ -508,6 +509,11 @@ export function VulnsView({ project }: { project: string | null }) {
         error={error as Error | null}
         tableId="vulns"
         server={table}
+        exportAll={() => allPages((limit, offset) => api.vulnPage({
+          project: project ?? undefined, q: table.query.q || undefined,
+          sort: table.query.sort, order: table.query.order,
+          filters: table.query.filters || undefined, logic: table.query.logic, limit, offset,
+        }))}
         initialSort={{ field: 'severity', sort: 'asc' }}   // asc on rank = worst first
         hiddenColumns={project ? { project_code: false } : undefined}
         kind="vulns"

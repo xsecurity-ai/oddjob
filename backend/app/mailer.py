@@ -12,7 +12,8 @@ class MailNotConfigured(RuntimeError):
     pass
 
 
-def _send_sync(cfg: dict, to: str, subject: str, body: str) -> None:
+def _send_sync(cfg: dict, to: str, subject: str, body: str,
+               attachments: list[tuple[str, str, bytes]] | None = None) -> None:
     host = str(cfg.get("smtp.host") or "")
     if not host:
         raise MailNotConfigured("no SMTP host configured")
@@ -34,6 +35,10 @@ def _send_sync(cfg: dict, to: str, subject: str, body: str) -> None:
         msg.set_content(body, cte="7bit")
     else:
         msg.set_content(body)
+
+    for name, mime, data in attachments or ():
+        maintype, _, subtype = mime.partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
 
     if sec == "tls":
         srv = smtplib.SMTP_SSL(host, port, timeout=20, context=ssl.create_default_context())
@@ -61,7 +66,8 @@ def _send_sync(cfg: dict, to: str, subject: str, body: str) -> None:
             srv.quit()
 
 
-async def send_mail(cfg: dict, to: str, subject: str, body: str) -> None:
+async def send_mail(cfg: dict, to: str, subject: str, body: str,
+                    attachments: list[tuple[str, str, bytes]] | None = None) -> None:
     """smtplib is blocking; keep it off the event loop.
 
     Records the outcome, then re-raises. Callers that already handle a
@@ -71,7 +77,7 @@ async def send_mail(cfg: dict, to: str, subject: str, body: str) -> None:
     """
     from . import servicehealth
     try:
-        await asyncio.to_thread(_send_sync, cfg, to, subject, body)
+        await asyncio.to_thread(_send_sync, cfg, to, subject, body, attachments)
     except Exception as e:                       # noqa: BLE001
         # The subject, not the body, and never the recipient: site
         # admins all read the health page, and "magic link for

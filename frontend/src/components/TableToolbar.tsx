@@ -24,11 +24,12 @@ import SearchIcon from '@mui/icons-material/Search'
 import FilterListIcon from '@mui/icons-material/FilterList'
 import ViewColumnIcon from '@mui/icons-material/ViewColumnOutlined'
 import DensityIcon from '@mui/icons-material/DensityMediumOutlined'
-import DownloadIcon from '@mui/icons-material/FileDownloadOutlined'
 import {
   armedItems, describeItem,
   type ColumnDef, type Density, type FilterModel,
 } from '../lib/columns'
+import { ExportMenu } from './ExportMenu'
+import type { ExportTable } from '../lib/tableExport'
 import { TableFilterPanel, blankFilter } from './TableFilterPanel'
 import { neon } from '../theme'
 
@@ -45,7 +46,7 @@ const btn = {
 
 export function TableToolbar({
   columns, filter, onFilter, search, onSearch, columnVisibility,
-  onColumnVisibility, density, onDensity, onExport, serverSide, actions,
+  onColumnVisibility, density, onDensity, getExport, siteWideExport, serverSide, actions,
   status, searchNote,
 }: {
   columns: ColumnDef[]
@@ -61,7 +62,9 @@ export function TableToolbar({
   onColumnVisibility: (next: Record<string, boolean>) => void
   density: Density
   onDensity: (next: Density) => void
-  onExport?: () => void
+  /** Every matching row, for the export menu. Absent disables it. */
+  getExport?: () => Promise<ExportTable>
+  siteWideExport?: boolean
   serverSide?: boolean
   /** Add / edit / delete and whatever the view adds. */
   actions?: ReactNode
@@ -146,12 +149,7 @@ export function TableToolbar({
           onClick={(e) => setDensityAt(e.currentTarget)} sx={btn}>
           Density
         </Button>
-        <Tooltip title="Download the rows on screen as CSV">
-          <span><Button size="small" startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
-            disabled={!onExport} onClick={onExport} sx={btn}>
-            Export
-          </Button></span>
-        </Tooltip>
+        <ExportMenu getTable={getExport} siteWide={siteWideExport} sx={btn} />
       </Stack>
 
       {armed.length > 0 && (
