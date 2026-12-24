@@ -79,3 +79,12 @@ func isChallengeURL(raw string) bool {
 	return strings.Contains(low, "/cdn-cgi/") ||
 		strings.Contains(low, "__cf_chl")
 }
+
+// decimalFraction reports a card-number match that is really the digits
+// after the point in "3.4411...": spreadsheet XML and computed ratios are
+// full of runs that pass the card checksum (#56).
+func decimalFraction(ruleID string, before []byte) bool {
+	n := len(before)
+	return strings.HasPrefix(ruleID, "np.ccn") && n >= 2 && before[n-1] == '.' &&
+		before[n-2] >= '0' && before[n-2] <= '9'
+}
