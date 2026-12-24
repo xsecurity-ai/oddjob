@@ -1,0 +1,172 @@
+"""One screen of everything a person may see: counts, what is running, and
+where on the map it is happening.
+
+Read only, and filtered to the caller's projects the way `/api/stats` is.
+Locations come from the local GeoIP databases; no address leaves the server.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import geoip
+from ..db import get_session
+from ..models import (
+    Agent,
+    AgentTask,
+    Event,
+    LlmCall,
+    Project,
+    Target,
+    TargetAddress,
+    User,
+    Vuln,
+    target_address_links,
+)
+from ..scopegate import task_hosts
+from ..security import get_current_user, visible_project_ids
+from ..targetshare import in_projects
+from .meta import stats
+
+router = APIRouter(prefix="/api/overview", tags=["overview"])
+
+RUNNING = ("claimed", "running")
+#: How long a finished task stays on the map.
+FADE = timedelta(minutes=30)
+MAX_ARCS = 200
+MAX_POINTS = 1500
+MAX_HOSTS_PER_TASK = 20
+
+
+def _hosts(args: str | None) -> list[str]:
+    try:
+        return task_hosts(json.loads(args or "{}"))[:MAX_HOSTS_PER_TASK]
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+@router.get("")
+async def overview(project: str | None = None,
+                   user: User = Depends(get_current_user),
+                   session: AsyncSession = Depends(get_session)):
+    vis = await visible_project_ids(session, user)
+    if project:
+        pid = await session.scalar(
+            select(Project.id).where(Project.code == project.upper()))
+        # A code the caller cannot see narrows to nothing, never to everything.
+        vis = [pid] if pid and (vis is None or pid in vis) else []
+    now = datetime.now(UTC)
+
+    def mine(stmt, column):
+        return stmt if vis is None else stmt.where(column.in_(vis))
+
+    def on_targets(stmt):
+        return stmt if vis is None else stmt.where(in_projects(vis))
+
+    totals = await stats(None, user, session) if not project else None
+    if project:
+        totals = await stats(project, user, session) if vis else None
+
+    triage = dict((await session.execute(on_targets(
+        select(Vuln.triage, func.count()).join(Target, Target.id == Vuln.target_id)
+    ).group_by(Vuln.triage))).all())
+    tasks = dict((await session.execute(mine(
+        select(AgentTask.status, func.count()), AgentTask.project_id
+    ).group_by(AgentTask.status))).all())
+    findings = (await session.execute(on_targets(
+        select(Vuln.id, Vuln.title, Vuln.severity, Target.host, Vuln.created_at)
+        .join(Target, Target.id == Vuln.target_id))
+        .where(Vuln.severity.in_(("critical", "high", "medium")))
+        .order_by(Vuln.id.desc()).limit(25))).all()
+    events = (await session.execute(on_targets(
+        select(Event.at, Event.kind, Event.summary, Event.actor, Target.host)
+        .join(Target, Target.id == Event.target_id))
+        .order_by(Event.at.desc()).limit(40))).all()
+
+    day = func.date_trunc("day", LlmCall.started_at)
+    usage = (await session.execute(mine(
+        select(day, func.sum(LlmCall.prompt_tokens), func.sum(LlmCall.completion_tokens),
+               func.sum(LlmCall.cache_read_tokens), func.count()), LlmCall.project_id)
+        .where(LlmCall.started_at >= now - timedelta(days=30))
+        .group_by(day).order_by(day))).all()
+
+    agents = (await session.execute(
+        mine(select(Agent), Agent.project_id))).scalars().all()
+    live = (await session.execute(mine(
+        select(AgentTask.id, AgentTask.kind, AgentTask.status, AgentTask.agent_id,
+               AgentTask.args, AgentTask.project_id, AgentTask.finished_at,
+               AgentTask.started_at), AgentTask.project_id)
+        .where(or_(AgentTask.status.in_(RUNNING),
+                   AgentTask.finished_at >= now - FADE))
+        .order_by(AgentTask.status.in_(RUNNING).desc(), AgentTask.id.desc())
+        .limit(MAX_ARCS))).all()
+
+    # Every located address in view, for the dots; then the ones live tasks name.
+    located = (await session.execute(on_targets(
+        select(Target.project_id, Target.host, Target.hacked,
+               TargetAddress.geo_latitude, TargetAddress.geo_longitude,
+               TargetAddress.geo_country)
+        .join(target_address_links, target_address_links.c.target_id == Target.id)
+        .join(TargetAddress, TargetAddress.id == target_address_links.c.address_id)
+        .where(TargetAddress.geo_latitude.is_not(None))).limit(20000))).all()
+    where: dict[str, tuple[float, float]] = {}
+    points: dict[tuple[float, float], dict] = {}
+    for _pid, host, hacked, lat, lon, country in located:
+        where.setdefault(host.lower(), (lat, lon))
+        key = (round(lat, 1), round(lon, 1))
+        if key not in points and len(points) >= MAX_POINTS:
+            continue
+        p = points.setdefault(key, {"lat": key[0], "lon": key[1], "country": country,
+                                    "hosts": [], "count": 0, "hacked": False})
+        p["count"] += 1
+        p["hacked"] = p["hacked"] or bool(hacked)
+        if len(p["hosts"]) < 8:
+            p["hosts"].append(host)
+
+    spots = await geoip.locate_many({a.outbound_ip for a in agents if a.outbound_ip})
+    ghosts = []
+    for a in agents:
+        at = spots.get(a.outbound_ip or "")
+        seen = a.last_seen if not a.last_seen or a.last_seen.tzinfo else \
+            a.last_seen.replace(tzinfo=UTC)
+        ghosts.append({
+            "id": a.id, "name": a.name,
+            "online": bool(seen and now - seen < timedelta(minutes=10)
+                           and a.status != "disabled"),
+            "lat": at.latitude if at else None, "lon": at.longitude if at else None,
+            "country": at.country if at else None})
+    by_id = {g["id"]: g for g in ghosts}
+
+    arcs, running = [], []
+    for t in live:
+        hosts = _hosts(t.args)
+        if t.status in RUNNING and len(running) < 50:
+            running.append({"id": t.id, "kind": t.kind, "status": t.status,
+                            "subject": ", ".join(hosts[:3]), "started_at": t.started_at,
+                            "ghost": by_id.get(t.agent_id, {}).get("name")})
+        src = by_id.get(t.agent_id)
+        if not src or src["lat"] is None:
+            continue
+        for host in hosts:
+            to = where.get(host.lower())
+            if to and len(arcs) < MAX_ARCS:
+                arcs.append({"from": [src["lat"], src["lon"]], "to": list(to),
+                             "kind": t.kind, "host": host, "ghost": src["name"],
+                             "live": t.status in RUNNING})
+
+    return {
+        "totals": totals, "triage": triage, "tasks": tasks,
+        "findings": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
+                     for r in findings],
+        "events": [dict(zip(("at", "kind", "summary", "actor", "host"), r, strict=True))
+                   for r in events],
+        "usage": [{"day": d.date() if d else None, "prompt": int(p or 0),
+                   "completion": int(c or 0), "cache_read": int(r or 0), "calls": n}
+                  for d, p, c, r, n in usage],
+        "ghosts": ghosts, "running": running,
+        "map": {"points": list(points.values()), "arcs": arcs},
+    }

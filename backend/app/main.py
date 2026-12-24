@@ -21,9 +21,7 @@ from .db import init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
 from .intel import IntelError
 from .resultcap import ResultCap
-from .routers import (
-    accounts as accountroutes,
-)
+from .routers import accounts as accountroutes
 from .routers import (
     actions,
     agent,
@@ -53,6 +51,7 @@ from .routers import (
     logbook,
     magic,
     meta,
+    overview,
     planner,
     projects,
     reports,
@@ -862,7 +861,7 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
           explore.router, exploration.router, planner.router, actions.router,
-          settings.router, skills.router, facts.router,
+          settings.router, skills.router, facts.router, overview.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
@@ -1013,7 +1012,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills")
+                  "skills", "overview")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):
