@@ -1,9 +1,12 @@
 package tasks
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -325,4 +328,49 @@ func TestRunHTTPXAgainstALocalServer(t *testing.T) {
 func sv(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
+}
+
+// A target that does not answer is named with a reason, not lost (#44).
+func TestHTTPXSaysWhyATargetGaveNothing(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone := srv.URL
+	srv.Close()
+	res := runHTTPX(context.Background(), map[string]any{
+		"targets": []any{gone}, "fingerprint": false, "timeout_s": 3,
+	}, t.TempDir())
+	if res.Status != "done" || res.Output != "" ||
+		!strings.Contains(res.Summary, "1 gave no answer: ") {
+		t.Fatalf("status %q, output %q, summary %q", res.Status, res.Output, res.Summary)
+	}
+	if strings.Contains(res.Summary, "://") {
+		t.Errorf("summary repeats the URL: %q", res.Summary)
+	}
+}
+
+func TestHTTPXReasonDropsTheWholeURL(t *testing.T) {
+	for _, u := range []string{
+		`http://app.acme.example/?q="value"&token=s3cret`,
+		`http://app.acme.example/a b?token=s3cret`,
+	} {
+		got := httpxReason(&url.Error{Op: "Get", URL: u, Err: errors.New("refused")})
+		if got != "Get <url>: refused" {
+			t.Errorf("reason = %q", got)
+		}
+	}
+	for _, msg := range []string{
+		`failed to parse Location header "/callback/%zz?token=s3cret": parse "/callback/%zz?token=s3cret": invalid URL escape "%zz"`,
+		`bad redirect to /callback/s3cret`,
+		`bad redirect to callback?token=s3cret`,
+	} {
+		if got := httpxReason(errors.New(msg)); strings.Contains(got, "s3cret") {
+			t.Errorf("reason = %q", got)
+		}
+	}
+	if got := httpxReason(errors.New("read tcp: i/o timeout")); got != "read tcp: i/o timeout" {
+		t.Errorf("reason = %q", got)
+	}
+	got := httpxReason(errors.New("GET http://app.acme.example/?token=s3cret giving up"))
+	if got != "GET <url> giving up" {
+		t.Errorf("reason = %q", got)
+	}
 }
