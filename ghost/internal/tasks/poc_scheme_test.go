@@ -11,8 +11,13 @@ import (
 func TestABareIPv6TargetIsBracketed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // no probe answers, so this stays off the network
-	if got := withScheme(ctx, "2001:db8::10"); got != "http://[2001:db8::10]" {
-		t.Errorf("got %q", got)
+	for in, want := range map[string]string{
+		"2001:db8::10":       "http://[2001:db8::10]",
+		"2001:db8::10/login": "http://[2001:db8::10]/login",
+	} {
+		if got := withScheme(ctx, in); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }
 

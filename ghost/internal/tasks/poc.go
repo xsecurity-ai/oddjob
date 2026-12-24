@@ -329,8 +329,12 @@ func withScheme(ctx context.Context, target string) string {
 	if scheme.MatchString(target) {
 		return target
 	}
-	if ip := net.ParseIP(target); ip != nil && strings.Contains(target, ":") {
-		target = "[" + target + "]" // a bare IPv6 literal
+	end := strings.IndexAny(target, "/?#")
+	if end < 0 {
+		end = len(target)
+	}
+	if host := target[:end]; net.ParseIP(host) != nil && strings.Contains(host, ":") {
+		target = "[" + host + "]" + target[end:] // a bare IPv6 literal
 	}
 	if pocUnreachable(ctx, "https://"+target) == "" {
 		return "https://" + target
