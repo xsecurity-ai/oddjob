@@ -221,6 +221,41 @@ def host_port(host: str, port: int | None) -> str:
     return f"{h}:{port}" if port else h
 
 
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.I)
+
+
+def with_scheme(url: str) -> str:
+    """A bare "host" or "host:port[/path]" as a URL a runner can request.
+
+    https unless the port says otherwise, by the same ports as the proof
+    worker's guess.
+    """
+    u = (url or "").strip()
+    if not u or _SCHEME.match(u):
+        return u
+    end = next((i for i, c in enumerate(u) if c in "/?#"), len(u))
+    authority, rest = u[:end], u[end:]
+    head, colon, port = authority.rpartition(":")
+    if not colon or not port.isdigit() or (":" in head and not head.endswith("]")):
+        authority, port = url_host(authority), ""      # no port, or bare IPv6
+    scheme = "https" if port in ("", "443", "8443", "8444", "9443") else "http"
+    return f"{scheme}://{authority}{rest}"
+
+
+def url_args(raw: str) -> dict:
+    """The proof task's `url`, flagged when "https" was only a guess.
+
+    With no port to go by, the Ghost tries https and then http; an older
+    Ghost just takes the https URL.
+    """
+    url = with_scheme(raw)
+    bare = not _SCHEME.match((raw or "").strip())
+    authority = re.split(r"[/?#]", url.partition("://")[2])[0]
+    if bare and url and not re.search(r"(?<!:):\d+$", authority):
+        return {"url": url, "scheme_inferred": True}
+    return {"url": url}
+
+
 def validate_host(raw: str) -> str:
     """Return the normalised host, or raise InvalidHost with a usable reason."""
     h = normalise_host(raw)
