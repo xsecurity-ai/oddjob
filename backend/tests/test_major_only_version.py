@@ -39,7 +39,10 @@ def test_exact_cpe():
     ("10", {"ee": "10.0.0k"}, norm.INDETERMINATE),
     ("7", {"si": "7.0p1"}, norm.AFFECTED),
     ("X15", {"ee": "X15.5.1"}, norm.INDETERMINATE),
-    ("\u00b2", {"ee": "2.5"}, norm.AFFECTED),
+    ("\u00b2", {"ee": "2.5"}, norm.INDETERMINATE),
+    ("\uff11\uff10", {"ee": "10.2.5"}, norm.INDETERMINATE),
+    ("10", {"ei": "10"}, norm.INDETERMINATE),
+    ("10", {"se": "10"}, norm.INDETERMINATE),
 ])
 def test_edges(version, bounds, want):
     assert verdict(version, **bounds) == want

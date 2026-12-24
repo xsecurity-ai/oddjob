@@ -281,6 +281,8 @@ def compare(a: str, b: str) -> int | None:
     has no meaning to compare -- None, not a guess.
     """
     x, y = _release(a), _release(b)
+    if not x or not y:
+        return None                               # nothing readable to order
     for i in range(max(len(x), len(y))):
         p = x[i] if i < len(x) else None
         q = y[i] if i < len(y) else None
@@ -333,7 +335,7 @@ def _split(criteria: str) -> list[str]:
 
 
 #: A major and nothing else: "10", or with a release-train letter, "X15".
-_MAJOR_ONLY = re.compile(r"[a-z]?[0-9]+", re.I)
+_MAJOR_ONLY = re.compile(r"[a-z]?\d+", re.I)
 
 
 def major_only(version: str) -> bool:
@@ -390,7 +392,7 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
         # At a bound equal to the major, only "including from" and "up to
         # (excluding)" hold for every release in it.
         if (c is None or _too_coarse(version, str(bound))
-                or (k in ("ei", "se") and _more_precise(version, str(bound)))):
+                or (k in ("ei", "se") and major_only(version) and c == 0)):
             unsure = True                     # another bound may still rule it out
             continue
         ok = {"si": c >= 0, "se": c > 0, "ei": c <= 0, "ee": c < 0}[k]
