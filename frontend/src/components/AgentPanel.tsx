@@ -107,9 +107,12 @@ export function AgentView({ project }: { project: string | null }) {
         <Tab value="usage" label="Usage" sx={{ minHeight: 36 }} />
       </Tabs>
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {tab === 'chat'
-          ? <AgentConversations project={project} s={status.data} />
-          : <Suspense fallback={
+        {/* Hidden, not unmounted: drafts and questions in flight live in it. */}
+        <Box sx={{ flex: 1, minHeight: 0, flexDirection: 'column',
+                   display: tab === 'chat' ? 'flex' : 'none' }}>
+          <AgentConversations project={project} s={status.data} />
+        </Box>
+        {tab === 'usage' && <Suspense fallback={
               <Box sx={{ flex: 1, display: 'flex', alignItems: 'center',
                          justifyContent: 'center', p: 4 }}>
                 <CircularProgress size={22} sx={{ color: neon.cyan }} />
@@ -284,6 +287,8 @@ function AgentConversations({ project, s }: {
                     placeholder={`Session ${t.ordinal || ''}`.trim()}
                     onChange={(e) => setEditing({ id: t.id, text: e.target.value })}
                     onClick={(e) => e.stopPropagation()}
+                    // Selecting a word must not restart the rename.
+                    onDoubleClick={(e) => e.stopPropagation()}
                     onBlur={commitRename}
                     onKeyDown={(e) => {
                       e.stopPropagation()
