@@ -4511,9 +4511,26 @@ def _state(t: AgentTask) -> str:
     return _STATE.get(t.status, t.status)
 
 
+def _in_state(state: str):
+    """The stored rows that `_state` would call `state`."""
+    if state == "cancelling":
+        return and_(AgentTask.status.in_(_IN_FLIGHT), AgentTask.cancel_requested_at.is_not(None))
+    raw = [r for r, shown in _STATE.items() if shown == state]
+    if not raw:
+        raise HTTPException(422, f"no task state {state!r}")
+    if state == "in progress":
+        return and_(AgentTask.status.in_(raw), AgentTask.cancel_requested_at.is_(None))
+    return AgentTask.status.in_(raw)
+
+
 @router.get("/tasks", response_model=list[TaskRow])
 async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
                              offset: Annotated[int, Query(ge=0)] = 0,
+                             state: Annotated[str | None, Query(
+                                 description="only tasks in this state")] = None,
+                             per_state: Annotated[int | None, Query(ge=1, le=1000,
+                                 description="the newest this many of EACH state, so a "
+                                             "long queue does not hide what finished")] = None,
                              pr: Project = Depends(require_project("readonly")),
                              _: User = Depends(get_current_user),
                              session: AsyncSession = Depends(get_session)):
@@ -4548,9 +4565,21 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
              defer(AgentTask.summary), defer(AgentTask.import_result))
     has_out = (func.octet_length(
         func.coalesce(AgentTask.output, "")) > 0).label("has_output")
+    wanted = select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
+    if state is not None:
+        wanted = wanted.where(_in_state(state))
+    elif per_state is not None:
+        ids: list[int] = []
+        # The states a reader sees, so two stored ones that read the same share a
+        # quota and "cancelling" gets its own.
+        for shown in {*_STATE.values(), "cancelling"}:
+            ids += (await session.execute(select(AgentTask.id).where(
+                AgentTask.project_id == pr.id, _in_state(shown))
+                .order_by(AgentTask.id.desc()).limit(per_state))).scalars().all()
+        wanted = wanted.where(AgentTask.id.in_(ids))
+        limit = len(ids)
     rows = (await session.execute(
-        select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
-        .options(*heavy)
+        wanted.options(*heavy)
         .order_by(AgentTask.id.desc()).offset(offset).limit(limit))).all()
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
@@ -4584,6 +4613,21 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             requested_by=who.get(t.requested_by),
             has_output=has_output,
             import_as=t.import_as))
+    return out
+
+
+@router.get("/tasks/counts", response_model=dict[str, int])
+async def count_project_tasks(pr: Project = Depends(require_project("readonly")),
+                              _: User = Depends(get_current_user),
+                              session: AsyncSession = Depends(get_session)):
+    """How many tasks this engagement has in each state, all of them."""
+    stopping = AgentTask.cancel_requested_at.is_not(None)
+    out: dict[str, int] = {}
+    for raw, asked, n in await session.execute(
+            select(AgentTask.status, stopping, func.count()).where(
+                AgentTask.project_id == pr.id).group_by(AgentTask.status, stopping)):
+        state = "cancelling" if asked and raw in _IN_FLIGHT else _STATE.get(raw, raw)
+        out[state] = out.get(state, 0) + n
     return out
 
 

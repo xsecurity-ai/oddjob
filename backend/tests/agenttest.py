@@ -6534,5 +6534,21 @@ check("...and queues nothing",
       len(call("/api/ghosts/tasks?project=WAFT", token=admin)[1] or [])
       == _before)
 
+print("\n== the task list by state ==")
+_, _counts = call("/api/ghosts/tasks/counts?project=AGENT", token=admin)
+_, _all = call("/api/ghosts/tasks?project=AGENT&limit=5000", token=admin)
+check("counts cover every task", sum(_counts.values()) == len(_all), (_counts, len(_all)))
+for _state, _n in _counts.items():
+    _, _rows = call("/api/ghosts/tasks?project=AGENT&limit=5000&state="
+                    + _state.replace(" ", "%20"), token=admin)
+    check(f"state={_state} returns exactly those",
+          len(_rows) == _n and {r["state"] for r in _rows} == {_state}, (_n, len(_rows)))
+_, _each = call("/api/ghosts/tasks?project=AGENT&per_state=1", token=admin)
+check("per_state keeps one of every shown state, and only one",
+      sorted(r["state"] for r in _each) == sorted(_counts),
+      ([r["state"] for r in _each], _counts))
+_st, _ = call("/api/ghosts/tasks?project=AGENT&state=finished", token=admin)
+check("an unknown state is refused", _st == 422, _st)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)
