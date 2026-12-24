@@ -11,7 +11,7 @@ from __future__ import annotations
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, geoip
@@ -19,7 +19,7 @@ from ..db import get_session
 from ..dsn import is_masked
 from ..dsn import mask as dsn_mask
 from ..events import broker
-from ..models import Setting, User
+from ..models import Project, Setting, User
 from ..provider_tests import ENABLE_KEY, GATE_KEYS, issue_token, run_test, token_matches
 from ..security import get_current_user, require_site_admin
 from ..settings_spec import BY_KEY, GROUPS, SECRET_KEYS, SPEC
@@ -200,6 +200,10 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
     stored = await load_all(session)
     enforce_test_gate(stored, merge_draft(stored, body.values), body.test_tokens)
 
+    # Read now: the loop below reuses `stored` for each value it writes.
+    token = str(body.values.get("slack.bot_token") or "").strip()
+    new_bot = bool(token) and token != str(stored.get("slack.bot_token") or "")
+
     for key, val in body.values.items():
         spec = BY_KEY[key]
         # An empty string for a secret means "leave it alone", not "clear it".
@@ -246,7 +250,19 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
         session, "ui", "settings.update", user=user,
         detail=("changed: " + ", ".join(sorted(body.values))
                 if body.values else "no keys changed"))
+    moved: list[str] = []
+    if new_bot:
+        # Channel ids belong to the workspace the old bot was in.
+        for pr in (await session.execute(select(Project).where(
+                Project.slack_channel_id.is_not(None),
+                func.coalesce(Project.slack_delivery, "site") != "own"))).scalars():
+            pr.slack_channel_id = None
+            pr.slack_channel_checked_at = None
+            pr.slack_channel_error = None
+            moved.append(pr.code)
     await session.commit()
+    for code in moved:
+        await broker.publish("projects", action="update", project=code)
     # base_url, the allowed origins and the HSTS policy all feed the
     # security headers; recompute rather than making them need a restart.
     from ..headers import refresh as refresh_headers

@@ -511,6 +511,9 @@ async def create_project(body: ProjectCreateFull,
                 await session.commit()
                 # Only one workspace was created in; "both" needs both seen.
                 if (pr.slack_delivery or "site") == "both":
+                    # An unanswered lookup would leave one workspace's id.
+                    _forget_channel(pr)
+                    await session.commit()
                     await slack.refresh_channels(session, [pr])
                 await broker.publish("projects", action="update", project=pr.code)
                 # A channel we just made is empty, so the first message
@@ -1260,9 +1263,12 @@ async def update_project(project: str, body: ProjectUpdate,
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
     # A moved destination has not been seen yet, so nobody is asked about it.
+    moving = ["slack_channel", "slack_token", "slack_delivery"]
+    if not data.get("slack_channel", pr.slack_channel):
+        moving.append("codename")            # the channel is derived from it
     if any(k in data and (k != "slack_token" or data[k])
            and data[k] != getattr(pr, k)
-           for k in ("slack_channel", "slack_token", "slack_delivery")):
+           for k in moving):
         _forget_channel(pr)
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
@@ -1976,6 +1982,8 @@ async def write_slack_config(body: SlackConfigIn,
             pr.slack_channel_error = None
             await session.commit()
             if len(dests) > 1:                   # "both": see the other one too
+                _forget_channel(pr)              # an unanswered lookup keeps it
+                await session.commit()
                 await slack.refresh_channels(session, [pr])
             # The event above went out before the channel existed.
             await broker.publish("projects", action="update", project=pr.code)
