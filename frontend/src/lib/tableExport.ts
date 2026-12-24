@@ -15,7 +15,8 @@ export async function allPages<T>(
 ): Promise<T[]> {
   const out: T[] = []
   // A row arriving between two requests pushes one already read onto the next
-  // page, so rows are told apart by id.
+  // page, so rows with an id are told apart by it. Rows without one are all
+  // kept: two that read the same can still be two events.
   const seen = new Set<unknown>()
   let offset = 0
   for (;;) {
@@ -23,8 +24,8 @@ export async function allPages<T>(
     offset += items.length
     for (const item of items) {
       const row = item as { id?: unknown; vuln_id?: unknown; key?: unknown }
-      const id = row.id ?? row.vuln_id ?? row.key ?? JSON.stringify(item)
-      if (!seen.has(id)) { seen.add(id); out.push(item) }
+      const id = row.id ?? row.vuln_id ?? row.key
+      if (id == null || !seen.has(id)) { seen.add(id); out.push(item) }
     }
     // A short page ends it too: a total can move while the pages are read.
     if (!items.length || (total != null ? offset >= total : items.length < PAGE)) return out
