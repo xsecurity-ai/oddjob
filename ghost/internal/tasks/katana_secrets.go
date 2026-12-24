@@ -144,7 +144,17 @@ func (k *katanaSecrets) scan(body, pageURL string) {
 		if len(f.Matches) == 0 {
 			continue
 		}
+		// The first occurrence that is not just the fraction of a number.
 		m := f.Matches[0]
+		for _, o := range f.Matches {
+			if !decimalFraction(o.RuleID, o.Snippet.Before) {
+				m = o
+				break
+			}
+		}
+		if decimalFraction(m.RuleID, m.Snippet.Before) {
+			continue
+		}
 		val := string(secretValue(m))
 		if val == "" || len(val) > secretMaxLen {
 			continue
