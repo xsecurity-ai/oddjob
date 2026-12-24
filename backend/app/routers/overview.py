@@ -23,11 +23,12 @@ from ..models import (
     Project,
     Target,
     TargetAddress,
+    TargetShare,
     User,
     Vuln,
     target_address_links,
 )
-from ..scopegate import task_hosts
+from ..scopegate import as_host, task_hosts
 from ..security import get_current_user, visible_project_ids
 from ..targetshare import in_projects
 from .meta import stats
@@ -107,24 +108,36 @@ async def overview(project: str | None = None,
 
     # Every located address in view, for the dots; then the ones live tasks name.
     located = (await session.execute(on_targets(
-        select(Target.project_id, Target.host, Target.hacked,
+        select(Target.id, Target.project_id, Target.host, Target.hacked,
+               TargetAddress.id, TargetAddress.address,
                TargetAddress.geo_latitude, TargetAddress.geo_longitude,
                TargetAddress.geo_country)
         .join(target_address_links, target_address_links.c.target_id == Target.id)
         .join(TargetAddress, TargetAddress.id == target_address_links.c.address_id)
         .where(TargetAddress.geo_latitude.is_not(None))).limit(20000))).all()
-    where: dict[str, tuple[float, float]] = {}
+    # A shared target is found from every project it belongs to.
+    shares: dict[int, list[int]] = {}
+    for tid, pid in (await session.execute(
+            select(TargetShare.target_id, TargetShare.project_id))).all():
+        shares.setdefault(tid, []).append(pid)
+    #: (project, hostname or address) -> where it is
+    where: dict[tuple[int, str], tuple[float, float]] = {}
     points: dict[tuple[float, float], dict] = {}
-    for _pid, host, hacked, lat, lon, country in located:
-        where.setdefault(host.lower(), (lat, lon))
+    counted: set[int] = set()
+    for tid, pid, host, hacked, aid, address, lat, lon, country in located:
+        for member in (pid, *shares.get(tid, ())):
+            for name in (host, address):
+                where.setdefault((member, name.lower()), (lat, lon))
         key = (round(lat, 1), round(lon, 1))
         if key not in points and len(points) >= MAX_POINTS:
             continue
         p = points.setdefault(key, {"lat": key[0], "lon": key[1], "country": country,
                                     "hosts": [], "count": 0, "hacked": False})
-        p["count"] += 1
+        if aid not in counted:          # one address may carry many names
+            counted.add(aid)
+            p["count"] += 1
         p["hacked"] = p["hacked"] or bool(hacked)
-        if len(p["hosts"]) < 8:
+        if len(p["hosts"]) < 8 and host not in p["hosts"]:
             p["hosts"].append(host)
 
     spots = await geoip.locate_many({a.outbound_ip for a in agents if a.outbound_ip})
@@ -152,7 +165,7 @@ async def overview(project: str | None = None,
         if not src or src["lat"] is None:
             continue
         for host in hosts:
-            to = where.get(host.lower())
+            to = where.get((t.project_id, as_host(host).lower()))
             if to and len(arcs) < MAX_ARCS:
                 arcs.append({"from": [src["lat"], src["lon"]], "to": list(to),
                              "kind": t.kind, "host": host, "ghost": src["name"],

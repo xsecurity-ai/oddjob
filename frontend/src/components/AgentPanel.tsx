@@ -91,7 +91,9 @@ export function AgentView({ project, shown = true }: {
   // Nothing refreshes the conversation list while it is out of sight, and a
   // colleague may have opened or closed one.
   useEffect(() => {
-    if (shown) void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+    if (!shown) return
+    void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+    void qc.invalidateQueries({ queryKey: ['agent-session', project] })
   }, [shown, project, qc])
   const status = useQuery({
     queryKey: ['agent-status', project],
@@ -439,6 +441,8 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   const [turns, setTurns] = useState<Turn[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  /** A transcript refetched mid-question would drop the question on screen. */
+  const asking = useRef(false)
   const endRef = useRef<HTMLDivElement>(null)
   const shared = project !== ALL_PROJECTS
 
@@ -449,7 +453,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   })
 
   useEffect(() => {
-    if (!shared) return
+    if (!shared || asking.current) return
     const t = data.data
     if (!t) { setTurns([]); return }
     setTurns(t.turns.map((x) => ({
@@ -474,6 +478,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     setInput('')
     setTurns((t) => [...t, { role: 'user', text: msg }])
     setBusy(true)
+    asking.current = true
     onAsk?.()
     try {
       // Project threads are server-owned. All-projects chat is local
@@ -491,7 +496,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     } catch (e) {
       setTurns((t) => [...t, { role: 'agent', text: '',
                                error: e instanceof Error ? e.message : String(e) }])
-    } finally { setBusy(false) }
+    } finally { asking.current = false; setBusy(false) }
   }
 
   // The column, not the window. See READING_WIDTH.

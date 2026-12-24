@@ -34,12 +34,22 @@ _TAKES_VALUE = frozenset((
 _NAME = re.compile(r'<(?:address addr|hostname name)="([^"]+)"')
 
 
+#: `-sU`, or U run together with other scan types (`-sSU`).
+_UDP_FLAG = re.compile(r"(?:^|\s)-s[A-Za-z]*U")
+
+
 def limit(args: dict) -> int:
     """Seconds one run gets. A task's own `timeout_seconds` wins."""
     own = args.get("timeout_seconds")
     if isinstance(own, (int, float)) and own > 0:
         return int(own)
-    return UDP_LIMIT if args.get("technique") == "udp" else TCP_LIMIT
+    udp = args.get("technique") == "udp" or _UDP_FLAG.search(str(args.get("extra") or ""))
+    return UDP_LIMIT if udp else TCP_LIMIT
+
+
+def legs(args: dict) -> int:
+    """How many runs the ghost makes of it: IPv6 literals get their own."""
+    return len({":" in t and "://" not in t for t in _given(args)}) or 1
 
 
 def _hosts(xml: str) -> list[str]:

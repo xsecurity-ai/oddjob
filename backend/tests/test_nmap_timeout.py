@@ -85,3 +85,14 @@ def test_flag_values_and_padded_targets_are_not_scanned():
 def test_a_report_declaring_an_entity_is_refused():
     xml = ('<nmaprun><scaninfo a="&x;"/><host><address addr="192.0.2.1"/></host>')
     assert n.salvage(xml) == ("", set())
+
+
+def test_udp_in_extra_gets_the_udp_limit():
+    for extra in ("-sU --top-ports 500", "-sSU"):
+        assert n.limit({"extra": extra}) == n.UDP_LIMIT
+    assert n.limit({"extra": "-sS --source-port 53"}) == n.TCP_LIMIT
+
+
+def test_two_families_are_two_runs():
+    assert n.legs({"targets": ["192.0.2.1", "2001:db8::1"]}) == 2
+    assert n.legs({"targets": ["192.0.2.1", "a.acme.example"]}) == 1

@@ -322,7 +322,8 @@ def _timed_out(t: AgentTask, error: str, resource: dict | None) -> bool:
     ran = (resource or {}).get("duration_seconds")
     return nmaptimeout.TIMED_OUT in (error or "") or (
         isinstance(ran, (int, float))
-        and ran >= nmaptimeout.limit(_task_args(t)))
+        # Measured over the whole task: each family's run has its own limit.
+        and ran >= nmaptimeout.limit(_task_args(t)) * nmaptimeout.legs(_task_args(t)))
 
 
 async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],

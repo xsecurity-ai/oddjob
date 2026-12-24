@@ -163,6 +163,7 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
     Scope, rules of engagement and the skill's tier apply as for a campaign;
     every task goes through the same chokepoint as `task_ghost`.
     """
+    from ..agent import gate as approvals
     from ..taskqueue import PRIORITY_CRITICAL
     from .agents import TaskIn, _eligible_agents, create_pooled_task, create_task
 
@@ -212,6 +213,13 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
             try:
                 task = TaskIn(kind=kind, args={"targets": [body.host]},
                               priority=PRIORITY_CRITICAL)
+                # A rule on tasking holds here too, or a skill is a way round it.
+                decision = await approvals.decide(
+                    "task_ghost", {"kind": kind, "targets": [body.host]})
+                if decision is not None and not decision.allow:
+                    errors.append({"kind": kind, "ghost": name, "error": decision.reason,
+                                   "approval_id": decision.approval_id})
+                    continue
                 project = await session.get(Project, pid)
                 out = await (create_pooled_task(task, pr=project, user=user,
                                                 session=session)

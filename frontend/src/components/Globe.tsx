@@ -177,18 +177,30 @@ export function Globe({ arcs, points, ghosts, onPick }: {
       }
       drag = null
     }
+    const key = (e: KeyboardEvent) => {
+      const turn = ({ ArrowLeft: [0.15, 0], ArrowRight: [-0.15, 0],
+                      ArrowUp: [0, 0.15], ArrowDown: [0, -0.15] } as
+        Record<string, [number, number]>)[e.key]
+      if (!turn) return
+      e.preventDefault()
+      yaw += turn[0]
+      pitch = Math.max(-1.3, Math.min(1.3, pitch + turn[1]))
+    }
+    canvas.addEventListener('keydown', key)
     canvas.addEventListener('pointerdown', down)
     canvas.addEventListener('pointermove', move)
     canvas.addEventListener('pointerup', up)
     return () => {
       cancelAnimationFrame(frame)
+      canvas.removeEventListener('keydown', key)
       canvas.removeEventListener('pointerdown', down)
       canvas.removeEventListener('pointermove', move)
       canvas.removeEventListener('pointerup', up)
     }
   }, [])
 
-  return <canvas ref={ref} aria-label="World map of current activity"
+  return <canvas ref={ref} tabIndex={0}
+    aria-label="World map of current activity. Arrow keys turn it; pick a location below."
     style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab',
              touchAction: 'none' }} />
 }

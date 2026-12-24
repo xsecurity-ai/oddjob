@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import {
   Alert, Box, Card, CardActionArea, CardContent, CircularProgress, Dialog, DialogContent,
   DialogTitle, IconButton, Stack, Table, TableBody, TableCell, TableHead, TableRow,
-  Typography, alpha,
+  Typography, alpha, MenuItem, TextField,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import { useQuery } from '@tanstack/react-query'
@@ -124,6 +124,18 @@ export function OverviewView({ project }: { project: string | null }) {
             {d.map.arcs.filter((a) => a.live).length} live · {d.map.arcs.length} in the last 30 min
             {!d.map.points.length && ' · no located addresses: set up GeoIP in Site Config'}
           </Typography>
+          {/* Every dot, for a keyboard or a screen reader. */}
+          {d.map.points.length > 0 && (
+            <TextField select size="small" label="Open a location" value=""
+              sx={{ position: 'absolute', right: 8, top: 8, width: 210 }}
+              onChange={(e) => setSpot(d.map.points[Number(e.target.value)])}>
+              {d.map.points.map((q, i) => (
+                <MenuItem key={`${q.lat},${q.lon}`} value={i}>
+                  {q.country ?? '—'} · {q.hosts[0]}{q.count > 1 ? ` +${q.count - 1}` : ''}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
         </Box>
       </Stack>
       <Dialog open={!!shown || !!spot} onClose={() => { setOpen(null); setSpot(null) }}

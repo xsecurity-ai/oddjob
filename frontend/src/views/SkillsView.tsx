@@ -155,7 +155,8 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
   const save = useMutation({
     mutationFn: (changes: Record<string, string | null>) =>
       req<unknown>(`${at(slug)}/files`, { method: 'PATCH', body: JSON.stringify({ changes }) }),
-    onSuccess: () => { setDraft(null); setNewFile(''); void onChanged() } })
+    // The draft stays until the saved content is here, and the editor with it.
+    onSuccess: async () => { await onChanged(); setDraft(null); setNewFile('') } })
   const see = useMutation({
     mutationFn: (v: { for_agent: boolean; for_mcp: boolean }) =>
       put(`${at(slug)}/visibility`, v),
