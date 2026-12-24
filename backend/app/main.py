@@ -1010,7 +1010,8 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
-                  "settings", "health", "agent", "c2", "timeline", "software", "intel")
+                  "settings", "health", "agent", "c2", "timeline", "software", "intel",
+                  "skills")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

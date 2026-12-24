@@ -681,9 +681,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         """The technique catalogue, or — with a host — the techniques its
         recorded fingerprint ranks up. Bodies are not included; the model
         pulls one with get_skill once it commits (progressive disclosure)."""
-        from .. import skillindex
-        from .. import skills as skilllib
-        catalogue = skilllib.load_all()
+        from .. import skillindex, skillstore
+        catalogue = await skillstore.catalogue(session, "agent")
         if host:
             t = await _target(host)
             if t is None:
@@ -714,11 +713,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return {"items": rows, "total": len(rows),
                 "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
 
-    async def get_skill(slug: str) -> dict:
+    async def get_skill(slug: str, file: str = "") -> dict:
         """One skill's full methodology body, by slug."""
-        from .. import roe, skillindex
-        from .. import skills as skilllib
-        s = skillindex.pick(skilllib.load_all(), (slug or "").strip())
+        from .. import roe, skillindex, skillstore
+        slug = (slug or "").strip()
+        s = skillindex.pick(await skillstore.catalogue(session, "agent"), slug)
+        await skillstore.record(slug, "agent", found=s is not None,
+                                project_id=project.id if project else None)
+        if s is not None and file:
+            files = await skillstore.files_of(session, slug) or {}
+            if file not in files:
+                return {"error": f"no file {file!r} in {slug!r}", "status": 404}
+            return {"slug": slug, "file": file, "content": files[file]}
         if s is None:
             return {"error": f"no skill {slug!r}", "status": 404}
         gate = roe.skill_gate(s.roe_tier)
@@ -729,7 +735,28 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 # do not queue its tasks yourself.
                 "gate": gate,
                 "triggers": s.triggers, "ghost_tasks": s.ghost_tasks,
+                "files": sorted(await skillstore.files_of(session, slug) or {}),
                 "instructions": s.body}
+
+    async def run_skill(slug: str, host: str, ghosts: str = "",
+                        confirm: bool = False) -> dict:
+        """Queue a skill's Ghost tasks for one host, ahead of normal work."""
+        from fastapi import HTTPException
+
+        from ..routers.skills import Run
+        from ..routers.skills import run_skill as go
+        if project is None:
+            return {"error": "tasking needs one engagement in view"}
+        if focus is not None and not focus.allows(host):
+            return {"error": f"refused: this session is bound to {focus.host}",
+                    "bound_to": focus.host}
+        try:
+            return await go(session, project, user, (slug or "").strip(),
+                            Run(host=host, ghosts=ghosts, confirm=confirm), "agent")
+        except HTTPException as e:
+            return {"error": str(e.detail), "status": e.status_code}
+        except ValueError as e:
+            return {"error": str(e)}
 
     async def record_fact(subject: str, body: str, kind: str = "fact") -> dict:
         """Write to this engagement's WORKING MEMORY, so a later worker — or a
@@ -2238,7 +2265,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
              "One technique playbook in full, by slug (from list_skills). "
              "Read it before working a target of that class; it carries the "
              "payloads, the verify step and the RoE tier.",
-             _obj({"slug": {"type": "string"}}, ["slug"]), get_skill),
+             _obj({"slug": {"type": "string"},
+                   "file": {"type": "string",
+                            "description": "one of the skill's other files"}},
+                  ["slug"]), get_skill),
         Tool("read_facts",
              "This engagement's WORKING MEMORY: what has been observed, "
              "tried and noted by any worker. Filter by `subject` (substring) "
@@ -4000,6 +4030,17 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "include_cloud": {"type": "boolean"},
                    "dry_run": {"type": "boolean"}}),
              kill_ghosts, writes=True),
+        Tool("run_skill",
+             "Run a skill on the engagement's ghosts: queues its Ghost tasks "
+             "for a host ahead of normal work. ghosts='' lets routing pick one, "
+             "'all' runs it from every online ghost, or name them "
+             "(comma-separated). An active skill needs confirm=true, which you "
+             "pass only after the operator says to; operator-go skills are "
+             "never queued.",
+             _obj({"slug": {"type": "string"}, "host": {"type": "string"},
+                   "ghosts": {"type": "string"},
+                   "confirm": {"type": "boolean"}}, ["slug", "host"]),
+             run_skill, writes=True),
         Tool("task_ghost",
              "Queue any task on a Ghost agent, run at interactive priority "
              "so it overtakes the scan backlog. Name an agent to pin the "

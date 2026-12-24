@@ -2391,6 +2391,22 @@ const qs = (o: Record<string, unknown>) => {
   return s ? `?${s}` : ''
 }
 
+export interface SkillRow {
+  slug: string; name: string; description: string; roe_tier: string | null
+  triggers: string[]; ghost_tasks: string[]
+  custom: boolean; for_agent: boolean; for_mcp: boolean
+}
+export interface SkillDetail {
+  slug: string; name: string; description: string; roe_tier: string | null
+  ghost_tasks: string[]; files: string[]; custom: boolean
+}
+export interface SkillStats {
+  skills: number; calls: number; unused: string[]
+  ranking: { slug: string; calls: number; last: string }[]
+  missed: { slug: string; calls: number }[]
+  recent: { slug: string; via: string; found: boolean; at: string; project: string | null }[]
+}
+
 export const api = {
   // auth
   setupRequired: () => req<{ setup_required: boolean }>('/api/auth/setup-required'),

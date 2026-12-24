@@ -1,0 +1,360 @@
+import { useState } from 'react'
+import {
+  Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog,
+  DialogActions, DialogContent, DialogTitle, FormControlLabel, List, ListItemButton,
+  ListItemText, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography,
+} from '@mui/material'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { req, ApiError, type SkillRow, type SkillDetail, type SkillStats } from '../lib/api'
+import { neon, TAB_SX } from '../theme'
+
+const at = (slug: string) => `/api/skills/${encodeURIComponent(slug)}`
+const put = (path: string, body: unknown) =>
+  req<unknown>(path, { method: 'PUT', body: JSON.stringify(body) })
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** The skill library: what the agent can load, and what it has loaded.
+ *  A skill is instructions the agent follows, so only site admins write. */
+export function SkillsView({ siteAdmin, project }: {
+  siteAdmin: boolean; project: string | null
+}) {
+  const [tab, setTab] = useState<'library' | 'calls'>('library')
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [upload, setUpload] = useState<File | null>(null)
+  const qc = useQueryClient()
+  const list = useQuery({ queryKey: ['skills'],
+    queryFn: () => req<{ items: SkillRow[] }>('/api/skills') })
+  const stats = useQuery({ queryKey: ['skill-stats'], enabled: siteAdmin,
+    queryFn: () => req<SkillStats>('/api/skills/stats') })
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['skills'] })
+    void qc.invalidateQueries({ queryKey: ['skill-stats'] })
+    void qc.invalidateQueries({ queryKey: ['skill'] })
+  }
+  const counts = new Map(stats.data?.ranking.map((r) => [r.slug, r.calls]))
+  const term = q.trim().toLowerCase()
+  const shown = (list.data?.items ?? []).filter((s) =>
+    `${s.slug} ${s.name} ${s.description} ${s.triggers.join(' ')}`.toLowerCase().includes(term))
+
+  return (
+    <Stack sx={{ flex: 1, minHeight: 0 }}>
+      <Stack direction="row" spacing={1} useFlexGap
+        sx={{ p: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+        <TextField size="small" placeholder="Search skills" value={q}
+          onChange={(e) => setQ(e.target.value)} sx={{ minWidth: 240 }} />
+        {stats.data && ([['Skills', stats.data.skills], ['Total calls', stats.data.calls],
+          ['Never used', stats.data.unused.length], ['Missed calls',
+            stats.data.missed.reduce((n, m) => n + m.calls, 0)]] as const).map(([label, n]) => (
+          <Chip key={label} label={`${label}: ${n}`} variant="outlined" />
+        ))}
+        <Box sx={{ flex: 1 }} />
+        {siteAdmin && <>
+          <Button size="small" component="label" variant="outlined">
+            Upload archive
+            <input hidden type="file" accept=".zip" onChange={(e) => {
+              setUpload(e.target.files?.[0] ?? null); e.target.value = ''
+            }} />
+          </Button>
+          <Button size="small" variant="contained" onClick={() => setCreating(true)}>
+            Create skill
+          </Button>
+        </>}
+      </Stack>
+      {siteAdmin && (
+        <Tabs value={tab} onChange={(_, v) => setTab(v as 'library' | 'calls')} sx={TAB_SX}>
+          <Tab value="library" label="Library" />
+          <Tab value="calls" label="Call stats" />
+        </Tabs>
+      )}
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
+        {list.error && <Alert severity="error">{why(list.error)}</Alert>}
+        {tab === 'library' || !siteAdmin ? (
+          <Box sx={{ display: 'grid', gap: 1.5,
+                     gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))' }}>
+            {shown.map((s) => (
+              <Card key={s.slug} variant="outlined">
+                <CardActionArea onClick={() => setOpen(s.slug)} sx={{ height: '100%' }}>
+                  <CardContent>
+                    <Typography sx={{ color: neon.cyan, fontSize: 14 }}>{s.name}</Typography>
+                    <Typography variant="caption" color="text.secondary">{s.slug}</Typography>
+                    <Typography variant="body2" sx={{ my: 1, fontSize: 12.5 }}>
+                      {s.description}
+                    </Typography>
+                    <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                      {s.custom && <Chip size="small" color="secondary" label="custom" />}
+                      {s.roe_tier && <Chip size="small" label={s.roe_tier} />}
+                      {!s.for_agent && <Chip size="small" label="hidden from agent" />}
+                      {!s.for_mcp && <Chip size="small" label="hidden from MCP" />}
+                      {siteAdmin && <Chip size="small" variant="outlined"
+                        label={`${counts.get(s.slug) ?? 0} calls`} />}
+                    </Stack>
+                  </CardContent>
+                </CardActionArea>
+              </Card>
+            ))}
+          </Box>
+        ) : stats.data && <Calls data={stats.data} onOpen={setOpen} />}
+      </Box>
+      {open && <SkillDialog slug={open} row={list.data?.items.find((s) => s.slug === open)}
+        siteAdmin={siteAdmin} project={project} onClose={() => setOpen(null)}
+        onChanged={refresh} />}
+      {creating && <CreateDialog onClose={() => setCreating(false)}
+        onDone={(slug) => { setCreating(false); refresh(); setOpen(slug) }} />}
+      {upload && <UploadDialog file={upload} onClose={() => setUpload(null)}
+        onDone={(slug) => { setUpload(null); refresh(); setOpen(slug) }} />}
+    </Stack>
+  )
+}
+
+function Calls({ data, onOpen }: { data: SkillStats; onOpen: (slug: string) => void }) {
+  const section = (title: string, rows: { key: string; main: string; sub?: string;
+    slug?: string }[], empty: string) => (
+    <Box>
+      <Typography sx={{ color: neon.cyan, fontSize: 13 }}>{title}</Typography>
+      {!rows.length && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
+      <List dense>
+        {rows.map((r) => (
+          <ListItemButton key={r.key} disabled={!r.slug}
+            onClick={() => r.slug && onOpen(r.slug)}>
+            <ListItemText primary={r.main} secondary={r.sub} />
+          </ListItemButton>
+        ))}
+      </List>
+    </Box>
+  )
+  return (
+    <Box sx={{ display: 'grid', gap: 2,
+               gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+      {section('Call ranking', data.ranking.map((r) => ({ key: r.slug, slug: r.slug,
+        main: `${r.slug} — ${r.calls}`, sub: `last ${new Date(r.last).toLocaleString()}` })),
+        'No calls recorded yet.')}
+      {section('Recent calls', data.recent.map((r, i) => ({ key: `${i}`,
+        slug: r.found ? r.slug : undefined, main: r.slug,
+        sub: [new Date(r.at).toLocaleString(), r.via, r.project, r.found ? '' : 'missing']
+          .filter(Boolean).join(' · ') })), 'No records yet.')}
+      {section('Missing skills asked for', data.missed.map((m) => ({ key: m.slug,
+        main: `${m.slug} — ${m.calls}` })), 'None.')}
+      {section('Never used', data.unused.map((s) => ({ key: s, slug: s, main: s })),
+        'All skills have been called.')}
+    </Box>
+  )
+}
+
+function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
+  slug: string; row?: SkillRow; siteAdmin: boolean; project: string | null
+  onClose: () => void; onChanged: () => void
+}) {
+  const skill = useQuery({ queryKey: ['skill', slug],
+    queryFn: () => req<SkillDetail>(at(slug)) })
+  const [file, setFile] = useState('SKILL.md')
+  const [draft, setDraft] = useState<string | null>(null)
+  const [newFile, setNewFile] = useState('')
+  const [run, setRun] = useState({ host: '', all: false, confirm: false })
+  const text = useQuery({ queryKey: ['skill', slug, file],
+    queryFn: () => req<{ content: string }>(`${at(slug)}?file=${encodeURIComponent(file)}`) })
+  const editable = siteAdmin && !!skill.data?.custom
+  /** Every file, with one changed or dropped: the server takes the whole tree. */
+  const tree = async (change: Record<string, string | null>) => {
+    const out: Record<string, string> = {}
+    for (const f of skill.data!.files) {
+      if (f in change) continue
+      out[f] = (await req<{ content: string }>(`${at(slug)}?file=${encodeURIComponent(f)}`)).content
+    }
+    for (const [f, v] of Object.entries(change)) if (v !== null) out[f] = v
+    return put(at(slug), { files: out })
+  }
+  const save = useMutation({ mutationFn: tree,
+    onSuccess: () => { setDraft(null); setNewFile(''); onChanged() } })
+  const see = useMutation({
+    mutationFn: (v: { for_agent: boolean; for_mcp: boolean }) =>
+      put(`${at(slug)}/visibility`, v),
+    onSuccess: onChanged })
+  const remove = useMutation({
+    mutationFn: () => req<void>(at(slug), { method: 'DELETE' }),
+    onSuccess: () => { onChanged(); onClose() } })
+  const go = useMutation({
+    mutationFn: () => req<{ queued: number; needs_confirm?: boolean; note: string;
+      errors?: { error: string }[] }>(`${at(slug)}/run?project=${encodeURIComponent(project!)}`,
+      { method: 'POST', body: JSON.stringify({
+        host: run.host.trim(), ghosts: run.all ? 'all' : '', confirm: run.confirm }) }) })
+  const s = skill.data
+  const failed = save.error ?? see.error ?? remove.error ?? go.error ?? skill.error ?? text.error
+
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="lg">
+      <DialogTitle>{s?.name ?? slug}</DialogTitle>
+      <DialogContent dividers>
+        {failed && <Alert severity="error" sx={{ mb: 1 }}>{why(failed)}</Alert>}
+        <Typography variant="body2" sx={{ mb: 1 }}>{s?.description}</Typography>
+        {siteAdmin && row && (
+          <Stack direction="row" spacing={2} sx={{ mb: 1 }}>
+            {(['for_agent', 'for_mcp'] as const).map((k) => (
+              <FormControlLabel key={k} label={k === 'for_agent' ? 'Agent may load' : 'MCP may load'}
+                control={<Switch checked={row[k]} onChange={(e) => see.mutate({
+                  for_agent: row.for_agent, for_mcp: row.for_mcp, [k]: e.target.checked })} />} />
+            ))}
+          </Stack>
+        )}
+        {!!s?.ghost_tasks.length && project && s.roe_tier !== 'operator-go' && (
+          <Stack direction="row" spacing={1} useFlexGap
+            sx={{ mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+            <TextField size="small" label="Host" value={run.host}
+              onChange={(e) => setRun({ ...run, host: e.target.value })} />
+            <FormControlLabel label="Every online ghost" control={<Checkbox checked={run.all}
+              onChange={(e) => setRun({ ...run, all: e.target.checked })} />} />
+            {s.roe_tier === 'active' && <FormControlLabel label="Confirm active testing"
+              control={<Checkbox checked={run.confirm}
+                onChange={(e) => setRun({ ...run, confirm: e.target.checked })} />} />}
+            <Button variant="contained" size="small"
+              disabled={!run.host.trim() || go.isPending
+                || (s.roe_tier === 'active' && !run.confirm)}
+              onClick={() => go.mutate()}>
+              Run {s.ghost_tasks.join(', ')} first in queue
+            </Button>
+          </Stack>
+        )}
+        {go.data && <Alert severity={go.data.queued ? 'success' : 'warning'} sx={{ mb: 1 }}>
+          Queued {go.data.queued}. {go.data.errors?.map((e) => e.error).join('; ') || go.data.note}
+        </Alert>}
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+          <Box sx={{ width: { sm: 220 }, flexShrink: 0 }}>
+            <List dense>
+              {s?.files.map((f) => (
+                <ListItemButton key={f} selected={f === file}
+                  onClick={() => { setFile(f); setDraft(null) }}>
+                  <ListItemText primary={f} slotProps={{ primary: { noWrap: true } }} />
+                </ListItemButton>
+              ))}
+            </List>
+            {editable && (
+              <Stack direction="row" spacing={0.5}>
+                <TextField size="small" placeholder="folder/file.md" value={newFile}
+                  onChange={(e) => setNewFile(e.target.value)} />
+                <Button size="small" disabled={!newFile.trim() || s!.files.includes(newFile.trim())}
+                  onClick={() => save.mutate({ [newFile.trim()]: '' })}>Add</Button>
+              </Stack>
+            )}
+          </Box>
+          <TextField multiline fullWidth minRows={16} maxRows={28}
+            value={draft ?? text.data?.content ?? ''}
+            onChange={(e) => setDraft(e.target.value)}
+            slotProps={{ input: { readOnly: !editable,
+              sx: { fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5 } } }} />
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        {editable && <>
+          <Button color="error" disabled={remove.isPending} onClick={() => {
+            if (window.confirm(`Delete the skill ${slug}? This cannot be undone.`)) remove.mutate()
+          }}>Delete skill</Button>
+          {file !== 'SKILL.md' && <Button color="error" onClick={() => {
+            if (window.confirm(`Delete ${file}?`)) { save.mutate({ [file]: null }); setFile('SKILL.md') }
+          }}>Delete file</Button>}
+          <Box sx={{ flex: 1 }} />
+          <Button variant="contained" disabled={draft === null || save.isPending}
+            onClick={() => save.mutate({ [file]: draft ?? '' })}>Save</Button>
+        </>}
+        <Button onClick={onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+const SLUG = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/
+const lines = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean)
+
+function CreateDialog({ onClose, onDone }: {
+  onClose: () => void; onDone: (slug: string) => void
+}) {
+  const [v, set] = useState({ slug: '', description: '', tier: '', tasks: '',
+                              triggers: '', body: '' })
+  const create = useMutation({
+    mutationFn: () => {
+      // JSON strings and arrays are valid YAML, so nothing typed can break the header.
+      const head = [`name: ${JSON.stringify(v.slug)}`,
+        `description: ${JSON.stringify(v.description)}`,
+        v.tier && `roe_tier: ${v.tier}`,
+        `ghost_tasks: ${JSON.stringify(lines(v.tasks))}`,
+        `triggers: ${JSON.stringify(lines(v.triggers))}`].filter(Boolean).join('\n')
+      const body = v.body.trim() || `# ${v.slug}\n\n## Identify\n\n## Verify\n\n## Report`
+      return put(`${at(v.slug)}?create=true`, { files: { 'SKILL.md': `---\n${head}\n---\n\n${body}\n` } })
+    },
+    onSuccess: () => onDone(v.slug) })
+  const field = (k: keyof typeof v, label: string, help?: string, rows = 1) => (
+    <TextField size="small" label={label} helperText={help} value={v[k]} multiline={rows > 1}
+      minRows={rows} onChange={(e) => set({ ...v, [k]: e.target.value })} />
+  )
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Create skill</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          {create.error && <Alert severity="error">{why(create.error)}</Alert>}
+          {field('slug', 'Name', 'Lowercase letters, digits and hyphens, 1–64 characters')}
+          {field('description', 'Description', 'What this skill does and when to use it', 2)}
+          <TextField select size="small" label="Tier" value={v.tier}
+            onChange={(e) => set({ ...v, tier: e.target.value })}>
+            <MenuItem value="">Operator runs it (no tier)</MenuItem>
+            <MenuItem value="recon">recon — agent may queue</MenuItem>
+            <MenuItem value="active">active — needs a confirm</MenuItem>
+            <MenuItem value="operator-go">operator-go — never queued</MenuItem>
+          </TextField>
+          {field('tasks', 'Ghost tasks', 'Comma separated, e.g. httpx, nuclei')}
+          {field('triggers', 'Triggers', 'e.g. service:https, port:8443')}
+          {field('body', 'Body', 'A skeleton is written when empty', 8)}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" onClick={() => create.mutate()}
+          disabled={!SLUG.test(v.slug) || !v.description.trim() || create.isPending}>
+          Create
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+function UploadDialog({ file, onClose, onDone }: {
+  file: File; onClose: () => void; onDone: (slug: string) => void
+}) {
+  const [slug, setSlug] = useState(file.name.replace(/\.zip$/i, '').toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64))
+  const [overwrite, setOverwrite] = useState(false)
+  const send = useMutation({
+    mutationFn: async () => {
+      const form = new FormData()
+      form.append('file', file, file.name)
+      // Multipart, so not via `req`: its JSON content type would break the boundary.
+      const res = await fetch(`/api/skills/upload?slug=${encodeURIComponent(slug)}`
+        + `&overwrite=${overwrite}`, { method: 'POST', body: form,
+        credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      if (!res.ok) {
+        const b = await res.json().catch(() => null)
+        throw new ApiError(res.status, String(b?.detail ?? res.statusText))
+      }
+    },
+    onSuccess: () => onDone(slug) })
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+      <DialogTitle>Upload a .zip containing SKILL.md</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          {send.error && <Alert severity="error">{why(send.error)}</Alert>}
+          <TextField size="small" label="Name" value={slug}
+            onChange={(e) => setSlug(e.target.value)} />
+          <FormControlLabel label="Overwrite a custom skill of the same name"
+            control={<Checkbox checked={overwrite}
+              onChange={(e) => setOverwrite(e.target.checked)} />} />
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" disabled={!SLUG.test(slug) || send.isPending}
+          onClick={() => send.mutate()}>Upload</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}

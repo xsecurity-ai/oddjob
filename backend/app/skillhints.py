@@ -18,7 +18,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import skillindex, skills
+from . import skillindex, skillstore
 from . import tags as taglib
 from .models import Service, Tag, Target, WebAddress
 
@@ -48,7 +48,7 @@ async def reconcile(session: AsyncSession, target: Target, *,
     matches now. Caller commits. Returns {added, removed, hints}."""
     exp, blob = await _signals(session, target.id)
     matched = {r["slug"] for r in skillindex.rank(
-        skillindex.index(skills.load_all()), exp, blob)}
+        skillindex.index(await skillstore.catalogue(session, "agent")), exp, blob)}
     desired = {PREFIX + slug for slug in matched}
 
     rows = (await session.execute(
