@@ -79,6 +79,9 @@ async def load_all(session: AsyncSession) -> dict[str, object]:
                 out[spec["key"]] = spec.get("default")
         else:
             out[spec["key"]] = raw
+    # A retired level, read as its replacement so the form can be saved again.
+    if out.get("slack.verbosity") == "quality":
+        out["slack.verbosity"] = "validated_only"
     return out
 
 

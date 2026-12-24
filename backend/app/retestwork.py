@@ -18,10 +18,8 @@ clean one.
 overwrites the original bound proof or verbatim quotes. The retest is
 recorded as a new Poc row with `retest_of` pointing at the original.
 
-**Map outcomes onto the verification model, don't invent parallel states:**
-  - Still-reproducible → stays verified
-  - Fixed → move the Vuln to its Fixed lifecycle status (opt-in)
-  - Cannot-confirm → `cannot_confirm`
+**A retest never touches triage**, which is a person's judgement: it
+records its own verdict on the new proof row.
 """
 from __future__ import annotations
 

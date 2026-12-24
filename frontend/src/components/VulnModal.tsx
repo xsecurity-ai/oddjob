@@ -15,16 +15,13 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import IconButton from '@mui/material/IconButton'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, type SecretValidationDetail, type VulnDetail } from '../lib/api'
+import { ApiError, api, type SecretValidationDetail } from '../lib/api'
 import { SECRET_VALIDATION_COLOR, SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { SEVERITY_COLOR, severityKey } from '../lib/severity'
 import { TRIAGE, triageKey } from '../lib/triage'
 import { useOptimistic } from '../lib/useOptimistic'
 import { useMarkTriage, useSetSeverity } from './TriageButtons'
 import { LIFECYCLE_COLOR, LIFECYCLE_LABEL } from '../lib/lifecycle'
-import {
-  POE, VERIFICATION, VERIFICATION_COLOR,
-} from '../lib/verification'
 import { neon, glow } from '../theme'
 import { useAuth } from '../lib/auth'
 
@@ -46,180 +43,6 @@ function Prose({ label, text }: { label: string; text: string | null | undefined
         m: 0, lineHeight: 1.55,
       }}>
         {text.trim()}
-      </Typography>
-    </Box>
-  )
-}
-
-/** The formal verification panel: status, proof strength (POE level),
- *  and the verbatim evidence quotes the status rests on.
- *
- *  A finding is `verified` only when a bound proof/response and every
- *  quote support it -- the server enforces that, so setting the status
- *  to `verified` here can be refused with a 422, which is shown rather
- *  than swallowed. The quotes are managed here because this is where
- *  the evidence a reader checks actually lives.
- *
- *  Its own component so its hooks stay out of the modal's render path
- *  and never land after an early return. */
-function VerificationPanel({ data, canWrite }: {
-  data: VulnDetail; canWrite: boolean
-}) {
-  const qc = useQueryClient()
-  const [quote, setQuote] = useState('')
-  const [err, setErr] = useState<string | null>(null)
-  const invalidate = () => {
-    void qc.invalidateQueries({ queryKey: ['vuln', data.id] })
-    void qc.invalidateQueries({ queryKey: ['vulns'] })
-  }
-  // Status and proof strength, optimistically (#552). Both answer with
-  // the refreshed finding, which is written into the cache and is what
-  // the control ends on -- the server decides `verified`, and a 422
-  // ("the quotes do not support it") puts the select back and says so
-  // in an alert that outlives this window.
-  const opt = useOptimistic()
-  const statusKey = `vuln:${data.id}:verification_status`
-  const poeKey = `vuln:${data.id}:poe_level`
-  const saveVerification = (field: 'status' | 'poe_level', value: string) => {
-    const label = field === 'status'
-      ? `set the verification status to ${VERIFICATION.find((o) => o.value === value)?.label ?? value}`
-      : `set the proof strength to ${POE.find((o) => o.value === value)?.label ?? value}`
-    setErr(null)
-    return opt.run<string, VulnDetail>({
-      key: field === 'status' ? statusKey : poeKey,
-      next: value,
-      label,
-      send: () => api.setVerification(data.id, { [field]: value }),
-      reconcile: (r) => field === 'status' ? r.verification_status : r.poe_level,
-      onSuccess: (r) => {
-        qc.setQueryData(['vuln', data.id], r)
-        void qc.invalidateQueries({ queryKey: ['vulns'] })
-      },
-    })
-  }
-  const add = useMutation({
-    mutationFn: (q: string) => api.addEvidence(data.id, q),
-    onSuccess: () => { setQuote(''); setErr(null); invalidate() },
-    onError: (e) => setErr((e as Error).message),
-  })
-  const del = useMutation({
-    mutationFn: (qid: number) => api.deleteEvidence(data.id, qid),
-    onSuccess: invalidate,
-  })
-
-  const v = data.verification
-  const shownStatus = opt.value(statusKey, data.verification_status)
-  const sc = VERIFICATION_COLOR[shownStatus] ?? neon.muted
-  // The stored status says `verified` but the recomputed evidence no
-  // longer supports it: the one thing this panel exists to surface.
-  // The STORED one, not the optimistic pick: staleness is a fact about
-  // what the server holds.
-  const stale = data.verification_status === 'verified'
-    && v !== null && !v.supported
-
-  return (
-    <Box>
-      <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 10.5,
-                        letterSpacing: '0.16em', color: neon.cyan, mb: 0.75 }}>
-        VERIFICATION
-      </Typography>
-      <Stack direction="row" spacing={1.5} sx={{ flexWrap: 'wrap', rowGap: 1 }}>
-        <TextField select size="small" label="Status"
-          value={opt.value(statusKey, data.verification_status)}
-          disabled={!canWrite}
-          onChange={(e) => void saveVerification('status', e.target.value)}
-          slotProps={{ inputLabel: { shrink: true } }}
-          sx={{ minWidth: 170 }}>
-          {VERIFICATION.map((o) => (
-            <MenuItem key={o.value} value={o.value}
-              sx={{ fontSize: 12.5, color: o.color }}>{o.label}</MenuItem>
-          ))}
-        </TextField>
-        <TextField select size="small" label="Proof strength (POE)"
-          value={opt.value(poeKey, data.poe_level)}
-          disabled={!canWrite}
-          onChange={(e) => void saveVerification('poe_level', e.target.value)}
-          slotProps={{ inputLabel: { shrink: true } }}
-          sx={{ minWidth: 190 }}>
-          {POE.map((o) => (
-            <MenuItem key={o.value} value={o.value}
-              sx={{ fontSize: 12.5 }}>{o.label}</MenuItem>
-          ))}
-        </TextField>
-      </Stack>
-
-      {v && (
-        <Typography sx={{ fontSize: 11, mt: 0.75,
-                          color: v.supported ? neon.green : neon.muted }}>
-          {v.supported
-            ? `Supported: ${v.why}.`
-            : `Not supported: ${v.why}.`}
-        </Typography>
-      )}
-      {stale && (
-        <Alert severity="warning" variant="outlined"
-          sx={{ fontSize: 11.5, mt: 0.75 }}>
-          This finding is marked verified, but its bound proof/response no
-          longer carries every quote. Re-verify or change the status.
-        </Alert>
-      )}
-      {err && (
-        <Alert severity="warning" variant="outlined" sx={{ fontSize: 11.5, mt: 0.75 }}
-          onClose={() => setErr(null)}>{err}</Alert>
-      )}
-
-      {/* The evidence quotes. Each must appear VERBATIM in the bound
-          proof/response; the tick/cross says whether it does. */}
-      <Box sx={{ mt: 1 }}>
-        {(data.evidence_quotes ?? []).length === 0 && (
-          <Typography sx={{ fontSize: 11, color: neon.muted }}>
-            No evidence quotes. Add the exact strings that must appear in
-            the bound proof or response for this to be verified.
-          </Typography>
-        )}
-        {(data.evidence_quotes ?? []).map((q) => (
-          <Stack key={q.id} direction="row" spacing={1}
-            sx={{ alignItems: 'center', mb: 0.5 }}>
-            <Box sx={{ fontSize: 12, width: 14,
-                       color: q.present === true ? neon.green
-                         : q.present === false ? neon.red : neon.muted }}>
-              {q.present === true ? '✓' : q.present === false ? '✗' : '–'}
-            </Box>
-            <Box sx={{ flex: 1, fontFamily: `'Share Tech Mono', monospace`,
-                       fontSize: 11.5, color: neon.text, overflow: 'hidden',
-                       textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-              title={q.quote}>
-              {q.quote}
-            </Box>
-            {canWrite && (
-              <IconButton size="small" onClick={() => del.mutate(q.id)}
-                disabled={del.isPending}
-                sx={{ color: neon.muted }}>
-                <DeleteIcon sx={{ fontSize: 14 }} />
-              </IconButton>
-            )}
-          </Stack>
-        ))}
-        {canWrite && (
-          <Stack direction="row" spacing={1} sx={{ mt: 0.75 }}>
-            <TextField size="small" placeholder="A string that must appear verbatim"
-              value={quote} onChange={(e) => setQuote(e.target.value)}
-              sx={{ flex: 1 }} />
-            <Button size="small" variant="outlined"
-              disabled={!quote.trim() || add.isPending}
-              onClick={() => add.mutate(quote)}
-              sx={{ textTransform: 'none', fontSize: 12.5 }}>
-              Add quote
-            </Button>
-          </Stack>
-        )}
-      </Box>
-      <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
-        Verified means a bound proof or captured response contains every
-        quote verbatim (responses are decoded first). Marked{' '}
-        <Box component="span" sx={{ color: sc }}>
-          {data.verification_status}
-        </Box>.
       </Typography>
     </Box>
   )
@@ -752,11 +575,6 @@ export function VulnModal({ id, onClose, onHost }: {
               </Typography>
             </Box>
 
-            {/* Formal verification: the status, the proof strength, and
-                the verbatim evidence quotes it rests on. Beside Proof
-                because the two answer the same question from different
-                ends -- can we show it, and does the evidence hold. */}
-            <VerificationPanel data={data} canWrite={canWrite(data.project_code)} />
 
             <Prose label="Description" text={data.description} />
             <IntelBacklinks target={data.target_id} finding={data.id} project={data.project_code} onFollow={onClose} />

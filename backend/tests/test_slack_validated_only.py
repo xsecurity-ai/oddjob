@@ -21,17 +21,13 @@ from app.slack import Posted, _verbosity_allows
 def test_level_table():
     lvl = "validated_only"
     assert not _verbosity_allows(lvl, "finding")
-    assert not _verbosity_allows(lvl, "finding", verified=True)
-    assert not _verbosity_allows(lvl, "finding", verified=True, transition=True)
     assert _verbosity_allows(lvl, "finding", triage_transition=True)
     for cat in ("membership", "ghost", "other"):
         assert not _verbosity_allows(lvl, cat)
-    for other in ("debug", "default", "quality"):
+    for other in ("debug", "default"):
         assert not _verbosity_allows(other, "finding", triage_transition=True)
     # the existing levels are unchanged
     assert _verbosity_allows("debug", "finding") and _verbosity_allows("debug", "ghost")
-    assert _verbosity_allows("quality", "finding", verified=True, transition=True)
-    assert not _verbosity_allows("quality", "finding")
 
 
 @pytest.fixture

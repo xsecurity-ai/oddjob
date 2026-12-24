@@ -271,6 +271,7 @@ class ProjectUpdate(BaseModel):
         if v is None:
             return None
         v = (v or "").strip().lower()
+        v = "validated_only" if v == "quality" else v      # retired level
         # "" is kept, not refused: it is the explicit "clear back to the
         # site default" the way an empty slack_token is. A typo is refused
         # rather than coerced -- an operator who meant `quality` and typed
@@ -489,10 +490,16 @@ class ProjectOut(ProjectBase):
     # so a caller does not have to fetch site settings to know what happens.
     slack_private: bool | None = None
     slack_private_effective: bool = True
-    #: debug | default | quality, or None when the project inherits the
+    #: debug | default | validated_only, or None when the project inherits the
     #: site default (`slack.verbosity`). Raw, as stored: the resolved
     #: level is applied server-side by the slack.py filter.
     slack_verbosity: str | None = None
+
+    @field_validator("slack_verbosity")
+    @classmethod
+    def _retired_level(cls, v: str | None) -> str | None:
+        return "validated_only" if v == "quality" else v
+
     total_targets: int = 0
     total_services: int = 0
     total_vulns: int = 0
@@ -1244,18 +1251,6 @@ class VulnOut(_VulnFields):
     #: The proof's row, for opening it. None when there is none.
     poc_id: int | None = None
 
-    # ---- formal verification. See app/verification.py ---------------
-    #: none | theoretical | observed | reproduced. How far the exploit
-    #: was actually taken, as opposed to `poc_state` (is there a script)
-    #: and `triage` (what a person concluded).
-    poe_level: str = "none"
-    #: unverified | verified | cannot_confirm. `verified` is only set
-    #: when a bound proof/response and the verbatim evidence quotes
-    #: support it.
-    verification_status: str = "unverified"
-    #: The POE level as a titled label, shown beside the status as the
-    #: finding's proof strength -- "None", "Observed", "Reproduced".
-    proof_strength: str = "None"
     #: For a secret finding, whether its credential was checked live:
     #: valid | invalid | undetermined | skipped | pending | not_run.
     #: None when the finding carries no stored credential at all.

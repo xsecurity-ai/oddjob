@@ -75,7 +75,7 @@ from app.db import SessionLocal  # noqa: E402
 # ==================================================================
 print("== effective level: project wins, else site, else debug ==")
 check("project choice wins over site",
-      sl._effective_verbosity("quality", "default") == "quality")
+      sl._effective_verbosity("validated_only", "default") == "validated_only")
 check("no project choice falls back to site",
       sl._effective_verbosity(None, "default") == "default")
 check("blank project choice falls back to site",
@@ -83,7 +83,7 @@ check("blank project choice falls back to site",
 check("neither set is debug (today's behaviour)",
       sl._effective_verbosity(None, None) == "debug")
 check("an unknown stored level is ignored, site used",
-      sl._effective_verbosity("bogus", "quality") == "quality")
+      sl._effective_verbosity("bogus", "quality") == "validated_only")
 check("an unknown site default is ignored, debug used",
       sl._effective_verbosity(None, "bogus") == "debug")
 
@@ -92,26 +92,14 @@ A = sl._verbosity_allows
 # A recorded finding.
 check("debug hears every finding", A("debug", "finding") is True)
 check("default hears every finding", A("default", "finding") is True)
-check("quality withholds an unverified finding",
-      A("quality", "finding", verified=False) is False)
-check("quality hears a finding that is already verified",
-      A("quality", "finding", verified=True) is True)
-# The "now verified" transition line.
-check("only quality hears the verified-transition line",
-      A("quality", "finding", transition=True) is True)
-check("debug does NOT get a second line at verification",
-      A("debug", "finding", transition=True) is False,
-      "debug already heard it when it was recorded")
-check("default does NOT get a second line at verification",
-      A("default", "finding", transition=True) is False)
+check("a stored quality level now means validated_only",
+      sl._effective_verbosity("quality", "debug") == "validated_only")
 # Membership.
 check("debug hears membership", A("debug", "membership") is True)
 check("default hears membership", A("default", "membership") is True)
-check("quality is silent on membership", A("quality", "membership") is False)
 # Ghost / other.
 check("only debug hears ghost lines", A("debug", "ghost") is True)
 check("default is silent on ghost lines", A("default", "ghost") is False)
-check("quality is silent on ghost lines", A("quality", "ghost") is False)
 check("only debug hears a plain 'other' line", A("debug", "other") is True)
 check("default is silent on 'other'", A("default", "other") is False)
 check("an unknown category is treated as the quietest (debug only)",
@@ -245,7 +233,7 @@ print("\n== verbosity is written per project ==")
 out = run(_run_handler(
     lambda s, az: cmd._cmd_verbosity(s, az, "quality", CFG), "AAA"))
 check("setting verbosity confirms the new level",
-      "quality" in out, out[:160])
+      "validated_only" in out, out[:160])
 
 
 async def _read_verbosity(code):
@@ -259,20 +247,20 @@ async def _read_verbosity(code):
 
 
 check("the project now stores quality",
-      run(_read_verbosity("AAA")) == "quality")
+      run(_read_verbosity("AAA")) == "validated_only")
 check("the OTHER project is untouched (still the site default)",
       run(_read_verbosity("BBB")) is None)
 # Showing with no argument does not require a write and reports the level.
 out = run(_run_handler(
     lambda s, az: cmd._cmd_verbosity(s, az, "", CFG), "AAA", role="readonly"))
 check("verbosity with no argument shows the level to a reader",
-      "quality" in out, out[:160])
+      "validated_only" in out, out[:160])
 # A reader may not change it.
 out = run(_run_handler(
     lambda s, az: cmd._cmd_verbosity(s, az, "default", CFG), "AAA",
     role="readonly"))
 check("a reader cannot change verbosity",
-      "needs the *user* role" in out and run(_read_verbosity("AAA")) == "quality")
+      "needs the *user* role" in out and run(_read_verbosity("AAA")) == "validated_only")
 
 print(f"\n{ok} passed, {fail} failed")
 _LOOP.close()
