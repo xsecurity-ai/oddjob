@@ -58,6 +58,9 @@ class EmailExport(Table):
     format: Literal["csv", "pdf"]
     to: str = Field(min_length=3, max_length=255)
     project: str | None = None
+    #: A log that belongs to no project (the audit trail, proxy attempts that
+    #: resolved to nothing): only site admins are on the inside of it.
+    site_wide: bool = False
     confirm_external: bool = False
 
 
@@ -201,9 +204,13 @@ async def _members(session: AsyncSession, projects: list[Project]) -> list[User]
 
 
 @router.get("/recipients")
-async def recipients(project: str | None = None, user: User = Depends(get_current_user),
+async def recipients(project: str | None = None, site_wide: bool = False,
+                     user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
-    members = await _members(session, await _scope(session, user, project))
+    if site_wide and not await is_site_admin_member(session, user.id):
+        raise HTTPException(403, "site admin required")
+    members = await _members(
+        session, [] if site_wide else await _scope(session, user, project))
     return {"items": [{"email": u.email, "name": u.full_name or u.username} for u in members]}
 
 
@@ -217,10 +224,13 @@ async def export_pdf(table: Table, _: User = Depends(get_current_user)):
 async def export_email(body: EmailExport, request: Request,
                        user: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
-    projects = await _scope(session, user, body.project)
+    admin = await is_site_admin_member(session, user.id)
+    if body.site_wide and not admin:
+        raise HTTPException(403, "site admin required")
+    projects = [] if body.site_wide else await _scope(session, user, body.project)
     # Sending puts data in somebody else's inbox through this server's relay:
     # more than reading, so readonly does not carry it.
-    if not await is_site_admin_member(session, user.id):
+    if not admin:
         roles = [await effective_role(session, user, p.id) for p in projects]
         if not roles or any(ROLE_ORDER[r] < ROLE_ORDER["user"] for r in roles):
             raise HTTPException(403, "user access is required to email an export")
@@ -235,7 +245,7 @@ async def export_email(body: EmailExport, request: Request,
     data = await _render(body, body.format)
     if len(data) > MAX_ATTACHMENT_BYTES:
         raise HTTPException(413, "the file is too large to email; filter the table")
-    code = projects[0].code if body.project else None
+    code = projects[0].code if body.project and projects else None
     cfg = await load_all(session)
     sender = user.full_name or user.username
     try:

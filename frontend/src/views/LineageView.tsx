@@ -269,6 +269,9 @@ export function LineageView({ project }: { project: string | null }) {
             </Typography>
           </Stack>
           <DataTable rows={nodes} columns={columns as ColumnDef[]}
+            exportAll={query.data?.truncated ? async () => {
+              throw new Error('This graph is cut off by the server: narrow it to one host or run, then export.')
+            } : undefined}
             loading={query.isLoading} error={query.error}
             tableId="exploration-lineage" getRowId={(r: Node) => r.id}
             initialSort={{ field: 'created_at', sort: 'asc' }}

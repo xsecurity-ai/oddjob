@@ -16,19 +16,21 @@ const message = (e: unknown) => e instanceof Error ? e.message : String(e)
 const fileName = (title: string, ext: string) =>
   `${title.replace(/[^A-Za-z0-9._-]+/g, '-') || 'table'}.${ext}`
 
-function EmailDialog({ format, getTable, onClose, onSent }: {
+function EmailDialog({ format, getTable, siteWide, onClose, onSent }: {
   format: ExportFormat
+  siteWide?: boolean
   getTable: () => Promise<ExportTable>
   onClose: () => void
   onSent: (to: string) => void
 }) {
-  const project = parse(window.location.pathname).project
+  const project = siteWide ? null : parse(window.location.pathname).project
   const [to, setTo] = useState('')
   const [outside, setOutside] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const people = useQuery({
-    queryKey: ['export-recipients', project], queryFn: () => exportApi.recipients(project),
+    queryKey: ['export-recipients', project, !!siteWide],
+    queryFn: () => exportApi.recipients(project, siteWide),
   })
   const names = new Map((people.data?.items ?? []).map(p => [p.email, p.name]))
 
@@ -40,7 +42,7 @@ function EmailDialog({ format, getTable, onClose, onSent }: {
         throw new Error(`${table.rows.length.toLocaleString()} rows is more than an emailed `
           + `${format.toUpperCase()} holds (${MAX_SERVER_ROWS[format].toLocaleString()}). Filter the table first.`)
       }
-      await exportApi.email({ ...table, format, to: to.trim(), project, confirm_external: confirmed })
+      await exportApi.email({ ...table, format, to: to.trim(), project, site_wide: !!siteWide, confirm_external: confirmed })
       onSent(to.trim())
     } catch (e) {
       // The server decides who is outside the project, and asks by refusing.
@@ -63,7 +65,7 @@ function EmailDialog({ format, getTable, onClose, onSent }: {
           renderInput={params => <TextField {...params} autoFocus margin="dense" label="Send to"
             placeholder="Pick a person or type an address" />} />
         {outside && <Alert severity="warning" sx={{ mt: 1 }}>
-          {to.trim()} is not part of {project ? 'this project' : 'every project in this view'}. Send anyway?
+          {to.trim()} is not {siteWide ? 'a site admin' : `part of ${project ? 'this project' : 'every project in this view'}`}. Send anyway?
         </Alert>}
         {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
       </DialogContent>
@@ -80,7 +82,9 @@ function EmailDialog({ format, getTable, onClose, onSent }: {
 }
 
 /** The Export button on every table: download or email, CSV or PDF. */
-export function ExportMenu({ getTable, disabled, sx }: {
+export function ExportMenu({ getTable, disabled, sx, siteWide }: {
+  /** The rows belong to no project: site admins are the insiders. */
+  siteWide?: boolean
   /** Every matching row, not only the page on screen. */
   getTable?: () => Promise<ExportTable>
   disabled?: boolean
@@ -118,7 +122,7 @@ export function ExportMenu({ getTable, disabled, sx }: {
       <MenuItem onClick={() => mail('csv')}>Email CSV…</MenuItem>
       <MenuItem onClick={() => mail('pdf')}>Email PDF…</MenuItem>
     </Menu>}
-    {email && getTable && <EmailDialog format={email} getTable={getTable} onClose={() => setEmail(null)}
+    {email && getTable && <EmailDialog format={email} getTable={getTable} siteWide={siteWide} onClose={() => setEmail(null)}
       onSent={to => { setEmail(null); setNote({ text: `Sent to ${to}`, severity: 'success' }) }} />}
     {note && <Snackbar open autoHideDuration={6000} onClose={() => setNote(null)}>
       <Alert severity={note.severity} onClose={() => setNote(null)}>{note.text}</Alert>

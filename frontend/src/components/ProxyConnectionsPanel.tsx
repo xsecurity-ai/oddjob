@@ -210,6 +210,7 @@ export function ProxyConnectionsPanel({ project, agent }: {
 
       <DataTable
         tableId="proxy-connections"
+        siteWideExport={unscoped}
         exportAll={() => allPages(async (limit, offset) => {
           const filters = { outcome: outcome || undefined, host: host || undefined, limit, offset }
           const page = unscoped ? await api.proxyConnectionsUnscoped(filters)

@@ -134,6 +134,11 @@ r = call("/api/exports/pdf", "POST", token=admin, body={
     "title": "huge", "columns": ["a"], "rows": [["x" * 20000]] * 1800})
 check("an oversized body is refused unread", r.status_code == 413, r.text[:200])
 
+r = call("/api/exports/email", "POST", token=admin, body={**send, "site_wide": True})
+check("a member of the project is outside a site-wide log", r.status_code == 409, r.text[:200])
+r = call("/api/exports/email", "POST", token=tokens["writer"], body={**send, "site_wide": True})
+check("only a site admin can send one", r.status_code == 403, r.text[:200])
+
 sink.shutdown()
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

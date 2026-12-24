@@ -46,7 +46,7 @@ const btn = {
 
 export function TableToolbar({
   columns, filter, onFilter, search, onSearch, columnVisibility,
-  onColumnVisibility, density, onDensity, getExport, serverSide, actions,
+  onColumnVisibility, density, onDensity, getExport, siteWideExport, serverSide, actions,
   status, searchNote,
 }: {
   columns: ColumnDef[]
@@ -64,6 +64,7 @@ export function TableToolbar({
   onDensity: (next: Density) => void
   /** Every matching row, for the export menu. Absent disables it. */
   getExport?: () => Promise<ExportTable>
+  siteWideExport?: boolean
   serverSide?: boolean
   /** Add / edit / delete and whatever the view adds. */
   actions?: ReactNode
@@ -148,7 +149,7 @@ export function TableToolbar({
           onClick={(e) => setDensityAt(e.currentTarget)} sx={btn}>
           Density
         </Button>
-        <ExportMenu getTable={getExport} sx={btn} />
+        <ExportMenu getTable={getExport} siteWide={siteWideExport} sx={btn} />
       </Stack>
 
       {armed.length > 0 && (

@@ -60,9 +60,10 @@ export async function pdfBlob(t: ExportTable): Promise<Blob> {
 }
 
 export const exportApi = {
-  recipients: (project: string | null) => req<{ items: { email: string; name: string }[] }>(
-    `/api/exports/recipients${project ? `?${new URLSearchParams({ project })}` : ''}`),
-  email: (body: ExportTable & { format: ExportFormat; to: string; project: string | null
+  recipients: (project: string | null, siteWide?: boolean) =>
+    req<{ items: { email: string; name: string }[] }>(`/api/exports/recipients?${new URLSearchParams(
+      siteWide ? { site_wide: 'true' } : project ? { project } : {})}`),
+  email: (body: ExportTable & { format: ExportFormat; to: string; project: string | null; site_wide: boolean
                                confirm_external: boolean }) =>
     req<{ sent: boolean; to: string }>('/api/exports/email', { method: 'POST', body: JSON.stringify(body) }),
 }

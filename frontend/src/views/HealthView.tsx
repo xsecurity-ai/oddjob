@@ -915,7 +915,7 @@ function AuditTable() {
         </TextField>
         {/* The server's CSV carries the same filters, so the file matches
             the table rather than being a second shape of export. */}
-        <ExportMenu getTable={() => auditTable(filter)} />
+        <ExportMenu siteWide getTable={() => auditTable(filter)} />
       </Stack>
 
       {log.isFetching ? <LinearProgress sx={{ height: 2, mb: 1 }} /> : null}

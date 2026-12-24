@@ -42,8 +42,10 @@ export function DataTable({
   rows: result, columns, loading, error, initialSort, hiddenColumns, note,
   kind, project, canWrite = false, extraActions, tableId, server, getRowId,
   renderDetail, expanded, onExpand,
-  onSelectionChange, onRowClick, activeRowId, onRowContextMenu, exportAll, exportTable,
+  onSelectionChange, onRowClick, activeRowId, onRowContextMenu, exportAll, exportTable, siteWideExport,
 }: {
+  /** The rows belong to no project; see ExportMenu. */
+  siteWideExport?: boolean
   /** For a table whose rows are not flat records, such as a tree: what to
    *  export, in full, in place of the columns. */
   exportTable?: (matching: <T>(records: T[]) => T[]) => Promise<ExportTable>
@@ -336,6 +338,7 @@ export function DataTable({
         onColumnVisibility={view.setColumns}
         density={view.density}
         onDensity={view.setDensity}
+        siteWideExport={siteWideExport}
         getExport={loading || (error && !rows.length) || (server && !exportAll) ? undefined : getExport}
         serverSide={!!server}
         actions={
