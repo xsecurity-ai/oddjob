@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -58,3 +59,29 @@ async def test_concurrent_store():
         await isolated.dispose()
         async with engine.begin() as conn:
             await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+
+
+async def test_one_global_write_order(monkeypatch):
+    written = []
+    real = dnsrecords.insert
+
+    class Recorder:
+        def __init__(self, model):
+            self.stmt = real(model)
+
+        def values(self, rows):
+            written.append([(r["target_id"], r["value"]) for r in rows])
+            return self.stmt.values(rows)
+
+    class Session:
+        def __init__(self):
+            self.ids = iter((2, 1))              # hosts arrive high id first
+
+        async def execute(self, stmt):
+            if getattr(stmt, "is_select", False):
+                tid = next(self.ids)
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: tid))
+
+    monkeypatch.setattr(dnsrecords, "insert", Recorder)
+    await dnsrecords.store(Session(), 1, REVERSED)
+    assert written == [[(1, "192.0.2.1"), (2, "192.0.2.1")]]
