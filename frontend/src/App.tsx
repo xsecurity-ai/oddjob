@@ -63,7 +63,6 @@ import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
 import { SlackHandlePrompt } from './components/SlackHandlePrompt'
-const AgentPanel = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentPanel })))
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -149,8 +148,11 @@ export default function App() {
       return next
     })
   }, [route.tab, scope, view, warmTargets])
-  const [agentDrawer, setAgentDrawer] = useState<'unopened' | 'open' | 'closed'>('unopened')
-  const agentOpen = agentDrawer === 'open'
+  // Once visited, the chat stays mounted (hidden) so a draft or a question
+  // still in flight survives looking at a table and coming back.
+  const [chatSeen, setChatSeen] = useState(false)
+  const agentOpen = view === 'agent'
+  if (agentOpen && !chatSeen) setChatSeen(true)
   // Which nav groups are open. Undefined means "follow the selection", so
   // landing on Web from a link opens Services without being told to.
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
@@ -348,6 +350,7 @@ export default function App() {
 
   const NAV: NavNode[] = [
     { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" /> },
+    { key: 'agent', label: 'Chat', icon: <SmartToyIcon fontSize="small" /> },
     { key: 'targets', label: 'Targets', icon: <DnsIcon fontSize="small" /> },
     // Services is a group, not a leaf: a URL is one protocol's view of a
     // port, and SMB shares, SNMP trees and database instances will want
@@ -458,7 +461,7 @@ export default function App() {
     // than from the nav: it is the same conversations the sidebar
     // shows, read on a screen of their own, and a nav entry for it
     // would read as a second agent.
-    agent: <AgentView project={project === ALL ? null : project} />,
+    agent: null,           // rendered below, kept mounted
     c2: <C2View project={project === ALL ? null : project} />,
     timeline: <TimelineView project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
@@ -733,10 +736,10 @@ export default function App() {
                 <StatChip label="CRIT" value={stats.by_severity?.critical ?? 0} color={neon.red} />
               </Stack>
             )}
-            <Tooltip title={agentOpen ? 'Close the agent' : 'Open the agent'}>
+            <Tooltip title="Chat with the agent">
               <span>
-                <IconButton size="small" aria-label={agentOpen ? 'Close the agent' : 'Open the agent'}
-                  onClick={() => setAgentDrawer((d) => d === 'open' ? 'closed' : 'open')}
+                <IconButton size="small" aria-label="Chat with the agent"
+                  onClick={() => setView('agent')}
                   sx={{
                     color: agentOpen ? neon.cyan : alpha(neon.muted, 0.8),
                     filter: agentOpen ? `drop-shadow(0 0 6px ${neon.cyan})` : undefined,
@@ -774,17 +777,22 @@ export default function App() {
             push the whole page. */}
         <Box sx={{ flex: 1, minHeight: 0, display: 'flex',
                    flexDirection: 'column', overflow: 'hidden' }}>
-          {body}
+          {!agentOpen && body}
+          {chatSeen && (
+            <Box sx={{ flex: 1, minHeight: 0, flexDirection: 'column',
+                       display: agentOpen ? 'flex' : 'none' }}>
+              <ViewBoundary>
+                <Suspense fallback={<CircularProgress aria-label="Opening chat" size={22}
+                  sx={{ m: 'auto' }} />}>
+                  <AgentView project={scope} shown={agentOpen} />
+                </Suspense>
+              </ViewBoundary>
+            </Box>
+          )}
         </Box>
       </Box>
 
       <SlackHandlePrompt project={scope} />
-      {agentDrawer !== 'unopened' && <ViewBoundary>
-        <Suspense fallback={agentOpen ? <CircularProgress aria-label="Opening drawer"
-          size={22} sx={{ position: 'fixed', top: 64, right: 24 }} /> : null}>
-          <AgentPanel project={scope} open={agentOpen} onClose={() => setAgentDrawer('closed')} />
-        </Suspense>
-      </ViewBoundary>}
     </Box>
   );
 }
