@@ -63,6 +63,13 @@ async def test_a_later_sighting_moves_every_part_of_the_location():
             await s.flush()
             await assetwork._file_vuln(s, tg.id, _seen(odd, 2), url + "h.js")
             assert v.title == f"Box in {odd}"
+            # The same, where the path is longer than the title can hold.
+            s.add(WebAssetFile(asset_id=asset.id, project_id=pr.id, origin="served",
+                               path=long, body="x", sha256="1" * 64, bytes=1))
+            v.title, v.file_path = f"Box in {long}"[:1000], None
+            await s.flush()
+            await assetwork._file_vuln(s, tg.id, _seen(odd, 2), url + "h.js")
+            assert v.title == f"Box in {odd}"
             v.title = f"Box in {odd} (test credential)"
             await assetwork._file_vuln(s, tg.id, _seen("c.js", 1), url + "c.js")
             assert v.title.endswith("(test credential)") and v.file_path == "c.js"

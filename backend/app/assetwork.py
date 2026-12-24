@@ -48,7 +48,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import Select, exists, func, literal_column, or_, select, text
+from sqlalchemy import Select, exists, func, literal, literal_column, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import (
@@ -1100,7 +1100,9 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         held = await session.scalar(select(WebAssetFile.id).where(
             WebAssetFile.project_id == select(Target.project_id).where(
                 Target.id == target_id).scalar_subquery(),
-            WebAssetFile.path == had.title[len(prefix):]).limit(1))
+            # cut as the title was: a long path is only partly in it
+            func.substr(literal(prefix) + WebAssetFile.path, 1, 1000)
+            == had.title).limit(1))
         repair = had.title if held is not None else None
 
     def _amend(v: Vuln) -> None:
