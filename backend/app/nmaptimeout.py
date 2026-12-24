@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from xml.etree import ElementTree  # nosemgrep: use-defused-xml
 
 TCP_LIMIT = 22 * 60
 UDP_LIMIT = 47 * 60
@@ -21,6 +22,13 @@ SMALLEST_NET = 16
 TIMED_OUT = "timed out after"
 
 _HOST_START = re.compile(r"<host[ >]")
+_ROOT = re.compile(r"<nmaprun\b[^<>]*>")
+_SCANINFO = re.compile(r"<scaninfo\b[^<>]*/>")
+#: Flags whose next token is a value, not a target.
+_TAKES_VALUE = frozenset((
+    "--exclude", "--excludefile", "--dns-servers", "--script", "--script-args",
+    "--source-port", "--proxies", "--spoof-mac", "--data-string", "--interface",
+    "-D", "-S", "-g", "-e", "-b", "-sI", "-iL", "-oN", "-oX", "-oG", "-oA"))
 _NAME = re.compile(r'<(?:address addr|hostname name)="([^"]+)"')
 
 
@@ -52,9 +60,17 @@ def salvage(xml: str) -> tuple[str, set[str]]:
     hosts = _hosts(xml or "")
     if not hosts:
         return "", set()
-    head = xml[:_HOST_START.search(xml).start()]
+    # Only whole elements go in the header: the cut can fall inside a
+    # `<hosthint>`, and a later run's finished host would follow the stump.
+    root = _ROOT.search(xml)
+    head = "\n".join([root.group(0) if root else "<nmaprun>", *_SCANINFO.findall(xml)])
+    out = head + "\n" + "\n".join(hosts) + "\n</nmaprun>\n"
+    try:
+        ElementTree.fromstring(out)  # nosemgrep: use-defused-xml-parse
+    except ElementTree.ParseError:
+        return "", set()
     names = {n.lower() for h in hosts for n in _NAME.findall(h)}
-    return head + "\n".join(hosts) + "\n</nmaprun>\n", names
+    return out, names
 
 
 def _ranges(spec: str) -> list[tuple[str, int, int]] | None:
@@ -160,10 +176,30 @@ def _ports_in_extra(extra: str) -> tuple[str, str]:
     return spec, " ".join(rest)
 
 
+def _targets_in_extra(extra: str) -> tuple[list[str], str]:
+    """Bare targets among the extra flags; nmap takes them anywhere.
+    -> (targets, the other tokens)"""
+    from .scopegate import targetish
+
+    found, rest, before = [], [], ""
+    for token in extra.split():
+        if before not in _TAKES_VALUE and targetish(token):
+            found.append(token)
+        else:
+            rest.append(token)
+        before = token
+    return found, " ".join(rest)
+
+
 def narrow(args: dict, done: set[str]) -> list[dict]:
     """The args of the tasks that finish a timed-out one; [] when it cannot
     be cut any smaller."""
     given = _given(args)
+    if args.get("extra"):
+        more, extra = _targets_in_extra(str(args["extra"]))
+        if more:
+            given = list(dict.fromkeys([*given, *more]))
+            args = {**args, "targets": given, "extra": extra}
     keys = {_key(d) for d in done}
     left = [u for t in given for u in _unfinished(t, keys)]
     if not left:

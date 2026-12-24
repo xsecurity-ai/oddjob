@@ -1452,6 +1452,12 @@ async def reap_lost(session: AsyncSession, project_id: int,
                 continue
             if not await _lock_if_free(session, t):
                 continue
+            # Read again under the lock: it may have been released and started
+            # afresh since the list was loaded.
+            started = _aware(t.started_at)
+            if started is None or (now - started).total_seconds() <= (
+                    2 * nmaptimeout.limit(_task_args(t)) + 600):
+                continue
             if t.status in _IN_FLIGHT and t.cancel_requested_at is None:
                 # Stopped first: a replacement beside a live scan doubles the
                 # traffic. What it had comes back with the report.

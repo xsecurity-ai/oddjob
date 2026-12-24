@@ -58,3 +58,17 @@ def test_addresses_match_however_they_are_spelled_and_extra_ports_are_cut():
     for extra in ("-p 1-65535 -T4", "-p1-65535 -T4"):
         parts = n.narrow({"targets": ["a.acme.example"], "extra": extra}, set())
         assert len(parts) == 4 and {x["extra"] for x in parts} == {"-T4"}
+
+
+def test_a_report_cut_inside_a_hosthint_still_parses():
+    xml = ('<?xml version="1.0"?>\n<nmaprun scanner="nmap"><hosthint><status '
+           'state="up"/><host><address addr="2001:db8::1"/></host>')
+    out, names = n.salvage(xml)
+    assert names == {"2001:db8::1"} and "hosthint" not in out
+
+
+def test_a_bare_target_in_extra_is_not_lost():
+    rest = n.narrow(
+        {"targets": ["192.0.2.1"], "extra": "-sV 192.0.2.2 --exclude 192.0.2.9"},
+        {"192.0.2.1"})
+    assert rest == [{"targets": ["192.0.2.2"], "extra": "-sV --exclude 192.0.2.9"}]
