@@ -584,9 +584,13 @@ def _untouched(d: Deployment) -> bool:
             and all(a.filename == "README.md" and not a.content for a in i.artifacts))
 
 
-def _pristine(e: Evidence) -> bool:
-    """Exactly as `add_observation` wrote it: its id still matches its content."""
-    return (e.id == observation_id(e.source, e.applies_to, e.detail, e.recorded_at)
+def _pristine(e: Evidence, name: str) -> bool:
+    """Exactly as `add_observation` wrote it: its id still matches its content,
+    and its claim, which the id does not cover, is still the imported one."""
+    lead, tail = f"Reported {name}; version ", ". Not independently verified."
+    version = e.claim[len(lead):-len(tail)]
+    return (e.claim == lead + version + tail and (version == "unknown" or version in e.detail)
+            and e.id == observation_id(e.source, e.applies_to, e.detail, e.recorded_at)
             and e.title == e.source and e.kind == "observation" and not e.artifact)
 
 
@@ -641,7 +645,7 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
         if row is None:
             continue
         doc = await parse_dossier(row.document)
-        junk = {e.id for e in doc.evidence if _pristine(e) and (
+        junk = {e.id for e in doc.evidence if _pristine(e, doc.name) and (
             e.source in bad or (e.source in listed and not e.detail.startswith(_SPLIT)))}
         by_id = {e.id: e for e in doc.evidence}
         drop = [d for d in doc.deployments

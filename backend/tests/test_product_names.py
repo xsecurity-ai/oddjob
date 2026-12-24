@@ -57,8 +57,14 @@ def test_only_what_the_importer_wrote_is_prunable():
     doc = Dossier.model_validate_json(doc.model_dump_json())    # as stored
     evidence, row = doc.evidence[0], doc.deployments[0]
     by_id = {evidence.id: evidence}
-    assert _pristine(evidence) and _as_imported(row, by_id)
+    assert _pristine(evidence, doc.name) and _as_imported(row, by_id)
+    imported = evidence.claim
+    evidence.claim += " Research: seen on the sign-in page."    # not in the id
+    assert not _pristine(evidence, doc.name)
+    evidence.claim = imported.replace("unknown", "4.2, confirmed by hand")
+    assert not _pristine(evidence, doc.name)
+    evidence.claim = imported
     evidence.detail += " Confirmed by hand."
-    assert not _pristine(evidence)
+    assert not _pristine(evidence, doc.name)
     row.endpoint = "https://b.acme.example/a.js"
     assert not _as_imported(row, by_id)
