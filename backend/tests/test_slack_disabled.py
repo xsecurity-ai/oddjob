@@ -103,6 +103,8 @@ async def test_a_moved_destination_discards_the_lookup(monkeypatch):
         async def execute(self, stmt):
             return SimpleNamespace(scalar_one_or_none=lambda: "stored")
 
+        # `destinations_now` re-reads through this same session.
+
         async def commit(self):
             pass
 

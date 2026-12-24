@@ -683,6 +683,22 @@ async def disabled_now(session, project) -> bool:
     return off if stored is None else stored
 
 
+async def destinations_now(session, project) -> list[tuple[str, str]]:
+    """`targets_for` as stored now, for work that waited on Slack.
+
+    Over the caller's connection (a second session can exhaust the pool), with
+    `populate_existing` so nothing already loaded is believed.
+    """
+    from sqlalchemy import select
+
+    from .models import Project, Setting
+    await session.execute(select(Setting).execution_options(populate_existing=True))
+    now = (await session.execute(
+        select(Project).where(Project.id == project.id)
+        .execution_options(populate_existing=True))).scalar_one_or_none()
+    return [] if now is None else sorted(await targets_for(session, now))
+
+
 async def stored_off(session, project_id: int) -> bool:
     """The switch as stored now, for work that took a while."""
     from sqlalchemy import select
@@ -917,20 +933,13 @@ async def refresh_channels(session, projects) -> dict[int, str]:
     # forgot it. Read in a session of its own, so nothing held here is stale.
     # Re-read over this same connection (a second session can exhaust the
     # pool); `populate_existing` so nothing already loaded is believed.
-    from sqlalchemy import select
-
-    from .models import Project, Setting
-    await session.execute(select(Setting).execution_options(populate_existing=True))
     stale = set()
     for pr in projects:
         if pr in no_token:
             continue
         asked = [(tok, ch) for tok, rows in by_token.items()
                  for p, ch in rows if p is pr]
-        now = (await session.execute(
-            select(Project).where(Project.id == pr.id)
-            .execution_options(populate_existing=True))).scalar_one_or_none()
-        if now is None or sorted(await targets_for(session, now)) != sorted(asked):
+        if await destinations_now(session, pr) != sorted(asked):
             stale.add(pr.id)
 
     #: project id -> (state, id, error). Worst outcome across the

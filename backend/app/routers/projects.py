@@ -498,8 +498,10 @@ async def create_project(body: ProjectCreateFull,
             # channel whenever the site default was public.
             private = (bool(cfg.get("slack.default_private", True))
                        if pr.slack_private is None else bool(pr.slack_private))
+            asked = sorted(await slack.targets_for(session, pr))
             made = await slack.ensure_channel(token, pr.slack_channel, private)
-            if made.ok:
+            # Moved while Slack answered: that id belongs to the old place.
+            if made.ok and await slack.destinations_now(session, pr) == asked:
                 # Creating it IS the verification -- Slack just handed over
                 # the id -- so record it here exactly as the settings path
                 # does. Dropping it left the row reading "never checked"
@@ -525,7 +527,7 @@ async def create_project(body: ProjectCreateFull,
                 await slack.opened(session, pr, token,
                                    made.channel or pr.slack_channel,
                                    created=made.created)
-            else:
+            elif not made.ok:
                 log.warning("could not create #%s: %s", pr.slack_channel, made.error)
 
     # Members named on the create form. Silent until now: three places in
@@ -1973,8 +1975,10 @@ async def write_slack_config(body: SlackConfigIn,
             raise HTTPException(
                 409, f"cannot create the channel: {out.inactive_reason}")
         token = dests[0][0]
+        asked = sorted(dests)
         r = await slack.ensure_channel(token, out.channel, out.private)
-        if r.ok:
+        # Moved while Slack answered: that id belongs to the old place.
+        if r.ok and await slack.destinations_now(session, pr) == asked:
             # Creating it IS the verification — Slack just told us the
             # id — so the row is marked without a second round trip.
             pr.slack_channel_id = r.channel
