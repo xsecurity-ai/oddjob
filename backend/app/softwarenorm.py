@@ -265,7 +265,7 @@ def _tokens(v: str) -> list[int | str]:
 def _release(v: str) -> list[int | str]:
     """`_tokens` without OpenSSH's portable suffix: "7.4p1" is release 7.4."""
     t = _tokens(v)
-    if len(t) >= 2 and t[-2] == "p" and isinstance(t[-1], int):
+    if len(t) > 2 and t[-2] == "p" and isinstance(t[-1], int):   # not "P10"
         return t[:-2]
     return t
 
