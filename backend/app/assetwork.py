@@ -1088,8 +1088,17 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     # let either resolve the other's work.
     now = datetime.now(UTC)
 
+    where = {"file_path": f.path[:1024], "line_number": f.line}
+
     def _amend(v: Vuln) -> None:
         v.description = body[:8000]
+        # One finding can be seen in many files (a secret is keyed on its
+        # value), so the title, URL, file and line all move together to the
+        # latest sighting. A title somebody rewrote is left alone.
+        stem, sep, _ = f.title.rpartition(" in ")
+        if sep and v.title.startswith(stem + sep):
+            v.title = f.title[:1000]
+        v.file_path, v.line_number = where["file_path"], where["line_number"]
         # An operator's severity stands (#526).
         scanner_says(v, _severity_floor(f.severity))
         v.last_seen_at = now
@@ -1098,8 +1107,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         if not v.scanner:
             v.scanner = f.scanner[:64]
         v.found_by_manifest = manifest.build(f.scanner)[0]
-        if asset_id and not v.asset_id:
-            v.asset_id = asset_id
+        v.asset_id = asset_id
 
     def _build() -> Vuln:
         return Vuln(
@@ -1112,7 +1120,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
             # for a page finding: a page is not an asset, and the
             # two being indistinguishable is what made the secret
             # source viewer claim deleted evidence.
-            asset_id=asset_id)
+            asset_id=asset_id, **where)
 
     # upsert so a concurrent import of the same finding (#441) amends the
     # existing row instead of racing past the check and duplicating it;

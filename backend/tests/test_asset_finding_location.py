@@ -1,0 +1,55 @@
+"""Title, URL, file and line of an asset finding name the same file (#58)."""
+import asyncio
+import os
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+if not os.environ.get("ODDJOB_DATABASE_URL"):
+    pytest.skip("needs a PostgreSQL database", allow_module_level=True)
+
+from app import assetscan, assetwork
+from app.db import DATABASE_URL, engine
+from app.models import Base, Project, Target, Vuln
+
+
+def _seen(path, line):
+    return assetscan.Finding(
+        scanner="detect-secrets", rule="Box", title=f"Box in {path}",
+        severity="high", path=path, line=line, detail="x", fingerprint="fixture-58")
+
+
+async def test_a_later_sighting_moves_every_part_of_the_location():
+    schema = "loc_" + uuid4().hex
+    isolated = create_async_engine(DATABASE_URL, connect_args={
+        "server_settings": {"search_path": f"{schema},public"}})
+    make = async_sessionmaker(isolated, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"CREATE SCHEMA {schema}"))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+    try:
+        async with isolated.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, checkfirst=False))
+        async with make() as s:
+            pr = Project(code="LOC", name="Loc")
+            s.add(pr)
+            await s.flush()
+            tg = Target(project_id=pr.id, host="app.acme.example")
+            s.add(tg)
+            await s.flush()
+            url = "https://app.acme.example/"
+            await assetwork._file_vuln(s, tg.id, _seen("a.js", 3), url + "a.js")
+            await assetwork._file_vuln(s, tg.id, _seen("b.js", 9), url + "b.js")
+            v = (await s.execute(select(Vuln))).scalar_one()
+            assert (v.title, v.file_path, v.line_number) == ("Box in b.js", "b.js", 9)
+            assert f"{url}b.js\n\nFile: b.js:9" in v.description
+            v.title = "Renamed by hand"
+            await assetwork._file_vuln(s, tg.id, _seen("c.js", 1), url + "c.js")
+            assert v.title == "Renamed by hand" and v.file_path == "c.js"
+    finally:
+        await isolated.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        await asyncio.sleep(0)
