@@ -400,6 +400,9 @@ async def list_vulns(
                     "this finding. Applied to the page after it is "
                     "built, because the value is derived rather than "
                     "stored — `total` still counts the unfiltered query."),
+    # Without this an unknown `?triage=` was ignored and everything came back.
+    triage: str | None = Query(
+        None, pattern="^(needs_investigating|true_positive|false_positive|verified_benign)$"),
     secret_validation: str | None = Query(
         None,
         pattern="^(valid|invalid|undetermined|skipped|pending|not_run|any)$",
@@ -444,6 +447,8 @@ async def list_vulns(
         stmt = stmt.where(Vuln.id.in_(sub))
     stmt = apply_search(stmt, q, [Target.host, Project.code, Vuln.title, Vuln.severity,
                                   Vuln.status, Vuln.description, Vuln.external_id])
+    if triage:
+        stmt = stmt.where(Vuln.triage == triage)
     stmt = apply_filters(stmt, filters, FILTERABLE, logic)
     # `SORTABLE`, not a dict written out here. The two were the same
     # literal in two places and `severity` in this one sorted the
