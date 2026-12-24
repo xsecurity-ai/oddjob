@@ -1966,6 +1966,8 @@ async def write_slack_config(body: SlackConfigIn,
             pr.slack_channel_checked_at = utcnow()
             pr.slack_channel_error = None
             await session.commit()
+            # The event above went out before the channel existed.
+            await broker.publish("projects", action="update", project=pr.code)
             # Same rule as the create path: only a channel this call
             # actually made gets an opener.
             await slack.opened(session, pr, token,
