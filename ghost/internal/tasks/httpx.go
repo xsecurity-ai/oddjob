@@ -343,8 +343,11 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 }
 
 // URLs are taken out of a reason: they repeat the target and can carry a
-// token in the query.
-var urlInError = regexp.MustCompile(`"[a-z]+://(?:\\.|[^"\\])*"|[a-z]+://\S+`)
+// token. Relative ones too (a bad Location header), so this goes by shape:
+// anything quoted (url.Error uses %q, escapes and all), anything with a
+// scheme, a bare path, and anything with a query.
+var urlInError = regexp.MustCompile(
+	`"(?:\\.|[^"\\])*"|[a-z]+://\S+|\B/\S+|\S*\?\S*`)
 
 // httpxReason is a failure fit for the task summary.
 func httpxReason(err error) string {

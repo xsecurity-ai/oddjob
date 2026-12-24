@@ -357,6 +357,18 @@ func TestHTTPXReasonDropsTheWholeURL(t *testing.T) {
 			t.Errorf("reason = %q", got)
 		}
 	}
+	for _, msg := range []string{
+		`failed to parse Location header "/callback/%zz?token=s3cret": parse "/callback/%zz?token=s3cret": invalid URL escape "%zz"`,
+		`bad redirect to /callback/s3cret`,
+		`bad redirect to callback?token=s3cret`,
+	} {
+		if got := httpxReason(errors.New(msg)); strings.Contains(got, "s3cret") {
+			t.Errorf("reason = %q", got)
+		}
+	}
+	if got := httpxReason(errors.New("read tcp: i/o timeout")); got != "read tcp: i/o timeout" {
+		t.Errorf("reason = %q", got)
+	}
 	got := httpxReason(errors.New("GET http://app.acme.example/?token=s3cret giving up"))
 	if got != "GET <url> giving up" {
 		t.Errorf("reason = %q", got)
