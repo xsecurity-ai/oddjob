@@ -292,6 +292,11 @@ def compare(a: str, b: str) -> int | None:
         q = y[i] if i < len(y) else None
         if p == q:
             continue
+        # Zero padding against a pre-release tag: "10.0.0" is after "10.0rc1".
+        if p == 0 and q in _EXPLICIT_PRE and all(t == 0 for t in x[i:]):
+            return 1
+        if q == 0 and p in _EXPLICIT_PRE and all(t == 0 for t in y[i:]):
+            return -1
         if p is None or q is None:
             rest, sign = (y[i:], -1) if p is None else (x[i:], 1)
             head = rest[0]
