@@ -6680,3 +6680,34 @@ class BrowserJob(Base, TimestampMixin):
     #: re-derived and the validation is about the flow, not the account.
     replay_task_id: Mapped[int | None] = mapped_column(
         ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)
+
+
+class DecepticonLink(Base, TimestampMixin):
+    """A project's Decepticon integration. The sync token is stored hashed."""
+    __tablename__ = "decepticon_links"
+
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    token_prefix: Mapped[str | None] = mapped_column(String(16))
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DecepticonFile(Base, TimestampMixin):
+    """One file of a synced engagement folder, deflated."""
+    __tablename__ = "decepticon_files"
+    __table_args__ = (UniqueConstraint("project_id", "path_hash",
+                                       name="uq_decepticon_file"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    engagement: Mapped[str] = mapped_column(String(120))
+    path: Mapped[str] = mapped_column(String(700))
+    #: sha256 of engagement and path, which together can pass a btree's limit.
+    path_hash: Mapped[str] = mapped_column(String(64))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(String(200), default="stored")
+    content: Mapped[bytes] = mapped_column(LargeBinary)

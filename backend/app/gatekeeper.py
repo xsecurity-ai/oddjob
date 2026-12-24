@@ -37,6 +37,8 @@ PUBLIC_EXACT = {
     # Sign-in. /setup is the bootstrap the user explicitly excepted: it is the
     # only way the first account can exist, and it refuses once one does.
     "/api/auth/setup",
+    # The Decepticon sync client: its own per-project token, checked by the route.
+    "/api/decepticon/ingest",
     "/api/auth/setup-required",
     "/api/auth/login",
     "/api/auth/logout",
