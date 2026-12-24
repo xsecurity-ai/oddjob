@@ -1,7 +1,7 @@
 """custom skills and the skill call log
 
 Revision ID: 143cc7ecdbab
-Revises: 97de999ac799
+Revises: 0d89986f4e67
 Create Date: 2026-12-24 15:13:38.608823
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '143cc7ecdbab'
-down_revision: Union[str, Sequence[str], None] = '97de999ac799'
+down_revision: Union[str, Sequence[str], None] = '0d89986f4e67'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
