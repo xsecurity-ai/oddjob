@@ -537,8 +537,8 @@ async def _match(session: AsyncSession, project_id: int) -> dict:
         elif now_v != st.version:
             why = f"the observed version is now {now_v} (was {st.version})"
         else:
-            why = (f"the CVE corpus no longer places {st.product} {st.version} in "
-                   f"{st.cve_id}'s affected range (feed update)")
+            why = (f"{st.product} {st.version} can no longer be placed in "
+                   f"{st.cve_id}'s affected range")
         _close(v, st, why)
         await record(session, v.target_id, "vuln",
                      f"{v.title}: no longer matches — {why}"[:400],

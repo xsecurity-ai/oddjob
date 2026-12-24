@@ -257,9 +257,27 @@ def parse_version(raw: str | None, kind_hint: str | None = None) -> Version:
 #: Pre-release markers sort BEFORE the release they precede.
 _PRE = {"dev": -4, "alpha": -3, "a": -3, "beta": -2, "b": -2, "pre": -1, "rc": -1}
 
+#: Tags that are only ever pre-releases; a bare "a" or "b" may be a patch
+#: letter, as in OpenSSL 1.0.0a.
+_EXPLICIT_PRE = ("dev", "alpha", "beta", "pre", "rc")
+
 
 def _tokens(v: str) -> list[int | str]:
     return [int(t) if t.isdigit() else t for t in re.findall(r"\d+|[a-z]+", v.lower())]
+
+
+def _release(v: str) -> list[int | str]:
+    """`_tokens` without OpenSSH's portable suffix: "7.4p1" is release 7.4."""
+    t = _tokens(v)
+    if len(t) > 2 and t[-2] == "p" and isinstance(t[-1], int):   # not "P10"
+        return t[:-2]
+    return t
+
+
+def _split_release(t: list[int | str]) -> tuple[list, list]:
+    """Tokens -> (the leading numbers, everything from the first letter on)."""
+    n = next((i for i, v in enumerate(t) if not isinstance(v, int)), len(t))
+    return t[:n], t[n:]
 
 
 def compare(a: str, b: str) -> int | None:
@@ -272,13 +290,24 @@ def compare(a: str, b: str) -> int | None:
     letter against a number at the same position (1.0.2k vs 1.0.2.1)
     has no meaning to compare -- None, not a guess.
     """
-    x, y = _tokens(a), _tokens(b)
-    # OpenSSH portable suffix: "7.4p1" is release 7.4.
-    def strip_p(t):
-        if len(t) >= 2 and t[-2] == "p" and isinstance(t[-1], int):
-            return t[:-2]
-        return t
-    x, y = strip_p(x), strip_p(y)
+    x, y = _release(a), _release(b)
+    if not x or not y:
+        return None                               # nothing readable to order
+    # Against a pre-release the numbers decide first, zero-padded:
+    # 10.0.1rc1 > 10.0rc9, and 10.0.0 > 10.0rc1.
+    # Only when each side ends there or in such a tag: "a1" and "1.0.2k"
+    # are left to the token walk. A shared train letter ("X15") is set aside.
+    train = x[:1] if x[:1] == y[:1] and isinstance(x[0], str) and len(x[0]) == 1 else []
+    (rx, tx), (ry, ty) = _split_release(x[len(train):]), _split_release(y[len(train):])
+    pre_x, pre_y = bool(tx) and tx[0] in _EXPLICIT_PRE, bool(ty) and ty[0] in _EXPLICIT_PRE
+    if rx and ry and (pre_x or pre_y) and (pre_x or not tx) and (pre_y or not ty):
+        width = max(len(rx), len(ry))
+        rx, ry = rx + [0] * (width - len(rx)), ry + [0] * (width - len(ry))
+        if rx != ry:
+            return -1 if rx < ry else 1
+        if not (pre_x and pre_y):
+            return -1 if pre_x else 1
+        x, y = train + rx + tx, train + ry + ty
     for i in range(max(len(x), len(y))):
         p = x[i] if i < len(x) else None
         q = y[i] if i < len(y) else None
@@ -291,6 +320,11 @@ def compare(a: str, b: str) -> int | None:
                 if all(t == 0 for t in rest if isinstance(t, int)) and all(
                         isinstance(t, int) for t in rest):
                     return 0                      # 2.4 == 2.4.0
+                tail = rest
+                while tail and tail[0] == 0:
+                    tail = tail[1:]
+                if tail[0] in _EXPLICIT_PRE:
+                    return -sign                  # 10.0.0rc1 < 10.0
                 return sign
             if head in _PRE:
                 return -sign                      # 2.0rc1 < 2.0
@@ -300,7 +334,9 @@ def compare(a: str, b: str) -> int | None:
         if isinstance(p, str) and isinstance(q, str):
             pp, qq = _PRE.get(p), _PRE.get(q)
             if pp is not None and qq is not None:
-                return -1 if pp < qq else (1 if pp > qq else 0)
+                if pp != qq:
+                    return -1 if pp < qq else 1
+                continue                          # same stage: its number decides
             if pp is None and qq is None:
                 return -1 if p < q else 1
             return None
@@ -330,6 +366,41 @@ def _split(criteria: str) -> list[str]:
     return re.split(r"(?<!\\):", criteria)
 
 
+#: A major and nothing else: "10", or with a release-train letter, "X15".
+
+
+def major_only(version: str) -> bool:
+    # By tokens, so punctuation ("10,") is not read as release detail.
+    t = _release(version or "")
+    if len(t) == 2 and isinstance(t[0], str) and len(t[0]) == 1:
+        t = t[1:]                                             # "P10"
+    return len(t) == 1 and isinstance(t[0], int)
+
+
+def _too_coarse(version: str, bound: str) -> bool:
+    """Is `version` only a major while `bound` splits that major?
+
+    Then where the install sits relative to the bound is unknown: reading "10"
+    as 10.0.0 filed every CVE fixed in a later 10.x.
+    """
+    if not major_only(version) or _before_major(version, bound):
+        return False
+    head = _release(version)
+    return _release(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
+
+
+def _before_major(version: str, bound: str) -> bool:
+    """Is `bound` a pre-release of the first release of a major-only `version`,
+    as "10.0.0rc1" is of "10"? Then every release of that major is above it."""
+    if not major_only(version):
+        return False
+    head, full = _release(version), _release(bound)
+    rest = full[len(head):]
+    while rest and rest[0] == 0:
+        rest = rest[1:]
+    return full[:len(head)] == head and bool(rest) and rest[0] in _EXPLICIT_PRE
+
+
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
     """One `cpe_ranges` entry against a product and a clean version.
 
@@ -343,26 +414,38 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
         return None
     ver, update = bits[5], bits[6] if len(bits) > 6 else "*"
     bounds = [(k, entry[k]) for k in ("si", "se", "ei", "ee") if entry.get(k)]
+    unsure = False
     if ver not in ("*", "-", ""):
         if not version:
             return ANY_VERSION
         full = ver + (update if update not in ("*", "-", "") else "")
         c = compare(version, full)
-        if c is None:
-            return INDETERMINATE
-        return AFFECTED if c == 0 else NOT_AFFECTED
-    if not bounds:
+        # A major alone may be any release in it, so equal is not a match.
+        coarse = _too_coarse(version, full)
+        unsure = c is None or coarse or (c == 0 and major_only(version))
+        if c not in (0, None) and not coarse:
+            return NOT_AFFECTED
+        # Unsure about the name itself; a bound may still rule it out.
+        if not bounds:
+            return INDETERMINATE if unsure else AFFECTED
+        # Bounds beside a named version still apply: fall through to them.
+    elif not bounds:
         return ANY_VERSION
     if not version:
         return ANY_VERSION
     for k, bound in bounds:
-        c = compare(version, bound)
-        if c is None:
-            return INDETERMINATE
+        first = _before_major(version, str(bound))
+        c = 1 if first else compare(version, bound)
+        # At a bound equal to the major, only "including from" and "up to
+        # (excluding)" hold for every release in it.
+        if (c is None or (not first and _too_coarse(version, str(bound)))
+                or (k in ("ei", "se") and major_only(version) and c == 0)):
+            unsure = True                     # another bound may still rule it out
+            continue
         ok = {"si": c >= 0, "se": c > 0, "ei": c <= 0, "ee": c < 0}[k]
         if not ok:
             return NOT_AFFECTED
-    return AFFECTED
+    return INDETERMINATE if unsure else AFFECTED
 
 
 def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
@@ -377,7 +460,7 @@ def legacy_verdict(criteria: str, cpe: tuple[tuple[str, str], ...], version: str
         return ANY_VERSION
     full = ver + (update if update not in ("*", "-", "") else "")
     c = compare(version, full)
-    if c is None:
+    if c is None or _too_coarse(version, full) or (c == 0 and major_only(version)):
         return INDETERMINATE
     return AFFECTED if c == 0 else NOT_AFFECTED
 
