@@ -72,6 +72,7 @@ from .. import (
     livebrowser,
     lookuphistory,
     nmapscripts,
+    nmaptimeout,
     pocscript,
     portargs,
     proxyauth,
@@ -267,6 +268,12 @@ async def expire_cancels(
         asked = _aware(t.cancel_requested_at)
         if asked is None or now - asked < CANCEL_ACK_GRACE:
             continue
+        if _timing_out(t):
+            if await _lock_if_free(session, t) and cancelling(t) and _timing_out(t):
+                t.cancel_requested_at = t.cancel_acked_at = None
+                await _requeue_rest(session, t, set(), now, "no report from the ghost")
+                out.append(t)
+            continue
         if _staged_signin(t):
             await session.refresh(t, with_for_update=True)
             if not cancelling(t):
@@ -281,6 +288,65 @@ async def expire_cancels(
                     "report them stopped: %s", len(out),
                     ", ".join(str(t.id) for t in out))
     return out
+
+#: Opens the error of a task whose unfinished part has been queued again, so a
+#: late report from its ghost does not queue it twice.
+SPLIT_MARK = "ran out of time"
+#: Opens the error of a running task the sweep has asked its ghost to stop for
+#: running too long. Its report, or the cancel grace, queues the rest.
+TIMING_OUT = "past its time limit"
+
+
+async def _lock_if_free(session: AsyncSession, t: AgentTask) -> bool:
+    """Lock and re-read `t`, never waiting: a sweep that waited on a row while
+    holding others could deadlock. Whoever holds it is dealing with it; the next
+    beat looks again."""
+    return await session.scalar(
+        select(AgentTask).where(AgentTask.id == t.id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)) is not None
+
+
+def _timing_out(t: AgentTask) -> bool:
+    return t.cancel_requested_at is not None and (t.error or "").startswith(TIMING_OUT)
+
+
+def _timed_out(t: AgentTask, error: str, resource: dict | None) -> bool:
+    """An nmap run stopped by its limit. The text is the ghost's; its measured
+    duration covers builds that report a warning from stderr in its place.
+
+    Never the time the report arrived: a ghost spools a result through an
+    outage, and a two-second failure would then read as a timeout."""
+    if t.kind != "nmap":
+        return False
+    ran = (resource or {}).get("duration_seconds")
+    return nmaptimeout.TIMED_OUT in (error or "") or (
+        isinstance(ran, (int, float))
+        and ran >= nmaptimeout.limit(_task_args(t)))
+
+
+async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
+                        now: datetime, ran: str) -> None:
+    """Close a timed-out nmap task and queue what it did not get to."""
+    rest = nmaptimeout.narrow(_task_args(t), done)
+    # A scan somebody addressed to one ghost stays on it: the hosts may only be
+    # reachable from there.
+    pinned = _task_args(t).get("addressed_to")
+    holder = await session.get(Agent, pinned) if isinstance(pinned, int) else None
+    if holder is not None and holder.project_id != t.project_id:
+        holder = None                   # args are a caller's; never cross projects
+    for args in rest:
+        session.add(AgentTask(
+            agent_id=holder.id if holder else None, project_id=t.project_id,
+            requested_by=t.requested_by,
+            kind=t.kind, args=json.dumps(args), region=t.region,
+            import_as=t.import_as, priority=t.priority, status="queued"))
+    t.status = "failed"
+    t.finished_at = now
+    then = (f"queued {len(rest)} task(s) for what is left" if rest
+            else "nothing smaller to queue")
+    t.error = f"{SPLIT_MARK} ({ran}); {"kept the finished hosts, " if done else ""}{then}"[:4000]
+
 
 def _staged_signin(t: AgentTask) -> bool:
     return t.kind == "browser_replay" and _task_args(t).get("candidate") is True
@@ -1374,7 +1440,52 @@ async def reap_lost(session: AsyncSession, project_id: int,
     # the other path, and an offline holder does not beat. A task an
     # operator asked to stop must never be "rescued" back into the queue
     # by the dead-holder logic below -- it would run again.
+    # A ghost's row before any of its tasks, the order its result handler
+    # takes them in, and never waiting. One locked elsewhere is left alone for
+    # this beat: its tasks, and its status.
+    due = {
+        t.agent_id for ts in held.values() for t in ts
+        if t.kind == "nmap" and t.agent_id is not None and (
+            _timing_out(t) or (
+                (since := _aware(t.started_at)) is not None
+                and (now - since).total_seconds()
+                > 2 * nmaptimeout.limit(_task_args(t)) + 600))}
+    busy: set[int] = set()
+    if due:
+        busy = due - set((await session.execute(
+            select(Agent.id).where(Agent.id.in_(due))
+            .with_for_update(key_share=True, skip_locked=True))).scalars())
+        for agent_id in busy:
+            held.pop(agent_id, None)
+
     await expire_cancels(session, [t for ts in held.values() for t in ts], now)
+
+    # An nmap run far past its limit: an older ghost that was never told one, or
+    # one that lost the task. Twice the limit, because a dual-stack task runs two.
+    for ts in held.values():
+        for t in list(ts):
+            started = _aware(t.started_at)
+            if (t.kind != "nmap" or t.status not in _IN_FLIGHT or started is None
+                    or t.cancel_requested_at is not None):
+                continue
+            allowed = 2 * nmaptimeout.limit(_task_args(t)) + 600
+            if (now - started).total_seconds() <= allowed:
+                continue
+            if not await _lock_if_free(session, t):
+                continue
+            # Read again under the lock: it may have been released and started
+            # afresh since the list was loaded.
+            started = _aware(t.started_at)
+            if started is None or (now - started).total_seconds() <= (
+                    2 * nmaptimeout.limit(_task_args(t)) + 600):
+                continue
+            if t.status in _IN_FLIGHT and t.cancel_requested_at is None:
+                # Stopped first: a replacement beside a live scan doubles the
+                # traffic. What it had comes back with the report.
+                t.cancel_requested_at = now
+                t.cancel_acked_at = None
+                t.error = f"{TIMING_OUT}; stopping it on the ghost"
+                freed += 1
 
     # A claim with no holder at all. The two release paths are both
     # driven by a heartbeat -- this one by another agent's, the
@@ -1412,7 +1523,7 @@ async def reap_lost(session: AsyncSession, project_id: int,
     #: of a heartbeat, and this runs on every beat of every agent.
     going_down: list[Agent] = []
     for a in agents:
-        if a.id == except_agent:
+        if a.id == except_agent or a.id in busy:
             continue
         # Without anything expire_cancels just closed out: it is not in
         # flight any more, and counting it would call the agent busy.
@@ -3702,6 +3813,8 @@ async def create_task(agent_id: int, body: TaskIn,
             if ca:
                 task_args.update(ca)
                 break
+    if body.kind == "nmap":
+        task_args = {**task_args, "addressed_to": a.id}
     t = AgentTask(agent_id=a.id, project_id=pr.id, requested_by=user.id,
                   kind=body.kind,
                   args=json.dumps(task_args),
@@ -4022,6 +4135,8 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
         h = host_of(subject) or subject.lower()
         if creds_by_host.get(h):
             task_args.update(creds_by_host[h])
+        if agent and kind == "nmap":
+            task_args["addressed_to"] = agent.id
         t = AgentTask(
             agent_id=agent.id if agent else None, project_id=pr.id,
             requested_by=user.id, kind=kind,
@@ -5159,7 +5274,7 @@ async def _cancel_one(session: AsyncSession, t: AgentTask,
     had a cancel against it, which is answered and not re-audited.
     Raises 409 for a task that has already finished.
     """
-    if t.kind == "browser_replay":
+    if t.kind in ("browser_replay", "nmap"):
         await session.refresh(t, with_for_update=True)
     args = json.loads(t.args) if t.args else {}
     out = {"task_id": t.id, "kind": t.kind,
@@ -5187,6 +5302,8 @@ async def _cancel_one(session: AsyncSession, t: AgentTask,
             return {**out, "was": "running", "state": "cancelled"}
         a = await session.get(Agent, t.agent_id)
         out["agent"] = a.name if a is not None else None
+        if _timing_out(t):
+            t.error = None          # the operator's cancel: nothing queued again
         if t.cancel_requested_at is not None:
             return {**out, "was": "running", "state": "cancelling",
                     "repeat": True}
@@ -6754,6 +6871,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # queued before this existed gets it as well. See
             # `nmap_skip_discovery` for why, and for the opt-out.
             targs = nmap_skip_discovery(targs)
+            targs = {**targs, "timeout_seconds": nmaptimeout.limit(targs)}
         if t.kind in UA_KINDS and not targs.get("user_agent"):
             # Filled in at hand-over for the same reason as the two
             # above: the engagement's attribution string as it stands
@@ -7448,6 +7566,31 @@ async def submit_result(task_id: int, body: ResultIn,
             "error": browserkinds.task_note(body.status, body.error),
         })
     now = datetime.now(UTC)
+    if t.kind == "nmap":
+        # Two reports, or a report and the sweep, must not both split it.
+        # The ghost's row first, the order a heartbeat takes them in.
+        await session.refresh(a, with_for_update={"key_share": True})
+        await session.refresh(t, with_for_update=True)
+        if t.agent_id != a.id:
+            raise HTTPException(404, "no such task for this agent")
+    if (t.status == "failed" and (t.error or "").startswith(SPLIT_MARK)
+            and body.status != "done"):
+        # Already queued again. A first report with finished hosts in it is
+        # still kept and imported; anything after that changes nothing.
+        a.last_seen = now
+        xml, _ = nmaptimeout.salvage(body.output or "")
+        kept = bool(xml) and not (t.output or "").strip()
+        if kept:
+            t.output = xml
+            t.import_state = "pending"
+        await session.commit()
+        if kept:
+            from .. import importwork
+            importwork.worker.wake()
+        return {"ok": True, "imported": None, "discarded": not kept}
+    timing_out = _timing_out(t)
+    if timing_out and body.status != "done":
+        t.cancel_requested_at = t.cancel_acked_at = None
     if t.status == "cancelled" and t.cancel_requested_at is not None:
         # Already closed out by the server: the ghost did not say it had
         # stopped within CANCEL_ACK_GRACE. Answered 200 rather than 404
@@ -7472,18 +7615,19 @@ async def submit_result(task_id: int, body: ResultIn,
     #   not counted against the task or the ghost: the operator wanted it
     #   stopped, and requeueing would start it again on another ghost.
     cancel_wanted = t.cancel_requested_at is not None
-    stopped = body.status == "cancelled" or (
+    stopped = (body.status == "cancelled" and not timing_out) or (
         cancel_wanted and body.status != "done")
     finished_anyway = cancel_wanted and body.status == "done"
 
     requeued = False
+    partial = False
     no_runner = (body.status != "done"
                  and NO_RUNNER_MARK in (body.error or "")
-                 and can_requeue)
+                 and can_requeue and not timing_out)
     interrupted = (_interrupted(body.status, body.error)
-                   and can_requeue)
+                   and can_requeue and not timing_out)
     oom = (body.status != "done" and bool(body.oom)
-           and can_requeue)
+           and can_requeue and not timing_out)
     if stopped:
         t.status = "cancelled"
         t.finished_at = now
@@ -7556,6 +7700,15 @@ async def submit_result(task_id: int, body: ResultIn,
                        f"it stopped {t.interruptions} times with this task in "
                        f"flight -- it may be what is killing them; restart "
                        f"it by hand to try again]")[:4000]
+    elif timing_out or (not (no_runner or interrupted or oom)
+                        and _timed_out(t, body.error or "", body.resource)):
+        t.output, done_hosts = nmaptimeout.salvage(body.output or "")
+        partial = bool(t.output)
+        if partial and t.import_as:
+            # Owed in the same commit as the output: a restart before the
+            # import then loses nothing, and a resend finds it already owed.
+            t.import_state = "pending"
+        await _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
     elif oom:
         # The kernel killed the scanner for memory. Not an attempt --
         # see _oom_result.
@@ -7831,6 +7984,10 @@ async def submit_result(task_id: int, body: ResultIn,
             resolved = {"error": "could not be applied; see the server log"}
         imported = {**(imported or {}), "lookup": resolved}
 
+    if partial and t.import_state == "pending":
+        from .. import importwork
+        importwork.worker.wake()
+        imported = {**(imported or {}), "deferred": True}
     if t.status == "done" and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         from .. import importwork
