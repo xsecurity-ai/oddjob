@@ -49,13 +49,23 @@ def files(folder: Path):
         yield rel.as_posix(), path
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the token wherever it pointed."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def call(server: str, token: str, query: dict, data: bytes | None = None) -> dict:
     request = urllib.request.Request(
         f"{server.rstrip('/')}/api/decepticon/ingest?{urllib.parse.urlencode(query)}",
         data=data, method="GET" if data is None else "POST",
         headers={"Authorization": f"Bearer {token}",
                  "Content-Type": "application/octet-stream"})
-    with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
+    with _OPENER.open(request, timeout=120) as response:  # noqa: S310
         return json.load(response)
 
 

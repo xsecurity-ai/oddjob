@@ -79,3 +79,8 @@ def test_tokens_are_blanked_and_only_this_machine_may_use_plain_http():
     assert client.safe_server("http://127.0.0.1:8000") and client.safe_server("https://a.example")
     for url in ("http://localhost.acme.example", "http://127.0.0.1.acme.example", "ftp://x"):
         assert not client.safe_server(url), url
+
+
+def test_a_redirect_is_not_followed_with_the_token():
+    handler = client._NoRedirect()
+    assert handler.redirect_request(None, None, 302, "Found", {}, "http://elsewhere.example") is None
