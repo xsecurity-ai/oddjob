@@ -33,3 +33,11 @@ def test_timeline_fast_count_only_for_kind_filters_it_can_push_down():
     eq = '[{"field":"kind","op":"=","value":"scan"}]'
     assert _kind_pushdown(eq, "and") == {"scan"} and _only_kind_filters(eq)
     assert not _only_kind_filters('[{"field":"kind","op":"!=","value":"scan"}]')
+
+
+def test_or_logic_has_no_pushdown():
+    from app.routers.timeline import _kind_pushdown
+
+    two = ('[{"field":"kind","op":"=","value":"scan"},'
+           '{"field":"kind","op":"=","value":"finding"}]')
+    assert _kind_pushdown(two, "or") is None

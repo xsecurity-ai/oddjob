@@ -225,7 +225,8 @@ async def timeline(
     # The common case -- no search, nothing filtered but the kind -- is
     # answered without reading every row: each source contributes only
     # its own newest offset+limit, which is all the page can contain.
-    fast = not (q or "").strip() and _only_kind_filters(filters)
+    fast = (not (q or "").strip() and _only_kind_filters(filters)
+            and (logic == "and" or keep is not None or not (filters or "").strip()))
     direction = (lambda c: c.desc()) if order == "desc" else (lambda c: c.asc())
     parts = []
     for s in srcs.values():
