@@ -1269,6 +1269,15 @@ async def review_report(report_id: int, body: ReviewReport,
                                   "approve" if body.approved else "revoke")
 
 
+async def request_review(session: AsyncSession, user: User, report_id: int) -> ReportOut:
+    """Note that this revision is ready for a reviewer. Approves nothing."""
+    report, pr = await _project_for_report(session, user, "user", report_id, lock=True)
+    _legacy_guard(report)
+    if await _current_revision(session, report) is None:
+        raise HTTPException(409, "this report has nothing to review")
+    return await _record_decision(session, report, pr, user, "review_requested")
+
+
 @router.post("/{report_id}/share", response_model=ReportOut)
 async def share_report(report_id: int, body: ShareReport,
                         user: User = Depends(_interactive_user),

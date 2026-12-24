@@ -1604,16 +1604,26 @@ async def report_thread_reply(session, authz, report_id: int, text: str,
 
     from fastapi import HTTPException
 
+    from .routers.reports import request_review
     from .routers.reports_draft import revise_report
 
     request = re.sub(r"<@[A-Z0-9]+>", "", text or "").strip()
     if not request or request.lower() in ("help", "?"):
         return ("Reply with what to change in this draft (for example \"tighten the "
                 "summary\" or \"put the high-severity items first\"); each reply "
-                "saves a new revision.")
+                "saves a new revision. Reply `final` to ask for review.")
     if not _need(authz.role, "user"):
         return "Editing a report needs the *user* role on this project."
     try:
+        if request.lower().strip(" .!`*_") == "final":
+            from .models import User
+
+            user = await session.get(User, authz.user.id)
+            out = await request_review(session, user, report_id)
+            if out.review_state == "approved":
+                return f"Revision {out.revision} is already approved."
+            return (f"Revision {out.revision} is marked for review. "
+                    "A reviewer approves it in Oddjob.")
         detail = await revise_report(report_id, request, authz.user.id, session)
     except HTTPException as e:
         detail_text = e.detail if isinstance(e.detail, str) else (
