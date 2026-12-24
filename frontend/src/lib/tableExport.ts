@@ -12,6 +12,7 @@ const PAGE = 500
 /** Every row behind a paged listing, not the page on screen. */
 export async function allPages<T>(
   fetchPage: (limit: number, offset: number) => Promise<{ items: T[]; total?: number | null }>,
+  size = PAGE,
 ): Promise<T[]> {
   const out: T[] = []
   // A row arriving between two requests pushes one already read onto the next
@@ -20,7 +21,7 @@ export async function allPages<T>(
   const seen = new Set<unknown>()
   let offset = 0
   for (;;) {
-    const { items, total } = await fetchPage(PAGE, offset)
+    const { items, total } = await fetchPage(size, offset)
     offset += items.length
     for (const item of items) {
       const row = item as { id?: unknown; vuln_id?: unknown; key?: unknown }
@@ -28,7 +29,7 @@ export async function allPages<T>(
       if (id == null || !seen.has(id)) { seen.add(id); out.push(item) }
     }
     // A short page ends it too: a total can move while the pages are read.
-    if (!items.length || (total != null ? offset >= total : items.length < PAGE)) return out
+    if (!items.length || (total != null ? offset >= total : items.length < size)) return out
   }
 }
 

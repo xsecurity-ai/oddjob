@@ -3293,7 +3293,10 @@ export const api = {
   /** Every task on the engagement, newest first. The per-agent list
    *  answers "what has this scanner done"; this answers "what is
    *  happening here", which is the question with a queue in it. */
-  ghostTasks: (project: string, page: { limit?: number; offset?: number } = {}) =>
+  ghostTaskCounts: (project: string) =>
+    req<Record<string, number>>('/api/ghosts/tasks/counts' + qs({ project })),
+  ghostTasks: (project: string, page: { limit?: number; offset?: number
+                                        state?: string; per_state?: number } = {}) =>
     req<GhostTaskRow[]>('/api/ghosts/tasks' + qs({ project, ...page })),
 
   /** One task with its raw tool output and import result. The tasks

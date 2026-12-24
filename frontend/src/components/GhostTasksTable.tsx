@@ -1,6 +1,6 @@
 import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState } from 'react'
-import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Tooltip, alpha } from '@mui/material'
+import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Tooltip, alpha , Stack } from '@mui/material'
 import ReplayIcon from '@mui/icons-material/ReplayOutlined'
 import MoreVertIcon from '@mui/icons-material/MoreVertOutlined'
 import StopIcon from '@mui/icons-material/StopCircleOutlined'
@@ -292,9 +292,19 @@ export function GhostTasksTable({ project }: { project: string }) {
   const [selectedTask, setSelectedTask] = useState<number | null>(null)
   const [menu, setMenu] = useState<{ row: GhostTaskRow; anchor: MenuAnchor } | null>(null)
 
+  // Which state is being looked at; null is a slice of every one. The server
+  // picks the rows: a queue of thousands would otherwise fill the whole answer
+  // and nothing finished would ever appear.
+  const [state, setState] = useState<string | null>(null)
+  const counts = useQuery({
+    queryKey: ['ghost-tasks', project, 'counts'],
+    queryFn: () => api.ghostTaskCounts(project),
+    refetchInterval: 5000,
+  })
+  const total = Object.values(counts.data ?? {}).reduce((a, b) => a + b, 0)
   const q = useQuery({
-    queryKey: ['ghost-tasks', project],
-    queryFn: () => api.ghostTasks(project),
+    queryKey: ['ghost-tasks', project, state],
+    queryFn: () => api.ghostTasks(project, state ? { state, limit: 1000 } : { per_state: 200 }),
     // Tasks move between states on their own as agents pick them up
     // and report back, so a table that only refreshed on navigation
     // would be describing a fleet that had moved on.
@@ -461,7 +471,23 @@ export function GhostTasksTable({ project }: { project: string }) {
         // above it.
         tableId="ghost-tasks"
         exportAll={() => allPages(async (limit, offset) => ({
-          items: await api.ghostTasks(project, { limit, offset }) }))}
+          items: await api.ghostTasks(project, { limit, offset, state: state ?? undefined }) }), 5000)}
+        note={counts.data && (q.data?.length ?? 0) < (state ? counts.data[state] ?? 0 : total)
+          ? `newest ${q.data?.length ?? 0}${state ? '' : ' (up to 200 of each status)'} of `
+            + `${(state ? counts.data[state] ?? 0 : total).toLocaleString()} tasks` : undefined}
+        extraActions={
+          <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap' }}>
+            {[null, 'awaiting', 'in progress', 'cancelling', 'complete', 'failed', 'cancelled']
+              .filter((s) => s === null || s === state || (counts.data?.[s] ?? 0) > 0)
+              .map((s) => (
+                <Chip key={s ?? 'all'} size="small" clickable aria-pressed={state === s}
+                  variant={state === s ? 'filled' : 'outlined'}
+                  label={`${s ?? 'all'} ${(s ? counts.data?.[s] ?? 0 : total).toLocaleString()}`}
+                  onClick={() => setState(s)}
+                  sx={{ height: 22, fontSize: 11, color: s ? STATE_COLOR[s] : neon.text }} />
+              ))}
+          </Stack>
+        }
         rows={q.data ?? []}
         columns={columns as ColumnDef[]}
         loading={q.isLoading}
