@@ -1089,6 +1089,19 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     now = datetime.now(UTC)
 
     where = {"file_path": f.path[:1024], "line_number": f.line}
+    # A row already diverged (#58) has a title naming some other file than
+    # its description. It is ours to repair if what follows the rule is a
+    # file we really hold; a person's wording is not one.
+    prefix = f"{f.rule} in "
+    repair: str | None = None
+    had = (await session.execute(select(Vuln.title, Vuln.file_path).where(
+        Vuln.target_id == target_id, Vuln.external_id == eid))).first()
+    if had and had.file_path is None and had.title.startswith(prefix):
+        held = await session.scalar(select(WebAssetFile.id).where(
+            WebAssetFile.project_id == select(Target.project_id).where(
+                Target.id == target_id).scalar_subquery(),
+            WebAssetFile.path == had.title[len(prefix):]).limit(1))
+        repair = had.title if held is not None else None
 
     def _amend(v: Vuln) -> None:
         # One finding can be seen in many files (a secret is keyed on its
@@ -1098,11 +1111,12 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         # Rows from before `file_path` was filled name it in the description.
         previous = v.file_path or re.sub(
             r":\d+$", "", (v.description or "").rpartition("\n\nFile: ")[2])
-        suffix = f" in {f.path}"
-        if f.title.endswith(suffix) and previous:
-            stem = f.title[:-len(suffix)]
-            if v.title == f"{stem} in {previous}"[:1000]:
-                v.title = f.title[:1000]
+        # Scanners that name the file in the title all do it this way,
+        # cut at the column's length.
+        if f.title == f"{prefix}{f.path}"[:1000] and (
+                v.title == repair
+                or (previous and v.title == f"{prefix}{previous}"[:1000])):
+            v.title = f.title
         v.description = body[:8000]
         v.file_path, v.line_number = where["file_path"], where["line_number"]
         # An operator's severity stands (#526).

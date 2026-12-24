@@ -12,7 +12,7 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 
 from app import assetscan, assetwork
 from app.db import DATABASE_URL, engine
-from app.models import Base, Project, Target, Vuln
+from app.models import Base, Project, Target, Vuln, WebAsset, WebAssetFile
 
 
 def _seen(path, line):
@@ -47,6 +47,20 @@ async def test_a_later_sighting_moves_every_part_of_the_location():
             assert (v.title, v.file_path, v.line_number) == ("Box in b.js", "b.js", 9)
             assert f"{url}b.js\n\nFile: b.js:9" in v.description
             odd = "src/log in handler.js"
+            await assetwork._file_vuln(s, tg.id, _seen(odd, 2), url + "h.js")
+            assert v.title == f"Box in {odd}"
+            long = "m/" + "x" * 1200 + ".js"
+            await assetwork._file_vuln(s, tg.id, assetwork._reseat(_seen("t", 4), long), url)
+            assert v.title == f"Box in {long}"[:1000]
+            # Already diverged before this change: the title's file is held.
+            asset = WebAsset(project_id=pr.id, url=url + "a.js", host=tg.host,
+                             name="a")
+            s.add(asset)
+            await s.flush()
+            s.add(WebAssetFile(asset_id=asset.id, project_id=pr.id, origin="served",
+                               path="a.js", body="x", sha256="0" * 64, bytes=1))
+            v.title, v.file_path = "Box in a.js", None
+            await s.flush()
             await assetwork._file_vuln(s, tg.id, _seen(odd, 2), url + "h.js")
             assert v.title == f"Box in {odd}"
             v.title = f"Box in {odd} (test credential)"
