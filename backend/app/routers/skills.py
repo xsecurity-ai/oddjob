@@ -156,6 +156,13 @@ class Run(BaseModel):
     confirm: bool = False
 
 
+def _targets(kind: str, host: str) -> list[str]:
+    """A browser only opens URLs; a bare host is tried both ways."""
+    if kind == "screenshot" and "://" not in host:
+        return [f"https://{host}", f"http://{host}"]
+    return [host]
+
+
 async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
                     body: Run, via: str) -> dict:
     """Queue a skill's Ghost tasks for one host at the top priority band.
@@ -211,7 +218,7 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
                                "error": f"{kind} {NEEDS_INPUT[kind]}"})
                 continue
             try:
-                task = TaskIn(kind=kind, args={"targets": [body.host]},
+                task = TaskIn(kind=kind, args={"targets": _targets(kind, body.host)},
                               priority=PRIORITY_CRITICAL)
                 # A rule on tasking holds here too, or a skill is a way round it.
                 decision = await approvals.decide(

@@ -246,7 +246,11 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
             if (window.confirm(`Delete the skill ${slug}? This cannot be undone.`)) remove.mutate()
           }}>Delete skill</Button>
           {file !== 'SKILL.md' && <Button color="error" onClick={() => {
-            if (window.confirm(`Delete ${file}?`)) { save.mutate({ [file]: null }); setFile('SKILL.md') }
+            if (window.confirm(`Delete ${file}?`)) {
+              // Moved only once it is gone: a failed delete keeps the draft
+              // with the file it belongs to.
+              save.mutate({ [file]: null }, { onSuccess: () => setFile('SKILL.md') })
+            }
           }}>Delete file</Button>}
           <Box sx={{ flex: 1 }} />
           <Button variant="contained" disabled={draft === null || save.isPending}

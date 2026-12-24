@@ -1222,6 +1222,11 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 		// done is "we looked and found nothing" for the half that
 		// never ran.
 		if rr.code != 0 || rr.err != nil {
+			// The first leg's time limit still happened, and the server
+			// queues what is left on the strength of it.
+			if r.timedOut && !rr.cancelled && rr.killed == nil {
+				rr.timedOut, rr.err = true, r.err
+			}
 			r = rr
 		} else {
 			r.stderr += rr.stderr

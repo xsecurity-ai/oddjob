@@ -271,6 +271,9 @@ async def expire_cancels(
         if _timing_out(t):
             if await _lock_if_free(session, t) and cancelling(t) and _timing_out(t):
                 t.cancel_requested_at = t.cancel_acked_at = None
+                # Whatever is on the row is an earlier attempt's, and would
+                # pass for this one's report when that arrives late.
+                t.output = None
                 await _requeue_rest(session, t, set(), now, "no report from the ghost")
                 out.append(t)
             continue

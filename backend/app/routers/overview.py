@@ -118,7 +118,8 @@ async def overview(project: str | None = None,
     # A shared target is found from every project it belongs to.
     shares: dict[int, list[int]] = {}
     for tid, pid in (await session.execute(
-            select(TargetShare.target_id, TargetShare.project_id))).all():
+            select(TargetShare.target_id, TargetShare.project_id)
+            .where(TargetShare.target_id.in_({r[0] for r in located})))).all():
         shares.setdefault(tid, []).append(pid)
     #: (project, hostname or address) -> where it is
     where: dict[tuple[int, str], tuple[float, float]] = {}

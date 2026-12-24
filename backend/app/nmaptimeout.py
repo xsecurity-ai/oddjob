@@ -30,6 +30,12 @@ _TAKES_VALUE = frozenset((
     "--source-port", "--proxies", "--proxy", "--stylesheet", "--script-args-file",
     "--script-help", "--datadir", "--servicedb", "--versiondb", "--resume",
     "--spoof-mac", "--data-string", "--interface",
+    "--scan-delay", "--max-scan-delay", "--host-timeout", "--script-timeout",
+    "--min-rtt-timeout", "--max-rtt-timeout", "--initial-rtt-timeout", "--stats-every",
+    "--min-rate", "--max-rate", "--max-retries", "--min-hostgroup", "--max-hostgroup",
+    "--min-parallelism", "--max-parallelism", "--version-intensity", "--top-ports",
+    "--port-ratio", "--exclude-ports", "--data", "--data-length", "--ttl", "--mtu",
+    "--ip-options", "-p",
     "-D", "-S", "-g", "-e", "-b", "-sI", "-iL", "-oN", "-oX", "-oG", "-oA"))
 _NAME = re.compile(r'<(?:address addr|hostname name)="([^"]+)"')
 

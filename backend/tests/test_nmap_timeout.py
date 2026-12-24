@@ -96,3 +96,8 @@ def test_udp_in_extra_gets_the_udp_limit():
 def test_two_families_are_two_runs():
     assert n.legs({"targets": ["192.0.2.1", "2001:db8::1"]}) == 2
     assert n.legs({"targets": ["192.0.2.1", "a.acme.example"]}) == 1
+
+
+def test_timing_values_are_not_targets():
+    args = {"targets": ["192.0.2.1", "192.0.2.2"], "extra": "--scan-delay 0.5s -T4"}
+    assert all(a["extra"] == args["extra"] for a in n.narrow(args, set()))
