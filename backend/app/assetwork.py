@@ -1091,13 +1091,19 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     where = {"file_path": f.path[:1024], "line_number": f.line}
 
     def _amend(v: Vuln) -> None:
-        v.description = body[:8000]
         # One finding can be seen in many files (a secret is keyed on its
         # value), so the title, URL, file and line all move together to the
-        # latest sighting. A title somebody rewrote is left alone.
-        stem, sep, _ = f.title.rpartition(" in ")
-        if sep and v.title.startswith(stem + sep):
-            v.title = f.title[:1000]
+        # latest sighting. Only the exact title generated for the previous
+        # file is replaced; anything a person changed is left alone.
+        # Rows from before `file_path` was filled name it in the description.
+        previous = v.file_path or re.sub(
+            r":\d+$", "", (v.description or "").rpartition("\n\nFile: ")[2])
+        suffix = f" in {f.path}"
+        if f.title.endswith(suffix) and previous:
+            stem = f.title[:-len(suffix)]
+            if v.title == f"{stem} in {previous}"[:1000]:
+                v.title = f.title[:1000]
+        v.description = body[:8000]
         v.file_path, v.line_number = where["file_path"], where["line_number"]
         # An operator's severity stands (#526).
         scanner_says(v, _severity_floor(f.severity))

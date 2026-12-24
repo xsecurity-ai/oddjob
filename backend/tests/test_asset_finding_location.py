@@ -41,13 +41,17 @@ async def test_a_later_sighting_moves_every_part_of_the_location():
             await s.flush()
             url = "https://app.acme.example/"
             await assetwork._file_vuln(s, tg.id, _seen("a.js", 3), url + "a.js")
-            await assetwork._file_vuln(s, tg.id, _seen("b.js", 9), url + "b.js")
             v = (await s.execute(select(Vuln))).scalar_one()
+            v.file_path = None                    # a row from before the column
+            await assetwork._file_vuln(s, tg.id, _seen("b.js", 9), url + "b.js")
             assert (v.title, v.file_path, v.line_number) == ("Box in b.js", "b.js", 9)
             assert f"{url}b.js\n\nFile: b.js:9" in v.description
-            v.title = "Renamed by hand"
+            odd = "src/log in handler.js"
+            await assetwork._file_vuln(s, tg.id, _seen(odd, 2), url + "h.js")
+            assert v.title == f"Box in {odd}"
+            v.title = f"Box in {odd} (test credential)"
             await assetwork._file_vuln(s, tg.id, _seen("c.js", 1), url + "c.js")
-            assert v.title == "Renamed by hand" and v.file_path == "c.js"
+            assert v.title.endswith("(test credential)") and v.file_path == "c.js"
     finally:
         await isolated.dispose()
         async with engine.begin() as conn:
