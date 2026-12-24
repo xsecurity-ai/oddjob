@@ -14,7 +14,8 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .lookups import parse_records
@@ -61,21 +62,19 @@ async def store(session: AsyncSession, project_id: int, output: str | None) -> i
         )).scalars().first()
         if t is None:
             continue
-        have = {(r.rtype, r.name, r.value_sha): r for r in (await session.execute(
-            select(DnsRecord).where(DnsRecord.target_id == t.id))).scalars()}
+        rows: dict[tuple, dict] = {}
         for rtype, name, value, ttl in recs:
-            key = (rtype, name, _sha(value))
-            row = have.get(key)
-            if row is None:
-                row = DnsRecord(target_id=t.id, rtype=rtype, name=name, value=value,
-                                value_sha=key[2], ttl=ttl, first_seen=now, last_seen=now)
-                session.add(row)
-                have[key] = row
-            else:
-                row.last_seen = now
-                if ttl is not None:
-                    row.ttl = ttl
+            rows[(rtype, name, _sha(value))] = {
+                "target_id": t.id, "rtype": rtype, "name": name, "value": value,
+                "value_sha": _sha(value), "ttl": ttl, "first_seen": now, "last_seen": now}
             n += 1
+        # An upsert, because two results can record the same name at once.
+        # Sorted, so two of them take the row locks in one order.
+        stmt = insert(DnsRecord).values([rows[k] for k in sorted(rows)])
+        await session.execute(stmt.on_conflict_do_update(
+            constraint="uq_dns_record",
+            set_={"last_seen": stmt.excluded.last_seen,
+                  "ttl": func.coalesce(stmt.excluded.ttl, DnsRecord.ttl)}))
     return n
 
 
