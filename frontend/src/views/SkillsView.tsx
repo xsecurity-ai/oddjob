@@ -165,7 +165,7 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
   const editable = siteAdmin && !!skill.data?.custom
   const save = useMutation({
     mutationFn: (change: Record<string, string | null>) => rewrite(slug, change),
-    onSuccess: () => { setDraft(null); setNewFile(''); return onChanged() } })
+    onSuccess: () => { setDraft(null); setNewFile(''); void onChanged() } })
   const see = useMutation({
     mutationFn: (v: { for_agent: boolean; for_mcp: boolean }) =>
       put(`${at(slug)}/visibility`, v),
