@@ -1063,8 +1063,8 @@ print("-- moving the destination forgets the old verification --")
 st, _ = call("/api/projects/GHOST/slack", "PUT",
              {"channel": "eng-ghost-moved"}, token=admin)
 st, p = call("/api/projects/GHOST", token=admin)
-check("a new channel name is unknown, not inherited as present",
-      p.get("slack_channel_state") == "unknown",
+check("a new channel name is looked up, not inherited as present",
+      p.get("slack_channel_state") == "missing",
       str(p.get("slack_channel_state")))
 check("and the project is no longer claimed to be live",
       p.get("slack_active") is False, str(p.get("slack_active")))

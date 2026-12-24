@@ -1948,11 +1948,8 @@ async def write_slack_config(body: SlackConfigIn,
     if not body.create and pr.slack_channel_id is None and not pr.slack_disabled:
         await slack.refresh_channels(session, [pr])
         await session.refresh(pr)
-        if pr.slack_channel_id is None:
-            # Not there yet is still "unknown" after an edit, not "missing".
-            _forget_channel(pr)
-            await session.commit()
-            await session.refresh(pr)
+    # Other browsers cache who to ask about joining; tell them it changed.
+    await broker.publish("projects", action="update", project=pr.code)
 
     out = await _slack_config(session, pr)
     if body.create:

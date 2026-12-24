@@ -20,8 +20,8 @@ import { neon, glow } from '../theme'
  */
 export function ProjectSlackCard({ project }: { project: string }) {
   const qc = useQueryClient()
-  const { canWrite } = useAuth()
-  const writable = canWrite(project)
+  const { isAdmin } = useAuth()
+  const writable = isAdmin(project)          // what the PUT requires
 
   const { data, isLoading } = useQuery({
     queryKey: ['project-slack', project],
