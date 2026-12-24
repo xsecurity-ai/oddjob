@@ -25,3 +25,11 @@ async def test_triage_param_and_equals_sign():
                       {"filters": '[{"field":"triage","op":"=","value":"needs_investigating"}]'}):
             got = (await web.get("/api/vulns", params={"project": "TRI", **extra})).json()
             assert got["total"] == 1 and got["items"][0]["id"] != first, extra
+
+
+def test_timeline_fast_count_only_for_kind_filters_it_can_push_down():
+    from app.routers.timeline import _kind_pushdown, _only_kind_filters
+
+    eq = '[{"field":"kind","op":"=","value":"scan"}]'
+    assert _kind_pushdown(eq, "and") == {"scan"} and _only_kind_filters(eq)
+    assert not _only_kind_filters('[{"field":"kind","op":"!=","value":"scan"}]')

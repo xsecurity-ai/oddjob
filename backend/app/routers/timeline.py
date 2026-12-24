@@ -161,7 +161,7 @@ def _kind_pushdown(raw: str | None, logic: str) -> set[str] | None:
         if not isinstance(it, dict) or it.get("field") != "kind":
             continue
         op, v = it.get("op") or it.get("operator"), it.get("value")
-        if op in ("is", "equals") and v not in (None, ""):
+        if op in ("is", "equals", "=") and v not in (None, ""):
             vals = {str(v).lower()}
         elif op == "isAnyOf" and isinstance(v, list) and v:
             vals = {str(x).lower() for x in v}
@@ -176,7 +176,10 @@ def _only_kind_filters(raw: str | None) -> bool:
         items = json.loads(raw) if (raw or "").strip() else []
     except ValueError:
         return False
-    return all(isinstance(i, dict) and i.get("field") == "kind" for i in items)
+    # Only what `_kind_pushdown` can express, or `total` counts excluded rows.
+    return all(isinstance(i, dict) and i.get("field") == "kind"
+               and (i.get("op") or i.get("operator")) in ("is", "equals", "=", "isAnyOf")
+               for i in items) and (not items or _kind_pushdown(raw, "and") is not None)
 
 
 async def _subjects(session: AsyncSession, ids: list[int]) -> dict[int, str]:
