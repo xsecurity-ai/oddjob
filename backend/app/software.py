@@ -584,8 +584,17 @@ def _untouched(d: Deployment) -> bool:
             and all(a.filename == "README.md" and not a.content for a in i.artifacts))
 
 
+def _pristine(e: Evidence) -> bool:
+    """Exactly as `add_observation` wrote it: its id still matches its content."""
+    return (e.id == observation_id(e.source, e.applies_to, e.detail, e.recorded_at)
+            and e.title == e.source and e.kind == "observation" and not e.artifact)
+
+
 def _as_imported(d: Deployment, evidence: dict[str, Evidence]) -> bool:
-    """The version is still one the import wrote, not somebody's correction."""
+    """Endpoint and version are still what the import wrote, not a correction."""
+    if d.id != "dep-" + _digest(d.endpoint) or any(
+            evidence[i].applies_to != d.endpoint for i in d.evidence_ids if i in evidence):
+        return False
     return d.version == "Unknown" or any(
         f"; version {d.version}. Not independently verified." in evidence[i].claim
         for i in d.evidence_ids if i in evidence)
@@ -632,8 +641,8 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
         if row is None:
             continue
         doc = await parse_dossier(row.document)
-        junk = {e.id for e in doc.evidence if e.source in bad
-                or (e.source in listed and not e.detail.startswith(_SPLIT))}
+        junk = {e.id for e in doc.evidence if _pristine(e) and (
+            e.source in bad or (e.source in listed and not e.detail.startswith(_SPLIT)))}
         by_id = {e.id: e for e in doc.evidence}
         drop = [d for d in doc.deployments
                 if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)

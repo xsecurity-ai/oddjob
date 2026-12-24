@@ -41,3 +41,24 @@ def test_a_corrected_version_protects_the_row():
     assert _as_imported(row, by_id)
     row.version = "9.9"
     assert not _as_imported(row, by_id)
+
+
+def test_only_what_the_importer_wrote_is_prunable():
+    from app.software import (
+        Dossier,
+        _as_imported,
+        _pristine,
+        add_observation,
+        utcnow,
+    )
+
+    doc = Dossier(name="accordion")
+    add_observation(doc, "https://a.acme.example/a.js", None, "Web asset 1", utcnow(), "seen")
+    doc = Dossier.model_validate_json(doc.model_dump_json())    # as stored
+    evidence, row = doc.evidence[0], doc.deployments[0]
+    by_id = {evidence.id: evidence}
+    assert _pristine(evidence) and _as_imported(row, by_id)
+    evidence.detail += " Confirmed by hand."
+    assert not _pristine(evidence)
+    row.endpoint = "https://b.acme.example/a.js"
+    assert not _as_imported(row, by_id)
