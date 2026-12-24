@@ -162,7 +162,7 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
     test that proves it.
     """
     seen: dict[tuple, _Seen] = {}
-    exact: dict[tuple, list[_Seen]] = {}
+    exact: dict[tuple, dict[tuple, _Seen]] = {}
 
     def take(host, port, endpoint, name, version, kind, observed, source, *,
              cpes=None, banner=None, rank=None, service_name=None, tunnel=None,
@@ -189,10 +189,17 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
         if fine:
             old.versions_seen.add(fine)
         if (fine and not norm.major_only(fine) and kind not in _UNFILED_SOURCES
-                and cand.confidence in _FILED_CONFIDENCE):
-            # Every precise report per major: which of them is current depends
-            # on the bare major that wins, known once everything is seen.
-            exact.setdefault((key, _major_key(fine)), []).append(cand)
+                and cand.confidence in _FILED_CONFIDENCE
+                and not norm._before_major("".join(map(str, _major_key(fine))), fine)):
+            # Which of these is current depends on the bare major that wins,
+            # known at the end. The newest per rank is enough for that, so
+            # memory follows the releases rather than the captures. Undated
+            # ones are kept apart: age never rules them out.
+            major = _major_key(fine)
+            slot = (cand.rank, hasattr(cand.observed, "timestamp"))
+            held = exact.setdefault((key, major), {})
+            if slot not in held or _better(cand, held[slot]):
+                held[slot] = cand
 
     def take_obs(o):
         kind = "manual" if o.kind == "service" and o.method == "manual" else o.kind
@@ -259,11 +266,14 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
             else:
                 take(d.host, d.port, d.endpoint, name, None, "registered", d.assessed_at,
                      f"Known Software {rid}")
+    refining = Slicer()
     for key, coarse in list(seen.items()):
+        await refining.tick()
         major = coarse.version.clean
         if not major or not norm.major_only(major):
             continue
-        usable = [c for c in exact.get((key, _major_key(major)), ()) if _refines(c, coarse)]
+        usable = [c for c in exact.get((key, _major_key(major)), {}).values()
+                  if _refines(c, coarse)]
         if usable:
             fine = usable[0]
             for other in usable[1:]:
