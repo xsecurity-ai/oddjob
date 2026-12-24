@@ -18,8 +18,8 @@ from .targetshare import in_project
 from .vulnquery import scanner_says, upsert_vuln
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
-_HOSTNAME = re.compile(
-    r"(?<![\w.-])((?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})(?![\w-])", re.I)
+#: One class, one quantifier: nothing for a crafted file to make it backtrack.
+_WORD = re.compile(r"[\w.-]+")
 #: Kept on a result so the client sends the file again once targets exist.
 UNMATCHED = "no matching target"
 
@@ -33,17 +33,19 @@ def frontmatter(text: str) -> tuple[dict, str]:
     for i, line in enumerate(lines[1:], 1):
         if line.strip() == "---":
             return meta, "\n".join(lines[i + 1:]).strip()
-        m = re.match(r'"?(\w+)"?\s*:\s*(.*)$', line)
-        if m:
+        key, colon, value = line.partition(":")
+        key, value = key.strip().strip('"'), value.strip()
+        if colon and key.isidentifier():
             try:
-                meta[m.group(1)] = json.loads(m.group(2))
+                meta[key] = json.loads(value)
             except ValueError:
-                meta[m.group(1)] = m.group(2).strip()
+                meta[key] = value
     return {}, text
 
 
 async def _targets(session: AsyncSession, pr: Project, text: str) -> list[Target]:
-    names = sorted({m.lower() for m in _HOSTNAME.findall(text)})[:500]
+    words = (w.strip(".-").lower() for w in _WORD.findall(text))
+    names = sorted({w for w in words if "." in w and "_" not in w})[:500]
     if not names:
         return []
     return list((await session.execute(
