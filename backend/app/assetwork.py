@@ -1924,7 +1924,7 @@ async def library_leads(session: AsyncSession, project_id: int,
         select(WebAsset.name, WebAsset.version)
         .where(WebAsset.project_id == project_id,
                WebAsset.name.is_not(None),
-               WebAsset.version.is_not(None))
+               WebAsset.version.is_not(None), WebAsset.version != "")
         .distinct().limit(limit))).all()
 
     out = {"libraries": len(rows), "with_cves": 0, "findings": 0,
