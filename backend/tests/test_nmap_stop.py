@@ -11,11 +11,8 @@ class Session:
     def __init__(self):
         self.added = []
 
-    async def flush(self):
-        pass
-
-    async def refresh(self, row, with_for_update=False):
-        pass
+    async def scalar(self, query):
+        return 1
 
     def add(self, row):
         self.added.append(row)
@@ -40,3 +37,13 @@ def test_an_operators_cancel_queues_nothing():
     session, t = Session(), overdue(None)
     asyncio.run(agents.expire_cancels(session, [t]))
     assert t.status == "cancelled" and not session.added
+
+
+def test_a_row_somebody_else_holds_is_left_for_the_next_beat():
+    class Held(Session):
+        async def scalar(self, query):
+            return None
+
+    session, t = Held(), overdue(f"{agents.TIMING_OUT}; stopping it on the ghost")
+    asyncio.run(agents.expire_cancels(session, [t]))
+    assert t.status == "running" and not session.added

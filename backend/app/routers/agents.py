@@ -269,9 +269,7 @@ async def expire_cancels(
         if asked is None or now - asked < CANCEL_ACK_GRACE:
             continue
         if _timing_out(t):
-            await session.flush()
-            await session.refresh(t, with_for_update=True)
-            if cancelling(t) and _timing_out(t):
+            if await _lock_if_free(session, t) and cancelling(t) and _timing_out(t):
                 t.cancel_requested_at = t.cancel_acked_at = None
                 await _requeue_rest(session, t, set(), now, "no report from the ghost")
                 out.append(t)
@@ -297,6 +295,16 @@ SPLIT_MARK = "ran out of time"
 #: Opens the error of a running task the sweep has asked its ghost to stop for
 #: running too long. Its report, or the cancel grace, queues the rest.
 TIMING_OUT = "past its time limit"
+
+
+async def _lock_if_free(session: AsyncSession, t: AgentTask) -> bool:
+    """Lock and re-read `t`, never waiting: a sweep that waited on a row while
+    holding others could deadlock. Whoever holds it is dealing with it; the next
+    beat looks again."""
+    return await session.scalar(
+        select(AgentTask).where(AgentTask.id == t.id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)) is not None
 
 
 def _timing_out(t: AgentTask) -> bool:
@@ -1442,8 +1450,8 @@ async def reap_lost(session: AsyncSession, project_id: int,
             allowed = 2 * nmaptimeout.limit(_task_args(t)) + 600
             if (now - started).total_seconds() <= allowed:
                 continue
-            await session.flush()
-            await session.refresh(t, with_for_update=True)
+            if not await _lock_if_free(session, t):
+                continue
             if t.status in _IN_FLIGHT and t.cancel_requested_at is None:
                 # Stopped first: a replacement beside a live scan doubles the
                 # traffic. What it had comes back with the report.
@@ -7533,6 +7541,8 @@ async def submit_result(task_id: int, body: ResultIn,
     now = datetime.now(UTC)
     if t.kind == "nmap":
         # Two reports, or a report and the sweep, must not both split it.
+        # The ghost's row first, the order a heartbeat takes them in.
+        await session.refresh(a, with_for_update={"key_share": True})
         await session.refresh(t, with_for_update=True)
         if t.agent_id != a.id:
             raise HTTPException(404, "no such task for this agent")
