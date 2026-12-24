@@ -122,6 +122,10 @@ check("confirmed, it is sent as a PDF", r.status_code == 200 and r.json()["exter
 log = call("/audit/log?action=export.email&limit=100", token=admin).text
 check("sends are audited with the outsider marked", "not a project member" in log, log[:300])
 
+r = call("/api/exports/pdf", "POST", token=admin, body={
+    "title": "tall", "columns": ["a\n" * 200, "b"], "rows": [["x\n" * 200, "y\n" * 2000]]})
+check("a cell of many short lines still fits a page", r.status_code == 200, r.text[:200])
+
 sink.shutdown()
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

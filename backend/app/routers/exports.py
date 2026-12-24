@@ -89,8 +89,10 @@ def to_pdf(t: Table) -> bytes:
     clip = max(60, 2400 // n)
 
     def p(v: str, style=cell):
+        # Line breaks would add height the clip does not count.
+        v = " ".join(v.split())
         v = v if len(v) <= clip else v[:clip] + "…"
-        return Paragraph(escape(v).replace("\n", "<br/>"), style)
+        return Paragraph(escape(v), style)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), title=t.title,

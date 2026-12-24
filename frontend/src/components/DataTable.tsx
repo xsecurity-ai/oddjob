@@ -46,7 +46,7 @@ export function DataTable({
 }: {
   /** For a table whose rows are not flat records, such as a tree: what to
    *  export, in full, in place of the columns. */
-  exportTable?: () => Promise<ExportTable>
+  exportTable?: (matching: <T>(records: T[]) => T[]) => Promise<ExportTable>
   /** Every row behind this table, when `rows` is only part of it: one page
    *  of a server table, or a list the API caps. In server mode it applies
    *  the server query itself; otherwise the table's filters are applied here. */
@@ -239,7 +239,10 @@ export function DataTable({
   }
 
   const getExport = async (): Promise<ExportTable> => {
-    if (exportTable) return exportTable()
+    if (exportTable) {
+      return exportTable(<T,>(records: T[]) =>
+        filterRows(records as Record<string, unknown>[], view.filter, columns) as T[])
+    }
     const cols = shownColumns.filter((c) => view.columns[c.field] !== false)
     let all: readonly any[] = exportAll ? await exportAll() : rows
     // Every match, not the page on screen.

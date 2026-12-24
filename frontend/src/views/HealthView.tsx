@@ -17,7 +17,7 @@
  * row above it, and it should not be a navigation.
  */
 import { ExportMenu } from '../components/ExportMenu'
-import { MAX_SERVER_ROWS, type ExportTable } from '../lib/tableExport'
+import type { ExportTable } from '../lib/tableExport'
 import { useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Collapse, Divider, IconButton,
@@ -392,7 +392,7 @@ async function auditTable(filter: Parameters<typeof api.auditPage>[0]): Promise<
     const page = await api.auditPage({ ...filter, limit: 1000, before })
     rows.push(...page.entries.map(e => AUDIT_COLUMNS.map(c => String(e[c] ?? ''))))
     before = page.next_before ?? undefined
-  } while (before !== undefined && rows.length <= MAX_SERVER_ROWS.csv)
+  } while (before !== undefined)
   return { title: 'audit-log', columns: AUDIT_COLUMNS, rows }
 }
 

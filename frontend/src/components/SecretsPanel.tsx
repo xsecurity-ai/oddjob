@@ -560,13 +560,17 @@ export function SecretsPanel({ project, onFinding, groupBy = 'target' }: {
     <DataTable
       // The rows here are a tree with collapsed branches, so the export is
       // built from the findings themselves. Credential values are left out.
-      exportTable={async () => {
+      exportTable={async (matching) => {
         const all = await allPages(async (limit, offset) => ({
           items: await api.secrets(project ?? undefined, { ...secretFilters, limit, offset }) }))
+        // The toolbar's search and column filters, as they read a secret row.
+        const shown = matching(all.map((row): Row => (
+          { kind: 'secret', id: `s:${row.vuln_id}`, depth: 2, row })))
+          .flatMap(r => r.kind === 'secret' ? [r.row] : [])
         return {
           title: 'secrets',
           columns: ['Host', 'URL', 'Path', 'Line', 'Type', 'Title', 'Severity', 'Triage', 'Live', 'Proof', 'Project'],
-          rows: all.map(r => [r.host, r.asset_url, r.path, r.line, r.detector, r.title, r.severity, r.triage,
+          rows: shown.map(r => [r.host, r.asset_url, r.path, r.line, r.detector, r.title, r.severity, r.triage,
             r.live ?? r.validation, r.poc_state, r.project_code].map(v => String(v ?? ''))),
         }
       }}
