@@ -255,7 +255,7 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
         # Channel ids belong to the workspace the old bot was in.
         for pr in (await session.execute(select(Project).where(
                 Project.slack_channel_id.is_not(None),
-                func.coalesce(Project.slack_delivery, "site") != "own"))).scalars():
+                func.coalesce(Project.slack_delivery, "site") != "override"))).scalars():
             pr.slack_channel_id = None
             pr.slack_channel_checked_at = None
             pr.slack_channel_error = None

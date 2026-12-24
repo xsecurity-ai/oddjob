@@ -38,6 +38,15 @@ async def test_prompt_needs_a_channel_and_slack_on(monkeypatch):
         assert await ask() is False, "a moved channel has not been seen"
         await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
         assert await ask() is True
+        # The rotation concerns projects the site bot posts for, only.
+        await web.patch("/api/projects/QUIET", json={"slack_delivery": "override"})
+        await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
+        kept = await ask()
+        await web.patch("/api/settings", json={"values": {"slack.bot_token": "xoxb-next"}})
+        assert await ask() is kept
+        await web.patch("/api/projects/QUIET", json={"slack_delivery": "site"})
+        await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
+        assert await ask() is True
         done = await web.patch("/api/settings", json={"values": {"slack.bot_token": "xoxb-other"}})
         assert done.status_code == 200, done.text
         assert await ask() is False, "another workspace has not been seen"
