@@ -16,11 +16,13 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -2120,6 +2122,30 @@ async def import_nmap(body: dict,
 _ASSET_LOOKUP_CHUNK = 500
 
 
+def _cache_busters(parsed) -> set[str]:
+    """URLs whose "version" is the site's cache-buster, not the library's (#53).
+
+    A CMS appends its own release as `?v=` to every script it serves. So a
+    version that only the query states, and that differently named files on
+    one host share, describes none of them.
+    """
+    shared: dict[tuple[str, str], dict[str, set[str]]] = {}
+    for pa, u in parsed:
+        v = pa.version
+        parts = urlsplit(u.url)                 # the host is not evidence
+        path, query = parts.path, parts.query
+        if not v or v in path or not re.search(
+                rf"(?:^|&)(?:v|ver|version)=v?{re.escape(v)}", query, re.I):
+            continue
+        # `bootstrap.min.js` and `bootstrap.css` are one library;
+        # `jquery.validate` and `jquery.prettyPhoto` are two.
+        product = (pa.name or path.rsplit("/", 1)[-1]).lower()
+        product = re.sub(r"(?:\.(?:min|bundle|slim|js|css))+$", "", product)
+        shared.setdefault((u.host, v), {}).setdefault(product, set()).add(u.url)
+    return {url for names in shared.values() if len(names) > 1
+            for urls in names.values() for url in urls}
+
+
 async def _assets(session: AsyncSession, project: Project,
                   scan, res, resolve=None) -> None:
     """Upsert the dependencies a crawl observed, and who loads them.
@@ -2194,7 +2220,13 @@ async def _assets(session: AsyncSession, project: Project,
                            WebAssetRef.page_url_hash.in_(
                                pages[j:j + _ASSET_LOOKUP_CHUNK])))).all())
 
+    busters = _cache_busters(parsed)
+    if busters:
+        from ..software import retract_versions
+        await retract_versions(session, project.id, {
+            u.url: pa.version for pa, u in parsed if u.url in busters})
     for pa, u in parsed:
+        version = None if u.url in busters else pa.version
         page_host = ""
         if pa.page:
             try:
@@ -2217,11 +2249,13 @@ async def _assets(session: AsyncSession, project: Project,
             name = found if looks_like_product_name(found) else None
 
         row = existing.get(u.url)
-        if row is None:
+        if u.url in busters:
+            version = ""       # rejected, not unknown: a later sighting of
+        if row is None:        # this file alone must not put it back
             row = WebAsset(
                 project_id=project.id, url=u.url, host=u.host,
                 kind=pa.kind or "script", third_party=third,
-                name=name, version=pa.version,
+                name=name, version=version,
                 sha256=pa.sha256, bytes=pa.bytes,
                 content_type=pa.content_type, status_code=pa.status_code,
                 body=pa.body,
@@ -2232,8 +2266,10 @@ async def _assets(session: AsyncSession, project: Project,
         else:
             if name and not row.name:
                 row.name = name
-            if pa.version and not row.version:
-                row.version = pa.version
+            if u.url in busters and row.version in (None, pa.version):
+                row.version = ""                # recorded before we could tell
+            elif version and row.version is None:
+                row.version = version
             # A later run that actually fetched it fills in what a
             # reference-only sighting could not.
             if pa.sha256 and not row.sha256:
