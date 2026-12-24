@@ -157,7 +157,7 @@ def hold_sections(draft: str, names: list[str]) -> tuple[str, dict[str, str]]:
         if block := re.match(r"^\s*(`{3,}|~{3,})", line):
             if fence is None:
                 fence = block[1]
-            elif block[1].startswith(fence):
+            elif block[1].startswith(fence) and not line[block.end():].strip():
                 fence = None
         elif fence is None and (heading := _HEADING.fullmatch(line)):
             depth = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
