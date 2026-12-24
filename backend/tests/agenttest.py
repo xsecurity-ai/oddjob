@@ -1155,7 +1155,10 @@ st, ltask = call(f"/api/ghosts/{SAID}/tasks?project=AGENTSCOPE", "POST",
                  token=admin)
 LTID = (ltask or {}).get("id")
 call(f"/api/ghosts/tasks/{LTID}/start", "POST", {}, key=SKEY)
-late = {"status": "failed", "output": NMAP.split("</host>")[0] + "</host>\n<host><addr",
+# A port nothing earlier reported, so only this import can have added it.
+late = {"status": "failed",
+        "output": NMAP.split("</host>")[0].replace('"9929"', '"9931"')
+        + "</host>\n<host><addr",
         "stderr": "", "exit_code": -1,
         "error": "nmap did not complete: timed out after 22m0s"}
 st, lres = call(f"/api/ghosts/tasks/{LTID}/result", "POST", late, key=SKEY)
@@ -1163,12 +1166,11 @@ check("a timed-out scan's import is owed, not done in the request",
       st == 200 and ((lres or {}).get("imported") or {}).get("deferred") is True,
       f"status={st} {str(lres)[:200]}")
 for _ in range(100):
-    lrow = call(f"/api/ghosts/tasks/{LTID}?project=AGENTSCOPE", token=admin)[1] or {}
-    if lrow.get("import_result"):
+    lrows = call("/api/services?project=AGENTSCOPE&page_size=500", token=admin)[1] or {}
+    if "9931" in json.dumps(lrows):
         break
     time.sleep(0.2)
-check("and the finished host is imported", bool(lrow.get("import_result"))
-      and "error" not in str(lrow.get("import_result")), str(lrow)[:300])
+check("and the finished host is imported", "9931" in json.dumps(lrows), str(lrows)[:300])
 def queued_nmap():
     _, rows = call("/api/ghosts/tasks?project=AGENTSCOPE", token=admin)
     return [r for r in rows if r["kind"] == "nmap" and r["raw_status"] == "queued"
