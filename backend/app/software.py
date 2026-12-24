@@ -705,6 +705,33 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
     return True
 
 
+async def retract_versions(session: AsyncSession, project_id: int,
+                           rejected: dict[str, str]) -> int:
+    """Withdraw versions imported for `rejected` (endpoint -> version). -> count.
+
+    Only the untouched, automatically imported claim: anything a person or an
+    agent has since assessed stays as they left it.
+    """
+    done = 0
+    for url, version in rejected.items():
+        rows = (await session.execute(select(KnownSoftware).where(
+            KnownSoftware.project_id == project_id,
+            KnownSoftware.document.contains(url, autoescape=True)))).scalars().all()
+        for row in rows:
+            doc = await parse_dossier(row.document)
+            stale = [d for d in doc.deployments
+                     if d.endpoint == url and d.version == version
+                     and d.basis == "Imported inventory · unverified"]
+            if not stale:
+                continue
+            for d in stale:
+                d.version = "Unknown"
+            _doc, row.document = await revalidate(doc)
+            row.revision += 1
+            done += len(stale)
+    return done
+
+
 class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
 

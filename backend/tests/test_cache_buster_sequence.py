@@ -1,6 +1,7 @@
 """An unversioned row remembers that its query version was rejected (#53)."""
 import asyncio
 import os
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,8 +12,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 if not os.environ.get("ODDJOB_DATABASE_URL"):
     pytest.skip("needs a PostgreSQL database", allow_module_level=True)
 
+from app import software
 from app.db import DATABASE_URL, engine
-from app.models import Base, Project, WebAsset
+from app.models import Base, KnownSoftware, Project, WebAsset
 from app.routers.scans import _assets
 
 PAGE = "https://www.acme.example/"
@@ -39,12 +41,22 @@ async def test_full_then_partial_crawl():
             pr = Project(code="BUST", name="Bust")
             s.add(pr)
             await s.flush()
+            doc = software.Dossier(name="alpha")
+            software.add_observation(doc, f"{PAGE}alpha.js?v=9.9", "9.9", "Web asset 1",
+                                     datetime.now(UTC), "seen")
+            _d, document = await software.revalidate(doc)
+            s.add(KnownSoftware(project_id=pr.id, name="alpha", name_key="alpha",
+                                document=document))
+            await s.flush()
             for crawl in ([_asset("alpha", None)],
                           [_asset("alpha", "9.9"), _asset("beta", "9.9")],
                           [_asset("alpha", "9.9")]):
                 await _assets(s, pr, SimpleNamespace(assets=crawl), None)
             got = dict((await s.execute(select(WebAsset.name, WebAsset.version))).all())
             assert got == {"alpha": "", "beta": ""}
+            stored = await software.parse_dossier(
+                await s.scalar(select(KnownSoftware.document)))
+            assert [d.version for d in stored.deployments] == ["Unknown"]
     finally:
         await isolated.dispose()
         async with engine.begin() as conn:

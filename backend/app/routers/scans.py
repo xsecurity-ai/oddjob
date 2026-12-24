@@ -2219,6 +2219,10 @@ async def _assets(session: AsyncSession, project: Project,
                                pages[j:j + _ASSET_LOOKUP_CHUNK])))).all())
 
     busters = _cache_busters(parsed)
+    if busters:
+        from ..software import retract_versions
+        await retract_versions(session, project.id, {
+            u.url: pa.version for pa, u in parsed if u.url in busters})
     for pa, u in parsed:
         version = None if u.url in busters else pa.version
         page_host = ""
