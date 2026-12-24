@@ -4124,6 +4124,23 @@ export const api = {
     `/api/projects/${encodeURIComponent(project)}/slack`,
     { method: 'PUT', body: JSON.stringify(body) }),
 
+  decepticon: (project: string) => req<DecepticonState>(
+    `/api/projects/${encodeURIComponent(project)}/decepticon`),
+  setDecepticon: (project: string, enabled: boolean, rotate = false) =>
+    req<DecepticonState>(`/api/projects/${encodeURIComponent(project)}/decepticon`,
+      { method: 'PUT', body: JSON.stringify({ enabled, rotate }) }),
+  decepticonFiles: async (project: string) => {
+    const all: DecepticonFile[] = []
+    for (let page = 5000; page === 5000; ) {
+      const rows = await req<DecepticonFile[]>(
+        `/api/projects/${encodeURIComponent(project)}/decepticon/files`
+        + qs({ offset: all.length }))
+      all.push(...rows)
+      page = rows.length
+    }
+    return all
+  },
+
   /** What merging one target into another would do. Writes nothing —
    *  fetched and shown before the operator is asked to confirm. */
   mergePlan: (project: string, host: string, into: string) => req<{
@@ -4552,4 +4569,18 @@ export interface ScopeApplyResult {
   action: string
   removed: string[]
   detail: string
+}
+
+export interface DecepticonState {
+  enabled: boolean
+  token_prefix: string | null
+  /** Only in the answer that created it. */
+  token: string | null
+  last_sync_at: string | null
+  files: number
+  findings: number
+  unmatched: number
+}
+export interface DecepticonFile {
+  id: number; engagement: string; path: string; size: number; note: string; updated_at: string
 }

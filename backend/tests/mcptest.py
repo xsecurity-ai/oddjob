@@ -1598,6 +1598,8 @@ NEVER_EXPOSED = {
     "/events": "a server-sent event stream, which has no MCP shape",
     "/slack": "Slack's own Request URLs (HTTP mode): signed by Slack, not "
               "an operator API; there is nothing for an agent to call.",
+    "/decepticon": "another agent pushing its own working files in, with its own "
+                   "per-project token; switching that on is an operator's decision",
     "/exports": "turns the table an operator is looking at into a file and can "
                 "mail it, outside the project after a warning. The agent already "
                 "reads the underlying data through its own tools, and sending "
