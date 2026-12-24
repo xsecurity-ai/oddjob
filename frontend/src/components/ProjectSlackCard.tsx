@@ -34,15 +34,19 @@ export function ProjectSlackCard({ project }: { project: string }) {
   const [err, setErr] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
 
+  // Keyed on the saved values only: flipping the switch refetches `data`, and
+  // must not throw away what is being typed.
+  const saved = data ? (data.channel_is_explicit ? data.channel : '') : undefined
+  const savedDelivery = data?.delivery
   useEffect(() => {
-    if (!data) return
+    if (saved === undefined || savedDelivery === undefined) return
     // Only prefill an explicitly chosen channel. Putting the derived
     // name in the box would turn "we worked this out for you" into a
     // stored value the first time anyone pressed Save, which is a
     // different thing and harder to undo.
-    setChannel(data.channel_is_explicit ? data.channel : '')
-    setDelivery(data.delivery)
-  }, [data])
+    setChannel(saved)
+    setDelivery(savedDelivery)
+  }, [project, saved, savedDelivery])
 
   const refresh = () => {
     for (const key of ['project-slack', 'slack-me']) {

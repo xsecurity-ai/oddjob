@@ -669,6 +669,20 @@ async def welcome(session, project, token: str) -> str:
     return "\n".join(lines)
 
 
+async def disabled_now(session, project) -> bool:
+    """The stored switch: a long request keeps the instance it loaded, and
+    must fall silent when the switch is thrown under it."""
+    off = getattr(project, "slack_disabled", False)
+    if getattr(project, "id", None) is None:
+        return off
+    from sqlalchemy import select
+
+    from .models import Project
+    stored = await session.scalar(
+        select(Project.slack_disabled).where(Project.id == project.id))
+    return off if stored is None else stored
+
+
 async def opened(session, project, token: str, channel: str | None,
                  *, created: bool) -> list[Posted]:
     """Say the right thing in the right workspace after ensure_channel.
@@ -682,11 +696,10 @@ async def opened(session, project, token: str, channel: str | None,
     """
     results: list[Posted] = []
     line = engagement_started(project.codename or project.code)
-    if created and channel:
-        results.append(await post(token, channel,
-                                  await welcome(session, project, token)))
-    else:
-        results.append(await post(token, channel, line))
+    text = await welcome(session, project, token) if created and channel else line
+    if await disabled_now(session, project):     # switched off while we worked
+        return results
+    results.append(await post(token, channel, text))
     for tok, ch in await targets_for(session, project):
         if tok != token:
             results.append(await post(tok, ch, line))
@@ -813,17 +826,7 @@ async def targets_for(session, project) -> list[tuple[str, str]]:
     """
     from .routers.settings import load_all
     cfg = await load_all(session)
-    off = getattr(project, "slack_disabled", False)
-    if getattr(project, "id", None) is not None:
-        # The stored value: a long import keeps the instance it loaded, and
-        # must fall silent when the switch is thrown under it.
-        from sqlalchemy import select
-
-        from .models import Project
-        stored = await session.scalar(
-            select(Project.slack_disabled).where(Project.id == project.id))
-        off = off if stored is None else stored
-    if not cfg.get("slack.enabled", True) or off:
+    if not cfg.get("slack.enabled", True) or await disabled_now(session, project):
         return []
     site_token = str(cfg.get("slack.bot_token") or "").strip()
     prefix = str(cfg.get("slack.channel_prefix") or "eng-")

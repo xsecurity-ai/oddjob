@@ -47,6 +47,9 @@ async def test_prompt_needs_a_channel_and_slack_on(monkeypatch):
         await web.patch("/api/projects/QUIET", json={"slack_delivery": "site"})
         await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
         assert await ask() is True
+        await web.patch("/api/settings", json={"values": {"slack.channel_prefix": "ops-"}})
+        await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
+        assert await ask() is True, "a chosen channel does not move with the prefix"
         done = await web.patch("/api/settings", json={"values": {"slack.bot_token": "xoxb-other"}})
         assert done.status_code == 200, done.text
         assert await ask() is False, "another workspace has not been seen"
@@ -72,3 +75,24 @@ async def test_a_stale_instance_is_silenced(monkeypatch):
     monkeypatch.setattr(settings, "load_all", config)
     loaded_before = SimpleNamespace(id=1, slack_disabled=False, slack_channel="c")
     assert await slack.targets_for(Stored(), loaded_before) == []
+
+
+async def test_no_welcome_once_switched_off(monkeypatch):
+    sent = []
+
+    async def post(token, channel, text):
+        sent.append(channel)
+
+    class Stored:
+        async def scalar(self, stmt):
+            return True
+
+    monkeypatch.setattr(slack, "post", post)
+
+    async def targets(session, project):
+        return []
+
+    monkeypatch.setattr(slack, "targets_for", targets)
+    pr = SimpleNamespace(id=1, slack_disabled=False, codename=None, code="Q")
+    assert await slack.opened(Stored(), pr, "xoxb-t", "c", created=False) == []
+    assert sent == []

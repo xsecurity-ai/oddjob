@@ -11,7 +11,7 @@ from __future__ import annotations
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, geoip
@@ -190,6 +190,29 @@ async def public_defaults(_: User = Depends(get_current_user),
         slack_default_private=bool(cfg.get("slack.default_private", True)))
 
 
+async def _forget_channels(session: AsyncSession, *, bot: bool, prefix: bool) -> list[str]:
+    """Unverify the channels a site setting just moved. -> their projects.
+
+    A new bot may be in another workspace; a new prefix renames every
+    channel that was derived rather than chosen.
+    """
+    moved = []
+    conditions = []
+    if bot:
+        conditions.append(func.coalesce(Project.slack_delivery, "site") != "override")
+    if prefix:
+        conditions.append(func.coalesce(Project.slack_channel, "") == "")
+    if not conditions:
+        return moved
+    for pr in (await session.execute(select(Project).where(
+            Project.slack_channel_id.is_not(None), or_(*conditions)))).scalars():
+        pr.slack_channel_id = None
+        pr.slack_channel_checked_at = None
+        pr.slack_channel_error = None
+        moved.append(pr.code)
+    return moved
+
+
 @router.patch("", response_model=SettingsOut)
 async def write_settings(body: SettingsPatch, user: User = Depends(require_site_admin),
                          session: AsyncSession = Depends(get_session)):
@@ -203,6 +226,10 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
     # Read now: the loop below reuses `stored` for each value it writes.
     token = str(body.values.get("slack.bot_token") or "").strip()
     new_bot = bool(token) and token != str(stored.get("slack.bot_token") or "")
+
+    prefix = body.values.get("slack.channel_prefix")
+    new_prefix = (prefix is not None
+                  and str(prefix) != str(stored.get("slack.channel_prefix") or ""))
 
     for key, val in body.values.items():
         spec = BY_KEY[key]
@@ -250,16 +277,7 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
         session, "ui", "settings.update", user=user,
         detail=("changed: " + ", ".join(sorted(body.values))
                 if body.values else "no keys changed"))
-    moved: list[str] = []
-    if new_bot:
-        # Channel ids belong to the workspace the old bot was in.
-        for pr in (await session.execute(select(Project).where(
-                Project.slack_channel_id.is_not(None),
-                func.coalesce(Project.slack_delivery, "site") != "override"))).scalars():
-            pr.slack_channel_id = None
-            pr.slack_channel_checked_at = None
-            pr.slack_channel_error = None
-            moved.append(pr.code)
+    moved = await _forget_channels(session, bot=new_bot, prefix=new_prefix)
     await session.commit()
     for code in moved:
         await broker.publish("projects", action="update", project=code)
@@ -297,7 +315,11 @@ async def clear_setting(key: str, user: User = Depends(require_site_admin),
             flag = await session.get(Setting, enable)
             if flag is not None:
                 flag.value, flag.updated_by = "0", user.id
+    moved = await _forget_channels(session, bot=key == "slack.bot_token",
+                                   prefix=key == "slack.channel_prefix")
     await session.commit()
+    for code in moved:
+        await broker.publish("projects", action="update", project=code)
     if key == "report.blob_key":
         from ..securestore import refresh as refresh_secure
         await refresh_secure(session)
