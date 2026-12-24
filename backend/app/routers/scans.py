@@ -2260,7 +2260,7 @@ async def _assets(session: AsyncSession, project: Project,
         else:
             if name and not row.name:
                 row.name = name
-            if u.url in busters and row.version == pa.version:
+            if u.url in busters and row.version in (None, pa.version):
                 row.version = ""                # recorded before we could tell
             elif version and row.version is None:
                 row.version = version
