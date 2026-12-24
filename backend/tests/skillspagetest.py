@@ -156,5 +156,16 @@ check("a custom skill deletes", r.status_code == 204, r.text)
 check("a built-in one does not",
       call("/api/skills/weak-tls", "DELETE", token=admin).status_code == 404)
 
+print("== the overview ==")
+o = call("/api/overview", token=admin).json()
+check("it answers with every panel",
+      {"totals", "tasks", "events", "usage", "ghosts", "map"} <= set(o), list(o))
+check("queued work is counted", o["tasks"].get("queued", 0) >= 1, o["tasks"])
+o = call("/api/overview", token=plain).json()
+check("someone with no project sees nothing of them",
+      o["totals"]["targets"] == 0 and not o["tasks"] and not o["findings"], o)
+o = call(f"/api/overview?project={code}", token=plain).json()
+check("nor by naming one", not o["tasks"] and not o["events"], o)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

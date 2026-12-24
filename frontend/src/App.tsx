@@ -19,6 +19,7 @@ import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
 import MonitorHeartIcon from '@mui/icons-material/MonitorHeartOutlined'
+import DashboardIcon from '@mui/icons-material/DashboardOutlined'
 import GroupIcon from '@mui/icons-material/GroupOutlined'
 import LogoutIcon from '@mui/icons-material/Logout'
 import MenuIcon from '@mui/icons-material/Menu'
@@ -48,6 +49,7 @@ const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
+const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })))
 const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
@@ -350,6 +352,7 @@ export default function App() {
   })
 
   const NAV: NavNode[] = [
+    { key: 'overview', label: 'Overview', icon: <DashboardIcon fontSize="small" /> },
     { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" /> },
     { key: 'agent', label: 'Chat', icon: <SmartToyIcon fontSize="small" /> },
     { key: 'skills', label: 'Skills', icon: <DescriptionIcon fontSize="small" /> },
@@ -469,6 +472,7 @@ export default function App() {
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
     health: <HealthView />,
+    overview: <OverviewView project={scope} />,
     skills: <SkillsView siteAdmin={siteAdmin} project={scope} />,
     users: <UsersView />,
     profile: <ProfileView />,

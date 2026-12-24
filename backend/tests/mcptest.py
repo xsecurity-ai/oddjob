@@ -1578,6 +1578,8 @@ print("\n--- which of the API's surfaces the server can reach ---")
 # it has to be written down rather than left to whoever reads the
 # route table next.
 NEVER_EXPOSED = {
+    "/overview": "the dashboard's own aggregate; a client reads the same facts "
+                 "through `stats`, `list_vulns` and `list_ghost_tasks`",
     "/settings": "site configuration, including the Slack bot token and "
                  "SMTP credentials",
     "/users": "account administration",
