@@ -44,6 +44,13 @@ export function ProjectSlackCard({ project }: { project: string }) {
     setDelivery(data.delivery)
   }, [data])
 
+  const refresh = () => {
+    for (const key of ['project-slack', 'slack-me']) {
+      void qc.invalidateQueries({ queryKey: [key, project] })
+    }
+    void qc.invalidateQueries({ queryKey: ['projects'] })
+  }
+
   const save = useMutation({
     mutationFn: (create: boolean) => api.setProjectSlack(project, {
       channel, delivery, token: token.trim() || undefined, create,
@@ -53,7 +60,7 @@ export function ProjectSlackCard({ project }: { project: string }) {
       setToken('')
       setOk(create ? `#${r.channel} exists and settings are saved`
                    : 'Saved.')
-      void qc.invalidateQueries({ queryKey: ['project-slack', project] })
+      refresh()
     },
     onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
   })
@@ -61,12 +68,7 @@ export function ProjectSlackCard({ project }: { project: string }) {
   const toggle = useMutation({
     mutationFn: (disabled: boolean) => api.setProjectSlack(project, { disabled }),
     onMutate: () => { setErr(null); setOk(null) },
-    onSuccess: () => {
-      for (const key of ['project-slack', 'slack-me']) {
-        void qc.invalidateQueries({ queryKey: [key, project] })
-      }
-      void qc.invalidateQueries({ queryKey: ['projects'] })
-    },
+    onSuccess: refresh,
     onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
   })
 

@@ -120,7 +120,7 @@ def _out(row, cfg: dict | None = None) -> ProjectOut:
     site_token = bool(str(cfg.get("slack.bot_token") or "").strip())
     delivery = (p.slack_delivery or "site").lower()
     own = bool((p.slack_token or "").strip())
-    has_token = bool(cfg.get("slack.enabled", True)) and (
+    has_token = bool(cfg.get("slack.enabled", True)) and not p.slack_disabled and (
         (delivery in ("site", "both") and site_token)
         or (delivery in ("override", "both") and own))
     # A token is half the answer. Posting to a channel nobody created
@@ -1948,6 +1948,11 @@ async def write_slack_config(body: SlackConfigIn,
     if not body.create and pr.slack_channel_id is None and not pr.slack_disabled:
         await slack.refresh_channels(session, [pr])
         await session.refresh(pr)
+        if pr.slack_channel_id is None:
+            # Not there yet is still "unknown" after an edit, not "missing".
+            _forget_channel(pr)
+            await session.commit()
+            await session.refresh(pr)
 
     out = await _slack_config(session, pr)
     if body.create:

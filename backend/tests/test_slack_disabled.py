@@ -37,3 +37,6 @@ async def test_prompt_needs_a_channel_and_slack_on(monkeypatch):
                              json={"disabled": True})).json()
         assert out["disabled"] is True and out["active"] is False
         assert await ask() is False
+        listed_now = (await web.get("/api/projects")).json()
+        rows = listed_now["items"] if isinstance(listed_now, dict) else listed_now
+        assert [x["slack_active"] for x in rows if x["code"] == "QUIET"] == [False]

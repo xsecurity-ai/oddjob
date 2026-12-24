@@ -691,6 +691,9 @@ async def authorise(session, cfg: dict, *, workspace_key: str,
                             f"engagement's Slack channel at this one in Oddjob "
                             f"and I will.",
                      slack_user_id=slack_user_id, channel=channel_id)
+    if pr.slack_disabled:
+        return Authz(False, "Slack is turned off for this engagement in Oddjob.",
+                     slack_user_id=slack_user_id, channel=channel_id)
 
     user = await resolve_actor(session, workspace_key, slack_user_id)
     if user is None:
