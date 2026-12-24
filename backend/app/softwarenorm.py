@@ -357,6 +357,18 @@ def _too_coarse(version: str, bound: str) -> bool:
     return _release(bound)[:len(head)] == head and compare(version, bound) not in (0, None)
 
 
+def _before_major(version: str, bound: str) -> bool:
+    """Is `bound` a pre-release of the first release of a major-only `version`,
+    as "10.0.0rc1" is of "10"? Then every release of that major is above it."""
+    if not major_only(version):
+        return False
+    head, full = _release(version), _release(bound)
+    rest = full[len(head):]
+    while rest and rest[0] == 0:
+        rest = rest[1:]
+    return full[:len(head)] == head and bool(rest) and rest[0] in _PRE
+
+
 def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -> str | None:
     """One `cpe_ranges` entry against a product and a clean version.
 
@@ -390,10 +402,11 @@ def entry_verdict(entry: dict, cpe: tuple[tuple[str, str], ...], version: str) -
     if not version:
         return ANY_VERSION
     for k, bound in bounds:
-        c = compare(version, bound)
+        first = _before_major(version, str(bound))
+        c = 1 if first else compare(version, bound)
         # At a bound equal to the major, only "including from" and "up to
         # (excluding)" hold for every release in it.
-        if (c is None or _too_coarse(version, str(bound))
+        if (c is None or (not first and _too_coarse(version, str(bound)))
                 or (k in ("ei", "se") and major_only(version) and c == 0)):
             unsure = True                     # another bound may still rule it out
             continue

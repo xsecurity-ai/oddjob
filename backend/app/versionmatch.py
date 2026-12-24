@@ -540,7 +540,8 @@ async def _match(session: AsyncSession, project_id: int) -> dict:
         else:
             why = (f"{st.product} {st.version} can no longer be placed in "
                    f"{st.cve_id}'s affected range")
-            why += (" (the reported version is too coarse)"
+            # A major alone does not say which of the two it was.
+            why += (" (feed update, or the reported version is too coarse)"
                     if norm.major_only(st.version) else " (feed update)")
         _close(v, st, why)
         await record(session, v.target_id, "vuln",
