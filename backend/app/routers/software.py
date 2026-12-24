@@ -229,12 +229,12 @@ async def software_version_pages(software_id: int, version: str, search: str = "
                                  user: User = Depends(get_current_user),
                                  session: AsyncSession = Depends(get_session)):
     """The pages (targets) behind one product-and-version row."""
-    listed = await list_deployments(project=None, search="", limit=10**9, offset=0,
-                                    user=user, session=session)
+    row, code = await _get(session, user, software_id)
+    parsed = await dossiercache.summaries(session, [(row.id, row.revision, row.updated_at)])
     needle = search.casefold()
-    items = [i for i in listed["items"]
-             if i["software_id"] == software_id and _shown_version(i) == version
-             and needle in i["target"].casefold()]
+    items = [{**base, "project_code": code}
+             for _label, base in (parsed[row.id].deployments if row.id in parsed else ())
+             if _shown_version(base) == version and needle in base["target"].casefold()]
     items.sort(key=lambda i: i["target"])
     return {"items": items[offset:offset + limit], "total": len(items)}
 

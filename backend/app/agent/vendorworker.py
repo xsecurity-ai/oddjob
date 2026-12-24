@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 
 from .. import dossiercache
 from ..db import SessionLocal
+from ..events import broker
 from ..models import KnownSoftware, Project, utcnow
 
 log = logging.getLogger("oddjob.vendors")
@@ -48,6 +49,7 @@ def parse_vendors(text: str, asked: set[str]) -> dict[str, str]:
 @dataclass(frozen=True)
 class _Job:
     project_id: int
+    project_code: str
     names: dict[int, str]           # dossier id -> product name
     provider: str
     token: str
@@ -64,22 +66,33 @@ async def _claim(asked: set[int]) -> _Job | None:
             KnownSoftware.id, KnownSoftware.revision, KnownSoftware.updated_at,
             KnownSoftware.project_id).order_by(KnownSoftware.id))).all()
         rows = [r for r in rows if r.id not in asked]
+        ready: dict[int, tuple | None] = {}
         for i in range(0, len(rows), 200):
             chunk = rows[i:i + 200]
             parsed = await dossiercache.summaries(session, [tuple(r[:3]) for r in chunk])
             blank = [r for r in chunk
                      if r.id in parsed and not parsed[r.id].catalog.get("vendor")]
             asked.update({r.id for r in chunk} - {r.id for r in blank})
-            if not blank:
+            pid = None
+            for r in blank:
+                # Each project's own provider and key, as every agent call uses.
+                if r.project_id not in ready:
+                    project = await session.get(Project, r.project_id)
+                    provider, token, model, _src, base_url, cfg = await _resolve(session, project)
+                    ready[r.project_id] = (
+                        (project.code, provider, token,
+                         modelroute.route(cfg, modelroute.REMEDIATION, model), base_url)
+                        if (base_url if provider == "local" else token) else None)
+                if ready[r.project_id]:
+                    pid = r.project_id
+                    break
+            if pid is None:
                 continue
-            pid = blank[0].project_id
             names = {r.id: parsed[r.id].catalog["name"]
                      for r in [r for r in blank if r.project_id == pid][:BATCH]}
             asked.update(names)
-            project = await session.get(Project, pid)
-            provider, token, model, _src, base_url, cfg = await _resolve(session, project)
-            return _Job(pid, names, provider, token,
-                        modelroute.route(cfg, modelroute.REMEDIATION, model), base_url)
+            code, provider, token, model, base_url = ready[pid]
+            return _Job(pid, code, names, provider, token, model, base_url)
     return None
 
 
@@ -117,8 +130,8 @@ async def _store(job: _Job, vendors: dict[str, str], call) -> int:
             if row is None:
                 continue
             doc = await parse_dossier(row.document)
-            if doc.vendor:
-                continue            # somebody else named it meanwhile
+            if doc.vendor or doc.name != name:
+                continue            # named or renamed meanwhile
             doc.vendor = vendors[name]
             _doc, document = await revalidate(doc)
             wrote = await session.execute(update(KnownSoftware).where(
@@ -130,6 +143,7 @@ async def _store(job: _Job, vendors: dict[str, str], call) -> int:
     if done:
         from ..routers.software import invalidate_deployments
         invalidate_deployments()
+        await broker.publish("software", action="import", project=job.project_code)
     return done
 
 
@@ -152,20 +166,17 @@ class Worker:
         #: Dossiers already asked about, or that need no asking, this run.
         self.asked: set[int] = set()
 
-    async def _configured(self) -> bool:
+    async def _enabled(self) -> bool:
         from ..routers.settings import load_all
         async with SessionLocal() as session:
-            cfg = await load_all(session)
-        provider = str(cfg.get("agent.provider") or "anthropic")
-        key = "agent.local_base_url" if provider == "local" else f"agent.{provider}_token"
-        return bool(cfg.get("agent.auto_vendor", True)) and bool(str(cfg.get(key) or "").strip())
+            return bool((await load_all(session)).get("agent.auto_vendor", True))
 
     async def _loop(self) -> None:
         errors = 0
         while True:
             try:
                 await asyncio.sleep(PAUSE)
-                if not await self._configured() or await run_once(self.asked) == "empty":
+                if not await self._enabled() or await run_once(self.asked) == "empty":
                     await asyncio.sleep(IDLE_SLEEP)
                 errors = 0
             except asyncio.CancelledError:

@@ -87,7 +87,7 @@ def is_asset_product(name: str | None, version: str | None, url: str) -> bool:
 
     Most files are a site's own (`accordion.js`, `account.css`): a name read
     off one is a product only if it is a known library, or carries a version
-    that the query string alone did not supply (that is a cache-buster)."""
+    in its path (one only in the query string is usually a cache-buster)."""
     if not looks_like_product_name(name, url):
         return False
     if known_library(name):
@@ -98,7 +98,7 @@ def is_asset_product(name: str | None, version: str | None, url: str) -> bool:
         parts = urlsplit(url)
     except ValueError:
         return False
-    return version in parts.path or version not in parts.query
+    return version in parts.path
 
 
 def looks_like_product_name(name: str | None, url: str | None = None) -> bool:

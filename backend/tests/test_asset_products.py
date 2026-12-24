@@ -11,6 +11,7 @@ def test_a_sites_own_files_are_not_products():
         ("5HWwhdAs", "", "/a/b/5HWwhdAs"),
         ("aaBoundingBox-eTj7Sqc5", "", "/static/aaBoundingBox-eTj7Sqc5.js"),
         ("accordion", "7.2", "/js/accordion.js?v=7.2"),
+        ("accordion", "7.2", "/js/accordion.js"),
     ]:
         assert not is_asset_product(name, version, BASE + path), path
 

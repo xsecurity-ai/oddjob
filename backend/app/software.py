@@ -12,6 +12,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -537,6 +538,7 @@ async def observations(session: AsyncSession, project_id: int, *, web_where=None
 
 
 _SPLIT = "Split from a product list:"
+_NAME_TAIL = re.compile(r"\s*(inc|llc|ltd|gmbh|corp|co|s\.a|protocol)\b", re.I)
 #: Spellings of one thing that detectors write side by side.
 _ALIASES = {"aws-cloudfront": "cloudfront", "aws cloudfront service": "cloudfront"}
 
@@ -544,12 +546,15 @@ _ALIASES = {"aws-cloudfront": "cloudfront", "aws cloudfront service": "cloudfron
 def split_products(product: str) -> list[str]:
     """`bigip, hugo, wordpress passive` is three products, not one.
 
-    Only an all-lowercase comma list is split: that is how detector tags
-    arrive, while a written product name (`Acme Server, Inc`) has capitals."""
-    if "," not in product or product != product.lower():
+    Importers fold a detected stack into one service line. A comma that
+    belongs to a written name (`Acme Server, Inc`) is left alone."""
+    parts = product.split(",")
+    if len(parts) < 2 or any(_NAME_TAIL.match(p) for p in parts[1:]):
         return [product]
+    if len(product) >= 128:
+        parts = parts[:-1]          # the column cut the last one short
     out: list[str] = []
-    for part in product.split(","):
+    for part in parts:
         part = part.strip().removesuffix(" passive").strip()
         part = _ALIASES.get(part, part)
         if len(part) > 1 and part not in out:
@@ -572,7 +577,9 @@ def _untouched(d: Deployment) -> bool:
     i = d.intelligence
     return (d.basis == _AUTO_BASIS and d.confidence is None
             and d.documentation.status == "not_started" and not d.documentation.notes
-            and not (i.related_links or i.artifacts or i.templates or i.runs or i.assessments))
+            and not (i.related_links or i.templates or i.runs or i.assessments)
+            # Every deployment gets a blank README; only a written one is work.
+            and all(a.filename == "README.md" and not a.content for a in i.artifacts))
 
 
 async def prune_false_products(session: AsyncSession, project_id: int) -> int:

@@ -7,6 +7,7 @@ def test_tag_lists_are_split_and_written_names_are_not():
     assert split_products("bigip, hugo, wordpress passive") == ["bigip", "hugo", "wordpress"]
     assert split_products("aws-cloudfront, aws cloudfront service, s") == ["cloudfront"]
     assert split_products("Apache httpd") == ["Apache httpd"]
+    assert split_products("Apache Tomcat, nginx") == ["Apache Tomcat", "nginx"]
     assert split_products("Acme Server, Inc") == ["Acme Server, Inc"]
 
 
@@ -15,3 +16,13 @@ def test_only_plain_names_for_asked_products_are_kept():
               '"other": "X", "evil": "<script>"}\n```')
     assert parse_vendors(answer, {"nginx", "hugo", "evil"}) == {"nginx": "F5"}
     assert parse_vendors("no idea", {"nginx"}) == {}
+
+
+def test_a_fresh_import_is_prunable_despite_its_blank_readme():
+    from app.software import Deployment, _untouched
+
+    fresh = Deployment(id="d1", endpoint="a.acme.example:443/tcp",
+                       basis="Imported inventory · unverified")
+    assert fresh.intelligence.artifacts and _untouched(fresh)
+    fresh.intelligence.artifacts[0].content = "Notes."
+    assert not _untouched(fresh)
