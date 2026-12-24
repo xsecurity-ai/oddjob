@@ -3,8 +3,10 @@ package tasks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -342,5 +344,21 @@ func TestHTTPXSaysWhyATargetGaveNothing(t *testing.T) {
 	}
 	if strings.Contains(res.Summary, "://") {
 		t.Errorf("summary repeats the URL: %q", res.Summary)
+	}
+}
+
+func TestHTTPXReasonDropsTheWholeURL(t *testing.T) {
+	for _, u := range []string{
+		`http://app.acme.example/?q="value"&token=s3cret`,
+		`http://app.acme.example/a b?token=s3cret`,
+	} {
+		got := httpxReason(&url.Error{Op: "Get", URL: u, Err: errors.New("refused")})
+		if got != "Get <url>: refused" {
+			t.Errorf("reason = %q", got)
+		}
+	}
+	got := httpxReason(errors.New("GET http://app.acme.example/?token=s3cret giving up"))
+	if got != "GET <url> giving up" {
+		t.Errorf("reason = %q", got)
 	}
 }
