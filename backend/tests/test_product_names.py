@@ -29,3 +29,15 @@ def test_a_fresh_import_is_prunable_despite_its_blank_readme():
     fresh.reasoning = ""
     fresh.intelligence.artifacts[0].content = "Notes."
     assert not _untouched(fresh)
+
+
+def test_a_corrected_version_protects_the_row():
+    from app.software import Deployment, Dossier, _as_imported, add_observation, utcnow
+
+    doc = Dossier(name="accordion")
+    add_observation(doc, "https://a.acme.example/a.js", "1.2", "Web asset 1", utcnow(), "x")
+    by_id = {e.id: e for e in doc.evidence}
+    row: Deployment = doc.deployments[0]
+    assert _as_imported(row, by_id)
+    row.version = "9.9"
+    assert not _as_imported(row, by_id)

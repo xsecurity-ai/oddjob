@@ -584,6 +584,13 @@ def _untouched(d: Deployment) -> bool:
             and all(a.filename == "README.md" and not a.content for a in i.artifacts))
 
 
+def _as_imported(d: Deployment, evidence: dict[str, Evidence]) -> bool:
+    """The version is still one the import wrote, not somebody's correction."""
+    return d.version == "Unknown" or any(
+        f"; version {d.version}. Not independently verified." in evidence[i].claim
+        for i in d.evidence_ids if i in evidence)
+
+
 async def prune_false_products(session: AsyncSession, project_id: int) -> int:
     """Remove what earlier imports took for products and are not. -> count.
 
@@ -627,8 +634,10 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
         doc = await parse_dossier(row.document)
         junk = {e.id for e in doc.evidence if e.source in bad
                 or (e.source in listed and not e.detail.startswith(_SPLIT))}
+        by_id = {e.id: e for e in doc.evidence}
         drop = [d for d in doc.deployments
-                if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)]
+                if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
+                and _as_imported(d, by_id)]
         if not drop:
             continue
         gone = {d.id for d in drop}
