@@ -581,7 +581,7 @@ func nmapArgv(args map[string]any, outPath string, tg []string, rawSockets bool)
 		// raw sockets makes nmap fall back to a connect scan silently:
 		// a different scan, louder on the wire, still labelled -sS in
 		// the report.
-		if rawSockets {
+		if rawSockets && !namesTCPScan(extraArgs(args)) {
 			argv = append(argv, "-sS")
 		}
 	}
@@ -1086,6 +1086,12 @@ func nseEnabled(extra []string) bool {
 		}
 	}
 	return false
+}
+
+// namesTCPScan reports whether `extra` already picks a TCP scan type.
+// nmap takes exactly one, so the runner's own -sS must then stay out.
+func namesTCPScan(extra []string) bool {
+	return hasFlag(extra, "-sS", "-sT", "-sA", "-sW", "-sM", "-sN", "-sF", "-sX", "-sI", "-sY")
 }
 
 // hasFlag reports whether any of `flags` appears in `extra`, bare or
