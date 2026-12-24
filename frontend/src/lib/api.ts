@@ -4155,6 +4155,7 @@ export const api = {
     /** A token resolves AND its channel exists. Both, because a token
      *  on its own posts into a channel_not_found. */
     active: boolean
+    disabled: boolean
     token_resolves: boolean
     channel_state: 'present' | 'missing' | 'unknown' | 'no_token'
     channel_checked_at: string | null
@@ -4178,6 +4179,7 @@ export const api = {
   }>('/api/projects/slack/refresh' + qs({ project }), { method: 'POST' }),
   setProjectSlack: (project: string, body: {
     channel?: string; delivery?: string; token?: string
+    disabled?: boolean
     private?: boolean; create?: boolean
   }) => req<Awaited<ReturnType<typeof api.projectSlack>>>(
     `/api/projects/${encodeURIComponent(project)}/slack`,

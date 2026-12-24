@@ -1763,6 +1763,8 @@ class SlackConfigOut(BaseModel):
     #: Slack on for this project" — a token on its own still posts into
     #: a channel_not_found.
     active: bool
+    #: Slack is switched off for this engagement.
+    disabled: bool = False
     #: Whether a token resolves at all, which is the half of `active`
     #: that is fixed by configuration rather than by making a channel.
     token_resolves: bool = False
@@ -1793,6 +1795,8 @@ class SlackConfigIn(BaseModel):
     #: existing DELETE route.
     token: str | None = None
     private: bool | None = None
+    #: Turn Slack off (or back on) for this engagement.
+    disabled: bool | None = None
     #: Create the channel in Slack if it is not there yet.
     create: bool = False
 
@@ -1822,7 +1826,9 @@ async def _slack_config(session: AsyncSession, pr: Project) -> SlackConfigOut:
 
     state = (slack.channel_state(pr) if dests else slack.CHANNEL_NO_TOKEN)
     why = ""
-    if not dests:
+    if pr.slack_disabled:
+        why = "Slack is turned off for this project"
+    elif not dests:
         if delivery == "site" and not site:
             why = ("no site-wide bot token is configured, and this project "
                    "is set to use it")
@@ -1844,6 +1850,7 @@ async def _slack_config(session: AsyncSession, pr: Project) -> SlackConfigOut:
                   f"notification would arrive is not known")
     return SlackConfigOut(
         active=bool(dests) and state == slack.CHANNEL_PRESENT,
+        disabled=pr.slack_disabled,
         token_resolves=bool(dests), channel_state=state,
         channel_checked_at=pr.slack_channel_checked_at, channel=channel,
         channel_is_explicit=bool(explicit), delivery=delivery,
@@ -1920,6 +1927,8 @@ async def write_slack_config(body: SlackConfigIn,
         pr.slack_token = body.token.strip()
     if body.private is not None:
         pr.slack_private = body.private
+    if body.disabled is not None:
+        pr.slack_disabled = body.disabled
     # Pointing somewhere new invalidates what was known about the old
     # destination. Carrying the previous channel's id forward would
     # report a channel as verified on the strength of a lookup against
@@ -1934,6 +1943,11 @@ async def write_slack_config(body: SlackConfigIn,
                               f"token={'set' if pr.slack_token else 'site'}")
     await session.commit()
     await session.refresh(pr)
+    # Nobody is asked to join a channel that has not been seen, so a saved
+    # connection is checked here rather than waiting for a manual refresh.
+    if not body.create and pr.slack_channel_id is None and not pr.slack_disabled:
+        await slack.refresh_channels(session, [pr])
+        await session.refresh(pr)
 
     out = await _slack_config(session, pr)
     if body.create:
@@ -2052,6 +2066,9 @@ async def slack_me(pr: Project = Depends(require_project("readonly")),
                   if (i := ids.get(slack.workspace_key(tok))) is None
                   or (i.confirmed_at is None and i.declined_at is None)]
     known = next((i for i in ids.values() if i.confirmed_at), None)
+    # Ask only about a channel known to exist: one Oddjob created, or one
+    # found when the connection was saved or refreshed.
+    there = bool(dests) and bool(pr.slack_channel_id)
     return SlackMeOut(
         slack_enabled=bool(dests),
         # A "no" given for THIS engagement is final for it, whatever the
@@ -2059,10 +2076,10 @@ async def slack_me(pr: Project = Depends(require_project("readonly")),
         # workspace look unanswered again -- a rotated token is a new
         # workspace key, a project gaining its own token adds one --
         # re-asked someone who had already said no here.
-        prompt=(bool(dests) and bool(unanswered)
+        prompt=(there and bool(unanswered)
                 and not (m and m.declined_at)),
         # Known here, but not yet joined to this engagement's channel.
-        can_adopt=(bool(dests) and not unanswered and known is not None
+        can_adopt=(there and not unanswered and known is not None
                    and not (m and (m.invite_result or m.declined_at))),
         default_handle=user.slack_handle,
         # What they said for this workspace, falling back to this

@@ -813,7 +813,7 @@ async def targets_for(session, project) -> list[tuple[str, str]]:
     """
     from .routers.settings import load_all
     cfg = await load_all(session)
-    if not cfg.get("slack.enabled", True):
+    if not cfg.get("slack.enabled", True) or getattr(project, "slack_disabled", False):
         return []
     site_token = str(cfg.get("slack.bot_token") or "").strip()
     prefix = str(cfg.get("slack.channel_prefix") or "eng-")

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, MenuItem, Paper, Stack, TextField, Tooltip,
-  Typography, alpha,
+  Alert, Box, Button, Chip, FormControlLabel, MenuItem, Paper, Stack, Switch,
+  TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
@@ -58,6 +58,18 @@ export function ProjectSlackCard({ project }: { project: string }) {
     onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
   })
 
+  const toggle = useMutation({
+    mutationFn: (disabled: boolean) => api.setProjectSlack(project, { disabled }),
+    onMutate: () => { setErr(null); setOk(null) },
+    onSuccess: () => {
+      for (const key of ['project-slack', 'slack-me']) {
+        void qc.invalidateQueries({ queryKey: [key, project] })
+      }
+      void qc.invalidateQueries({ queryKey: ['projects'] })
+    },
+    onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
+  })
+
   if (isLoading || !data) return null
 
   return (
@@ -102,6 +114,10 @@ export function ProjectSlackCard({ project }: { project: string }) {
         )}
       </Stack>
 
+      <FormControlLabel sx={{ mb: 1 }} label="Disable Slack for this project"
+        control={<Switch size="small" checked={data.disabled}
+          disabled={!writable || toggle.isPending}
+          onChange={(e) => toggle.mutate(e.target.checked)} />} />
       {!data.active && (
         // The reason, not just the fact. "Off" with no explanation
         // sends people to the wrong settings page.

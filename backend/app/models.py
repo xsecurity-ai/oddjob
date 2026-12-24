@@ -531,6 +531,10 @@ class Project(Base, TimestampMixin):
     # customer's own workspace. Write-only over the API, like every secret.
     slack_token: Mapped[str | None] = mapped_column(Text)
     slack_channel: Mapped[str | None] = mapped_column(String(128))
+    #: Slack is off for this engagement: nothing is sent and nobody is asked
+    #: to join a channel.
+    slack_disabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false")
     # Whether that channel actually exists in the workspace, which a
     # token alone does not tell you — posting to a channel nobody
     # created fails with channel_not_found. Recorded rather than derived
