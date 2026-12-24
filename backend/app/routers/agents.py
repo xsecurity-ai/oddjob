@@ -4570,9 +4570,11 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
         wanted = wanted.where(_in_state(state))
     elif per_state is not None:
         ids: list[int] = []
-        for raw in _STATE:
+        # The states a reader sees, so two stored ones that read the same share a
+        # quota and "cancelling" gets its own.
+        for shown in {*_STATE.values(), "cancelling"}:
             ids += (await session.execute(select(AgentTask.id).where(
-                AgentTask.project_id == pr.id, AgentTask.status == raw)
+                AgentTask.project_id == pr.id, _in_state(shown))
                 .order_by(AgentTask.id.desc()).limit(per_state))).scalars().all()
         wanted = wanted.where(AgentTask.id.in_(ids))
         limit = len(ids)

@@ -6544,8 +6544,9 @@ for _state, _n in _counts.items():
     check(f"state={_state} returns exactly those",
           len(_rows) == _n and {r["state"] for r in _rows} == {_state}, (_n, len(_rows)))
 _, _each = call("/api/ghosts/tasks?project=AGENT&per_state=1", token=admin)
-check("per_state keeps one of every stored status",
-      {r["state"] for r in _each} == set(_counts), ([r["state"] for r in _each], _counts))
+check("per_state keeps one of every shown state, and only one",
+      sorted(r["state"] for r in _each) == sorted(_counts),
+      ([r["state"] for r in _each], _counts))
 _st, _ = call("/api/ghosts/tasks?project=AGENT&state=finished", token=admin)
 check("an unknown state is refused", _st == 422, _st)
 
