@@ -101,10 +101,19 @@ def test_release_numbers_decide_before_prerelease_tags():
 
 
 def test_an_exact_report_refines_a_bare_major():
-    def seen(version, days):
-        return SimpleNamespace(version=SimpleNamespace(clean=version),
+    def seen(version, days, kind="web", confidence="reported"):
+        return SimpleNamespace(version=SimpleNamespace(clean=version), kind=kind,
+                               confidence=confidence,
                                observed=datetime(2026, 1, 1) + timedelta(days=days))
 
     assert sx._refines(seen("10.1.2", 0), seen("10", 1))
     assert not sx._refines(seen("11.1.2", 0), seen("10", 1))
     assert not sx._refines(seen("10.1.2", 0), seen("10", 90))
+    assert not sx._refines(seen("10.0.0rc1", 0), seen("10", 1))
+    assert not sx._refines(seen("10.1", 0, confidence="family"), seen("10", 1))
+
+
+def test_trains_and_other_suffixes():
+    assert norm.compare("X15.0.0", "X15.0rc1") == 1
+    assert norm.compare("10.0a1", "10.0beta1") == -1
+    assert norm.compare("1.0.2k", "1.0.2.1rc1") is None

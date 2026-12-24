@@ -119,6 +119,10 @@ def _better(a: _Seen, b: _Seen) -> bool:
 
 #: An exact report this much older than a major-only one is not current.
 REFINES_WITHIN_DAYS = 30
+#: What the matcher will file on (`versionmatch.SKIP_SOURCES`, and its
+#: FILE_CONFIDENCE). Anything else must not replace a report it can file.
+_UNFILED_SOURCES = ("asset", "registered")
+_FILED_CONFIDENCE = ("established", "reported")
 
 
 def _refines(a: _Seen, b: _Seen) -> bool:
@@ -126,7 +130,9 @@ def _refines(a: _Seen, b: _Seen) -> bool:
     fine, coarse = a.version.clean, b.version.clean
     if not fine or not coarse or norm.major_only(fine) or not norm.major_only(coarse):
         return False
-    if norm.compare(fine.split(".")[0], coarse) != 0:
+    if a.kind in _UNFILED_SOURCES or a.confidence not in _FILED_CONFIDENCE:
+        return False
+    if norm.compare(fine.split(".")[0], coarse) != 0 or norm._before_major(coarse, fine):
         return False
     if not (hasattr(a.observed, "timestamp") and hasattr(b.observed, "timestamp")):
         return True
@@ -144,6 +150,7 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
     test that proves it.
     """
     seen: dict[tuple, _Seen] = {}
+    exact: dict[tuple, _Seen] = {}
 
     def take(host, port, endpoint, name, version, kind, observed, source, *,
              cpes=None, banner=None, rank=None, service_name=None, tunnel=None,
@@ -161,17 +168,21 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
         if old is None:
             seen[key] = cand
             old = cand
-        elif _refines(old, cand):
-            old.rank = max(old.rank, cand.rank)      # it speaks for both
-        elif _refines(cand, old) or _better(cand, old):
-            if _refines(cand, old):
-                cand.rank = max(cand.rank, old.rank)
+        elif _better(cand, old):
             cand.sources, cand.versions_seen = old.sources, old.versions_seen
             seen[key] = cand
             old = cand
         old.sources.append(source)
-        if n.version.clean:
-            old.versions_seen.add(n.version.clean)
+        fine = n.version.clean
+        if fine:
+            old.versions_seen.add(fine)
+        if (fine and not norm.major_only(fine) and kind not in _UNFILED_SOURCES
+                and cand.confidence in _FILED_CONFIDENCE):
+            # The best precise report per major, judged on its own rank and
+            # age; applied once everything has been seen.
+            slot = (key, fine.split(".")[0])
+            if slot not in exact or _better(cand, exact[slot]):
+                exact[slot] = cand
 
     def take_obs(o):
         kind = "manual" if o.kind == "service" and o.method == "manual" else o.kind
@@ -238,6 +249,14 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
             else:
                 take(d.host, d.port, d.endpoint, name, None, "registered", d.assessed_at,
                      f"Known Software {rid}")
+    for key, coarse in list(seen.items()):
+        major = coarse.version.clean
+        if not major or not norm.major_only(major):
+            continue
+        fine = exact.get((key, major))
+        if fine and _refines(fine, coarse):
+            fine.sources, fine.versions_seen = coarse.sources, coarse.versions_seen
+            seen[key] = fine
     return seen, links
 
 

@@ -295,16 +295,19 @@ def compare(a: str, b: str) -> int | None:
         return None                               # nothing readable to order
     # Against a pre-release the numbers decide first, zero-padded:
     # 10.0.1rc1 > 10.0rc9, and 10.0.0 > 10.0rc1.
-    (rx, tx), (ry, ty) = _split_release(x), _split_release(y)
-    pre_x, pre_y = tx[:1] and tx[0] in _EXPLICIT_PRE, ty[:1] and ty[0] in _EXPLICIT_PRE
-    if rx and ry and (pre_x or pre_y):
+    # Only when each side ends there or in such a tag: "a1" and "1.0.2k"
+    # are left to the token walk. A shared train letter ("X15") is set aside.
+    train = x[:1] if x[:1] == y[:1] and isinstance(x[0], str) and len(x[0]) == 1 else []
+    (rx, tx), (ry, ty) = _split_release(x[len(train):]), _split_release(y[len(train):])
+    pre_x, pre_y = bool(tx) and tx[0] in _EXPLICIT_PRE, bool(ty) and ty[0] in _EXPLICIT_PRE
+    if rx and ry and (pre_x or pre_y) and (pre_x or not tx) and (pre_y or not ty):
         width = max(len(rx), len(ry))
         rx, ry = rx + [0] * (width - len(rx)), ry + [0] * (width - len(ry))
         if rx != ry:
             return -1 if rx < ry else 1
         if not (pre_x and pre_y):
             return -1 if pre_x else 1
-        x, y = rx + tx, ry + ty
+        x, y = train + rx + tx, train + ry + ty
     for i in range(max(len(x), len(y))):
         p = x[i] if i < len(x) else None
         q = y[i] if i < len(y) else None
