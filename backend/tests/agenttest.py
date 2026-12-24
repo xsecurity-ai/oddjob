@@ -1147,6 +1147,30 @@ check("an in-scope host is created unattended",
       simp.get("needs_decision") is False and simp.get("targets_created") == 1,
       f"needs_decision={simp.get('needs_decision')} created={simp.get('targets_created')}")
 
+# A run that reached its limit: the finished host is imported, only the other
+# one is queued again, and the ghost resending it changes nothing.
+st, ltask = call(f"/api/ghosts/{SAID}/tasks?project=AGENTSCOPE", "POST",
+                 {"kind": "nmap", "args": {"targets": ["198.51.100.7", "198.51.100.8"]}},
+                 token=admin)
+LTID = (ltask or {}).get("id")
+call(f"/api/ghosts/tasks/{LTID}/start", "POST", {}, key=SKEY)
+late = {"status": "failed", "output": NMAP.split("</host>")[0] + "</host>\n<host><addr",
+        "stderr": "", "exit_code": -1,
+        "error": "nmap did not complete: timed out after 22m0s"}
+st, lres = call(f"/api/ghosts/tasks/{LTID}/result", "POST", late, key=SKEY)
+check("a timed-out scan's finished host is imported",
+      st == 200 and ((lres or {}).get("imported") or {}).get("needs_decision") is False,
+      f"status={st} {str(lres)[:200]}")
+def queued_nmap():
+    _, rows = call("/api/ghosts/tasks?project=AGENTSCOPE", token=admin)
+    return [r for r in rows if r["kind"] == "nmap" and r["raw_status"] == "queued"
+            and r["subject"] == "198.51.100.8"]
+rest = queued_nmap()
+check("and only the unfinished host is queued again",
+      len(rest) == 1, str(rest)[:200])
+call(f"/api/ghosts/tasks/{LTID}/result", "POST", late, key=SKEY)
+check("a resent result queues nothing more", len(queued_nmap()) == 1)
+
 # Out of scope: a scan that discovers a host the scope list does not cover.
 # The task targets an in-scope IP, but the output names an out-of-scope
 # address — the importer surveys it rather than creating it, because for

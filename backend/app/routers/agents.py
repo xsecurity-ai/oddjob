@@ -72,6 +72,7 @@ from .. import (
     livebrowser,
     lookuphistory,
     nmapscripts,
+    nmaptimeout,
     pocscript,
     portargs,
     proxyauth,
@@ -281,6 +282,39 @@ async def expire_cancels(
                     "report them stopped: %s", len(out),
                     ", ".join(str(t.id) for t in out))
     return out
+
+#: Opens the error of a task whose unfinished part has been queued again, so a
+#: late report from its ghost does not queue it twice.
+SPLIT_MARK = "ran out of time"
+
+
+def _timed_out(t: AgentTask, error: str, now: datetime) -> bool:
+    """An nmap run stopped by its limit. The text is the ghost's; the clock
+    covers builds that report a warning from stderr in its place."""
+    if t.kind != "nmap":
+        return False
+    started = _aware(t.started_at)
+    return nmaptimeout.TIMED_OUT in (error or "") or (
+        started is not None
+        and (now - started).total_seconds() >= nmaptimeout.limit(_task_args(t)))
+
+
+def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
+                  now: datetime, ran: str) -> None:
+    """Close a timed-out nmap task and queue what it did not get to."""
+    rest = nmaptimeout.narrow(_task_args(t), done)
+    for args in rest:
+        args.pop("timeout_seconds", None)       # set afresh at hand-over
+        session.add(AgentTask(
+            agent_id=None, project_id=t.project_id, requested_by=t.requested_by,
+            kind=t.kind, args=json.dumps(args), region=t.region,
+            import_as=t.import_as, priority=t.priority, status="queued"))
+    t.status = "failed"
+    t.finished_at = now
+    then = (f"queued {len(rest)} task(s) for what is left" if rest
+            else "nothing smaller to queue")
+    t.error = f"{SPLIT_MARK} ({ran}); {"kept the finished hosts, " if done else ""}{then}"[:4000]
+
 
 def _staged_signin(t: AgentTask) -> bool:
     return t.kind == "browser_replay" and _task_args(t).get("candidate") is True
@@ -1375,6 +1409,20 @@ async def reap_lost(session: AsyncSession, project_id: int,
     # operator asked to stop must never be "rescued" back into the queue
     # by the dead-holder logic below -- it would run again.
     await expire_cancels(session, [t for ts in held.values() for t in ts], now)
+
+    # An nmap run far past its limit: an older ghost that was never told one, or
+    # one that lost the task. Twice the limit, because a dual-stack task runs two.
+    for ts in held.values():
+        for t in list(ts):
+            started = _aware(t.started_at)
+            if (t.kind != "nmap" or t.status not in _IN_FLIGHT or started is None
+                    or t.cancel_requested_at is not None):
+                continue
+            allowed = 2 * nmaptimeout.limit(_task_args(t)) + 600
+            if (now - started).total_seconds() > allowed:
+                _requeue_rest(session, t, set(), now, "no report from the ghost")
+                ts.remove(t)
+                freed += 1
 
     # A claim with no holder at all. The two release paths are both
     # driven by a heartbeat -- this one by another agent's, the
@@ -6754,6 +6802,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # queued before this existed gets it as well. See
             # `nmap_skip_discovery` for why, and for the opt-out.
             targs = nmap_skip_discovery(targs)
+            targs = {**targs, "timeout_seconds": nmaptimeout.limit(targs)}
         if t.kind in UA_KINDS and not targs.get("user_agent"):
             # Filled in at hand-over for the same reason as the two
             # above: the engagement's attribution string as it stands
@@ -7448,6 +7497,11 @@ async def submit_result(task_id: int, body: ResultIn,
             "error": browserkinds.task_note(body.status, body.error),
         })
     now = datetime.now(UTC)
+    if (t.status == "failed" and (t.error or "").startswith(SPLIT_MARK)
+            and body.status != "done"):
+        a.last_seen = now                       # already dealt with by the sweep
+        await session.commit()
+        return {"ok": True, "imported": None, "discarded": True}
     if t.status == "cancelled" and t.cancel_requested_at is not None:
         # Already closed out by the server: the ghost did not say it had
         # stopped within CANCEL_ACK_GRACE. Answered 200 rather than 404
@@ -7477,6 +7531,7 @@ async def submit_result(task_id: int, body: ResultIn,
     finished_anyway = cancel_wanted and body.status == "done"
 
     requeued = False
+    partial = False
     no_runner = (body.status != "done"
                  and NO_RUNNER_MARK in (body.error or "")
                  and can_requeue)
@@ -7556,6 +7611,10 @@ async def submit_result(task_id: int, body: ResultIn,
                        f"it stopped {t.interruptions} times with this task in "
                        f"flight -- it may be what is killing them; restart "
                        f"it by hand to try again]")[:4000]
+    elif not (no_runner or interrupted or oom) and _timed_out(t, body.error or "", now):
+        t.output, done_hosts = nmaptimeout.salvage(body.output or "")
+        partial = bool(t.output)
+        _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
     elif oom:
         # The kernel killed the scanner for memory. Not an attempt --
         # see _oom_result.
@@ -7831,7 +7890,7 @@ async def submit_result(task_id: int, body: ResultIn,
             resolved = {"error": "could not be applied; see the server log"}
         imported = {**(imported or {}), "lookup": resolved}
 
-    if t.status == "done" and t.import_as and (t.output or "").strip():
+    if (t.status == "done" or partial) and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         from .. import importwork
         # Parsing a scan file is the expensive, memory-heavy part of this
