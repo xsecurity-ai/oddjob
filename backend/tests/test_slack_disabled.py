@@ -34,6 +34,10 @@ async def test_prompt_needs_a_channel_and_slack_on(monkeypatch):
         assert await ask() is False, "the channel does not exist"
         await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
         assert await ask() is True
+        await web.patch("/api/projects/QUIET", json={"slack_channel": "elsewhere"})
+        assert await ask() is False, "a moved channel has not been seen"
+        await web.put("/api/projects/QUIET/slack", json={"channel": "acme-ops"})
+        assert await ask() is True
         out = (await web.put("/api/projects/QUIET/slack",
                              json={"disabled": True})).json()
         assert out["disabled"] is True and out["active"] is False

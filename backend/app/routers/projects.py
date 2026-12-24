@@ -509,6 +509,10 @@ async def create_project(body: ProjectCreateFull,
                 pr.slack_channel_checked_at = utcnow()
                 pr.slack_channel_error = None
                 await session.commit()
+                # Only one workspace was created in; "both" needs both seen.
+                if (pr.slack_delivery or "site") == "both":
+                    await slack.refresh_channels(session, [pr])
+                await broker.publish("projects", action="update", project=pr.code)
                 # A channel we just made is empty, so the first message
                 # is the one that orients whoever is added to it: what
                 # this is, who to ask, what is in scope, where to go.
@@ -1255,6 +1259,11 @@ async def update_project(project: str, body: ProjectUpdate,
     # Captured before the setattr loop overwrites them.
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
+    # A moved destination has not been seen yet, so nobody is asked about it.
+    if any(k in data and (k != "slack_token" or data[k])
+           and data[k] != getattr(pr, k)
+           for k in ("slack_channel", "slack_token", "slack_delivery")):
+        _forget_channel(pr)
     for k, v in data.items():
         # A blank Slack token means unchanged, not cleared — the UI cannot
         # show the stored value, so saving any other field would wipe it.
@@ -1966,6 +1975,8 @@ async def write_slack_config(body: SlackConfigIn,
             pr.slack_channel_checked_at = utcnow()
             pr.slack_channel_error = None
             await session.commit()
+            if len(dests) > 1:                   # "both": see the other one too
+                await slack.refresh_channels(session, [pr])
             # The event above went out before the channel existed.
             await broker.publish("projects", action="update", project=pr.code)
             # Same rule as the create path: only a channel this call
