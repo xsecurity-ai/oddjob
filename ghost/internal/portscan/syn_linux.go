@@ -329,6 +329,8 @@ func runSYN(ctx context.Context, addrs []netip.Addr, ports []uint16,
 			if res.Probes == 0 {
 				return nil, err.Error()
 			}
+			// Unknown, not closed.
+			res.Untested = append(res.Untested, a)
 			continue
 		}
 		res.Probes += len(ports)

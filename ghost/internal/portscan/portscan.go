@@ -56,7 +56,31 @@ type Result struct {
 	// Fallback explains a SYN request that became a connect scan.
 	// Empty when nothing was substituted.
 	Fallback string
+	// Untested are addresses nothing could be learned about. Their ports
+	// are unknown, not closed.
+	Untested []netip.Addr
+	// Connected6 counts IPv6 addresses that a SYN sweep connect-scanned,
+	// the SYN scanner being IPv4 only.
+	Connected6 int
 }
+
+// Swapped by tests: neither a missing route nor a raw socket can be
+// arranged on every machine they run on.
+var (
+	synRun    = runSYN
+	routable6 = func(ctx context.Context, a netip.Addr) bool {
+		// A UDP dial sends nothing; it only asks the kernel for a route.
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "udp6", net.JoinHostPort(a.String(), "1"))
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	}
+)
+
+func is6(a netip.Addr) bool { return a.Is6() && !a.Is4In6() }
 
 const (
 	defaultTimeout     = 2 * time.Second
@@ -105,28 +129,62 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	lim := newLimiter(rate)
 	defer lim.close()
 
-	if cfg.SYN {
-		res, fallback := runSYN(ctx, addrs, ports, lim, timeout)
+	// A host with no IPv6 route gets a failed dial for every port, which
+	// is indistinguishable from "closed" once it is counted.
+	var v4, v6, untested []netip.Addr
+	for _, a := range addrs {
+		switch {
+		case !is6(a):
+			v4 = append(v4, a)
+		case routable6(ctx, a):
+			v6 = append(v6, a)
+		default:
+			untested = append(untested, a)
+		}
+	}
+	reach := append(append([]netip.Addr{}, v4...), v6...)
+	if len(reach) == 0 {
+		return &Result{Mode: "connect", Untested: untested}, nil
+	}
+
+	connect := func(to []netip.Addr) (*Result, error) {
+		r, err := runConnect(ctx, to, ports, lim, timeout, conc)
+		if err != nil {
+			return nil, err
+		}
+		r.Addrs, r.Ports, r.Mode = len(to), len(ports), "connect"
+		return r, nil
+	}
+
+	fallback := ""
+	if cfg.SYN && len(v4) == 0 {
+		fallback = "the SYN scanner is IPv4 only"
+	} else if cfg.SYN {
+		var res *Result
+		res, fallback = synRun(ctx, v4, ports, lim, timeout)
 		if fallback == "" {
-			res.Addrs, res.Ports, res.Mode = len(addrs), len(ports), "syn"
+			res.Addrs, res.Ports, res.Mode = len(reach), len(ports), "syn"
+			res.Untested = append(untested, res.Untested...)
+			res.Addrs -= len(res.Untested) - len(untested)
+			if len(v6) > 0 {
+				r6, err := connect(v6)
+				if err != nil {
+					return nil, err
+				}
+				res.Open = append(res.Open, r6.Open...)
+				res.Probes += r6.Probes
+				res.Connected6 = len(v6)
+			}
 			return res, nil
 		}
 		// Fall through to connect, carrying the reason. Not silently:
 		// the caller prints this.
-		r, err := runConnect(ctx, addrs, ports, lim, timeout, conc)
-		if err != nil {
-			return nil, err
-		}
-		r.Addrs, r.Ports = len(addrs), len(ports)
-		r.Mode, r.Fallback = "connect", fallback
-		return r, nil
 	}
-
-	r, err := runConnect(ctx, addrs, ports, lim, timeout, conc)
+	r, err := connect(reach)
 	if err != nil {
 		return nil, err
 	}
-	r.Addrs, r.Ports, r.Mode = len(addrs), len(ports), "connect"
+	r.Fallback, r.Untested = fallback, untested
 	return r, nil
 }
 

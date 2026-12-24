@@ -76,6 +76,15 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 		return failed("portscan: %v", err)
 	}
 
+	untested := ""
+	if n := len(res.Untested); n > 0 {
+		untested = fmt.Sprintf("NOT TESTED: %d address(es), no IPv6 route or the "+
+			"probe could not be sent; their ports are unknown, not closed", n)
+		if res.Addrs == 0 {
+			return failed("portscan: %s", untested)
+		}
+	}
+
 	// What was actually done, never what was asked for. A connect
 	// scan reported as a SYN sweep is a wrong claim about how much
 	// noise was made at a client.
@@ -109,11 +118,15 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 	byAddr := map[string][]jsonPort{}
 	for _, o := range res.Open {
 		ip := o.Addr.String()
+		how := reason
+		if o.Addr.Is6() && !o.Addr.Is4In6() {
+			how = "conn-established" // never SYN: see Connected6
+		}
 		byAddr[ip] = append(byAddr[ip], jsonPort{
 			Port: int(o.Port), Proto: "tcp", Status: "open",
 			// `syn-ack` or `conn-established`: how the port was
 			// actually observed, which is not the same claim.
-			Reason: reason,
+			Reason: how,
 		})
 	}
 	ips := make([]string, 0, len(byAddr))
@@ -141,8 +154,14 @@ func runPortscan(ctx context.Context, args map[string]any, _ string) Result {
 			"and %d port(s) in %ds [%s scan]",
 		openPorts, len(out), res.Probes, res.Addrs, res.Ports,
 		int(time.Since(started).Seconds()), res.Mode)
+	if res.Connected6 > 0 {
+		summary += fmt.Sprintf("; %d IPv6 address(es) were connect-scanned", res.Connected6)
+	}
 	if note != "" {
 		summary += "; " + note
+	}
+	if untested != "" {
+		summary += "; " + untested
 	}
 	return Result{
 		Status:  "done",
