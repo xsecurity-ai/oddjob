@@ -977,7 +977,8 @@ async def _post_or_reply(bot_token, channel_id, response_url, text, *,
 _REPLY_CHARS = 30_000
 
 
-async def _respond_batched(response_url: str, lead: str, blocks: list[str]) -> None:
+async def _respond_batched(response_url: str, lead: str, blocks: list[str],
+                           off) -> None:
     """Privately deliver what could not be posted, in as few replies as fit."""
     chunks = [lead]
     for block in blocks:
@@ -986,6 +987,8 @@ async def _respond_batched(response_url: str, lead: str, blocks: list[str]) -> N
         else:
             chunks[-1] += "\n\n" + block
     for chunk in chunks[:5]:
+        if await off():
+            return
         await _respond(response_url, chunk)
 
 
@@ -1055,6 +1058,13 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
         link = _ui_target(base, pr.code, target.host)
         details.append(f"_…and {len(vulns) - VULNS_THREAD_PAGE} more_"
                        + (f" — <{link}|open in Oddjob>" if link else "."))
+    project_id = pr.id
+
+    async def off() -> bool:                 # asked before every message
+        return await slack.stored_off(session, project_id)
+
+    if await off():
+        return
     head = await slack.post(
         bot_token, channel_id,
         f"<@{user_id}> asked: {summary}. Details in the thread; reply there "
@@ -1062,15 +1072,17 @@ async def _cmd_vulns_thread(session, authz, rest, base, *, bot_token,
     if not head.ok:
         await _respond_batched(
             response_url, f"{summary}\n_(could not post to the channel: {head.error})_",
-            details)
+            details, off)
         return
     for i, text in enumerate(details):
+        if await off():
+            return
         posted = await slack.post(bot_token, channel_id, text, thread_ts=head.ts)
         if not posted.ok:
             await _respond_batched(
                 response_url,
                 f"{summary}\n_(could not post to the thread: {posted.error}. These "
-                "were not posted there.)_", details[i:])
+                "were not posted there.)_", details[i:], off)
             return
 
 
