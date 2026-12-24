@@ -85,6 +85,8 @@ def _clause(col: ColumnElement, op: str, value: Any, field: str):
         }.get(op) if op in _NUM_OPS | {"equals", "doesNotEqual", "is", "not"} else None
 
     s = str(value)
+    # The documented examples use "=", which text columns refused.
+    op = {"=": "equals", "!=": "doesNotEqual"}.get(op, op)
     esc = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return {
         "contains": col.ilike(f"%{esc}%", escape="\\"),
