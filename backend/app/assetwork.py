@@ -48,7 +48,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import Select, exists, func, literal_column, or_, select, text
+from sqlalchemy import Select, exists, func, literal, literal_column, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import (
@@ -1088,8 +1088,39 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     # let either resolve the other's work.
     now = datetime.now(UTC)
 
+    where = {"file_path": f.path[:1024], "line_number": f.line}
+    # A row already diverged (#58) has a title naming some other file than
+    # its description. It is ours to repair if what follows the rule is a
+    # file we really hold; a person's wording is not one.
+    prefix = f"{f.rule} in "
+    repair: str | None = None
+    had = (await session.execute(select(Vuln.title, Vuln.file_path).where(
+        Vuln.target_id == target_id, Vuln.external_id == eid))).first()
+    if had and had.file_path is None and had.title.startswith(prefix):
+        held = await session.scalar(select(WebAssetFile.id).where(
+            WebAssetFile.project_id == select(Target.project_id).where(
+                Target.id == target_id).scalar_subquery(),
+            # cut as the title was: a long path is only partly in it
+            func.substr(literal(prefix) + WebAssetFile.path, 1, 1000)
+            == had.title).limit(1))
+        repair = had.title if held is not None else None
+
     def _amend(v: Vuln) -> None:
+        # One finding can be seen in many files (a secret is keyed on its
+        # value), so the title, URL, file and line all move together to the
+        # latest sighting. Only the exact title generated for the previous
+        # file is replaced; anything a person changed is left alone.
+        # Rows from before `file_path` was filled name it in the description.
+        previous = v.file_path or re.sub(
+            r":\d+$", "", (v.description or "").rpartition("\n\nFile: ")[2])
+        # Scanners that name the file in the title all do it this way,
+        # cut at the column's length.
+        if f.title == f"{prefix}{f.path}"[:1000] and (
+                v.title == repair
+                or (previous and v.title == f"{prefix}{previous}"[:1000])):
+            v.title = f.title
         v.description = body[:8000]
+        v.file_path, v.line_number = where["file_path"], where["line_number"]
         # An operator's severity stands (#526).
         scanner_says(v, _severity_floor(f.severity))
         v.last_seen_at = now
@@ -1098,8 +1129,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         if not v.scanner:
             v.scanner = f.scanner[:64]
         v.found_by_manifest = manifest.build(f.scanner)[0]
-        if asset_id and not v.asset_id:
-            v.asset_id = asset_id
+        v.asset_id = asset_id
 
     def _build() -> Vuln:
         return Vuln(
@@ -1112,7 +1142,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
             # for a page finding: a page is not an asset, and the
             # two being indistinguishable is what made the secret
             # source viewer claim deleted evidence.
-            asset_id=asset_id)
+            asset_id=asset_id, **where)
 
     # upsert so a concurrent import of the same finding (#441) amends the
     # existing row instead of racing past the check and duplicating it;
