@@ -126,6 +126,14 @@ r = call("/api/exports/pdf", "POST", token=admin, body={
     "title": "tall", "columns": ["a\n" * 200, "b"], "rows": [["x\n" * 200, "y\n" * 2000]]})
 check("a cell of many short lines still fits a page", r.status_code == 200, r.text[:200])
 
+r = call("/api/exports/pdf", "POST", token=admin, body={
+    "title": "other scripts", "columns": ["\u9805\u76ee"], "rows": [["\u8106\u5f31\u6027 \u0423\u044f\u0437 \ucde8\uc57d <b>"]]})
+check("text Helvetica lacks gets a font that has it",
+      r.status_code == 200 and b"STSong" in r.content and b"HYSMyeongJo" in r.content, r.text[:200])
+r = call("/api/exports/pdf", "POST", token=admin, body={
+    "title": "huge", "columns": ["a"], "rows": [["x" * 20000]] * 1800})
+check("an oversized body is refused unread", r.status_code == 413, r.text[:200])
+
 sink.shutdown()
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

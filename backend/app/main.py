@@ -757,6 +757,7 @@ app.add_middleware(AgentSeal)
 # Outside AgentSeal, so an oversized ghost result is cut off before
 # anything buffers, unseals or parses it (#470). See app/resultcap.py.
 app.add_middleware(ResultCap)
+app.add_middleware(exports.BodyCap)
 
 # The Vite dev server runs on another origin; in production the built SPA is
 # served from this same app and CORS is irrelevant.

@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { Box, Chip, alpha } from '@mui/material'
 import type { ColumnDef } from '../lib/columns'
 import { useQuery } from '@tanstack/react-query'
@@ -195,6 +196,7 @@ export function ServicesView({ project }: { project: string | null }) {
                    protoCol, stateCol, bannerCol, notesCol, projectCol, actionsCol]
   return (
     <DataTable
+      exportAll={() => allPages((limit, offset) => api.servicesPage(project ?? undefined, limit, offset))}
       rows={data?.items ?? []}
       columns={columns as ColumnDef[]}
       loading={isLoading}

@@ -1,3 +1,4 @@
+import { allPages } from '../lib/tableExport'
 import { Box, Button, Chip, IconButton, Tooltip, alpha } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import CheckCircleIcon from '@mui/icons-material/CheckCircleOutlined'
@@ -215,6 +216,7 @@ export function ProjectsView({ onOpen, onConfigure }: {
     )}
     <DataTable
       tableId="projects"
+      exportAll={() => allPages(api.projectsPage)}
       rows={data?.items ?? []}
       columns={columns as ColumnDef[]}
       loading={isLoading}

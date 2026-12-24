@@ -2328,7 +2328,7 @@ async def list_secrets(project: str | None = Query(None),
         role = await effective_role(session, user, pid)
         if ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER["user"]:
             allowed.append(pid)
-    stmt = stmt.where(Target.project_id.in_(allowed))
+    stmt = stmt.where(Target.project_id.in_(allowed))  # holder only: whose role reveals a value
     # Newest first: the reason to open this list is almost always a
     # sweep that just finished.
     stmt = stmt.order_by(FindingSecret.id.desc()).limit(limit).offset(offset)

@@ -12,6 +12,7 @@ import csv
 import io
 import re
 from datetime import UTC, datetime
+from itertools import groupby
 from typing import Annotated, Literal
 from xml.sax.saxutils import escape
 
@@ -19,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import JSONResponse
 
 from .. import audit
 from ..db import get_session
@@ -38,6 +40,9 @@ router = APIRouter(prefix="/api/exports", tags=["exports"])
 
 MAX_ROWS = 50_000
 MAX_PDF_ROWS = 5_000
+MAX_BODY_BYTES = 32 * 1024 * 1024
+#: What mail servers commonly refuse above.
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 MAX_COLUMNS = 40
 Cell = Annotated[str, StringConstraints(max_length=20_000)]
 MIME = {"csv": "text/csv", "pdf": "application/pdf"}
@@ -72,16 +77,62 @@ def to_csv(t: Table) -> bytes:
     return out.getvalue().encode("utf-8")
 
 
+class BodyCap:
+    """Refuse an oversized export before it is read. The row, column and cell
+    limits each hold while their product is far more than the process has."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] == "http" and scope["method"] == "POST"
+                and scope["path"].startswith("/api/exports/")):
+            headers = dict(scope["headers"])
+            size = headers.get(b"content-length", b"")
+            # Without a declared length there is nothing to hold it to.
+            if b"transfer-encoding" in headers or not size.isdigit():
+                return await JSONResponse(
+                    {"detail": "send a Content-Length"}, 411)(scope, receive, send)
+            if int(size) > MAX_BODY_BYTES:
+                return await JSONResponse(
+                    {"detail": "too much to export at once; filter the table"},
+                    413)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+def _markup(v: str) -> str:
+    """Helvetica stops at Western European: switch font for what it lacks.
+    The CID fonts are the reader's own, so nothing is embedded."""
+    def font(c: str) -> str | None:
+        if "\u1100" <= c <= "\u11ff" or "\u3130" <= c <= "\u318f" or "\uac00" <= c <= "\ud7af":
+            return "HYSMyeongJo-Medium"
+        try:
+            c.encode("cp1252")
+        except UnicodeEncodeError:
+            return "STSong-Light"
+        return None
+
+    out = []
+    for name, chars in groupby(v, font):
+        text = escape("".join(chars))
+        out.append(f'<font name="{name}">{text}</font>' if name else text)
+    return "".join(out)
+
+
 def to_pdf(t: Table) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.platypus import Paragraph, SimpleDocTemplate, TableStyle
     from reportlab.platypus import Table as PdfTable
 
     if len(t.rows) > MAX_PDF_ROWS:
         raise HTTPException(413, f"a PDF holds up to {MAX_PDF_ROWS} rows; "
                                  "filter the table or export CSV")
+    for name in ("STSong-Light", "HYSMyeongJo-Medium"):
+        pdfmetrics.registerFont(UnicodeCIDFont(name))
     n = len(t.columns)
     cell = ParagraphStyle("cell", fontName="Helvetica", fontSize=7, leading=8.5)
     head = ParagraphStyle("head", parent=cell, fontName="Helvetica-Bold")
@@ -92,7 +143,7 @@ def to_pdf(t: Table) -> bytes:
         # Line breaks would add height the clip does not count.
         v = " ".join(v.split())
         v = v if len(v) <= clip else v[:clip] + "…"
-        return Paragraph(escape(v), style)
+        return Paragraph(_markup(v), style)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), title=t.title,
@@ -182,6 +233,8 @@ async def export_email(body: EmailExport, request: Request,
         raise HTTPException(409, "external recipient")
     name = filename(body.title, body.format)
     data = await _render(body, body.format)
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(413, "the file is too large to email; filter the table")
     code = projects[0].code if body.project else None
     cfg = await load_all(session)
     sender = user.full_name or user.username

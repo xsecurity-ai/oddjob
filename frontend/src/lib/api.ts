@@ -2403,6 +2403,8 @@ export const api = {
 
   // data — `project` is the code; omitted means every project you can see
   projects: () => req<Page<Project>>('/api/projects' + qs({ limit: 1000 })),
+  projectsPage: (limit: number, offset: number) =>
+    req<Page<Project>>('/api/projects' + qs({ limit, offset })),
 
   /** One project, for the views that need its settings rather than the
    *  whole list — the standing-orders bar reads this so a toggle shows
@@ -2684,6 +2686,8 @@ export const api = {
     req<Page<Target>>('/api/targets' + qs({ project, q, limit })),
   ports: (project?: string) => req<Page<Service>>('/api/ports' + qs({ project, limit: 100000 })),
   services: (project?: string) => req<Page<Service>>('/api/services' + qs({ project, limit: 100000 })),
+  servicesPage: (project: string | undefined, limit: number, offset: number) =>
+    req<Page<Service>>('/api/services' + qs({ project, limit, offset })),
   /** EVERY finding, which is only ever what a rollup or an export
    *  wants. 30,207 rows and 67.3 MB on a real engagement -- see
    *  `vulnPage` for the listing. */
