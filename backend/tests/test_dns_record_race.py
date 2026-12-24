@@ -15,7 +15,10 @@ from app import dnsrecords
 from app.db import DATABASE_URL, engine
 from app.models import Base, DnsRecord, Project, Target
 
-OUTPUT = json.dumps([{"query": "a.acme.example", "a": ["192.0.2.1", "192.0.2.2"]}])
+HOSTS = ("a.acme.example", "b.acme.example")
+OUTPUT = json.dumps([{"query": h, "a": ["192.0.2.1"]} for h in HOSTS])
+# The same answer with the hosts the other way round: must not deadlock.
+REVERSED = json.dumps([{"query": h, "a": ["192.0.2.1"]} for h in reversed(HOSTS)])
 
 
 async def test_concurrent_store():
@@ -33,15 +36,22 @@ async def test_concurrent_store():
             pr = Project(code="DNS", name="Dns")
             s.add(pr)
             await s.flush()
-            s.add(Target(project_id=pr.id, host="a.acme.example"))
+            s.add_all([Target(project_id=pr.id, host=h) for h in HOSTS])
             await s.commit()
         async with make() as one, make() as two:
             assert await dnsrecords.store(one, pr.id, OUTPUT) == 2
-            other = asyncio.create_task(dnsrecords.store(two, pr.id, OUTPUT))
+            other = asyncio.create_task(dnsrecords.store(two, pr.id, REVERSED))
             await asyncio.sleep(0.3)             # blocked on the first one's rows
             await one.commit()
             assert await other == 2
             await two.commit()
+        async with make() as s:
+            tid = await s.scalar(select(Target.id).where(Target.host == HOSTS[0]))
+            twice = [{"type": "A", "value": "192.0.2.9", "ttl": t} for t in (300, None)]
+            await dnsrecords.store(s, pr.id, json.dumps(
+                [{"query": HOSTS[0], "records": twice}]))
+            assert await s.scalar(select(DnsRecord.ttl).where(
+                DnsRecord.target_id == tid, DnsRecord.value == "192.0.2.9")) == 300
         async with make() as s:
             assert await s.scalar(select(func.count()).select_from(DnsRecord)) == 2
     finally:

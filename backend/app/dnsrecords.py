@@ -52,25 +52,35 @@ async def store(session: AsyncSession, project_id: int, output: str | None) -> i
     """Record what an nslookup task answered. -> rows added or refreshed."""
     now = datetime.now(UTC)
     n = 0
+    # Everything the output says, collected before anything is written: one
+    # order across all targets is what stops two results deadlocking.
+    rows: dict[tuple, dict] = {}
+    targets: dict[str, int | None] = {}
     for rec in parse_records(output):
         q = str(rec.get("query") or "").strip().lower().rstrip(".")
         recs = records_of(rec)
         if not q or not recs:
             continue
-        t = (await session.execute(
-            select(Target).where(in_project(project_id), Target.host == q)
-        )).scalars().first()
-        if t is None:
+        if q not in targets:
+            targets[q] = (await session.execute(
+                select(Target.id).where(in_project(project_id), Target.host == q)
+            )).scalars().first()
+        tid = targets[q]
+        if tid is None:
             continue
-        rows: dict[tuple, dict] = {}
         for rtype, name, value, ttl in recs:
-            rows[(rtype, name, _sha(value))] = {
-                "target_id": t.id, "rtype": rtype, "name": name, "value": value,
-                "value_sha": _sha(value), "ttl": ttl, "first_seen": now, "last_seen": now}
+            key = (tid, rtype, name, _sha(value))
+            if ttl is None and key in rows:
+                ttl = rows[key]["ttl"]
+            rows[key] = {"target_id": tid, "rtype": rtype, "name": name, "value": value,
+                         "value_sha": key[3], "ttl": ttl, "first_seen": now,
+                         "last_seen": now}
             n += 1
-        # An upsert, because two results can record the same name at once.
-        # Sorted, so two of them take the row locks in one order.
-        stmt = insert(DnsRecord).values([rows[k] for k in sorted(rows)])
+    ordered = [rows[k] for k in sorted(rows)]
+    # An upsert, because two results can record the same name at once.
+    # Chunked to stay under the driver's parameter limit.
+    for i in range(0, len(ordered), 1000):
+        stmt = insert(DnsRecord).values(ordered[i:i + 1000])
         await session.execute(stmt.on_conflict_do_update(
             constraint="uq_dns_record",
             set_={"last_seen": stmt.excluded.last_seen,
