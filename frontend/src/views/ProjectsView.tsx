@@ -36,7 +36,10 @@ export function ProjectsView({ onOpen, onConfigure }: {
   // button, far too expensive to do per row while rendering.
   const recheck = useMutation({
     mutationFn: () => api.refreshSlackChannels(),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['slack-me'] })
+      return qc.invalidateQueries({ queryKey: ['projects'] })
+    },
   })
 
   // NOT memoised, deliberately.

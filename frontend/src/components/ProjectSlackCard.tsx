@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, MenuItem, Paper, Stack, TextField, Tooltip,
-  Typography, alpha,
+  Alert, Box, Button, Chip, FormControlLabel, MenuItem, Paper, Stack, Switch,
+  TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
@@ -20,8 +20,8 @@ import { neon, glow } from '../theme'
  */
 export function ProjectSlackCard({ project }: { project: string }) {
   const qc = useQueryClient()
-  const { canWrite } = useAuth()
-  const writable = canWrite(project)
+  const { isAdmin } = useAuth()
+  const writable = isAdmin(project)          // what the PUT requires
 
   const { data, isLoading } = useQuery({
     queryKey: ['project-slack', project],
@@ -34,15 +34,26 @@ export function ProjectSlackCard({ project }: { project: string }) {
   const [err, setErr] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
 
+  // Keyed on the saved values only: flipping the switch refetches `data`, and
+  // must not throw away what is being typed.
+  const saved = data ? (data.channel_is_explicit ? data.channel : '') : undefined
+  const savedDelivery = data?.delivery
   useEffect(() => {
-    if (!data) return
+    if (saved === undefined || savedDelivery === undefined) return
     // Only prefill an explicitly chosen channel. Putting the derived
     // name in the box would turn "we worked this out for you" into a
     // stored value the first time anyone pressed Save, which is a
     // different thing and harder to undo.
-    setChannel(data.channel_is_explicit ? data.channel : '')
-    setDelivery(data.delivery)
-  }, [data])
+    setChannel(saved)
+    setDelivery(savedDelivery)
+  }, [project, saved, savedDelivery])
+
+  const refresh = () => {
+    for (const key of ['project-slack', 'slack-me']) {
+      void qc.invalidateQueries({ queryKey: [key, project] })
+    }
+    void qc.invalidateQueries({ queryKey: ['projects'] })
+  }
 
   const save = useMutation({
     mutationFn: (create: boolean) => api.setProjectSlack(project, {
@@ -53,8 +64,15 @@ export function ProjectSlackCard({ project }: { project: string }) {
       setToken('')
       setOk(create ? `#${r.channel} exists and settings are saved`
                    : 'Saved.')
-      void qc.invalidateQueries({ queryKey: ['project-slack', project] })
+      refresh()
     },
+    onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
+  })
+
+  const toggle = useMutation({
+    mutationFn: (disabled: boolean) => api.setProjectSlack(project, { disabled }),
+    onMutate: () => { setErr(null); setOk(null) },
+    onSuccess: refresh,
     onError: (e) => setErr(e instanceof Error ? e.message : String(e)),
   })
 
@@ -102,6 +120,10 @@ export function ProjectSlackCard({ project }: { project: string }) {
         )}
       </Stack>
 
+      <FormControlLabel sx={{ mb: 1 }} label="Disable Slack for this project"
+        control={<Switch size="small" checked={data.disabled}
+          disabled={!writable || toggle.isPending}
+          onChange={(e) => toggle.mutate(e.target.checked)} />} />
       {!data.active && (
         // The reason, not just the fact. "Off" with no explanation
         // sends people to the wrong settings page.
