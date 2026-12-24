@@ -20,9 +20,7 @@ SLICES = 4
 SMALLEST_NET = 16
 TIMED_OUT = "timed out after"
 
-#: A record with no other record starting inside it: a cut-off IPv4 report has
-#: the IPv6 run's hosts appended inside its unfinished one.
-_HOST = re.compile(r"<host[ >](?:(?!<host[ >]).)*?</host>", re.S)
+_HOST_START = re.compile(r"<host[ >]")
 _NAME = re.compile(r'<(?:address addr|hostname name)="([^"]+)"')
 
 
@@ -34,15 +32,27 @@ def limit(args: dict) -> int:
     return UDP_LIMIT if args.get("technique") == "udp" else TCP_LIMIT
 
 
+def _hosts(xml: str) -> list[str]:
+    """Whole host records. One that another starts inside is unfinished: a
+    cut-off IPv4 report has the IPv6 run's hosts appended to it."""
+    starts = [m.start() for m in _HOST_START.finditer(xml)]
+    out = []
+    for i, j in zip(starts, [*starts[1:], len(xml)], strict=False):
+        end = xml.find("</host>", i, j)
+        if end >= 0:
+            out.append(xml[i:end + len("</host>")])
+    return out
+
+
 def salvage(xml: str) -> tuple[str, set[str]]:
     """The finished hosts of a cut-off report, closed so it parses. -> (xml, names)
 
     ("", set()) when no host got that far.
     """
-    hosts = _HOST.findall(xml or "")
+    hosts = _hosts(xml or "")
     if not hosts:
         return "", set()
-    head = xml[:re.search(r"<host[ >]", xml).start()]
+    head = xml[:_HOST_START.search(xml).start()]
     names = {n.lower() for h in hosts for n in _NAME.findall(h)}
     return head + "\n".join(hosts) + "\n</nmaprun>\n", names
 
@@ -105,11 +115,19 @@ def _network(target: str):
         return None
 
 
+def _key(name: str) -> str:
+    """One spelling per host: `[2001:0DB8::1]` is `2001:db8::1`."""
+    try:
+        return str(ipaddress.ip_address(name.strip("[]")))
+    except ValueError:
+        return name.lower()
+
+
 def _unfinished(target: str, done: set[str]) -> list[str]:
     """`target` less the hosts that finished; a network comes back as networks."""
     net = _network(target)
     if net is None:
-        return [] if target.lower() in done else [target]
+        return [] if _key(target) in {_key(d) for d in done} else [target]
     hit = []
     for name in done:
         try:
@@ -129,6 +147,19 @@ def _unfinished(target: str, done: set[str]) -> list[str]:
     return out
 
 
+def _ports_in_extra(extra: str) -> tuple[str, str]:
+    """A `-p` given among the extra flags. -> (its port list, the other flags)"""
+    spec, rest, tokens = "", [], iter(extra.split())
+    for token in tokens:
+        if token == "-p":
+            spec = next(tokens, "")
+        elif token.startswith("-p"):
+            spec = token[2:]
+        else:
+            rest.append(token)
+    return spec, " ".join(rest)
+
+
 def narrow(args: dict, done: set[str]) -> list[dict]:
     """The args of the tasks that finish a timed-out one; [] when it cannot
     be cut any smaller."""
@@ -145,10 +176,9 @@ def narrow(args: dict, done: set[str]) -> list[dict]:
     net = _network(left[0])
     if net is not None and net.num_addresses > SMALLEST_NET:
         return [{**base, "targets": [str(n)]} for n in net.subnets()]
-    spec, extra = str(args.get("ports") or ""), str(args.get("extra") or "")
-    if not spec and "-p-" in extra.split():
-        spec = "-"
-        base["extra"] = " ".join(x for x in extra.split() if x != "-p-")
+    spec = str(args.get("ports") or "")
+    if not spec:
+        spec, base["extra"] = _ports_in_extra(str(args.get("extra") or ""))
     ranges = _ranges(spec) if spec else None
     if ranges is None or sum(b - a + 1 for _, a, b in ranges) <= SMALLEST_SLICE:
         return []

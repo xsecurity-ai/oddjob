@@ -50,3 +50,11 @@ def test_protocol_prefixes_survive_slicing():
     parts = n.narrow({"targets": ["a.acme.example"], "ports": "T:1-6000,U:1-6000"}, set())
     assert [x["ports"] for x in parts] == [
         "T:1-3000", "T:3001-6000", "U:1-3000", "U:3001-6000"]
+
+
+def test_addresses_match_however_they_are_spelled_and_extra_ports_are_cut():
+    left = n.narrow({"targets": ["[2001:0DB8::1]", "a.acme.example"]}, {"2001:db8::1"})
+    assert left == [{"targets": ["a.acme.example"]}]
+    for extra in ("-p 1-65535 -T4", "-p1-65535 -T4"):
+        parts = n.narrow({"targets": ["a.acme.example"], "extra": extra}, set())
+        assert len(parts) == 4 and {x["extra"] for x in parts} == {"-T4"}

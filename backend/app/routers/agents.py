@@ -273,7 +273,7 @@ async def expire_cancels(
             await session.refresh(t, with_for_update=True)
             if cancelling(t) and _timing_out(t):
                 t.cancel_requested_at = t.cancel_acked_at = None
-                _requeue_rest(session, t, set(), now, "no report from the ghost")
+                await _requeue_rest(session, t, set(), now, "no report from the ghost")
                 out.append(t)
             continue
         if _staged_signin(t):
@@ -314,14 +314,18 @@ def _timed_out(t: AgentTask, error: str, now: datetime) -> bool:
         and (now - started).total_seconds() >= nmaptimeout.limit(_task_args(t)))
 
 
-def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
-                  now: datetime, ran: str) -> None:
+async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
+                        now: datetime, ran: str) -> None:
     """Close a timed-out nmap task and queue what it did not get to."""
     rest = nmaptimeout.narrow(_task_args(t), done)
+    # A scan somebody addressed to one ghost stays on it: the hosts may only be
+    # reachable from there.
+    pinned = _task_args(t).get("addressed_to")
+    holder = await session.get(Agent, pinned) if pinned else None
     for args in rest:
-        args.pop("timeout_seconds", None)       # set afresh at hand-over
         session.add(AgentTask(
-            agent_id=None, project_id=t.project_id, requested_by=t.requested_by,
+            agent_id=holder.id if holder else None, project_id=t.project_id,
+            requested_by=t.requested_by,
             kind=t.kind, args=json.dumps(args), region=t.region,
             import_as=t.import_as, priority=t.priority, status="queued"))
     t.status = "failed"
@@ -3772,6 +3776,8 @@ async def create_task(agent_id: int, body: TaskIn,
             if ca:
                 task_args.update(ca)
                 break
+    if body.kind == "nmap":
+        task_args = {**task_args, "addressed_to": a.id}
     t = AgentTask(agent_id=a.id, project_id=pr.id, requested_by=user.id,
                   kind=body.kind,
                   args=json.dumps(task_args),
@@ -4092,6 +4098,8 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
         h = host_of(subject) or subject.lower()
         if creds_by_host.get(h):
             task_args.update(creds_by_host[h])
+        if agent and kind == "nmap":
+            task_args["addressed_to"] = agent.id
         t = AgentTask(
             agent_id=agent.id if agent else None, project_id=pr.id,
             requested_by=user.id, kind=kind,
@@ -5229,7 +5237,7 @@ async def _cancel_one(session: AsyncSession, t: AgentTask,
     had a cancel against it, which is answered and not re-audited.
     Raises 409 for a task that has already finished.
     """
-    if t.kind == "browser_replay":
+    if t.kind in ("browser_replay", "nmap"):
         await session.refresh(t, with_for_update=True)
     args = json.loads(t.args) if t.args else {}
     out = {"task_id": t.id, "kind": t.kind,
@@ -7655,7 +7663,7 @@ async def submit_result(task_id: int, body: ResultIn,
                         and _timed_out(t, body.error or "", now)):
         t.output, done_hosts = nmaptimeout.salvage(body.output or "")
         partial = bool(t.output)
-        _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
+        await _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
     elif oom:
         # The kernel killed the scanner for memory. Not an attempt --
         # see _oom_result.
