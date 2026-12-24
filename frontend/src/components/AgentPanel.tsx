@@ -189,6 +189,9 @@ function AgentConversations({ project, s }: {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
   const [active, setActive] = useState<number | null>(null)
+  /** The project's first question is being asked. Its thread stays until the
+   *  answer is back, though the server lists the conversation before that. */
+  const [opening, setOpening] = useState(false)
   /** The thread being renamed, and what is in the box. Null is "not
    *  renaming" — distinct from an empty draft, which is somebody
    *  clearing the name back to its number. */
@@ -256,15 +259,15 @@ function AgentConversations({ project, s }: {
   // A stale selection must not survive a project change even for the
   // moment before the new list lands — an id from one engagement can
   // never address a thread in another.
-  useEffect(() => { setActive(null); setEditing(null) }, [project])
+  useEffect(() => { setActive(null); setEditing(null); setOpening(false) }, [project])
 
   // Keep the selection on a thread that still exists. Newest first,
   // so a panel opened cold lands on the most recent conversation.
   useEffect(() => {
     if (!list.length) { setActive((cur) => (cur === null ? cur : null)); return }
     setActive((cur) => (cur !== null && list.some((s_) => s_.id === cur)
-                        ? cur : list[0].id))
-  }, [list])
+                        ? cur : opening ? null : list[0].id))
+  }, [list, opening])
 
   const configured = !!s?.configured
 
@@ -366,12 +369,15 @@ function AgentConversations({ project, s }: {
           not created on load — a project with no conversation says
           so rather than being given an empty one — so this stands
           in until the first question opens one. */}
-      {project && !list.length && (
-        <AgentThread key="first" project={project} thread={null}
-          configured={configured} active full
-          onOpened={() => {
-            void qc.invalidateQueries({
-              queryKey: ['agent-sessions', project] })
+      {project && (opening || !list.length) && (
+        <AgentThread key={`first-${project}`} project={project} thread={null}
+          configured={configured} active={active === null} full
+          onAsk={() => setOpening(true)}
+          onOpened={(id) => {
+            void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
+            void qc.invalidateQueries({ queryKey: ['agent-session', project, id] })
+            setActive((cur) => cur ?? id)
+            setOpening(false)
           }} />
       )}
       </Box>
@@ -411,7 +417,7 @@ function threadTooltip(t: AgentSessionBrief): string {
  * is the right answer for a client with no tab strip and the wrong one
  * for a client that has three of them open.
  */
-export function AgentThread({ project, thread, configured, active, full, onOpened,
+export function AgentThread({ project, thread, configured, active, full, onOpened, onAsk,
                               intro, suggestions, placeholder }: {
   project: string
   /** Null before the project has any thread at all; the first question
@@ -421,6 +427,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   active: boolean
   full: boolean
   onOpened?: (id: number) => void
+  onAsk?: () => void
   /** What an empty thread says, and the questions it offers. A
    *  target's session is about one machine, and "what are the
    *  critical findings" is the wrong first question for it. */
@@ -467,6 +474,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     setInput('')
     setTurns((t) => [...t, { role: 'user', text: msg }])
     setBusy(true)
+    onAsk?.()
     try {
       // Project threads are server-owned. All-projects chat is local
       // to the panel, so send its previous text turns for follow-ups.
