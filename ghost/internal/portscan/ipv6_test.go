@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -56,7 +55,7 @@ func TestADialThatNeverLeftIsNotATest(t *testing.T) {
 	was := dial
 	defer func() { dial = was }()
 	dial = func(context.Context, string, time.Duration) (net.Conn, error) {
-		return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("socket", syscall.EMFILE)}
+		return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("socket", localErrnos[0])}
 	}
 	res, err := Run(context.Background(), Config{Targets: []string{"127.0.0.1"}, Ports: "80,443"})
 	if err != nil {
