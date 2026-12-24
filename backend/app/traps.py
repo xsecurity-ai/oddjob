@@ -6,10 +6,8 @@ that names itself a honeypot outright. When the signs add up, `reconcile` flags
 the target with a withdrawable `trap:likely` tag — a reconcile, like
 `skillhints`, so a signal that goes away withdraws the flag.
 
-The verification gate reads that tag: a finding whose evidence is *supported*
-on a trap-likely host is recorded `cannot_confirm` (could-not-determine), never
-auto-promoted to `verified`. A trap's "success" is exactly what it wants you to
-believe, so a success there is not proof — it is the thing to distrust.
+The tag is a warning to whoever triages: a trap's "success" is exactly what it
+wants you to believe.
 
 Not to be confused with `app/decoy.py`: that is OUR Ghost's takeover-proof
 page. This is about THEIR honeypot catching US.

@@ -101,6 +101,7 @@ DISMISSED_TRIAGE = ("false_positive", "verified_benign")
 #: migration that rewrites every row.
 POE_LEVELS = ("none", "theoretical", "observed", "reproduced")
 
+#: Retired: triage covers it. Kept, with the column, so stored data survives.
 #: Whether the finding has been VERIFIED, as distinct from triaged.
 #: `unverified` is the default -- a scanner has verified nothing -- and
 #: `verified` is reserved for a finding that a bound proof/response and
@@ -117,8 +118,7 @@ PROJECT_STATUSES = ("active", "paused", "complete", "archived")
 #: quietest -- the order the filter in `slack.py` reasons about.
 #:   debug   -- everything, which is today's behaviour.
 #:   default -- findings, new users, and permission changes.
-#:   quality -- only findings that have been verified.
-SLACK_VERBOSITY_LEVELS = ("debug", "default", "quality", "validated_only")
+SLACK_VERBOSITY_LEVELS = ("debug", "default", "validated_only")
 
 #: What `Project.auto_web` may be.
 #:

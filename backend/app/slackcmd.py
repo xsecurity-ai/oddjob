@@ -66,7 +66,7 @@ HELP = (
     " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
     "• `pause_operations` / `resume_operations` — stop/start this "
     "project's Ghosts taking new work\n"
-    "• `verbosity [debug|default|quality|validated_only]` — how much this channel hears\n"
+    "• `verbosity [debug|default|validated_only]` — how much this channel hears\n"
     "• `add_user <@slack|handle> <email> [role]` — grant someone access\n"
     "_Reads need read-only; pause and verbosity need user; autoscale and "
     "add_user need admin._")
@@ -400,8 +400,7 @@ async def _cmd_get_vuln_by_id(session, authz, rest, base) -> str:
              f"*Severity:* {v.severity.upper()} · *Host:* `{host}`"
              + (f" · *Port:* `{where}`" if where else ""),
              f"*Status:* {v.status} · *Triage:* "
-             f"{triage_label.get(v.triage, v.triage)} · *Verification:* "
-             f"{v.verification_status} · *POE:* {v.poe_level}"]
+             f"{triage_label.get(v.triage, v.triage)}"]
 
     npoc = await session.scalar(
         select(Poc.id).where(Poc.vuln_id == v.id).limit(1))
@@ -488,11 +487,11 @@ async def _cmd_verbosity(session, authz, rest, cfg) -> str:
         return (f"*{pr.code}* verbosity: *{cur}*\n"
                 f"Set with `/oddjob verbosity <{'|'.join(SLACK_VERBOSITY_LEVELS)}>`"
                 f".\n_debug_ = everything · _default_ = findings, new users, "
-                f"permission changes · _quality_ = only verified findings · "
-                f"_validated_only_ = only findings a person confirmed as true "
+                f"permission changes · _validated_only_ = only findings a person confirmed as true "
                 f"positive. Questions and commands are answered at every level.")
     if not _need(authz.role, "user"):
         return "Changing verbosity needs the *user* role on this project."
+    want = "validated_only" if want == "quality" else want   # retired level
     if want not in SLACK_VERBOSITY_LEVELS:
         return (f"`{want}` is not a level. Choose one of "
                 f"{', '.join(SLACK_VERBOSITY_LEVELS)}.")
@@ -502,7 +501,6 @@ async def _cmd_verbosity(session, authz, rest, cfg) -> str:
             f"This channel now hears "
             + {"debug": "everything.",
                "default": "findings, new users and permission changes.",
-               "quality": "only verified findings.",
                "validated_only": "only findings a person confirmed as true "
                                  "positive (once each). Mentions, thread "
                                  "replies and commands still work."}[want])

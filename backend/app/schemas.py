@@ -1244,18 +1244,6 @@ class VulnOut(_VulnFields):
     #: The proof's row, for opening it. None when there is none.
     poc_id: int | None = None
 
-    # ---- formal verification. See app/verification.py ---------------
-    #: none | theoretical | observed | reproduced. How far the exploit
-    #: was actually taken, as opposed to `poc_state` (is there a script)
-    #: and `triage` (what a person concluded).
-    poe_level: str = "none"
-    #: unverified | verified | cannot_confirm. `verified` is only set
-    #: when a bound proof/response and the verbatim evidence quotes
-    #: support it.
-    verification_status: str = "unverified"
-    #: The POE level as a titled label, shown beside the status as the
-    #: finding's proof strength -- "None", "Observed", "Reproduced".
-    proof_strength: str = "None"
     #: For a secret finding, whether its credential was checked live:
     #: valid | invalid | undetermined | skipped | pending | not_run.
     #: None when the finding carries no stored credential at all.

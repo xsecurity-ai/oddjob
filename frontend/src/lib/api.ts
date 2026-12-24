@@ -458,17 +458,6 @@ export interface Vuln {
   /** The proof to open, or null when there is none. */
   poc_id: number | null
 
-  /** How far the exploit was actually taken: none | theoretical |
-   *  observed | reproduced. A different axis from `poc_state` (is there
-   *  a script) and `triage` (what a person concluded). */
-  poe_level: string
-  /** unverified | verified | cannot_confirm. `verified` is only set
-   *  when a bound proof/response and the verbatim evidence quotes
-   *  support it. */
-  verification_status: string
-  /** The POE level as a titled label, shown beside the status as the
-   *  finding's proof strength. */
-  proof_strength: string
   /** For a secret finding: valid | invalid | undetermined | skipped |
    *  pending | not_run. Null when the finding carries no credential. */
   secret_validation?: string | null
@@ -483,33 +472,6 @@ export interface SecretValidationDetail {
   validated_at: string | null
   requested_at: string | null
   requested_by: string | null
-}
-
-/** One evidence quote and whether it was found verbatim in the bound
- *  proof/response at the last check. */
-export interface EvidenceQuote {
-  id: number
-  quote: string
-  /** true found, false absent, null never checked. */
-  present: boolean | null
-  checked_at?: string | null
-}
-
-/** What a verification of a finding found, recomputed now. */
-export interface VerificationReport {
-  status: string
-  poe_level: string
-  /** The POE level as its label -- the proof strength. */
-  strength: string
-  /** Whether the evidence supports `verified`, independent of the
-   *  stored status. The two disagreeing is the stale case. */
-  supported: boolean
-  /** Whether any bound proof or captured response exists at all. */
-  has_binding: boolean
-  /** Which kinds of bound evidence contributed: "proof", "response". */
-  sources: string[]
-  /** The sentence behind `supported`. */
-  why: string
 }
 
 /** One proof, with the script in it. */
@@ -866,12 +828,6 @@ export interface VulnDetail extends Vuln {
    *  nothing to say — "the configuration changed" on its own is a
    *  dead end for whoever reads it. */
   configuration_changed: string[]
-  /** The evidence quotes and whether each is present verbatim in the
-   *  bound proof/response, recomputed for this view. */
-  evidence_quotes: EvidenceQuote[]
-  /** What a verification of this finding found now -- so the UI can
-   *  flag a `verified` its own proof no longer supports. */
-  verification: VerificationReport | null
 }
 
 export interface Poc {
@@ -3812,34 +3768,6 @@ export const api = {
           severity_source?: string | null }>(
       `/api/vulns/${vulnId}/severity`,
       { method: 'PATCH', body: JSON.stringify({ severity }) }),
-
-  /** Set one finding's verification status and/or POE level. Returns
-   *  the refreshed detail. `verified` is refused with a 422 naming what
-   *  is missing when the bound proof/response and the verbatim quotes
-   *  do not support it. */
-  setVerification: (vulnId: number,
-                    body: { status?: string; poe_level?: string; note?: string }) =>
-    req<VulnDetail>(`/api/vulns/${vulnId}/verification`,
-      { method: 'PATCH', body: JSON.stringify(body) }),
-
-  /** The same verification across a selection. `verified` is enforced
-   *  per finding: the supported ones land, the rest come back in
-   *  `unsupported`. */
-  setVerificationBulk: (ids: number[],
-                        body: { status?: string; poe_level?: string }) =>
-    req<{ changed: number; refused: number[]; unsupported: number[]; note: string }>(
-      '/api/vulns/verification',
-      { method: 'POST', body: JSON.stringify({ ids, ...body }) }),
-
-  /** Add a verbatim evidence quote to a finding. The quote must appear
-   *  in the finding's bound proof/response for it to be verified. */
-  addEvidence: (vulnId: number, quote: string) =>
-    req<VulnDetail>(`/api/vulns/${vulnId}/evidence`,
-      { method: 'POST', body: JSON.stringify({ quote }) }),
-
-  /** Remove an evidence quote from a finding. */
-  deleteEvidence: (vulnId: number, quoteId: number) =>
-    req<void>(`/api/vulns/${vulnId}/evidence/${quoteId}`, { method: 'DELETE' }),
 
   /** The credential behind a secret finding.
    *
