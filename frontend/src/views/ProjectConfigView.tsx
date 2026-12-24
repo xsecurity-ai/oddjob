@@ -10,6 +10,7 @@ import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import GppBadIcon from '@mui/icons-material/GppBadOutlined'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type ScopeApplyResult } from '../lib/api'
+import { DecepticonCard } from '../components/DecepticonCard'
 import { DeleteProjectCard } from '../components/DeleteProjectCard'
 import { PillInput } from '../components/PillInput'
 import { ProjectSlackCard } from '../components/ProjectSlackCard'
@@ -505,6 +506,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
       </Paper>
 
       <ProjectSlackCard project={data.project.code} />
+      <DecepticonCard project={data.project.code} />
         </>) },
         /* Its own section, next to Scope, because they are the two
            halves of one document: the scope list says which hosts,
