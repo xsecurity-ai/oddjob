@@ -60,6 +60,7 @@ export function SoftwareView({ project }: {project: string | null}) {
         <SoftwarePivot axis={mode === 'byversion' ? 'version' : 'target'}
           rows={query.data?.items ?? []} loading={query.isLoading} error={query.error} onIntel={openIntel} />
       ) : <>
+        {selectedId && query.error && <Alert severity="error">Could not open the page details: {query.error.message}</Alert>}
         {selectedId && query.isSuccess && !query.isFetching && !selected &&
           <Alert severity="info" onClose={showInventory}>This deployment is no longer in the inventory.</Alert>}
         <SoftwareVersions project={project} product={product} onClearProduct={() => setProduct(null)}

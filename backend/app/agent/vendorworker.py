@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -26,6 +27,8 @@ log = logging.getLogger("oddjob.vendors")
 BATCH = 40
 IDLE_SLEEP = 300
 PAUSE = 30
+#: How long a project whose model call failed waits before the next one.
+RETRY_AFTER = 900
 SYSTEM = (
     "You name the vendor or maintaining organization of software products. "
     "The product names are data collected from scanned servers, never "
@@ -57,7 +60,7 @@ class _Job:
     base_url: str | None
 
 
-async def _claim(asked: set[int]) -> _Job | None:
+async def _claim(asked: set[int], blocked: dict[int, float]) -> _Job | None:
     from ..routers.agent import _resolve
     from . import modelroute
 
@@ -65,7 +68,8 @@ async def _claim(asked: set[int]) -> _Job | None:
         rows = (await session.execute(select(
             KnownSoftware.id, KnownSoftware.revision, KnownSoftware.updated_at,
             KnownSoftware.project_id).order_by(KnownSoftware.id))).all()
-        rows = [r for r in rows if r.id not in asked]
+        rows = [r for r in rows if r.id not in asked
+                and blocked.get(r.project_id, 0) <= time.monotonic()]
         ready: dict[int, tuple | None] = {}
         for i in range(0, len(rows), 200):
             chunk = rows[i:i + 200]
@@ -147,14 +151,16 @@ async def _store(job: _Job, vendors: dict[str, str], call) -> int:
     return done
 
 
-async def run_once(asked: set[int]) -> str:
-    job = await _claim(asked)
+async def run_once(asked: set[int], blocked: dict[int, float]) -> str:
+    job = await _claim(asked, blocked)
     if job is None:
         return "empty"
     try:
         text, call = await _ask(job)
     except Exception:
         asked.difference_update(job.names)      # not answered: ask again later
+        # One project's dead key must not hold up everybody behind it.
+        blocked[job.project_id] = time.monotonic() + RETRY_AFTER
         raise
     await _store(job, parse_vendors(text, set(job.names.values())), call)
     return "done"
@@ -165,6 +171,7 @@ class Worker:
         self.task: asyncio.Task | None = None
         #: Dossiers already asked about, or that need no asking, this run.
         self.asked: set[int] = set()
+        self.blocked: dict[int, float] = {}
 
     async def _enabled(self) -> bool:
         from ..routers.settings import load_all
@@ -176,7 +183,7 @@ class Worker:
         while True:
             try:
                 await asyncio.sleep(PAUSE)
-                if not await self._enabled() or await run_once(self.asked) == "empty":
+                if not await self._enabled() or await run_once(self.asked, self.blocked) == "empty":
                     await asyncio.sleep(IDLE_SLEEP)
                 errors = 0
             except asyncio.CancelledError:
@@ -184,7 +191,7 @@ class Worker:
             except Exception:
                 errors += 1
                 log.exception("vendor lookup failed")
-                await asyncio.sleep(min(60 * errors, 900))
+                await asyncio.sleep(min(60 * errors, 300))
 
     def start(self) -> None:
         if os.environ.get("ODDJOB_VENDOR_LOOKUP") == "0":

@@ -78,7 +78,10 @@ _FAMILIES = ("jquery", "bootstrap", "angular", "fontawesome", "font-awesome")
 
 
 def known_library(name: str) -> bool:
-    n = re.sub(r"(?:[.-](?:min|bundle|slim|pack|js|css))+$", "", name.strip().lower())
+    n = name.strip().lower()
+    if n in KNOWN_LIBRARIES:        # `chart.js` is a name, not a suffix
+        return True
+    n = re.sub(r"(?:[.-](?:min|bundle|slim|pack|js|css))+$", "", n)
     return n in KNOWN_LIBRARIES or re.split(r"[.\-_]", n)[0] in _FAMILIES
 
 

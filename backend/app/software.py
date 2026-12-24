@@ -551,7 +551,7 @@ def split_products(product: str) -> list[str]:
     parts = product.split(",")
     if len(parts) < 2 or any(_NAME_TAIL.match(p) for p in parts[1:]):
         return [product]
-    if len(product) >= 128:
+    if len(product) == 128:
         parts = parts[:-1]          # the column cut the last one short
     out: list[str] = []
     for part in parts:
@@ -568,6 +568,7 @@ def _names_something(product: str) -> bool:
 
 
 _AUTO_BASIS = "Imported inventory · unverified"
+_AUTO_UNKNOWNS = "Independent product/version verification and deployment configuration."
 #: Projects already pruned by this process: once per deploy, then only on
 #: the Import inventory button. New junk is refused at the source.
 _pruned: set[int] = set()
@@ -576,6 +577,7 @@ _pruned: set[int] = set()
 def _untouched(d: Deployment) -> bool:
     i = d.intelligence
     return (d.basis == _AUTO_BASIS and d.confidence is None
+            and not d.reasoning and d.unknowns in ("", _AUTO_UNKNOWNS)
             and d.documentation.status == "not_started" and not d.documentation.notes
             and not (i.related_links or i.templates or i.runs or i.assessments)
             # Every deployment gets a blank README; only a written one is work.
@@ -820,7 +822,7 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
             id=did, endpoint=endpoint, version=version or "Unknown",
             basis="Imported inventory · unverified", assessed_by=source,
             assessed_at=observed, evidence_ids=[eid],
-            unknowns="Independent product/version verification and deployment configuration.")
+            unknowns=_AUTO_UNKNOWNS)
         doc.deployments.append(new_dep)
         if dep_by_ep is not None:
             dep_by_ep[endpoint] = new_dep
@@ -1201,6 +1203,7 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     # most refreshes touch no product at all, and reading every dossier's
     # document up front -- tens of MB on a large project, thousands of
     # evidence entries each -- became most of what a refresh cost (#520).
+    count = 0
     if full or project_id not in _pruned:
         count = await prune_false_products(session, project_id)
         _pruned.add(project_id)
@@ -1338,7 +1341,10 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     if any(now.get(key) != want for key, want in expect.items()):
         after = frozenset({(-1, -1)})
     await web_done(after)
-    return {"created": created, "updated": len(changed) - created, "observations": observations}
+    result = {"created": created, "updated": len(changed) - created, "observations": observations}
+    if count:
+        result["removed"] = count       # callers invalidate and announce on it too
+    return result
 
 
 # Focused agent writes cannot replace a dossier or manufacture scanner results.

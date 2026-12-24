@@ -296,7 +296,7 @@ async def import_inventory(project: str = Query(...),
         result = await merge_inventory(session, pr.id, full=True)
     except InventoryConflict as e:
         raise HTTPException(409, str(e)) from e
-    if result["observations"]:
+    if result["observations"] or result.get("removed"):
         invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result
@@ -345,7 +345,8 @@ async def run_fingerprint_rules(project: str = Query(...),
     except InventoryConflict as e:
         # The labels are written either way; the next refresh merges them.
         result["inventory"] = {"error": str(e), "status": 409}
-    if (result["inventory"] or {}).get("observations"):
+    inv = result["inventory"] or {}
+    if inv.get("observations") or inv.get("removed"):
         invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result

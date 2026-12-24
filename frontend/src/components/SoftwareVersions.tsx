@@ -53,8 +53,12 @@ export function SoftwareVersions({ project, product, onClearProduct, onOpen }: {
   const [open, setOpen] = useState<string | null>(null)
   const query = useQuery({ queryKey: ['software-versions', project], queryFn: () => softwareApi.versions(project) })
   const rows = (query.data?.items ?? []).filter(r => !product || r.software_id === product.id)
+  const toggle = (id: string) => setOpen(current => current === id ? null : id)
   const columns: ColumnDef<SoftwareVersionRow>[] = [
-    { field: 'software', headerName: 'Product', flex: 1, minWidth: 200 },
+    { field: 'software', headerName: 'Product', flex: 1, minWidth: 200,
+      renderCell: p => <Link component="button" underline="hover" aria-expanded={open === p.row.id}
+        onClick={e => { e.stopPropagation(); toggle(p.row.id) }}
+        sx={{ font: 'inherit', fontWeight: 600, textAlign: 'left' }}>{p.row.software}</Link> },
     { field: 'vendor', headerName: 'Vendor', flex: 0.7, minWidth: 150 },
     { field: 'version', headerName: 'Version', width: 200 },
     { field: 'pages', headerName: 'Pages', width: 110, type: 'number' },
@@ -70,7 +74,7 @@ export function SoftwareVersions({ project, product, onClearProduct, onOpen }: {
         extraActions={product && <Button size="small" onClick={onClearProduct}>Clear product: {product.name}</Button>}
         expanded={open} onExpand={setOpen}
         renderDetail={(row: SoftwareVersionRow) => <Pages key={row.id} row={row} onOpen={onOpen} />}
-        onRowClick={(row: SoftwareVersionRow) => setOpen(current => current === row.id ? null : row.id)} />
+        onRowClick={(row: SoftwareVersionRow) => toggle(row.id)} />
     </Box>
   )
 }

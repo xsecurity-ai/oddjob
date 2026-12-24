@@ -24,5 +24,8 @@ def test_a_fresh_import_is_prunable_despite_its_blank_readme():
     fresh = Deployment(id="d1", endpoint="a.acme.example:443/tcp",
                        basis="Imported inventory · unverified")
     assert fresh.intelligence.artifacts and _untouched(fresh)
+    fresh.reasoning = "Seen on the login page."
+    assert not _untouched(fresh)
+    fresh.reasoning = ""
     fresh.intelligence.artifacts[0].content = "Notes."
     assert not _untouched(fresh)

@@ -19,6 +19,7 @@ def test_a_sites_own_files_are_not_products():
 def test_known_libraries_and_versioned_paths_are():
     for name, version, path in [
         ("jquery", "", "/js/jquery.min.js"),
+        ("chart.js", "", "/js/chart.js"),
         ("jquery.validate", "", "/js/jquery.validate.min.js"),
         ("widgetkit", "2.1.0", "/lib/widgetkit-2.1.0.min.js"),
         ("widgetkit", "2.1.0", "/widgetkit/2.1.0/all.js"),
