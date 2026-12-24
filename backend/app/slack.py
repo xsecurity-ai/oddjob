@@ -727,6 +727,8 @@ async def opened(session, project, token: str, channel: str | None,
     results.append(await post(token, channel, text))
     for tok, ch in await targets_for(session, project):
         if tok != token:
+            if await disabled_now(session, project):
+                break
             results.append(await post(tok, ch, line))
     return results
 
@@ -1293,7 +1295,11 @@ async def _tick_project(session, project, now: datetime) -> str:
     if ports:
         lines.append(port_digest(ports, port_hosts))
     text = "\n".join(lines)
-    results = [await post(tok, ch, text) for tok, ch in dests]
+    results = []
+    for tok, ch in dests:
+        if results and await disabled_now(session, project):   # thrown mid-send
+            break
+        results.append(await post(tok, ch, text))
     if not any(r.ok for r in results):
         # Slack was down. Hold the window; next tick re-counts this one
         # plus the new one and the numbers simply come out larger. This

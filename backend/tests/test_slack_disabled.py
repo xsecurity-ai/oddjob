@@ -119,3 +119,27 @@ async def test_a_moved_destination_discards_the_lookup(monkeypatch):
     pr = SimpleNamespace(id=1, slack_channel_id=None, slack_channel_checked_at=None)
     assert await slack.refresh_channels(Session(), [pr]) == {1: slack.CHANNEL_UNKNOWN}
     assert pr.slack_channel_id is None
+
+
+async def test_the_second_workspace_is_skipped_once_switched_off(monkeypatch):
+    sent = []
+
+    async def post(token, channel, text, **kw):
+        sent.append(token)
+        return slack.Posted(ok=True)
+
+    async def targets(session, project):
+        return [("xoxb-a", "c"), ("xoxb-b", "c")]
+
+    class Stored:
+        def __init__(self):
+            self.answers = iter([False, True])
+
+        async def scalar(self, stmt):
+            return next(self.answers)
+
+    monkeypatch.setattr(slack, "post", post)
+    monkeypatch.setattr(slack, "targets_for", targets)
+    pr = SimpleNamespace(id=1, slack_disabled=False, codename=None, code="Q")
+    await slack.opened(Stored(), pr, "xoxb-a", "c", created=False)
+    assert sent == ["xoxb-a"]
