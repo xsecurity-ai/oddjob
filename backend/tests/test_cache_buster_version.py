@@ -21,3 +21,9 @@ def test_one_library_or_a_version_in_the_path_is_kept():
     css = _asset("https://www.acme.example/bootstrap.css?v=5.3.2", "bootstrap", "5.3.2")
     path = _asset("https://www.acme.example/d3-5.3.2.js?v=5.3.2", "d3", "5.3.2")
     assert _cache_busters([js, css, path]) == set()
+
+
+def test_dot_qualified_names_are_different_libraries():
+    a = _asset("https://www.acme.example/jquery.validate.min.js?v=9.9", "jquery.validate", "9.9")
+    b = _asset("https://www.acme.example/jquery.prettyPhoto.js?v=9.9", "jquery.prettyPhoto", "9.9")
+    assert len(_cache_busters([a, b])) == 2

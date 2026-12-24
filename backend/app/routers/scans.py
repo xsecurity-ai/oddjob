@@ -2135,8 +2135,10 @@ def _cache_busters(parsed) -> set[str]:
         if not v or v in path or not re.search(
                 rf"(?:^|&)(?:v|ver|version)=v?{re.escape(v)}", query, re.I):
             continue
-        # `bootstrap.min.js` and `bootstrap.css` are one library.
-        product = (pa.name or path.rsplit("/", 1)[-1]).lower().split(".")[0]
+        # `bootstrap.min.js` and `bootstrap.css` are one library;
+        # `jquery.validate` and `jquery.prettyPhoto` are two.
+        product = (pa.name or path.rsplit("/", 1)[-1]).lower()
+        product = re.sub(r"(?:\.(?:min|bundle|slim|js|css))+$", "", product)
         shared.setdefault((u.host, v), {}).setdefault(product, set()).add(u.url)
     return {url for names in shared.values() if len(names) > 1
             for urls in names.values() for url in urls}
@@ -2241,7 +2243,9 @@ async def _assets(session: AsyncSession, project: Project,
             name = found if looks_like_product_name(found) else None
 
         row = existing.get(u.url)
-        if row is None:
+        if u.url in busters:
+            version = ""       # rejected, not unknown: a later sighting of
+        if row is None:        # this file alone must not put it back
             row = WebAsset(
                 project_id=project.id, url=u.url, host=u.host,
                 kind=pa.kind or "script", third_party=third,
@@ -2257,8 +2261,8 @@ async def _assets(session: AsyncSession, project: Project,
             if name and not row.name:
                 row.name = name
             if u.url in busters and row.version == pa.version:
-                row.version = None              # recorded before we could tell
-            elif version and not row.version:
+                row.version = ""                # recorded before we could tell
+            elif version and row.version is None:
                 row.version = version
             # A later run that actually fetched it fills in what a
             # reference-only sighting could not.
