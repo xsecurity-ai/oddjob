@@ -491,6 +491,8 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # and a suite asserting "this import created one row" would
            # race it. fingerprinttest turns it on; see SUITE_ENV.
            "ODDJOB_SOFTWARE_REFRESH": "0",
+           # Writes to dossiers on its own schedule; suites drive it directly.
+           "ODDJOB_VENDOR_LOOKUP": "0",
            # The version-match worker writes findings on its own timer; a
            # suite that counts findings must not race it. versionmatchtest
            # drives the pass directly.

@@ -63,6 +63,44 @@ def _id_token(name: str) -> bool:
     return transitions >= 3
 
 
+#: Libraries whose name alone identifies them, version or not.
+KNOWN_LIBRARIES = frozenset("""
+jquery jquery-ui jqueryui jquery-migrate jquery-mobile bootstrap angular angularjs react
+react-dom vue vuejs ember backbone underscore lodash moment momentjs modernizr popper
+d3 chartjs chart.js highcharts leaflet openlayers three axios swiper slick owl.carousel
+select2 datatables tinymce ckeditor videojs video.js hammer dompurify handlebars mustache
+knockout prototype mootools yui dojo extjs zepto require requirejs foundation materialize
+semantic fontawesome font-awesome uswds polyfill.io html5shiv respond pdf.js pdfjs
+fancybox lightbox magnific-popup flexslider isotope masonry wow aos gsap tweenmax
+""".split())
+#: Families whose plugins are named `<family>.<plugin>`, and are products.
+_FAMILIES = ("jquery", "bootstrap", "angular", "fontawesome", "font-awesome")
+
+
+def known_library(name: str) -> bool:
+    n = re.sub(r"(?:[.-](?:min|bundle|slim|pack|js|css))+$", "", name.strip().lower())
+    return n in KNOWN_LIBRARIES or re.split(r"[.\-_]", n)[0] in _FAMILIES
+
+
+def is_asset_product(name: str | None, version: str | None, url: str) -> bool:
+    """Whether a web asset is evidence that a PRODUCT runs, not just a file.
+
+    Most files are a site's own (`accordion.js`, `account.css`): a name read
+    off one is a product only if it is a known library, or carries a version
+    that the query string alone did not supply (that is a cache-buster)."""
+    if not looks_like_product_name(name, url):
+        return False
+    if known_library(name):
+        return True
+    if not version:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return version in parts.path or version not in parts.query
+
+
 def looks_like_product_name(name: str | None, url: str | None = None) -> bool:
     """True when `name` could be a product; False for hashes, IDs, numbers,
     placeholders, script fragments, and anything served from a path where
