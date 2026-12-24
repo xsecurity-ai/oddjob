@@ -233,9 +233,9 @@ async def first_pass_section(mk):
     check("another engagement's identical service files nothing in it",
           not await ours(mk, FALCON_HOST[0]))
     v = t1["CVE-2099-0001"]
-    check("labelled: scanner, title, proof strength, verification",
+    check("labelled: scanner, title, proof strength",
           v.scanner == "version-match" and v.title.endswith("2.4.49 — CVE-2099-0001")
-          and v.poe_level == "theoretical" and v.verification_status == "unverified"
+          and v.poe_level == "theoretical"
           and v.triage == "needs_investigating", v.title)
     check("severity is CVSS's band, KEV does not inflate it",
           (t1["CVE-2099-0001"].severity, t1["CVE-2099-0002"].severity,

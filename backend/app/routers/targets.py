@@ -32,7 +32,6 @@ from .. import (
     lifecycle,
     pocwork,
     ranking,
-    verification,
     wafobs,
     webtargets,
 )
@@ -305,13 +304,10 @@ _SERVICE_KEYS = _keys(ServiceOut, "host", "project_code")
 # excluded here and filled in below. The PoC three were not, and that
 # was a 500 on every target detail: `_keys` doing exactly its job,
 # which is why the note above says it cuts both ways.
-# `proof_strength` joins the derived set: it is the POE level as a
-# label, not a column, so `getattr(vuln, "proof_strength")` would be the
-# same 500 the note above describes. `poe_level` and `verification_status`
-# ARE columns and stay.
+
 _VULN_KEYS = _keys(VulnOut, "host", "project_code",
                    "lifecycle", "lifecycle_why", "last_looked_at",
-                   "poc_state", "poc_detail", "poc_id", "proof_strength",
+                   "poc_state", "poc_detail", "poc_id",
                    "secret_validation")
 _POC_KEYS = _keys(PocOut, "host", "project_code")
 _IMPLANT_KEYS = _keys(ImplantOut, "host", "project_code")
@@ -1243,7 +1239,6 @@ async def target_detail(project: str, host: str,
                        poc_state=pocwork.availability(poc),
                        poc_detail=pocwork.why_unconfirmed(poc),
                        poc_id=poc.id if poc is not None else None,
-                       proof_strength=verification.strength_label(x.poe_level),
                        secret_validation=secret_states.get(x.id))
 
     # The credentials a task against this target will carry: assigned to

@@ -1021,7 +1021,7 @@ def channel_state(pr) -> str:
 #            install that never sets it keeps sending exactly as before.
 #   default  findings as they are recorded, plus membership and permission
 #            changes. No ghost lifecycle, no imports/digests.
-#   quality  only findings that have been VERIFIED.
+#   validated_only  only findings a person triaged as true positive.
 #
 # `announce_finding` is gated here too but calls this directly, because it
 # posts through `post` rather than through `announce` (it threads a detail
@@ -1036,10 +1036,12 @@ def _effective_verbosity(level_raw: str | None, site: str | None) -> str:
     surprise on upgrade.
     """
     from .models import SLACK_VERBOSITY_LEVELS
-    lvl = (level_raw or "").strip().lower()
+    # "quality" meant verified findings only. Verification is gone and triage
+    # covers it, so a stored "quality" is read as `validated_only`.
+    lvl, site = ((v or "").strip().lower() for v in (level_raw, site))
+    lvl, site = ("validated_only" if v == "quality" else v for v in (lvl, site))
     if lvl in SLACK_VERBOSITY_LEVELS:
         return lvl
-    site = (site or "").strip().lower()
     return site if site in SLACK_VERBOSITY_LEVELS else "debug"
 
 
@@ -1059,14 +1061,10 @@ async def _verbosity_for(session, project, cfg: dict | None = None) -> str:
 
 
 def _verbosity_allows(level: str, category: str, *,
-                      verified: bool = False, transition: bool = False,
                       triage_transition: bool = False) -> bool:
     """Whether a `category` message is sent at this `level`.
 
-    `category` is one of finding | membership | ghost | other. A finding
-    is gated on whether it is verified and on whether this is the later
-    "now verified" line (`transition`) rather than the finding being
-    recorded; the rest are gated on the level alone.
+    `category` is one of finding | membership | ghost | other.
 
     `validated_only` (#11) hears one thing: a finding a PERSON triaged as
     true positive (`triage_transition`). Nothing else, at any category,
@@ -1079,17 +1077,6 @@ def _verbosity_allows(level: str, category: str, *,
     if triage_transition:
         return False
     if category == "finding":
-        # The "now verified" status line is NOT part of debug's historical
-        # behaviour (no such announce existed), so it is withheld from
-        # debug and default alike -- the finding was already announced when
-        # it was recorded. Only quality, which skipped the recording line,
-        # wants it.
-        if transition:
-            return level == "quality"
-        # A finding being recorded: quality wants it only if it is already
-        # verified; debug and default always.
-        if level == "quality":
-            return verified
         return True
     if category == "membership":
         return level in ("debug", "default")
@@ -1484,28 +1471,10 @@ async def hears_triage(session, project) -> bool:
 async def announce_finding(session, project, *, severity: str, host: str,
                            title: str, port=None, protocol=None,
                            detail=None, url=None, vuln_id=None,
-                           verified: bool = False,
-                           transition: bool = False,
                            triage_transition: bool = False) -> list[Posted]:
     """The one-liner in the channel, the detail in its thread.
 
-    `verified` is the finding's verification state at the call site, and
-    `transition` says this is the later "now verified" line rather than
-    the finding being recorded. Both feed the verbosity filter: `quality`
-    sends only verified findings, and the "now verified" line is what it
-    sends them AS, so a channel on quality hears about a finding once, when
-    it is confirmed, rather than when a scanner first guessed at it.
 
-    Two calls rather than one long message: the channel stays scannable
-    and the detail is still one click away. If the first fails there is
-    nothing to thread under, so the second is skipped rather than
-    posted loose into the channel.
-
-    When the caller knows the finding's id -- which both of its call
-    sites do, having just written or read the row -- the thread ends on
-    a pasted link to it. The id is NOT derived from the title and host:
-    a title repeats across hosts and a host carries many findings, so
-    guessing an address would be worse than giving none.
     """
     # One settings read, used for both the gate's site default and the
     # link's base URL.
@@ -1516,7 +1485,7 @@ async def announce_finding(session, project, *, severity: str, host: str,
     except Exception as e:                   # noqa: BLE001
         log.debug("could not read site settings for a finding: %s", e)
     if not _verbosity_allows(await _verbosity_for(session, project, cfg),
-                             "finding", verified=verified, transition=transition,
+                             "finding",
                              triage_transition=triage_transition):
         return []
     link = finding_link(cfg.get("site.base_url"),

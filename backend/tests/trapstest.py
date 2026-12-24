@@ -1,4 +1,4 @@
-"""Trap / honeypot awareness (app/traps.py) and the verification gate.
+"""Trap / honeypot awareness (app/traps.py).
 
 Two things are asserted:
 
@@ -153,36 +153,7 @@ async def flag_trap(target_id):
         await s.commit()
 
 
-async def status_of(vid):
-    from app.db import SessionLocal
-    from app.models import Vuln
-    async with SessionLocal() as s:
-        return (await s.execute(select(Vuln.verification_status)
-                                .where(Vuln.id == vid))).scalar()
-
-
-vid_norm, tid_norm = asyncio.run(bind_and_id("normal.acme.example"))
-vid_trap, tid_trap = asyncio.run(bind_and_id("trap.acme.example"))
-for vid in (vid_norm, vid_trap):
-    call(f"/api/vulns/{vid}/evidence", "POST", {"quote": MARK}, admin)
-
-print("\n== the SAME supported finding verifies on a normal host ==")
-r = call(f"/api/vulns/{vid_norm}/verification", "PATCH", {"status": "verified"}, admin)
-check("normal host: supported finding verifies", r.status_code == 200,
-      (r.status_code, r.text[:200]))
-check("its status is verified", asyncio.run(status_of(vid_norm)) == "verified",
-      asyncio.run(status_of(vid_norm)))
-
-print("\n== a trap-likely host CANNOT auto-promote to verified ==")
-asyncio.run(flag_trap(tid_trap))
-r = call(f"/api/vulns/{vid_trap}/verification", "PATCH", {"status": "verified"}, admin)
-check("trap host: verify is refused (422)", r.status_code == 422,
-      (r.status_code, r.text[:200]))
-check("the refusal names the trap",
-      "trap" in r.text.lower() or "honeypot" in r.text.lower(), r.text[:200])
-check("and the finding is recorded cannot_confirm, not verified",
-      asyncio.run(status_of(vid_trap)) == "cannot_confirm",
-      asyncio.run(status_of(vid_trap)))
+asyncio.run(flag_trap(asyncio.run(bind_and_id("trap.acme.example"))[1]))
 
 print("\n== reconcile tags and withdraws from the host's own signals ==")
 

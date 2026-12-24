@@ -255,7 +255,6 @@ SUITES = [
     # the re-score and the filter.
     "tests/secretvalidatetest.py",
     "tests/secretautoverifytest.py",
-    "tests/verificationtest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
