@@ -1117,6 +1117,7 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
             reach=(GHOST_ON if any(t.name == "task_ghost" for t in tools)
                    else ""),
             writes=writes) + SLACK_RULES
+        project_id = pr.id
         chat, err = await model_chat(session, pr, system, tools,
                                      user=authz.user)
         if chat is None:
@@ -1131,7 +1132,16 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
         # mention path and `/oddjob question` post whatever `handle` returns,
         # so normalising here fixes the `**bold**`/`[text](url)` rendering on
         # both without touching the house-authored subcommand replies.
-        return to_mrkdwn(await answer_asks(chat, asks, prompt, nonce))
+        answer = await answer_asks(chat, asks, prompt, nonce)
+        # The model took a while, and the switch may have been thrown: the
+        # answer is engagement data, so say nothing.
+        from sqlalchemy import select
+
+        from .models import Project
+        if await session.scalar(select(Project.slack_disabled)
+                                .where(Project.id == project_id)):
+            return None
+        return to_mrkdwn(answer)
 
 
 async def _known_names(session, wk: str) -> dict[str, str]:
