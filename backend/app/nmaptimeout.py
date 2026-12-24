@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from xml.etree import ElementTree  # nosemgrep: use-defused-xml
+from xml.parsers import expat
 
 TCP_LIMIT = 22 * 60
 UDP_LIMIT = 47 * 60
@@ -27,7 +27,9 @@ _SCANINFO = re.compile(r"<scaninfo\b[^<>]*/>")
 #: Flags whose next token is a value, not a target.
 _TAKES_VALUE = frozenset((
     "--exclude", "--excludefile", "--dns-servers", "--script", "--script-args",
-    "--source-port", "--proxies", "--spoof-mac", "--data-string", "--interface",
+    "--source-port", "--proxies", "--proxy", "--stylesheet", "--script-args-file",
+    "--script-help", "--datadir", "--servicedb", "--versiondb", "--resume",
+    "--spoof-mac", "--data-string", "--interface",
     "-D", "-S", "-g", "-e", "-b", "-sI", "-iL", "-oN", "-oX", "-oG", "-oA"))
 _NAME = re.compile(r'<(?:address addr|hostname name)="([^"]+)"')
 
@@ -52,6 +54,21 @@ def _hosts(xml: str) -> list[str]:
     return out
 
 
+def _well_formed(xml: str) -> bool:
+    """A syntax check only: nothing is built, and a report that declares an
+    entity is refused before it can be expanded."""
+    def refuse(*_):
+        raise ValueError("entity declared")
+
+    parser = expat.ParserCreate()
+    parser.EntityDeclHandler = refuse
+    try:
+        parser.Parse(xml, True)
+    except (expat.ExpatError, ValueError):
+        return False
+    return True
+
+
 def salvage(xml: str) -> tuple[str, set[str]]:
     """The finished hosts of a cut-off report, closed so it parses. -> (xml, names)
 
@@ -65,9 +82,7 @@ def salvage(xml: str) -> tuple[str, set[str]]:
     root = _ROOT.search(xml)
     head = "\n".join([root.group(0) if root else "<nmaprun>", *_SCANINFO.findall(xml)])
     out = head + "\n" + "\n".join(hosts) + "\n</nmaprun>\n"
-    try:
-        ElementTree.fromstring(out)  # nosemgrep: use-defused-xml-parse
-    except ElementTree.ParseError:
+    if not _well_formed(out):
         return "", set()
     names = {n.lower() for h in hosts for n in _NAME.findall(h)}
     return out, names
@@ -118,7 +133,8 @@ def _given(args: dict) -> list[str]:
         value = args.get(key) or []
         if isinstance(value, str):
             value = re.split(r"[\s,]+", value.strip())
-        out.update((str(v), None) for v in value if v)
+        # Trimmed as the ghost trims them.
+        out.update((t, None) for t in (str(v).strip() for v in value if v) if t)
     return list(out)
 
 
@@ -183,7 +199,9 @@ def _targets_in_extra(extra: str) -> tuple[list[str], str]:
 
     found, rest, before = [], [], ""
     for token in extra.split():
-        if before not in _TAKES_VALUE and targetish(token):
+        # nmap reads `-script` as `--script` (getopt_long_only).
+        flag = "-" + before if len(before) > 2 and before[:1] == "-" != before[1] else before
+        if not (before in _TAKES_VALUE or flag in _TAKES_VALUE) and targetish(token):
             found.append(token)
         else:
             rest.append(token)

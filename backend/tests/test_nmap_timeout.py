@@ -72,3 +72,16 @@ def test_a_bare_target_in_extra_is_not_lost():
         {"targets": ["192.0.2.1"], "extra": "-sV 192.0.2.2 --exclude 192.0.2.9"},
         {"192.0.2.1"})
     assert rest == [{"targets": ["192.0.2.2"], "extra": "-sV --exclude 192.0.2.9"}]
+
+
+def test_flag_values_and_padded_targets_are_not_scanned():
+    rest = n.narrow({"targets": [" 192.0.2.1 ", "192.0.2.2", " "],
+                     "extra": "-script ssl-cert.nse --stylesheet https://x.acme.example/a.xsl"},
+                    {"192.0.2.1"})
+    assert rest == [{"targets": ["192.0.2.2"],
+                     "extra": "-script ssl-cert.nse --stylesheet https://x.acme.example/a.xsl"}]
+
+
+def test_a_report_declaring_an_entity_is_refused():
+    xml = ('<nmaprun><scaninfo a="&x;"/><host><address addr="192.0.2.1"/></host>')
+    assert n.salvage(xml) == ("", set())

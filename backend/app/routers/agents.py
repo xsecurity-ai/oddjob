@@ -311,15 +311,18 @@ def _timing_out(t: AgentTask) -> bool:
     return t.cancel_requested_at is not None and (t.error or "").startswith(TIMING_OUT)
 
 
-def _timed_out(t: AgentTask, error: str, now: datetime) -> bool:
-    """An nmap run stopped by its limit. The text is the ghost's; the clock
-    covers builds that report a warning from stderr in its place."""
+def _timed_out(t: AgentTask, error: str, resource: dict | None) -> bool:
+    """An nmap run stopped by its limit. The text is the ghost's; its measured
+    duration covers builds that report a warning from stderr in its place.
+
+    Never the time the report arrived: a ghost spools a result through an
+    outage, and a two-second failure would then read as a timeout."""
     if t.kind != "nmap":
         return False
-    started = _aware(t.started_at)
+    ran = (resource or {}).get("duration_seconds")
     return nmaptimeout.TIMED_OUT in (error or "") or (
-        started is not None
-        and (now - started).total_seconds() >= nmaptimeout.limit(_task_args(t)))
+        isinstance(ran, (int, float))
+        and ran >= nmaptimeout.limit(_task_args(t)))
 
 
 async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
@@ -1437,6 +1440,24 @@ async def reap_lost(session: AsyncSession, project_id: int,
     # the other path, and an offline holder does not beat. A task an
     # operator asked to stop must never be "rescued" back into the queue
     # by the dead-holder logic below -- it would run again.
+    # A ghost's row before any of its tasks, the order its result handler
+    # takes them in, and never waiting. One locked elsewhere is left alone for
+    # this beat: its tasks, and its status.
+    due = {
+        t.agent_id for ts in held.values() for t in ts
+        if t.kind == "nmap" and t.agent_id is not None and (
+            _timing_out(t) or (
+                (since := _aware(t.started_at)) is not None
+                and (now - since).total_seconds()
+                > 2 * nmaptimeout.limit(_task_args(t)) + 600))}
+    busy: set[int] = set()
+    if due:
+        busy = due - set((await session.execute(
+            select(Agent.id).where(Agent.id.in_(due))
+            .with_for_update(key_share=True, skip_locked=True))).scalars())
+        for agent_id in busy:
+            held.pop(agent_id, None)
+
     await expire_cancels(session, [t for ts in held.values() for t in ts], now)
 
     # An nmap run far past its limit: an older ghost that was never told one, or
@@ -1502,7 +1523,7 @@ async def reap_lost(session: AsyncSession, project_id: int,
     #: of a heartbeat, and this runs on every beat of every agent.
     going_down: list[Agent] = []
     for a in agents:
-        if a.id == except_agent:
+        if a.id == except_agent or a.id in busy:
             continue
         # Without anything expire_cancels just closed out: it is not in
         # flight any more, and counting it would call the agent busy.
@@ -7680,7 +7701,7 @@ async def submit_result(task_id: int, body: ResultIn,
                        f"flight -- it may be what is killing them; restart "
                        f"it by hand to try again]")[:4000]
     elif timing_out or (not (no_runner or interrupted or oom)
-                        and _timed_out(t, body.error or "", now)):
+                        and _timed_out(t, body.error or "", body.resource)):
         t.output, done_hosts = nmaptimeout.salvage(body.output or "")
         partial = bool(t.output)
         await _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
