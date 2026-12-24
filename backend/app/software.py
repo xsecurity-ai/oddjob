@@ -712,23 +712,39 @@ async def retract_versions(session: AsyncSession, project_id: int,
     Only the untouched, automatically imported claim: anything a person or an
     agent has since assessed stays as they left it.
     """
-    done = 0
-    for url, version in rejected.items():
-        rows = (await session.execute(select(KnownSoftware).where(
+    urls, ids = sorted(rejected), set()
+    for i in range(0, len(urls), 200):
+        ids.update((await session.execute(select(KnownSoftware.id).where(
             KnownSoftware.project_id == project_id,
-            KnownSoftware.document.contains(url, autoescape=True)))).scalars().all()
-        for row in rows:
+            or_(*(KnownSoftware.document.contains(u, autoescape=True)
+                  for u in urls[i:i + 200]))))).scalars())
+    done = 0
+    for rid in sorted(ids):                      # each dossier once
+        for _attempt in range(3):
+            row = (await session.execute(
+                select(KnownSoftware.revision, KnownSoftware.document)
+                .where(KnownSoftware.id == rid))).first()
+            if row is None:
+                break
             doc = await parse_dossier(row.document)
             stale = [d for d in doc.deployments
-                     if d.endpoint == url and d.version == version
+                     if rejected.get(d.endpoint) == d.version
                      and d.basis == "Imported inventory · unverified"]
             if not stale:
-                continue
+                break
             for d in stale:
                 d.version = "Unknown"
-            _doc, row.document = await revalidate(doc)
-            row.revision += 1
-            done += len(stale)
+            _doc, document = await revalidate(doc)
+            # Revision-guarded: an edit committed meanwhile is read again,
+            # never overwritten.
+            wrote = await session.execute(update(KnownSoftware).where(
+                KnownSoftware.id == rid, KnownSoftware.revision == row.revision)
+                .values(document=document, revision=row.revision + 1,
+                        updated_at=utcnow())
+                .execution_options(synchronize_session=False))
+            if wrote.rowcount == 1:
+                done += len(stale)
+                break
     return done
 
 

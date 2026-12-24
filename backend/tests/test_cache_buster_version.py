@@ -27,3 +27,9 @@ def test_dot_qualified_names_are_different_libraries():
     a = _asset("https://www.acme.example/jquery.validate.min.js?v=9.9", "jquery.validate", "9.9")
     b = _asset("https://www.acme.example/jquery.prettyPhoto.js?v=9.9", "jquery.prettyPhoto", "9.9")
     assert len(_cache_busters([a, b])) == 2
+
+
+def test_the_server_address_is_not_a_path():
+    a = _asset("https://192.0.2.10/alpha.js?v=2.1", "alpha", "2.1")
+    b = _asset("https://192.0.2.10/beta.js?v=2.1", "beta", "2.1")
+    assert len(_cache_busters([a, b])) == 2

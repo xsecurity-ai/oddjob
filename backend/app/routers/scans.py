@@ -22,6 +22,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -2131,7 +2132,8 @@ def _cache_busters(parsed) -> set[str]:
     shared: dict[tuple[str, str], dict[str, set[str]]] = {}
     for pa, u in parsed:
         v = pa.version
-        path, _, query = u.url.partition("?")
+        parts = urlsplit(u.url)                 # the host is not evidence
+        path, query = parts.path, parts.query
         if not v or v in path or not re.search(
                 rf"(?:^|&)(?:v|ver|version)=v?{re.escape(v)}", query, re.I):
             continue
