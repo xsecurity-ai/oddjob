@@ -1466,22 +1466,27 @@ class SlackBotStatus(BaseModel):
     configured: bool
     connected: bool
     detail: str | None = None
+    #: "socket" or "http"; which credential `configured` asks for.
+    mode: str = "socket"
 
 
 @router.get("/slack", response_model=SlackBotStatus)
 async def slack_status(_: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
-    """Is the Socket Mode listener connected?"""
+    """Can Slack reach the bot? Over the socket, or (http mode) by calling us."""
     from ..routers.settings import load_all
     from ..slack_socket import worker as sw
     cfg = await load_all(session)
+    mode = "http" if str(cfg.get("slack.inbound_mode") or "socket") == "http" else "socket"
+    credential = "slack.signing_secret" if mode == "http" else "slack.app_token"
     return SlackBotStatus(
         enabled=bool(cfg.get("slack.answer_questions", False)
                      and cfg.get("slack.enabled", True)),
-        configured=bool(str(cfg.get("slack.app_token") or "").strip()
+        configured=bool(str(cfg.get(credential) or "").strip()
                         and str(cfg.get("slack.bot_token") or "").strip()),
-        connected=sw.connected,
-        detail=sw.last)
+        # No socket in http mode: ready once the bot's identity is known.
+        connected=bool(sw.bot_user_id) if mode == "http" else sw.connected,
+        detail=sw.last, mode=mode)
 
 
 @router.get("/remediation", response_model=RemediationStatus)

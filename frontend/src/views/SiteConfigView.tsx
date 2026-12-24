@@ -413,6 +413,7 @@ function SlackBotPanel() {
   })
   const s = q.data
   if (!s) return null
+  const http = s.mode === 'http'
   const color = !s.enabled ? neon.muted
     : s.connected ? neon.green : neon.yellow
   return (
@@ -431,8 +432,11 @@ function SlackBotPanel() {
         }}>
         <Typography sx={{ fontSize: 11, color: color, letterSpacing: '0.08em' }}>
           {!s.enabled ? 'ANSWERING IS OFF'
-            : !s.configured ? 'NO APP-LEVEL TOKEN'
-            : s.connected ? 'LISTENING ON SOCKET MODE' : 'NOT CONNECTED'}
+            : !s.configured
+              ? (http ? 'NO SIGNING SECRET OR BOT TOKEN' : 'NO APP-LEVEL TOKEN')
+            : s.connected
+              ? (http ? 'READY FOR SLACK REQUEST URLS' : 'LISTENING ON SOCKET MODE')
+              : (http ? 'BOT NOT VERIFIED' : 'NOT CONNECTED')}
         </Typography>
         <Box sx={{ flex: 1 }} />
         {s.detail && (
@@ -440,8 +444,10 @@ function SlackBotPanel() {
         )}
       </Stack>
       <Typography sx={{ fontSize: 10.5, color: neon.muted, mt: 0.5 }}>
-        The bot opens the connection outwards, so nothing has to be exposed
-        to the internet. It replies only when @-mentioned, only in that
+        {http
+          ? 'Slack calls this server, so its Request URLs must be reachable from Slack.'
+          : 'The bot opens the connection outwards, so nothing has to be exposed to the internet.'}
+        {' '}It replies only when @-mentioned, only in that
         channel's engagement, and never writes.
       </Typography>
     </Box>

@@ -18,6 +18,7 @@ func TestLooksLikeProductName(t *testing.T) {
 		{"'", "", ""}, {"x", "", ""}, {"", "", ""}, {"a b", "", ""},
 		{"main", "", ""}, {"app.a1b2c3d4", "", ""},
 		{"1292210090-docos_binary_i18n", "", ""},
+		{"aBcDe1fGhIj", "", ""},
 		{"framework", "x.example", "/_next/static/chunks/framework.js"},
 	}
 	for _, c := range reject {
@@ -31,6 +32,9 @@ func TestLooksLikeProductName(t *testing.T) {
 		{"react-dom", "", ""}, {"font-awesome", "", ""}, {"swiper-bundle", "", ""},
 		{"lodash", "", ""}, {"moment-with-locales", "", ""}, {"html5shiv", "", ""},
 		{"lodash", "cdn.example", "/npm/lodash@4.17.21/chunks/lodash.js"},
+		{"widget", "cdn.example", "/npm/@acme/widget@1.2.3/chunks/widget.js"},
+		{"i18nextHttpBackend", "cdn.example", "/npm/i18next-http-backend@2.0.0/i18nextHttpBackend.min.js"},
+		{"i18nextBrowserLanguageDetector", "", ""},
 	}
 	for _, c := range keep {
 		if !looksLikeProductName(c.name, c.host, c.path) {

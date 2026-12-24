@@ -1243,33 +1243,61 @@ async def _announce_confirmed(session: AsyncSession,
 
     After the triage commit, so the channel never hears of a verdict that
     is not durable. The verbosity gate passes this line ONLY at
-    validated_only; where it was posted the finding is marked, so a later
-    true_positive -> false_positive -> true_positive is not announced
-    again. Where nothing was posted (another level, no channel) it is
-    left unmarked. Never raises: the verdict is already saved.
+    validated_only. The marker is claimed (one atomic UPDATE) before
+    posting, so concurrent confirmations post once, and released if
+    nothing was posted. A true_positive -> false_positive ->
+    true_positive is not announced again. Never raises: the verdict is
+    already saved.
     """
     projects: dict[int, Project | None] = {}
-    for pid, vid in confirmed[:200]:
+
+    async def mark(vid: int, value: datetime | None, *where) -> bool:
+        done = (await session.execute(
+            update(Vuln).where(Vuln.id == vid, *where)
+            .values(slack_tp_announced_at=value).returning(Vuln.id))).first()
+        await session.commit()
+        return done is not None
+
+    for pid, vid in confirmed:
+        claimed = sent = False
         try:
             if pid not in projects:
-                projects[pid] = await session.get(Project, pid)
+                pr = await session.get(Project, pid)
+                projects[pid] = pr if pr and await slack.hears_triage(session, pr) else None
             pr = projects[pid]
-            v = await session.get(Vuln, vid)
-            if pr is None or v is None or v.slack_tp_announced_at is not None:
+            if pr is None:
                 continue
+            claimed = await mark(vid, datetime.now(UTC),
+                                 Vuln.slack_tp_announced_at.is_(None),
+                                 Vuln.triage == "true_positive")
+            if not claimed:
+                continue
+            v = await session.get(Vuln, vid)
             t = await session.get(Target, v.target_id)
             posted = await slack.announce_finding(
                 session, pr, severity=v.severity, host=t.host if t else "?",
                 title=v.title, port=v.port, protocol=v.protocol,
                 detail=v.description, vuln_id=v.id, verified=True,
                 triage_transition=True)
-            if any(p.ok for p in posted):
-                v.slack_tp_announced_at = datetime.now(UTC)
-                await session.commit()
+            sent = any(p.ok for p in posted)
         except Exception as e:                    # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
                 "could not announce confirmed finding %s: %s", vid, e)
+            await session.rollback()
+            projects.clear()                      # rollback expired them
+        finally:
+            if claimed and not sent:
+                try:
+                    await mark(vid, None)
+                except Exception:                 # noqa: BLE001
+                    # The verdicts are committed; never fail them over this.
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "could not release the announcement claim on %s", vid,
+                        exc_info=True)
+                    await session.rollback()
+                    projects.clear()
 
 
 @router.patch("/vulns/{vuln_id}/triage", response_model=TriageOut)
@@ -2993,6 +3021,11 @@ class PocGroupRequest(BaseModel):
     #: `auth` — the key still works, which can only be shown by
     #: presenting it. Ignored for findings that are not credentials.
     mode: str = Field(default="exposure", pattern="^(exposure|auth)$")
+    #: The clicked rollup's search and filters, so a host or title group
+    #: is the findings that row counted. Ignored with `vuln_ids`.
+    q: str | None = None
+    filters: str | None = None
+    logic: str = Field(default="and", pattern="^(and|or)$")
 
 
 class PocGroupOut(BaseModel):
@@ -3069,13 +3102,21 @@ async def request_group_pocs(body: PocGroupRequest, project: str = Query(...),
                    .exists().label("proved"))
             .join(Target, Target.id == Vuln.target_id)
             .where(in_project(pr.id)))
-    if body.host:
-        stmt = stmt.where(Target.host == normalise_host(body.host))
-    elif body.title:
-        stmt = stmt.where(Vuln.title == body.title,
-                          Vuln.severity == body.severity)
+    if body.vuln_ids:
+        stmt = stmt.where(Vuln.id.in_(body.vuln_ids))
     else:
-        stmt = stmt.where(Vuln.id.in_(body.vuln_ids or []))
+        if body.host:
+            stmt = stmt.where(Target.host == normalise_host(body.host))
+            filterable = _BY_TARGET_FILTERABLE
+        else:
+            stmt = stmt.where(Vuln.title == body.title,
+                              Vuln.severity == body.severity)
+            filterable = _BY_TITLE_FILTERABLE
+        # The same scope the rollup counted (#12).
+        stmt = apply_search(stmt, body.q, [Target.host, Vuln.title, Vuln.severity])
+        if not filters_mention_triage(body.filters):
+            stmt = stmt.where(counts_toward_totals())
+        stmt = apply_filters(stmt, body.filters, filterable, body.logic)
     rows = (await session.execute(stmt)).all()
     if not rows:
         raise HTTPException(404, f"no findings in {pr.code} match that group")
