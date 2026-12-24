@@ -743,6 +743,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         """Queue a skill's Ghost tasks for one host, ahead of normal work."""
         from fastapi import HTTPException
 
+        from ..db import SessionLocal
         from ..routers.skills import Run
         from ..routers.skills import run_skill as go
         if project is None:
@@ -751,8 +752,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": f"refused: this session is bound to {focus.host}",
                     "bound_to": focus.host}
         try:
-            return await go(session, project, user, (slug or "").strip(),
-                            Run(host=host, ghosts=ghosts, confirm=confirm), "agent")
+            # A session of its own: a refused task rolls back, which would
+            # expire the conversation this chat is holding.
+            async with SessionLocal() as own:
+                return await go(own, await own.get(Project, project.id),
+                                await own.get(User, user.id), (slug or "").strip(),
+                                Run(host=host, ghosts=ghosts, confirm=confirm), "agent")
         except HTTPException as e:
             return {"error": str(e.detail), "status": e.status_code}
         except ValueError as e:

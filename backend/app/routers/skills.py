@@ -120,7 +120,7 @@ async def _save(session: AsyncSession, slug: str, files: dict, *, overwrite: boo
 
 
 @router.get("/{slug}")
-async def read_skill(slug: str, file: str = "", via: str = "", full: bool = False,
+async def read_skill(slug: str, file: str = "", via: str = "",
                      user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
     """One skill in full. `file` returns one of its other files instead."""
@@ -134,8 +134,7 @@ async def read_skill(slug: str, file: str = "", via: str = "", full: bool = Fals
         if file not in files:
             raise HTTPException(404, f"no file {file!r} in {slug!r}")
         return {"slug": slug, "file": file, "content": files[file]}
-    return {**({"contents": files} if full else {}),
-            "slug": s.slug, "name": s.name, "description": s.description,
+    return {"slug": s.slug, "name": s.name, "description": s.description,
             "roe_tier": s.roe_tier, "triggers": s.triggers,
             "ghost_tasks": s.ghost_tasks, "instructions": s.body,
             "files": sorted(files), "custom": slug not in _shipped()}
@@ -165,7 +164,7 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
     every task goes through the same chokepoint as `task_ghost`.
     """
     from ..taskqueue import PRIORITY_CRITICAL
-    from .agents import TaskIn, create_pooled_task, create_task
+    from .agents import TaskIn, _eligible_agents, create_pooled_task, create_task
 
     s = skillindex.pick(await skillstore.catalogue(session, via), slug)
     if via in skillstore.VIA:
@@ -186,12 +185,13 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
 
     chosen: list[Agent | None] = [None]
     if body.ghosts.strip():
-        mine = (await session.execute(
-            select(Agent).where(Agent.project_id == pr.id)
-            .order_by(Agent.id))).scalars().all()
         if body.ghosts.strip().lower() == "all":
-            chosen = [a for a in mine if _up(a)]
+            # The routing's own idea of present: a busy ghost counts.
+            chosen = list(await _eligible_agents(session, pr.id))
         else:
+            mine = (await session.execute(
+                select(Agent).where(Agent.project_id == pr.id)
+                .order_by(Agent.id))).scalars().all()
             names = {n.strip() for n in body.ghosts.split(",") if n.strip()}
             chosen = [a for a in mine if a.name in names and a.status != "disabled"]
             if missing := names - {a.name for a in chosen}:
@@ -224,15 +224,12 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
                 errors.append({"kind": kind, "ghost": name,
                                "error": str(getattr(e, "detail", e))})
                 continue
-            queued.append({"task_id": out.id, "kind": kind, "ghost": name})
+            queued.append({"task_id": out.id, "kind": kind, "ghost": name,
+                           **({"warning": out.warning} if out.warning else {})})
     return {"slug": slug, "queued": len(queued), "tasks": queued, "errors": errors,
+            "warnings": sorted({q["warning"] for q in queued if "warning" in q}),
             "note": "queued ahead of normal work; results import when a ghost "
                     "reports back"}
-
-
-def _up(a: Agent) -> bool:
-    from .agents import _HEALTHY, _stale
-    return _stale(a, 0) in _HEALTHY
 
 
 @router.post("/{slug}/run")
@@ -262,6 +259,29 @@ async def set_visibility(slug: str, body: Visibility,
     e.for_agent, e.for_mcp = body.for_agent, body.for_mcp
     await session.commit()
     return {"slug": slug, **body.model_dump()}
+
+
+class Changes(BaseModel):
+    #: {path: new text, or null to delete the file}
+    changes: dict[str, str | None] = Field(min_length=1, max_length=skillstore.MAX_FILES)
+
+
+@router.patch("/{slug}/files")
+async def edit_files(slug: str, body: Changes,
+                     _: User = Depends(require_site_admin),
+                     session: AsyncSession = Depends(get_session)):
+    """Change some files of a custom skill, leaving the others as they are now.
+    The row is locked, so two people editing different files both keep theirs."""
+    e = await session.get(SkillEntry, slug, with_for_update=True)
+    if slug in _shipped() or e is None or not e.files:
+        raise HTTPException(404, f"no custom skill {slug!r}")
+    files = dict(e.files)
+    for path, text in body.changes.items():
+        if text is None:
+            files.pop(path, None)
+        else:
+            files[path] = text
+    return await _save(session, slug, files, overwrite=True)
 
 
 @router.delete("/{slug}", status_code=204)

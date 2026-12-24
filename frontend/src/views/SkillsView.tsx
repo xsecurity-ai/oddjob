@@ -139,17 +139,6 @@ function Calls({ data, onOpen }: { data: SkillStats; onOpen: (slug: string) => v
   )
 }
 
-/** Every file, with some changed or dropped: the server takes the whole tree.
- *  Read once, just before writing, so another file's edit is kept. */
-async function rewrite(slug: string, change: Record<string, string | null>) {
-  const out = (await req<{ contents: Record<string, string> }>(`${at(slug)}?full=true`)).contents
-  for (const [f, v] of Object.entries(change)) {
-    if (v === null) delete out[f]
-    else out[f] = v
-  }
-  return put(at(slug), { files: out })
-}
-
 function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
   slug: string; row?: SkillRow; siteAdmin: boolean; project: string | null
   onClose: () => void; onChanged: () => Promise<unknown>
@@ -164,7 +153,8 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
     queryFn: () => req<{ content: string }>(`${at(slug)}?file=${encodeURIComponent(file)}`) })
   const editable = siteAdmin && !!skill.data?.custom
   const save = useMutation({
-    mutationFn: (change: Record<string, string | null>) => rewrite(slug, change),
+    mutationFn: (changes: Record<string, string | null>) =>
+      req<unknown>(`${at(slug)}/files`, { method: 'PATCH', body: JSON.stringify({ changes }) }),
     onSuccess: () => { setDraft(null); setNewFile(''); void onChanged() } })
   const see = useMutation({
     mutationFn: (v: { for_agent: boolean; for_mcp: boolean }) =>
@@ -176,7 +166,7 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
     onSuccess: () => { void onChanged(); onClose() } })
   const go = useMutation({
     mutationFn: () => req<{ queued: number; needs_confirm?: boolean; note: string;
-      errors?: { error: string }[] }>(`${at(slug)}/run?via=ui&project=${encodeURIComponent(project!)}`,
+      errors?: { error: string }[]; warnings?: string[] }>(`${at(slug)}/run?via=ui&project=${encodeURIComponent(project!)}`,
       { method: 'POST', body: JSON.stringify({
         host: run.host.trim(), ghosts: run.all ? 'all' : '', confirm: run.confirm }) }) })
   const s = skill.data
@@ -216,7 +206,8 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
           </Stack>
         )}
         {go.data && <Alert severity={go.data.queued ? 'success' : 'warning'} sx={{ mb: 1 }}>
-          Queued {go.data.queued}. {go.data.errors?.map((e) => e.error).join('; ') || go.data.note}
+          Queued {go.data.queued}. {[...(go.data.warnings ?? []),
+            ...(go.data.errors ?? []).map((e) => e.error)].join('; ') || go.data.note}
         </Alert>}
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
           <Box sx={{ width: { sm: 220 }, flexShrink: 0 }}>
@@ -232,7 +223,9 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
               <Stack direction="row" spacing={0.5}>
                 <TextField size="small" placeholder="folder/file.md" value={newFile}
                   onChange={(e) => setNewFile(e.target.value)} />
-                <Button size="small" disabled={!newFile.trim() || s!.files.includes(newFile.trim())}
+                <Button size="small" // Saving reloads the editor, so an unsaved edit goes first.
+                  disabled={!newFile.trim() || draft !== null
+                    || s!.files.includes(newFile.trim())}
                   onClick={() => save.mutate({ [newFile.trim()]: '' })}>Add</Button>
               </Stack>
             )}
@@ -240,7 +233,9 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
           <TextField multiline fullWidth minRows={16} maxRows={28}
             value={draft ?? text.data?.content ?? ''}
             onChange={(e) => setDraft(e.target.value)}
-            slotProps={{ input: { readOnly: !editable,
+            // Not editable until the file is here: typing into the empty
+            // stand-in would save over it.
+            slotProps={{ input: { readOnly: !editable || !text.data || save.isPending,
               sx: { fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5 } } }} />
         </Stack>
       </DialogContent>

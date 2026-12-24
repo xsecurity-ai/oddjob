@@ -65,6 +65,17 @@ for label, slug, body, want in [
 r = call("/api/skills/demo?create=true", "PUT", {"files": files}, admin)
 check("creating over an existing one", r.status_code == 409, r.status_code)
 
+r = call("/api/skills/demo/files", "PATCH", {"changes": {"a.md": "1"}}, admin)
+r2 = call("/api/skills/demo/files", "PATCH",
+          {"changes": {"ref/notes.md": "two", "a.md": None}}, admin)
+check("files change one at a time",
+      r.status_code == 200 and r2.json()["files"] == ["SKILL.md", "ref/notes.md"], r2.text)
+check("a plain user cannot", call("/api/skills/demo/files", "PATCH",
+      {"changes": {"a.md": "1"}}, plain).status_code == 403)
+check("nor may SKILL.md go", call("/api/skills/demo/files", "PATCH",
+      {"changes": {"SKILL.md": None}}, admin).status_code == 422)
+call("/api/skills/demo/files", "PATCH", {"changes": {"ref/notes.md": "extra"}}, admin)
+
 print("== upload ==")
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w") as z:

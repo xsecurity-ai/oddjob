@@ -523,10 +523,12 @@ async def refresh(project_id: int, inventory: bool = True) -> dict | None:
             # Auto-trigger: a host whose fingerprint changed re-evaluates its
             # `skill:` hint tags, so a technique that now applies surfaces and
             # one that no longer does is withdrawn (app/skillhints.py).
-            for tid in fp.get("touched_targets", ()):
+            touched = fp.get("touched_targets", ())
+            hints = await skillhints.hint_index(s) if touched else []
+            for tid in touched:
                 t = await s.get(Target, tid)
                 if t is not None:
-                    await skillhints.reconcile(s, t)
+                    await skillhints.reconcile(s, t, index=hints)
                     # And its trap-likelihood: a host whose signals now look
                     # like a honeypot is flagged so the verification gate can
                     # distrust a "success" on it (app/traps.py).
