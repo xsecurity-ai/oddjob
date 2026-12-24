@@ -88,7 +88,6 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import softwarenorm as norm
 from .cooperate import Slicer
 from .db import SessionLocal, release
 from .models import (
@@ -540,9 +539,6 @@ async def _match(session: AsyncSession, project_id: int) -> dict:
         else:
             why = (f"{st.product} {st.version} can no longer be placed in "
                    f"{st.cve_id}'s affected range")
-            # A major alone does not say which of the two it was.
-            why += (" (feed update, or the reported version is too coarse)"
-                    if norm.major_only(st.version) else " (feed update)")
         _close(v, st, why)
         await record(session, v.target_id, "vuln",
                      f"{v.title}: no longer matches — {why}"[:400],

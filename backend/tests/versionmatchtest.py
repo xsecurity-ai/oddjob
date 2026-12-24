@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 from app import db as appdb  # noqa: E402
 from app import software as sw  # noqa: E402
 from app import softwareexposure as sx  # noqa: E402
+from app import softwarenorm as norm  # noqa: E402
 from app import versionmatch as vm  # noqa: E402
 from app import vulnfeed  # noqa: E402
 from app.importers.model import ParsedScan, ParsedVuln  # noqa: E402
@@ -323,7 +324,7 @@ async def lifecycle_section(mk):
     async with mk() as s:
         st = await s.get(VersionMatch, v.id)
     check("a feed update that moves the range closes it",
-          v.status == "closed" and "feed update" in (st.closed_reason or ""),
+          v.status == "closed" and "affected range" in (st.closed_reason or ""),
           st.closed_reason)
 
     # Put the range back (and the feed's clock forward) for what follows.
@@ -511,13 +512,13 @@ async def coarse_cleanup_section(mk):
              "r": json.dumps([{"c": W.format("apache", "http_server", "*"), "v": True,
                                "si": "3.0.0", "ee": "3.2.0"}])})
         await s.commit()
-    real = vm.norm.major_only
-    vm.norm.major_only = lambda v: False             # as before the rule
+    real = norm.major_only
+    norm.major_only = lambda v: False             # as before the rule
     try:
         sx.forget_exposure()
         await run(mk)
     finally:
-        vm.norm.major_only = real
+        norm.major_only = real
     check("filed under the old rule", len(await ours(mk, 20, open_only=True)) == 1)
     sx.forget_exposure()
     res = await run(mk)
