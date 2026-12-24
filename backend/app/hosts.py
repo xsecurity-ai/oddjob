@@ -221,6 +221,23 @@ def host_port(host: str, port: int | None) -> str:
     return f"{h}:{port}" if port else h
 
 
+def with_scheme(url: str) -> str:
+    """A bare "host" or "host:port[/path]" as a URL a runner can request.
+
+    https unless the port says otherwise, by the same ports as the proof
+    worker's guess.
+    """
+    u = (url or "").strip()
+    if not u or "://" in u:
+        return u
+    authority, slash, path = u.partition("/")
+    head, colon, port = authority.rpartition(":")
+    if not colon or not port.isdigit() or (":" in head and not head.endswith("]")):
+        authority, port = url_host(authority), ""      # no port, or bare IPv6
+    scheme = "https" if port in ("", "443", "8443", "8444", "9443") else "http"
+    return f"{scheme}://{authority}{slash}{path}"
+
+
 def validate_host(raw: str) -> str:
     """Return the normalised host, or raise InvalidHost with a usable reason."""
     h = normalise_host(raw)

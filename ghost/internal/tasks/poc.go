@@ -114,7 +114,7 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 	// One target, deliberately. A proof is a statement about one
 	// host -- "this reproduces" means nothing spread across twelve,
 	// and the exit code could not say which of them it was about.
-	target := subjects[0]
+	target := withScheme(ctx, subjects[0])
 
 	// An authenticating proof: the template holds a placeholder and
 	// the credential is fetched now, from the server, over this
@@ -301,6 +301,19 @@ func validateDetail(v execResult) string {
 		return tail(v.stderr, 400)
 	}
 	return tail(joined, 600)
+}
+
+// withScheme gives a bare "host" or "host:port" a scheme: https if it
+// answers there, else http. Without one no request is ever sent, and the
+// proof reports that the host did not answer.
+func withScheme(ctx context.Context, target string) string {
+	if strings.Contains(target, "://") {
+		return target
+	}
+	if pocUnreachable(ctx, "https://"+target) == "" {
+		return "https://" + target
+	}
+	return "http://" + target
 }
 
 // pocUnreachable -> why the host could not be reached, or "".

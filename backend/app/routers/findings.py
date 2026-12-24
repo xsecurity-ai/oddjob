@@ -38,7 +38,7 @@ from .. import (
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
-from ..hosts import normalise_host
+from ..hosts import normalise_host, with_scheme
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
     POE_LEVELS,
@@ -3435,6 +3435,7 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
 
     url = ((body.url if body and body.url else None)
            or poc.target_url or target.host)
+    url = with_scheme(str(url))
     # The scope list, at queue time. The heartbeat checks `url` again
     # before handing the task over (it is one of `scopegate.TARGET_KEYS`),
     # but a URL naming a host the engagement may not touch is better
