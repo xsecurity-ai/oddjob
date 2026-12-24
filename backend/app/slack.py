@@ -813,7 +813,17 @@ async def targets_for(session, project) -> list[tuple[str, str]]:
     """
     from .routers.settings import load_all
     cfg = await load_all(session)
-    if not cfg.get("slack.enabled", True) or getattr(project, "slack_disabled", False):
+    off = getattr(project, "slack_disabled", False)
+    if getattr(project, "id", None) is not None:
+        # The stored value: a long import keeps the instance it loaded, and
+        # must fall silent when the switch is thrown under it.
+        from sqlalchemy import select
+
+        from .models import Project
+        stored = await session.scalar(
+            select(Project.slack_disabled).where(Project.id == project.id))
+        off = off if stored is None else stored
+    if not cfg.get("slack.enabled", True) or off:
         return []
     site_token = str(cfg.get("slack.bot_token") or "").strip()
     prefix = str(cfg.get("slack.channel_prefix") or "eng-")

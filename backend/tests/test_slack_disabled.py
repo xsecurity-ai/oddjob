@@ -1,5 +1,6 @@
 """A project with Slack off, or with no confirmed channel, asks nobody to join."""
 import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -40,3 +41,18 @@ async def test_prompt_needs_a_channel_and_slack_on(monkeypatch):
         listed_now = (await web.get("/api/projects")).json()
         rows = listed_now["items"] if isinstance(listed_now, dict) else listed_now
         assert [x["slack_active"] for x in rows if x["code"] == "QUIET"] == [False]
+
+
+async def test_a_stale_instance_is_silenced(monkeypatch):
+    from app.routers import settings
+
+    async def config(session):
+        return {"slack.bot_token": "xoxb-test"}
+
+    class Stored:
+        async def scalar(self, stmt):
+            return True
+
+    monkeypatch.setattr(settings, "load_all", config)
+    loaded_before = SimpleNamespace(id=1, slack_disabled=False, slack_channel="c")
+    assert await slack.targets_for(Stored(), loaded_before) == []
