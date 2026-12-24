@@ -93,6 +93,10 @@ check("hidden from MCP", call("/api/skills/demo?via=mcp", token=admin).status_co
 check("still there for the agent",
       call("/api/skills/demo?via=agent", token=admin).status_code == 200)
 
+r = call("/api/skills/oddjob-reports/visibility", "PUT",
+         {"for_agent": False, "for_mcp": False}, admin)
+check("a product guide cannot be hidden", r.status_code == 409, r.status_code)
+
 print("== running on ghosts ==")
 
 
@@ -119,6 +123,13 @@ r = run("op", {"host": "box.acme.example", "confirm": True})
 check("operator-go is never queued", r.status_code == 403, r.text)
 check("no project access, no run",
       run("demo", {"host": "box.acme.example"}, plain).status_code in (403, 404))
+
+r = call(f"/api/skills/demo/run?via=ui&project={code}", "POST",
+         {"host": "box.acme.example"}, admin)
+check("a person can run one hidden from MCP", r.status_code == 200, r.text)
+call("/api/skills/req", "PUT", {"files": {"SKILL.md": md().replace("httpx", "replay")}}, admin)
+r = run("req", {"host": "box.acme.example"}).json()
+check("a kind that needs a request is not queued", not r["queued"] and r["errors"], r)
 
 print("== the call log ==")
 call("/api/skills/nothing-here?via=mcp", token=admin)

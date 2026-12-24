@@ -120,8 +120,9 @@ async def files_of(session: AsyncSession, slug: str) -> dict[str, str] | None:
     """Every file of one skill, shipped or custom."""
     if not SLUG.fullmatch(slug or ""):
         return None
-    shipped = skills.SKILLS_DIR / slug
-    if (shipped / SKILL_FILE).is_file():
+    # Picked from the directory listing: the request's text never builds a path.
+    shipped = next((d for d in skills.SKILLS_DIR.iterdir() if d.name == slug), None)
+    if shipped is not None and (shipped / SKILL_FILE).is_file():
         out = {}
         for p in sorted(shipped.rglob("*")):
             if p.is_file() and not p.is_symlink():

@@ -28,11 +28,8 @@ export function SkillsView({ siteAdmin, project }: {
     queryFn: () => req<{ items: SkillRow[] }>('/api/skills') })
   const stats = useQuery({ queryKey: ['skill-stats'], enabled: siteAdmin,
     queryFn: () => req<SkillStats>('/api/skills/stats') })
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ['skills'] })
-    void qc.invalidateQueries({ queryKey: ['skill-stats'] })
-    void qc.invalidateQueries({ queryKey: ['skill'] })
-  }
+  const refresh = () => Promise.all(['skills', 'skill-stats', 'skill'].map(
+    (key) => qc.invalidateQueries({ queryKey: [key] })))
   const counts = new Map(stats.data?.ranking.map((r) => [r.slug, r.calls]))
   const term = q.trim().toLowerCase()
   const shown = (list.data?.items ?? []).filter((s) =>
@@ -101,9 +98,9 @@ export function SkillsView({ siteAdmin, project }: {
         siteAdmin={siteAdmin} project={project} onClose={() => setOpen(null)}
         onChanged={refresh} />}
       {creating && <CreateDialog onClose={() => setCreating(false)}
-        onDone={(slug) => { setCreating(false); refresh(); setOpen(slug) }} />}
+        onDone={(slug) => { setCreating(false); void refresh(); setOpen(slug) }} />}
       {upload && <UploadDialog file={upload} onClose={() => setUpload(null)}
-        onDone={(slug) => { setUpload(null); refresh(); setOpen(slug) }} />}
+        onDone={(slug) => { setUpload(null); void refresh(); setOpen(slug) }} />}
     </Stack>
   )
 }
@@ -142,9 +139,20 @@ function Calls({ data, onOpen }: { data: SkillStats; onOpen: (slug: string) => v
   )
 }
 
+/** Every file, with some changed or dropped: the server takes the whole tree.
+ *  Read once, just before writing, so another file's edit is kept. */
+async function rewrite(slug: string, change: Record<string, string | null>) {
+  const out = (await req<{ contents: Record<string, string> }>(`${at(slug)}?full=true`)).contents
+  for (const [f, v] of Object.entries(change)) {
+    if (v === null) delete out[f]
+    else out[f] = v
+  }
+  return put(at(slug), { files: out })
+}
+
 function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
   slug: string; row?: SkillRow; siteAdmin: boolean; project: string | null
-  onClose: () => void; onChanged: () => void
+  onClose: () => void; onChanged: () => Promise<unknown>
 }) {
   const skill = useQuery({ queryKey: ['skill', slug],
     queryFn: () => req<SkillDetail>(at(slug)) })
@@ -155,28 +163,20 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
   const text = useQuery({ queryKey: ['skill', slug, file],
     queryFn: () => req<{ content: string }>(`${at(slug)}?file=${encodeURIComponent(file)}`) })
   const editable = siteAdmin && !!skill.data?.custom
-  /** Every file, with one changed or dropped: the server takes the whole tree. */
-  const tree = async (change: Record<string, string | null>) => {
-    const out: Record<string, string> = {}
-    for (const f of skill.data!.files) {
-      if (f in change) continue
-      out[f] = (await req<{ content: string }>(`${at(slug)}?file=${encodeURIComponent(f)}`)).content
-    }
-    for (const [f, v] of Object.entries(change)) if (v !== null) out[f] = v
-    return put(at(slug), { files: out })
-  }
-  const save = useMutation({ mutationFn: tree,
-    onSuccess: () => { setDraft(null); setNewFile(''); onChanged() } })
+  const save = useMutation({
+    mutationFn: (change: Record<string, string | null>) => rewrite(slug, change),
+    onSuccess: () => { setDraft(null); setNewFile(''); return onChanged() } })
   const see = useMutation({
     mutationFn: (v: { for_agent: boolean; for_mcp: boolean }) =>
       put(`${at(slug)}/visibility`, v),
-    onSuccess: onChanged })
+    // Returned, so the switches stay disabled until they show the saved state.
+    onSuccess: () => onChanged() })
   const remove = useMutation({
     mutationFn: () => req<void>(at(slug), { method: 'DELETE' }),
-    onSuccess: () => { onChanged(); onClose() } })
+    onSuccess: () => { void onChanged(); onClose() } })
   const go = useMutation({
     mutationFn: () => req<{ queued: number; needs_confirm?: boolean; note: string;
-      errors?: { error: string }[] }>(`${at(slug)}/run?project=${encodeURIComponent(project!)}`,
+      errors?: { error: string }[] }>(`${at(slug)}/run?via=ui&project=${encodeURIComponent(project!)}`,
       { method: 'POST', body: JSON.stringify({
         host: run.host.trim(), ghosts: run.all ? 'all' : '', confirm: run.confirm }) }) })
   const s = skill.data
@@ -188,11 +188,11 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
       <DialogContent dividers>
         {failed && <Alert severity="error" sx={{ mb: 1 }}>{why(failed)}</Alert>}
         <Typography variant="body2" sx={{ mb: 1 }}>{s?.description}</Typography>
-        {siteAdmin && row && (
+        {siteAdmin && row && !(slug.startsWith('oddjob-') && !row.custom) && (
           <Stack direction="row" spacing={2} sx={{ mb: 1 }}>
             {(['for_agent', 'for_mcp'] as const).map((k) => (
               <FormControlLabel key={k} label={k === 'for_agent' ? 'Agent may load' : 'MCP may load'}
-                control={<Switch checked={row[k]} onChange={(e) => see.mutate({
+                control={<Switch checked={row[k]} disabled={see.isPending} onChange={(e) => see.mutate({
                   for_agent: row.for_agent, for_mcp: row.for_mcp, [k]: e.target.checked })} />} />
             ))}
           </Stack>

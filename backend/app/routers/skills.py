@@ -17,6 +17,12 @@ from ..security import get_current_user, require_project, require_site_admin
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 
+#: Product guides also served by their own routes and tools, so a visibility
+#: switch here would not keep anyone from reading them.
+GUIDES = ("oddjob-reports", "oddjob-software")
+#: Ghost task kinds that cannot be built from a host alone.
+NEEDS_INPUT = {"replay": "needs the request to send: queue it from a captured exchange"}
+
 
 class SkillFiles(BaseModel):
     files: dict[str, str] = Field(max_length=skillstore.MAX_FILES)
@@ -114,7 +120,7 @@ async def _save(session: AsyncSession, slug: str, files: dict, *, overwrite: boo
 
 
 @router.get("/{slug}")
-async def read_skill(slug: str, file: str = "", via: str = "",
+async def read_skill(slug: str, file: str = "", via: str = "", full: bool = False,
                      user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
     """One skill in full. `file` returns one of its other files instead."""
@@ -128,7 +134,8 @@ async def read_skill(slug: str, file: str = "", via: str = "",
         if file not in files:
             raise HTTPException(404, f"no file {file!r} in {slug!r}")
         return {"slug": slug, "file": file, "content": files[file]}
-    return {"slug": s.slug, "name": s.name, "description": s.description,
+    return {**({"contents": files} if full else {}),
+            "slug": s.slug, "name": s.name, "description": s.description,
             "roe_tier": s.roe_tier, "triggers": s.triggers,
             "ghost_tasks": s.ghost_tasks, "instructions": s.body,
             "files": sorted(files), "custom": slug not in _shipped()}
@@ -161,7 +168,8 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
     from .agents import TaskIn, create_pooled_task, create_task
 
     s = skillindex.pick(await skillstore.catalogue(session, via), slug)
-    await skillstore.record(slug, via, found=s is not None, project_id=pr.id)
+    if via in skillstore.VIA:
+        await skillstore.record(slug, via, found=s is not None, project_id=pr.id)
     if s is None:
         raise HTTPException(404, f"no skill {slug!r}")
     if not s.ghost_tasks:
@@ -197,6 +205,10 @@ async def run_skill(session: AsyncSession, pr: Project, user: User, slug: str,
     queued, errors = [], []
     for agent_id, name in where:
         for kind in s.ghost_tasks:
+            if kind in NEEDS_INPUT:
+                errors.append({"kind": kind, "ghost": name,
+                               "error": f"{kind} {NEEDS_INPUT[kind]}"})
+                continue
             try:
                 task = TaskIn(kind=kind, args={"targets": [body.host]},
                               priority=PRIORITY_CRITICAL)
@@ -229,8 +241,9 @@ async def run_route(slug: str, body: Run, via: str = "agent",
                     user: User = Depends(get_current_user),
                     session: AsyncSession = Depends(get_session)):
     """Run a skill on this project's ghosts."""
+    # "ui" is a person pressing Run: visibility is about what models load.
     return await run_skill(session, pr, user, slug, body,
-                           via if via in skillstore.VIA else "agent")
+                           via if via in (*skillstore.VIA, "ui") else "agent")
 
 
 @router.put("/{slug}/visibility")
@@ -238,6 +251,8 @@ async def set_visibility(slug: str, body: Visibility,
                          _: User = Depends(require_site_admin),
                          session: AsyncSession = Depends(get_session)):
     """Who may load it: the built-in agent, MCP clients, both or neither."""
+    if slug in GUIDES:
+        raise HTTPException(409, f"{slug!r} is a product guide every caller can read")
     if skillindex.pick(await skillstore.catalogue(session), slug) is None:
         raise HTTPException(404, f"no skill {slug!r}")
     e = await session.get(SkillEntry, slug)

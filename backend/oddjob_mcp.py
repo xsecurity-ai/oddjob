@@ -1752,7 +1752,7 @@ async def get_skill(slug: str, file: str | None = None) -> Any:
                       params={"via": "mcp", "file": file})
 
 
-@tool(agent_equivalent="run_skill")
+@tool(agent_equivalent="run_skill", writes=True)
 async def run_skill(slug: str, host: str, ghosts: str = "",
                     confirm: bool = False, project: str | None = None) -> Any:
     """Run a skill on the project's ghosts: queues its Ghost tasks for `host`
