@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -114,7 +115,7 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 	// One target, deliberately. A proof is a statement about one
 	// host -- "this reproduces" means nothing spread across twelve,
 	// and the exit code could not say which of them it was about.
-	target := withScheme(ctx, subjects[0])
+	target := subjects[0]
 
 	// An authenticating proof: the template holds a placeholder and
 	// the credential is fetched now, from the server, over this
@@ -205,6 +206,13 @@ func runPoc(ctx context.Context, args map[string]any, workDir string) Result {
 					validateDetail(v)),
 			Summary: "poc: template invalid, nothing was sent",
 		}, secret)
+	}
+
+	// Only now that something is going to be sent: finding the scheme
+	// is itself a request.
+	if t := withScheme(ctx, target); t != target {
+		target = t
+		runArgv[3] = t // the value of -u
 	}
 
 	// Is the host even answering?
@@ -309,6 +317,9 @@ func validateDetail(v execResult) string {
 func withScheme(ctx context.Context, target string) string {
 	if strings.Contains(target, "://") {
 		return target
+	}
+	if ip := net.ParseIP(target); ip != nil && strings.Contains(target, ":") {
+		target = "[" + target + "]" // a bare IPv6 literal
 	}
 	if pocUnreachable(ctx, "https://"+target) == "" {
 		return "https://" + target
