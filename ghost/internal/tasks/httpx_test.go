@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -325,4 +326,21 @@ func TestRunHTTPXAgainstALocalServer(t *testing.T) {
 func sv(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
+}
+
+// A target that does not answer is named with a reason, not lost (#44).
+func TestHTTPXSaysWhyATargetGaveNothing(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone := srv.URL
+	srv.Close()
+	res := runHTTPX(context.Background(), map[string]any{
+		"targets": []any{gone}, "fingerprint": false, "timeout_s": 3,
+	}, t.TempDir())
+	if res.Status != "done" || res.Output != "" ||
+		!strings.Contains(res.Summary, "1 gave no answer: ") {
+		t.Fatalf("status %q, output %q, summary %q", res.Status, res.Output, res.Summary)
+	}
+	if strings.Contains(res.Summary, "://") {
+		t.Errorf("summary repeats the URL: %q", res.Summary)
+	}
 }

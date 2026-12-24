@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,6 +171,9 @@ func httpxOptions(args map[string]any, targets []string) (*runner.Options, httpx
 		ResponseInStdout:    true,
 		ChainInStdout:       true,
 		FollowHostRedirects: true,
+		// Without this httpx drops a failed target before OnResult, and
+		// the task ends with no output and no reason (#44).
+		Probe: true,
 		// The certificate off the handshake httpx already made.
 		TLSGrab: true,
 
@@ -337,6 +342,38 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 	return nil
 }
 
+// URLs are taken out of a reason: they repeat the target and can carry a
+// token in the query.
+var urlInError = regexp.MustCompile(`"?[a-z]+://[^\s"]+"?`)
+
+// httpxReason is a failure fit for the task summary.
+func httpxReason(err error) string {
+	s := urlInError.ReplaceAllString(err.Error(), "<url>")
+	if len(s) > 160 {
+		s = s[:160] + "..."
+	}
+	return s
+}
+
+// httpxFailures is the three commonest reasons, with their counts.
+func httpxFailures(why map[string]int) string {
+	keys := make([]string, 0, len(why))
+	for k := range why {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if why[keys[i]] != why[keys[j]] {
+			return why[keys[i]] > why[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	var out []string
+	for _, k := range keys[:min(3, len(keys))] {
+		out = append(out, fmt.Sprintf("%s (x%d)", k, why[k]))
+	}
+	return strings.Join(out, "; ")
+}
+
 // httpxHop is one exchange of a redirect chain.
 type httpxHop struct {
 	URL        string `json:"request-url,omitempty"`
@@ -475,14 +512,18 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 		lines []string
 		alive int
 		bad   int
+		why   = map[string]int{}
+		lost  int
 	)
 	bud := &httpxBudget{maxBody: set.maxBody, left: set.budget}
 	opts.OnResult = func(r runner.Result) {
-		if r.Err != nil {
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
+		if r.Err != nil {
+			why[httpxReason(r.Err)]++
+			lost++
+			return
+		}
 		js, err := json.Marshal(toHTTPXLine(r, bud))
 		if err != nil {
 			bad++
@@ -549,6 +590,12 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 	}
 	if bud.skipped > 0 {
 		sum += fmt.Sprintf(", %d not carried (budget of %d bytes spent)", bud.skipped, set.budget)
+	}
+	if lost > 0 {
+		sum += fmt.Sprintf(", %d gave no answer: %s", lost, httpxFailures(why))
+	} else if alive == 0 && bad == 0 {
+		// Nothing at all came back, which says nothing about the target.
+		sum += ", no result for any of them (not evidence that they are down)"
 	}
 	if bad > 0 {
 		sum += fmt.Sprintf(", %d result(s) could not be encoded", bad)
