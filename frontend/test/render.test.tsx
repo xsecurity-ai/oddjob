@@ -39,7 +39,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TableGrid, EmptyRows } from '../src/components/TableGrid'
 import { DataTable } from '../src/components/DataTable'
 import { TableToolbar } from '../src/components/TableToolbar'
-import { AgentPanel } from '../src/components/AgentPanel'
+import { AgentView } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
 import { SoftwareView } from '../src/views/SoftwareView'
 import { CoverageDetail, CoverageView } from '../src/views/CoverageView'
@@ -282,10 +282,10 @@ function primed() {
 /** An open panel with the cached conversations available. */
 const mount = (qc: QueryClient, project: string | null = 'ACME') => renderToString(
   <QueryClientProvider client={qc}>
-    <AgentPanel project={project} open onClose={() => {}} />
+    <AgentView project={project} />
   </QueryClientProvider>)
 
-// The drawer's docked/popped-out preference reads localStorage.
+// Stored preferences read localStorage.
 const store: Record<string, string> = {}
 ;(globalThis as { window?: unknown }).window = {
   // The handle prompt asks the URL whether it is on a project page.
@@ -320,9 +320,9 @@ const threads = (html: string) => (html.match(/data-thread="/g) ?? []).length
 const closers = (html: string) =>
   (html.match(/aria-label="Close thread"/g) ?? []).length
 
-check('a tab per open thread on the engagement',
+check('a list entry per open thread on the engagement',
       panel.includes('the crawl') && panel.includes('the credential'))
-check('each tab can be closed', closers(panel) === 2, String(closers(panel)))
+check('each conversation can be closed', closers(panel) === 2, String(closers(panel)))
 check('every thread is mounted, not only the one in front of you — '
       + 'this is what makes a tab switch keep the draft in the other',
       threads(panel) === 2, String(threads(panel)))
@@ -339,8 +339,8 @@ const solo = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 solo.setQueryData(['agent-sessions', 'ACME'], [brief(1, 'the crawl')])
 solo.setQueryData(['agent-session', 'ACME', 1], thread(1, 'what did the crawl find'))
 const one = mount(solo)
-check('a single thread still gets the strip, because the + is in it',
-      one.includes('aria-label="New conversation"'),
+check('a single thread still gets the list, with New chat above it',
+      one.includes('New chat<'),
       `${closers(one)} close buttons, ${threads(one)} threads`)
 check('...with its one tab, closable like any other',
       closers(one) === 1 && threads(one) === 1,
@@ -357,18 +357,6 @@ check('an unnamed thread is labelled by its number, not "New thread"',
       nameless.includes('Session 3') && nameless.includes('Session 4')
       && !nameless.includes('New thread'), nameless.slice(0, 0))
 
-// Popping out is the same drawer at the width of the window. It is a
-// width swap rather than a different component for a reason: a Dialog
-// would remount everything under it and discard exactly the drafts
-// and in-flight questions the hidden threads above exist to keep.
-store['oddjob.agent.fullscreen'] = '1'
-const popped = mount(primed())
-check('popped out, the panel is the whole window and not a side column',
-      popped.includes('width:100vw') && !popped.includes('width:480px'))
-check('docked, it is the side column it has always been',
-      panel.includes('width:480px'))
-check('and popping out changes the width, not the threads under it',
-      threads(popped) === 2, String(threads(popped)))
 
 // Review the actual intelligence panels with cached API data. This catches
 // missing provenance and empty tabs without pretending to click in a browser.
