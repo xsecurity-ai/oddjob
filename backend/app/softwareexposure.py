@@ -117,6 +117,41 @@ def _better(a: _Seen, b: _Seen) -> bool:
     return (bool(a.version.clean), a.rank, when(a)) > (bool(b.version.clean), b.rank, when(b))
 
 
+#: An exact report this much older than a major-only one is not current.
+REFINES_WITHIN_DAYS = 30
+#: What the matcher will file on (`versionmatch.SKIP_SOURCES`, and its
+#: FILE_CONFIDENCE). Anything else must not replace a report it can file.
+_UNFILED_SOURCES = ("asset", "registered")
+_FILED_CONFIDENCE = ("established", "reported")
+
+
+def _major_key(version: str) -> tuple:
+    """"10,", "10.1.2" -> (10,); a train letter stays: "X15.2" -> ("x", 15)."""
+    out: list = []
+    for t in norm._release(version or ""):
+        out.append(t)
+        if isinstance(t, int):
+            break
+    return tuple(out)
+
+
+def _refines(a: _Seen, b: _Seen) -> bool:
+    """Is `a` the precise release behind `b`'s bare major, seen recently?"""
+    fine, coarse = a.version.clean, b.version.clean
+    if not fine or not coarse or norm.major_only(fine) or not norm.major_only(coarse):
+        return False
+    if a.kind in _UNFILED_SOURCES or a.confidence not in _FILED_CONFIDENCE:
+        return False
+    if b.confidence == "distro build":       # backports: upstream bounds lie
+        return False
+    if _major_key(fine) != _major_key(coarse) or norm._before_major(coarse, fine):
+        return False
+    if not (hasattr(a.observed, "timestamp") and hasattr(b.observed, "timestamp")):
+        return True
+    age = b.observed.timestamp() - a.observed.timestamp()
+    return age <= REFINES_WITHIN_DAYS * 86400
+
+
 async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = True):
     """-> ({(host, port, key): _Seen}, {(key, host, port): (sid, did)}).
 
@@ -127,6 +162,7 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
     test that proves it.
     """
     seen: dict[tuple, _Seen] = {}
+    exact: dict[tuple, dict[tuple, _Seen]] = {}
 
     def take(host, port, endpoint, name, version, kind, observed, source, *,
              cpes=None, banner=None, rank=None, service_name=None, tunnel=None,
@@ -149,8 +185,21 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
             seen[key] = cand
             old = cand
         old.sources.append(source)
-        if n.version.clean:
-            old.versions_seen.add(n.version.clean)
+        fine = n.version.clean
+        if fine:
+            old.versions_seen.add(fine)
+        if (fine and not norm.major_only(fine) and kind not in _UNFILED_SOURCES
+                and cand.confidence in _FILED_CONFIDENCE
+                and not norm._before_major("".join(map(str, _major_key(fine))), fine)):
+            # Which of these is current depends on the bare major that wins,
+            # known at the end. The newest per rank is enough for that, so
+            # memory follows the releases rather than the captures. Undated
+            # ones are kept apart: age never rules them out.
+            major = _major_key(fine)
+            slot = (cand.rank, hasattr(cand.observed, "timestamp"))
+            held = exact.setdefault((key, major), {})
+            if slot not in held or _better(cand, held[slot]):
+                held[slot] = cand
 
     def take_obs(o):
         kind = "manual" if o.kind == "service" and o.method == "manual" else o.kind
@@ -217,6 +266,21 @@ async def _collect(session: AsyncSession, project_id: int, *, web_cache: bool = 
             else:
                 take(d.host, d.port, d.endpoint, name, None, "registered", d.assessed_at,
                      f"Known Software {rid}")
+    refining = Slicer()
+    for key, coarse in list(seen.items()):
+        await refining.tick()
+        major = coarse.version.clean
+        if not major or not norm.major_only(major):
+            continue
+        usable = [c for c in exact.get((key, _major_key(major)), {}).values()
+                  if _refines(c, coarse)]
+        if usable:
+            fine = usable[0]
+            for other in usable[1:]:
+                if _better(other, fine):
+                    fine = other
+            fine.sources, fine.versions_seen = coarse.sources, coarse.versions_seen
+            seen[key] = fine
     return seen, links
 
 
