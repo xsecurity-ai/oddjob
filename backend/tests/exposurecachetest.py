@@ -368,7 +368,7 @@ async def invalidation_section(mk):
     await scase("a named web asset",
                lambda: change(mk, "INSERT INTO web_assets (project_id, url, kind, name, version,"
                                   " created_at, updated_at) VALUES (1,"
-                                  " 'https://h6.acme.example/js/iota.js', 'script', 'iotajs', '4.2.0',"
+                                  " 'https://h6.acme.example/js/iota-4.2.0.js', 'script', 'iotajs', '4.2.0',"
                                   " now(), now())"),
                lambda b, a: any("iotajs" in k for k in keys(a)))
 

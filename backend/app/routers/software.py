@@ -189,6 +189,56 @@ async def list_deployments(project: str | None = None,
             "next_offset": offset + len(page) if offset + len(page) < len(items) else None}
 
 
+def _shown_version(item: dict) -> str:
+    """The version a row is grouped under: established, else reported."""
+    for v in (item.get("version"), item.get("reported_version")):
+        if v and v not in ("Unknown", "Not established"):
+            return v
+    return "Unknown"
+
+
+@router.get("/versions")
+async def software_versions(project: str | None = None,
+                            user: User = Depends(get_current_user),
+                            session: AsyncSession = Depends(get_session)):
+    """One row per engagement, product and version, with its page count."""
+    listed = await list_deployments(project=project, search="", limit=10**9, offset=0,
+                                    user=user, session=session)
+    rows = (await _visible_rows(session, user, project)).all()
+    parsed = await dossiercache.summaries(session, [(r[0], r[1], r[2]) for r in rows])
+    vendors = {rid: p.catalog.get("vendor") or "" for rid, p in parsed.items()}
+    groups: dict[tuple, dict] = {}
+    slicer = Slicer()
+    for i in listed["items"]:
+        await slicer.tick()
+        key = (i["project_code"], i["software_id"], _shown_version(i))
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"id": f"{key[1]}:{key[2]}", "project_code": key[0],
+                               "software_id": key[1], "software": i["software"],
+                               "version": key[2], "pages": 0,
+                               "vendor": vendors.get(key[1], "")}
+        g["pages"] += 1
+    return {"items": list(groups.values()), "total": len(groups)}
+
+
+@router.get("/versions/pages")
+async def software_version_pages(software_id: int, version: str, search: str = "",
+                                 limit: int = Query(100, ge=1, le=1000),
+                                 offset: int = Query(0, ge=0),
+                                 user: User = Depends(get_current_user),
+                                 session: AsyncSession = Depends(get_session)):
+    """The pages (targets) behind one product-and-version row."""
+    row, code = await _get(session, user, software_id)
+    parsed = await dossiercache.summaries(session, [(row.id, row.revision, row.updated_at)])
+    needle = search.casefold()
+    items = [{**base, "project_code": code}
+             for _label, base in (parsed[row.id].deployments if row.id in parsed else ())
+             if _shown_version(base) == version and needle in base["target"].casefold()]
+    items.sort(key=lambda i: i["target"])
+    return {"items": items[offset:offset + limit], "total": len(items)}
+
+
 @router.get("/exposure")
 async def software_exposure(project: str = Query(...),
                             min_priority: int = Query(0, ge=0, le=100),
@@ -246,7 +296,7 @@ async def import_inventory(project: str = Query(...),
         result = await merge_inventory(session, pr.id, full=True)
     except InventoryConflict as e:
         raise HTTPException(409, str(e)) from e
-    if result["observations"]:
+    if result["observations"] or result.get("removed"):
         invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result
@@ -295,7 +345,8 @@ async def run_fingerprint_rules(project: str = Query(...),
     except InventoryConflict as e:
         # The labels are written either way; the next refresh merges them.
         result["inventory"] = {"error": str(e), "status": 409}
-    if (result["inventory"] or {}).get("observations"):
+    inv = result["inventory"] or {}
+    if inv.get("observations") or inv.get("removed"):
         invalidate_deployments()
         await broker.publish("software", action="import", project=pr.code)
     return result

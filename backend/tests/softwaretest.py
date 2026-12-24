@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -120,6 +121,22 @@ call(f"/api/services/{service['id']}", "PATCH", {"version": "1.26.2"}, admin)
 call("/api/software/import-inventory?project=ACME", "POST", token=admin)
 ng = call(ngpath, token=admin).json()
 check("new observations preserve research assessment", ng["dossier"]["deployments"][0]["version"] == "1.24.x–1.26.x" and len(ng["dossier"]["evidence"]) == 2)
+grouped = call("/api/software/versions?project=ACME", token=admin).json()["items"]
+ngrow = next(g for g in grouped if g["software"] == "nginx")
+pages = call(f"/api/software/versions/pages?software_id={ngrow['software_id']}&version={quote(ngrow['version'])}",
+             token=admin).json()
+check("one row per product and version expands to its pages",
+      ngrow["pages"] == pages["total"] == 1 and pages["items"][0]["target"] == "api.acme.example:443/tcp")
+check("grouped view respects project access",
+      call("/api/software/versions", token=tokens["outsider"]).json()["total"] == 0)
+call("/api/services?project=ACME", "POST", {
+    "host": "api.acme.example", "port": 8443, "product": "bigip, hugo", "version": "0.1.0"}, admin)
+call("/api/software/import-inventory?project=ACME", "POST", token=admin)
+split = {(g["software"], g["version"]) for g in
+         call("/api/software/versions?project=ACME", token=admin).json()["items"]}
+check("a tag list is one row per product, claiming no shared version",
+      {("bigip", "Unknown"), ("hugo", "Unknown")} <= split
+      and not any("," in name for name, _ in split), str(split))
 # Registration and inventory import use the same endpoint identity, regardless of ID format.
 manual = call("/api/software/register?project=ACME", "POST", {
     "name": "Registered product", "endpoint": "api.acme.example:443/tcp"}, admin).json()

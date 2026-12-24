@@ -544,7 +544,7 @@ async def refresh(project_id: int, inventory: bool = True) -> dict | None:
                     # refresh will.
                     if attempt == 2:
                         log.info("software refresh for %s skipped: %s", code, e)
-            if inv and inv["observations"]:
+            if inv and (inv["observations"] or inv.get("removed")):
                 await broker.publish("software", action="import", project=code)
             if fp["more"]:
                 # A continuation, not new data: see `inventory` above.

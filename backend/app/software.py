@@ -11,6 +11,8 @@ import contextvars
 import functools
 import hashlib
 import json
+import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -28,12 +30,12 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import fingerprints
-from .assetnames import looks_like_product_name
+from .assetnames import is_asset_product
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
 from .targetshare import in_project
@@ -58,6 +60,8 @@ README_GUIDANCE = (
     "disclosure so the next agent can read the overview before opening supporting files. "
     "README.md is required, but may be blank."
 )
+
+log = logging.getLogger("oddjob.software")
 
 
 class Record(BaseModel):
@@ -533,6 +537,144 @@ async def observations(session: AsyncSession, project_id: int, *, web_where=None
         yield o
 
 
+_SPLIT = "Split from a product list:"
+_NAME_TAIL = re.compile(r"\s*(inc|llc|ltd|gmbh|corp|co|s\.a|protocol)\b", re.I)
+#: Spellings of one thing that detectors write side by side.
+_ALIASES = {"aws-cloudfront": "cloudfront", "aws cloudfront service": "cloudfront"}
+
+
+def split_products(product: str) -> list[str]:
+    """`bigip, hugo, wordpress passive` is three products, not one.
+
+    Importers fold a detected stack into one service line. A comma that
+    belongs to a written name (`Acme Server, Inc`) is left alone."""
+    parts = product.split(",")
+    if len(parts) < 2 or any(_NAME_TAIL.match(p) for p in parts[1:]):
+        return [product]
+    if len(product) == 128:
+        parts = parts[:-1]          # the column cut the last one short
+    out: list[str] = []
+    for part in parts:
+        part = part.strip().removesuffix(" passive").strip()
+        part = _ALIASES.get(part, part)
+        if len(part) > 1 and part not in out:
+            out.append(part)
+    return out or [product]
+
+
+def _names_something(product: str) -> bool:
+    """A service product with no letter in it (`0`) is a parse artefact."""
+    return any(c.isalpha() for c in product)
+
+
+_AUTO_BASIS = "Imported inventory · unverified"
+_AUTO_UNKNOWNS = "Independent product/version verification and deployment configuration."
+#: Projects already pruned by this process: once per deploy, then only on
+#: the Import inventory button. New junk is refused at the source.
+_pruned: set[int] = set()
+
+
+def _untouched(d: Deployment) -> bool:
+    i = d.intelligence
+    return (d.basis == _AUTO_BASIS and d.confidence is None
+            and not d.reasoning and d.unknowns in ("", _AUTO_UNKNOWNS)
+            and d.documentation.status == "not_started" and not d.documentation.notes
+            and not (i.related_links or i.templates or i.runs or i.assessments)
+            # Every deployment gets a blank README; anything said on it is work.
+            and all((a.filename, a.content, a.description, a.added_by)
+                    == ("README.md", "", "Folder entrypoint", "Oddjob") for a in i.artifacts))
+
+
+def _pristine(e: Evidence, name: str) -> bool:
+    """Exactly as `add_observation` wrote it: its id still matches its content,
+    and its claim, which the id does not cover, is still the imported one."""
+    lead, tail = f"Reported {name}; version ", ". Not independently verified."
+    version = e.claim[len(lead):-len(tail)]
+    return (e.claim == lead + version + tail and (version == "unknown" or version in e.detail)
+            and e.id == observation_id(e.source, e.applies_to, e.detail, e.recorded_at)
+            and e.title == e.source and e.kind == "observation" and not e.artifact)
+
+
+def _as_imported(d: Deployment, evidence: dict[str, Evidence]) -> bool:
+    """Endpoint and version are still what the import wrote, not a correction."""
+    if d.id != "dep-" + _digest(d.endpoint) or any(
+            evidence[i].applies_to != d.endpoint for i in d.evidence_ids if i in evidence):
+        return False
+    return d.version == "Unknown" or any(
+        f"; version {d.version}. Not independently verified." in evidence[i].claim
+        for i in d.evidence_ids if i in evidence)
+
+
+async def prune_false_products(session: AsyncSession, project_id: int) -> int:
+    """Remove what earlier imports took for products and are not. -> count.
+
+    Only deployments whose every piece of evidence is a rejected observation
+    and that nobody has worked on; a dossier left with nothing at all goes.
+    Revision-guarded, so a concurrent edit wins."""
+    bad: set[str] = set()
+    listed: set[str] = set()
+    names: set[str] = set()
+    slicer = Slicer()
+    for aid, url, name, version in await session.execute(select(
+            WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
+    ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))):
+        await slicer.tick()
+        if not is_asset_product(name, version, url):
+            bad.add(f"Web asset {aid}")
+            names.add(name_key(name))
+    for sid, product in await session.execute(select(Service.id, Service.product).join(
+            Target).where(in_project(project_id), Service.product.is_not(None))):
+        await slicer.tick()
+        if product.strip() and not _names_something(product):
+            bad.add(f"Service {sid}")
+            names.add(name_key(product))
+        elif (parts := split_products(product)) != [product]:
+            # Imported as one product before lists were split; what was
+            # written since the split says so and is kept.
+            listed.add(f"Service {sid}")
+            names.update(name_key(n) for n in (product, *parts))
+    if not (bad or listed):
+        return 0
+    ids = [rid for rid, key in await session.execute(select(
+        KnownSoftware.id, KnownSoftware.name_key).where(
+        KnownSoftware.project_id == project_id)) if key in names]
+    removed = 0
+    for rid in ids:
+        await slicer.tick()
+        row = (await session.execute(select(KnownSoftware.revision, KnownSoftware.document)
+                                     .where(KnownSoftware.id == rid))).first()
+        if row is None:
+            continue
+        doc = await parse_dossier(row.document)
+        junk = {e.id for e in doc.evidence if _pristine(e, doc.name) and (
+            e.source in bad or (e.source in listed and not e.detail.startswith(_SPLIT)))}
+        by_id = {e.id: e for e in doc.evidence}
+        drop = [d for d in doc.deployments
+                if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
+                and _as_imported(d, by_id)]
+        if not drop:
+            continue
+        gone = {d.id for d in drop}
+        doc.deployments = [d for d in doc.deployments if d.id not in gone]
+        kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
+                for i in x.evidence_ids}
+        doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
+        mine = (KnownSoftware.id == rid, KnownSoftware.revision == row.revision)
+        if not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
+                or doc.summary or doc.vendor or doc.components or doc.research_question
+                or doc.references or doc.completion_criteria or doc.sample):
+            done = await session.execute(delete(KnownSoftware).where(*mine))
+        else:
+            _doc, document = await revalidate(doc)
+            done = await session.execute(update(KnownSoftware).where(*mine).values(
+                document=document, revision=row.revision + 1, updated_at=utcnow())
+                .execution_options(synchronize_session=False))
+        if done.rowcount == 1:
+            removed += len(drop)
+        await session.commit()
+    return removed
+
+
 async def service_observations(session: AsyncSession, project_id: int):
     """The services pass of `observations`: every service with a product."""
     slicer = Slicer()
@@ -544,13 +686,22 @@ async def service_observations(session: AsyncSession, project_id: int):
     for (sid, host, port, protocol, product, version, method, observed, cpe,
          banner, sname, tunnel) in rows:
         await slicer.tick()
-        if product and product.strip():
-            endpoint = f"{host}:{port}/{protocol}"
+        if not product or not _names_something(product):
+            continue
+        endpoint = f"{host}:{port}/{protocol}"
+        names = split_products(product)
+        listed = names != [product]
+        for name in names:
+            # One version for a list belongs to one of them, and nothing
+            # says which: it is quoted as evidence and claimed by none.
             yield Observation(
-                product, endpoint, version, f"Service {sid}", observed,
-                f"Stored service product: {product}\nReported version: {version or 'unknown'}"
-                f"\nDetection method: {method or 'not recorded'}",
-                kind="service", host=host, port=port, cpes=_cpe_list(cpe), banner=banner,
+                name, endpoint, None if listed else version, f"Service {sid}", observed,
+                (f"{_SPLIT} {product}\nVersion recorded for the whole list: "
+                 f"{version or 'none'}" if listed else
+                 f"Stored service product: {product}\nReported version: {version or 'unknown'}")
+                + f"\nDetection method: {method or 'not recorded'}",
+                kind="service", host=host, port=port,
+                cpes=[] if listed else _cpe_list(cpe), banner=banner,
                 method=method, service_name=sname, tunnel=tunnel)
 
 
@@ -615,7 +766,7 @@ async def asset_observations(session: AsyncSession, project_id: int):
         await slicer.tick()
         # A bundler's hash, a video ID or a number is not a product (#13);
         # older rows and older ghosts still carry such names.
-        if name and name.strip() and looks_like_product_name(name, url):
+        if is_asset_product(name, version, url):
             host, port = url_host_port(url)
             yield Observation(name, url, version, f"Web asset {aid}", observed, (
                 f"Library inferred from asset: {name}\nReported version: {version or 'unknown'}"
@@ -694,7 +845,7 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
             id=did, endpoint=endpoint, version=version or "Unknown",
             basis="Imported inventory · unverified", assessed_by=source,
             assessed_at=observed, evidence_ids=[eid],
-            unknowns="Independent product/version verification and deployment configuration.")
+            unknowns=_AUTO_UNKNOWNS)
         doc.deployments.append(new_dep)
         if dep_by_ep is not None:
             dep_by_ep[endpoint] = new_dep
@@ -1207,7 +1358,17 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     if any(now.get(key) != want for key, want in expect.items()):
         after = frozenset({(-1, -1)})
     await web_done(after)
-    return {"created": created, "updated": len(changed) - created, "observations": observations}
+    result = {"created": created, "updated": len(changed) - created, "observations": observations}
+    # Last, once the merge is in: a merge that fails leaves nothing deleted,
+    # and a removal is always in a result the caller announces.
+    count = 0
+    if full or project_id not in _pruned:
+        count = await prune_false_products(session, project_id)
+        _pruned.add(project_id)
+    if count:
+        log.info("pruned %d false software deployments, project %d", count, project_id)
+        result["removed"] = count       # callers invalidate and announce on it too
+    return result
 
 
 # Focused agent writes cannot replace a dossier or manufacture scanner results.

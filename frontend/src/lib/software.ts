@@ -69,6 +69,9 @@ export interface SoftwareDeploymentRow {
   template_has_result: boolean; source_count: number; binary_count: number
   documentation_status: DocumentationStatus
 }
+export interface SoftwareVersionRow {
+  id: string; software_id: number; software: string; vendor: string; version: string; pages: number; project_code: string
+}
 export interface ExposureCve {
   cve: string; verdict: string; cvss: number | null; severity: string | null
   kev: boolean | null; kev_added: string | null; epss: number | null
@@ -134,6 +137,11 @@ export const softwareApi = {
     } while (offset !== null)
     return { items, total: items.length }
   },
+  versions: (project: string | null) => req<{ items: SoftwareVersionRow[]; total: number }>(
+    `/api/software/versions${project ? `?${new URLSearchParams({ project })}` : ''}`),
+  versionPages: (softwareId: number, version: string, search: string, limit: number) =>
+    req<{ items: SoftwareDeploymentRow[]; total: number }>(`/api/software/versions/pages?${new URLSearchParams({
+      software_id: String(softwareId), version, search, limit: String(limit) })}`),
   get: (id: number) => req<SoftwareRecord>(`/api/software/${id}`),
   save: (record: SoftwareRecord, dossier: SoftwareRecord['dossier']) => req<SoftwareRecord>(
     `/api/software/${record.id}`, { method: 'PUT', body: JSON.stringify({ revision: record.revision, dossier }) }),
