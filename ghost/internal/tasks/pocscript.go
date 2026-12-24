@@ -125,6 +125,7 @@ func runScriptPoc(ctx context.Context, args map[string]any, lang string) Result 
 		secret = v
 	}
 
+	target = withScheme(ctx, bare(args, target))
 	if why := pocUnreachable(ctx, target); why != "" {
 		return unknown(why, target+" did not answer")
 	}
