@@ -265,6 +265,8 @@ class Finding:
     #: False says nothing (no verifier, or not live) -- never "dead".
     #: Recorded on the finding as Live = yes (#541).
     verified: bool = False
+    #: Byte offsets of the match in the scanned file, where the scanner says.
+    span: tuple[int, int] | None = None
 
 
 #: detect-secrets findings that are entropy rather than a named
@@ -902,6 +904,25 @@ def _rule_name(check_id: str) -> str:
     return s
 
 
+#: Drupal prints this on every page on purpose: a CSRF-style token, not a
+#: credential. The value differs per page, so it is known by its key.
+_PUBLIC_TOKEN = re.compile(rb'"theme_token"\s*:\s*"[^"\\]*"')
+
+
+def public_token_match(f: Finding, body: str) -> bool:
+    """A generic-api-key match lying wholly on Drupal's `theme_token`.
+
+    Judged by the matched bytes, not the line: `drupalSettings` is one long
+    line, and a real key beside the token must still be reported.
+    """
+    if not f.span or not f.rule.endswith("generic-api-key"):
+        return False
+    start, end = f.span
+    data = body.encode("utf-8", "replace")
+    return any(m.start() <= start and end <= m.end()
+               for m in _PUBLIC_TOKEN.finditer(data))
+
+
 def parse_opengrep(raw: str, path: str) -> list[Finding]:
     """opengrep `--json` output -> findings.
 
@@ -920,6 +941,8 @@ def parse_opengrep(raw: str, path: str) -> list[Finding]:
         extra = r.get("extra") or {}
         sev = _SEV.get(str(extra.get("severity") or "").upper(), "info")
         line = ((r.get("start") or {}).get("line"))
+        at = ((r.get("start") or {}).get("offset"),
+              (r.get("end") or {}).get("offset"))
         msg = str(extra.get("message") or check).strip()
         # The path opengrep REPORTED, falling back to the caller's.
         # A batch scans many files in one run, so the caller cannot
@@ -935,7 +958,8 @@ def parse_opengrep(raw: str, path: str) -> list[Finding]:
             severity=sev, path=where,
             line=int(line) if isinstance(line, int) else None,
             detail=msg[:4000],
-            fingerprint=fingerprint("opengrep", check, path, line)))
+            fingerprint=fingerprint("opengrep", check, path, line),
+            span=at if all(isinstance(n, int) for n in at) else None))
     return out
 
 
