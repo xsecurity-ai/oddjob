@@ -9,7 +9,7 @@ def test_limits_follow_the_technique_and_a_tasks_own_wins():
 def test_a_full_sweep_is_cut_into_slices_that_cover_every_port_once():
     parts = n.narrow({"targets": ["a.acme.example"], "ports": "1-65535"}, set())
     assert len(parts) == 4
-    ports = [p for x in parts for a, b in n._ranges(x["ports"]) for p in range(a, b + 1)]
+    ports = [p for x in parts for _, a, b in n._ranges(x["ports"]) for p in range(a, b + 1)]
     assert ports == list(range(1, 65536))
     assert n.narrow({"targets": "a.acme.example", "extra": "-p- -T4"}, set())[0]["extra"] == "-T4"
 
@@ -27,3 +27,26 @@ def test_only_unfinished_hosts_are_queued_again():
     left = n.narrow({"targets": ["192.0.2.1", "192.0.2.2", "192.0.2.3"]}, done)
     assert left == [{"targets": ["192.0.2.2", "192.0.2.3"]}]
     assert n.salvage("<nmaprun><host><addr") == ("", set())
+
+
+def test_a_host_appended_inside_an_unfinished_one_is_recovered_alone():
+    xml = ('<nmaprun><host><address addr="192.0.2.1"/><po'
+           '<host><address addr="2001:db8::1"/></host>\n')
+    fixed, done = n.salvage(xml)
+    assert done == {"2001:db8::1"} and "192.0.2.1" not in fixed
+
+
+def test_both_target_keys_and_networks_keep_what_is_unfinished():
+    left = n.narrow({"targets": ["a.acme.example"], "target": "b.acme.example"},
+                    {"a.acme.example"})
+    assert left == [{"targets": ["b.acme.example"]}]
+    left = n.narrow({"targets": ["192.0.2.0/30"]}, {"192.0.2.0", "192.0.2.3"})
+    assert left == [{"targets": ["192.0.2.1/32", "192.0.2.2/32"]}]
+    halves = n.narrow({"targets": ["198.51.100.0/24"]}, set())
+    assert [h["targets"] for h in halves] == [["198.51.100.0/25"], ["198.51.100.128/25"]]
+
+
+def test_protocol_prefixes_survive_slicing():
+    parts = n.narrow({"targets": ["a.acme.example"], "ports": "T:1-6000,U:1-6000"}, set())
+    assert [x["ports"] for x in parts] == [
+        "T:1-3000", "T:3001-6000", "U:1-3000", "U:3001-6000"]

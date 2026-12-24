@@ -268,6 +268,14 @@ async def expire_cancels(
         asked = _aware(t.cancel_requested_at)
         if asked is None or now - asked < CANCEL_ACK_GRACE:
             continue
+        if _timing_out(t):
+            await session.flush()
+            await session.refresh(t, with_for_update=True)
+            if cancelling(t) and _timing_out(t):
+                t.cancel_requested_at = t.cancel_acked_at = None
+                _requeue_rest(session, t, set(), now, "no report from the ghost")
+                out.append(t)
+            continue
         if _staged_signin(t):
             await session.refresh(t, with_for_update=True)
             if not cancelling(t):
@@ -286,6 +294,13 @@ async def expire_cancels(
 #: Opens the error of a task whose unfinished part has been queued again, so a
 #: late report from its ghost does not queue it twice.
 SPLIT_MARK = "ran out of time"
+#: Opens the error of a running task the sweep has asked its ghost to stop for
+#: running too long. Its report, or the cancel grace, queues the rest.
+TIMING_OUT = "past its time limit"
+
+
+def _timing_out(t: AgentTask) -> bool:
+    return t.cancel_requested_at is not None and (t.error or "").startswith(TIMING_OUT)
 
 
 def _timed_out(t: AgentTask, error: str, now: datetime) -> bool:
@@ -1419,9 +1434,16 @@ async def reap_lost(session: AsyncSession, project_id: int,
                     or t.cancel_requested_at is not None):
                 continue
             allowed = 2 * nmaptimeout.limit(_task_args(t)) + 600
-            if (now - started).total_seconds() > allowed:
-                _requeue_rest(session, t, set(), now, "no report from the ghost")
-                ts.remove(t)
+            if (now - started).total_seconds() <= allowed:
+                continue
+            await session.flush()
+            await session.refresh(t, with_for_update=True)
+            if t.status in _IN_FLIGHT and t.cancel_requested_at is None:
+                # Stopped first: a replacement beside a live scan doubles the
+                # traffic. What it had comes back with the report.
+                t.cancel_requested_at = now
+                t.cancel_acked_at = None
+                t.error = f"{TIMING_OUT}; stopping it on the ghost"
                 freed += 1
 
     # A claim with no holder at all. The two release paths are both
@@ -5235,6 +5257,8 @@ async def _cancel_one(session: AsyncSession, t: AgentTask,
             return {**out, "was": "running", "state": "cancelled"}
         a = await session.get(Agent, t.agent_id)
         out["agent"] = a.name if a is not None else None
+        if _timing_out(t):
+            t.error = None          # the operator's cancel: nothing queued again
         if t.cancel_requested_at is not None:
             return {**out, "was": "running", "state": "cancelling",
                     "repeat": True}
@@ -7497,11 +7521,27 @@ async def submit_result(task_id: int, body: ResultIn,
             "error": browserkinds.task_note(body.status, body.error),
         })
     now = datetime.now(UTC)
+    if t.kind == "nmap":
+        # Two reports, or a report and the sweep, must not both split it.
+        await session.refresh(t, with_for_update=True)
     if (t.status == "failed" and (t.error or "").startswith(SPLIT_MARK)
             and body.status != "done"):
-        a.last_seen = now                       # already dealt with by the sweep
+        # Already queued again. A first report with finished hosts in it is
+        # still kept and imported; anything after that changes nothing.
+        a.last_seen = now
+        xml, _ = nmaptimeout.salvage(body.output or "")
+        kept = bool(xml) and not (t.output or "").strip()
+        if kept:
+            t.output = xml
+            t.import_state = "pending"
         await session.commit()
-        return {"ok": True, "imported": None, "discarded": True}
+        if kept:
+            from .. import importwork
+            importwork.worker.wake()
+        return {"ok": True, "imported": None, "discarded": not kept}
+    timing_out = _timing_out(t)
+    if timing_out and body.status != "done":
+        t.cancel_requested_at = t.cancel_acked_at = None
     if t.status == "cancelled" and t.cancel_requested_at is not None:
         # Already closed out by the server: the ghost did not say it had
         # stopped within CANCEL_ACK_GRACE. Answered 200 rather than 404
@@ -7526,7 +7566,7 @@ async def submit_result(task_id: int, body: ResultIn,
     #   not counted against the task or the ghost: the operator wanted it
     #   stopped, and requeueing would start it again on another ghost.
     cancel_wanted = t.cancel_requested_at is not None
-    stopped = body.status == "cancelled" or (
+    stopped = (body.status == "cancelled" and not timing_out) or (
         cancel_wanted and body.status != "done")
     finished_anyway = cancel_wanted and body.status == "done"
 
@@ -7534,11 +7574,11 @@ async def submit_result(task_id: int, body: ResultIn,
     partial = False
     no_runner = (body.status != "done"
                  and NO_RUNNER_MARK in (body.error or "")
-                 and can_requeue)
+                 and can_requeue and not timing_out)
     interrupted = (_interrupted(body.status, body.error)
-                   and can_requeue)
+                   and can_requeue and not timing_out)
     oom = (body.status != "done" and bool(body.oom)
-           and can_requeue)
+           and can_requeue and not timing_out)
     if stopped:
         t.status = "cancelled"
         t.finished_at = now
@@ -7611,7 +7651,8 @@ async def submit_result(task_id: int, body: ResultIn,
                        f"it stopped {t.interruptions} times with this task in "
                        f"flight -- it may be what is killing them; restart "
                        f"it by hand to try again]")[:4000]
-    elif not (no_runner or interrupted or oom) and _timed_out(t, body.error or "", now):
+    elif timing_out or (not (no_runner or interrupted or oom)
+                        and _timed_out(t, body.error or "", now)):
         t.output, done_hosts = nmaptimeout.salvage(body.output or "")
         partial = bool(t.output)
         _requeue_rest(session, t, done_hosts, now, body.error or "time limit")
