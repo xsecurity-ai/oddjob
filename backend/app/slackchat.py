@@ -1255,8 +1255,11 @@ async def report_thread(inc: Incoming, bot_token: str, cfg: dict) -> str | None:
             # The channel's project is final: a link to another project's
             # report is never followed.
             return None
-        return await report_thread_reply(session, authz, link.report_id, inc.text,
-                                         cfg.get("site.base_url"))
+        from .slack import stored_off
+        project_id = authz.project.id
+        answer = await report_thread_reply(session, authz, link.report_id, inc.text,
+                                           cfg.get("site.base_url"))
+        return None if await stored_off(session, project_id) else answer
 
 
 async def on_event(event: dict, bot_token: str, bot_user_id: str | None,

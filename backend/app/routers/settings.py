@@ -205,7 +205,8 @@ async def _forget_channels(session: AsyncSession, *, bot: bool, prefix: bool) ->
     if not conditions:
         return moved
     for pr in (await session.execute(select(Project).where(
-            Project.slack_channel_id.is_not(None), or_(*conditions)))).scalars():
+            or_(Project.slack_channel_id.is_not(None),
+                Project.slack_channel_checked_at.is_not(None)), or_(*conditions)))).scalars():
         pr.slack_channel_id = None
         pr.slack_channel_checked_at = None
         pr.slack_channel_error = None
@@ -227,9 +228,10 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
     token = str(body.values.get("slack.bot_token") or "").strip()
     new_bot = bool(token) and token != str(stored.get("slack.bot_token") or "")
 
-    prefix = body.values.get("slack.channel_prefix")
-    new_prefix = (prefix is not None
-                  and str(prefix) != str(stored.get("slack.channel_prefix") or ""))
+    # An explicit null is a change too: it is stored as "".
+    new_prefix = ("slack.channel_prefix" in body.values
+                  and str(body.values["slack.channel_prefix"] or "")
+                  != str(stored.get("slack.channel_prefix") or ""))
 
     for key, val in body.values.items():
         spec = BY_KEY[key]

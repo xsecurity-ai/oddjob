@@ -99,17 +99,12 @@ async def test_no_welcome_once_switched_off(monkeypatch):
 
 
 async def test_a_moved_destination_discards_the_lookup(monkeypatch):
-    from app import db
+    class Session:
+        async def execute(self, stmt):
+            return SimpleNamespace(scalar_one_or_none=lambda: "stored")
 
-    class Fresh:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, model, ident):
-            return "stored"
+        async def commit(self):
+            pass
 
     async def targets(session, project):
         return [("xoxb-new" if project == "stored" else "xoxb-old", "c")]
@@ -117,11 +112,6 @@ async def test_a_moved_destination_discards_the_lookup(monkeypatch):
     async def listing(token):
         return {"c": "C1"}, ""
 
-    class Session:
-        async def commit(self):
-            pass
-
-    monkeypatch.setattr(db, "SessionLocal", Fresh)
     monkeypatch.setattr(slack, "targets_for", targets)
     monkeypatch.setattr(slack, "list_channels", listing)
     pr = SimpleNamespace(id=1, slack_channel_id=None, slack_channel_checked_at=None)

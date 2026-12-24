@@ -1574,6 +1574,7 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
         f"<@{user_id}> is drafting a *{sanitise_outgoing(match[1])}* report "
         f"from {len(ids)} finding(s)… the result will be in this thread.")
     thread = parent.ts if parent.ok else None
+    project_id = pr.id
     try:
         detail = await create_draft(
             DraftReport(pack_revision_id=match[2], title=title, finding_ids=ids),
@@ -1587,6 +1588,9 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
     except Exception as e:                                # noqa: BLE001
         log.exception("slack report draft failed")
         text = f"Could not draft the report ({type(e).__name__})."
+    from .slack import stored_off
+    if await stored_off(session, project_id):    # switched off while drafting
+        return
     if thread:
         posted = await _post_or_reply(bot_token, channel_id, response_url, text,
                                       thread_ts=thread)

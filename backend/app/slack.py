@@ -683,6 +683,15 @@ async def disabled_now(session, project) -> bool:
     return off if stored is None else stored
 
 
+async def stored_off(session, project_id: int) -> bool:
+    """The switch as stored now, for work that took a while."""
+    from sqlalchemy import select
+
+    from .models import Project
+    return bool(await session.scalar(
+        select(Project.slack_disabled).where(Project.id == project_id)))
+
+
 async def opened(session, project, token: str, channel: str | None,
                  *, created: bool) -> list[Posted]:
     """Say the right thing in the right workspace after ensure_channel.
@@ -906,18 +915,23 @@ async def refresh_channels(session, projects) -> dict[int, str]:
     # The listing took a while. An answer about a bot or channel that is no
     # longer the destination must not be stored: it would undo whoever
     # forgot it. Read in a session of its own, so nothing held here is stale.
-    from .db import SessionLocal
-    from .models import Project
+    # Re-read over this same connection (a second session can exhaust the
+    # pool); `populate_existing` so nothing already loaded is believed.
+    from sqlalchemy import select
+
+    from .models import Project, Setting
+    await session.execute(select(Setting).execution_options(populate_existing=True))
     stale = set()
-    async with SessionLocal() as fresh:
-        for pr in projects:
-            if pr in no_token:
-                continue
-            now = await fresh.get(Project, pr.id)
-            asked = [(tok, ch) for tok, rows in by_token.items()
-                     for p, ch in rows if p is pr]
-            if now is None or sorted(await targets_for(fresh, now)) != sorted(asked):
-                stale.add(pr.id)
+    for pr in projects:
+        if pr in no_token:
+            continue
+        asked = [(tok, ch) for tok, rows in by_token.items()
+                 for p, ch in rows if p is pr]
+        now = (await session.execute(
+            select(Project).where(Project.id == pr.id)
+            .execution_options(populate_existing=True))).scalar_one_or_none()
+        if now is None or sorted(await targets_for(session, now)) != sorted(asked):
+            stale.add(pr.id)
 
     #: project id -> (state, id, error). Worst outcome across the
     #: project's destinations wins, missing being worse than unknown
