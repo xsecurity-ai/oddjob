@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 from app import db as appdb  # noqa: E402
 from app import software as sw  # noqa: E402
 from app import softwareexposure as sx  # noqa: E402
+from app import softwarenorm as norm  # noqa: E402
 from app import versionmatch as vm  # noqa: E402
 from app import vulnfeed  # noqa: E402
 from app.importers.model import ParsedScan, ParsedVuln  # noqa: E402
@@ -323,7 +324,7 @@ async def lifecycle_section(mk):
     async with mk() as s:
         st = await s.get(VersionMatch, v.id)
     check("a feed update that moves the range closes it",
-          v.status == "closed" and "feed update" in (st.closed_reason or ""),
+          v.status == "closed" and "affected range" in (st.closed_reason or ""),
           st.closed_reason)
 
     # Put the range back (and the feed's clock forward) for what follows.
@@ -493,6 +494,43 @@ async def confirm_section(mk):
     await sql(mk, "UPDATE projects SET auto_version_confirm=true WHERE id=1")
 
 
+async def coarse_cleanup_section(mk):
+    print("--- a finding filed before the major-only rule is closed once ---")
+    async with mk() as s:
+        await s.execute(text(
+            "INSERT INTO targets (id, project_id, host, kind, hacked, created_at, updated_at)"
+            " VALUES (20, 1, 'web20.acme.example', 'host', false, now(), now())"))
+        await s.execute(text(
+            "INSERT INTO services (target_id, port, protocol, state, name, product, version,"
+            " method, created_at, updated_at) VALUES (20, 443, 'tcp', 'open', 'https',"
+            " 'Apache httpd', '3', 'probed', now(), now())"))
+        await s.execute(text(
+            "INSERT INTO cve_records (id, cvss_score, severity, cpes, cpe_ranges, products,"
+            " kev, summary) VALUES ('CVE-2099-0009', 7.5, 'high', :c, :r,"
+            " 'apache http server', false, 'Synthetic test record.')"),
+            {"c": json.dumps([W.format("apache", "http_server", "*")]),
+             "r": json.dumps([{"c": W.format("apache", "http_server", "*"), "v": True,
+                               "si": "3.0.0", "ee": "3.2.0"}])})
+        await s.commit()
+    real = norm.major_only
+    norm.major_only = lambda v: False             # as before the rule
+    try:
+        sx.forget_exposure()
+        await run(mk)
+    finally:
+        norm.major_only = real
+    check("filed under the old rule", len(await ours(mk, 20, open_only=True)) == 1)
+    sx.forget_exposure()
+    res = await run(mk)
+    rows = await ours(mk, 20)
+    check("closed with no replacement, inputs unchanged",
+          [r.status for r in rows] == ["closed"] and res["created"] == 0, res)
+    res = await run(mk)
+    check("a re-run neither reopens nor duplicates it",
+          res["reopened"] == res["created"] == res["closed"] == 0
+          and len(await ours(mk, 20)) == 1, res)
+
+
 async def bounded_section(mk):
     n = int(os.environ.get("VM_HOSTS", "400"))
     print(f"--- bounded: one product+version on {n} hosts ---")
@@ -569,6 +607,7 @@ async def main():
     await lifecycle_section(mk)
     await dedupe_section(mk)
     await confirm_section(mk)
+    await coarse_cleanup_section(mk)
     await bounded_section(mk)
     await eng.dispose()
     sx.forget_exposure()
