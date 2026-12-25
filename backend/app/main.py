@@ -68,6 +68,7 @@ from .routers import (
     targets,
     templates,
     timeline,
+    toolcatalog,
     vulnfeeds,
     web,
 )
@@ -862,6 +863,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           services.router, findings.router, credentials.router, software.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, skills.router, facts.router, overview.router,
+              toolcatalog.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
@@ -1012,7 +1014,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills", "overview")
+                  "skills", "overview", "tools")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

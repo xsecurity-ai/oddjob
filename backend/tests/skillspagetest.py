@@ -156,6 +156,31 @@ check("a custom skill deletes", r.status_code == 204, r.text)
 check("a built-in one does not",
       call("/api/skills/weak-tls", "DELETE", token=admin).status_code == 404)
 
+print("== the tool catalogue ==")
+items = call("/api/tools", token=plain).json()["items"]
+by = {t["name"]: t for t in items}
+check("lists a tool both surfaces have as one row",
+      by.get("list_targets", {}).get("agent")
+      and "list_targets" in [m["name"] for m in by["list_targets"]["mcp"]],
+      by.get("list_targets"))
+check("joins a renamed MCP tool to the agent's",
+      "get_target" in [m["name"] for m in by.get("get_host", {}).get("mcp", [])]
+      and "get_target" not in by)
+check("marks what writes", by["task_ghost"]["writes"] and not by["list_targets"]["writes"])
+check("names a required argument", any(a["required"] for a in by["get_host"]["args"]),
+      by["get_host"]["args"])
+check("a project write is the agent's too", by["task_ghost"]["agent"])
+check("as is a tool only the agent has, and the one only offered outside a project",
+      "add_exploration_step" in by and "create_project" in by)
+check("each surface keeps its own arguments",
+      "project" in [a["name"] for a in by["get_host"]["mcp"][0]["args"]]
+      and "project" not in [a["name"] for a in by["get_host"]["args"]])
+types = {a["name"]: a["type"] for a in by["tag_items"]["args"]}
+check("keeps element types and allowed values",
+      types["ids"].startswith("array of ") and "|" in types["type"], types)
+check("keeps the MCP tool's own description", by["create_project"]["mcp"][0]["description"])
+check("needs a sign-in", call("/api/tools").status_code == 401)
+
 print("== the overview ==")
 o = call("/api/overview", token=admin).json()
 check("it answers with every panel",
