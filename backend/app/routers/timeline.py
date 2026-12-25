@@ -86,7 +86,7 @@ def _null():
     return cast(sa.null(), String)
 
 
-def _sources(pr: Project, operator: bool) -> dict[str, sa.Select]:
+def _sources(pr: Project) -> dict[str, sa.Select]:
     """One SELECT per source, all with the same seven columns."""
     txt = lambda c: cast(c, String)          # noqa: E731
     return {
@@ -94,8 +94,9 @@ def _sources(pr: Project, operator: bool) -> dict[str, sa.Select]:
             AgentTask.finished_at.label("at"), literal("scan").label("kind"),
             txt(AgentTask.id).label("ref"),
             (AgentTask.kind + literal(" ") + AgentTask.status).label("title"),
-            # Operators only, so that a search cannot probe it.
-            (AgentTask.summary if operator else _null()).label("detail"),
+            # The summary is what the tool said: filled in after paging, so
+            # that no search or count can probe it.
+            _null().label("detail"),
             # The subject lives in the task's JSON args; it is filled in
             # per row after paging (see `_subjects`), not filterable here.
             _null().label("host"), AgentTask.status.label("status"),
@@ -226,7 +227,7 @@ async def timeline(
     """Everything that happened on the engagement, newest first, in UTC."""
     role = await effective_role(session, _, pr.id)
     operator = role is not None and ROLE_ORDER[role] >= ROLE_ORDER["user"]
-    srcs = _sources(pr, operator)
+    srcs = _sources(pr)
     keep = _kind_pushdown(filters, logic)
     if keep is not None:
         unknown = keep - set(KINDS)
@@ -269,12 +270,10 @@ async def timeline(
         stmt.order_by(direction(u.c.at), u.c.kind, u.c.ref).offset(offset).limit(limit)
     )).all()
 
-    said = {}
-    if not operator:
-        ids = [int(r.ref) for r in rows if r.kind == "scan"]
-        said = dict((await session.execute(
-            select(AgentTask.id, AgentTask.summary).where(AgentTask.id.in_(ids)))).all())
-    subj, hidden = await _subjects(session, [int(r.ref) for r in rows if r.kind == "scan"])
+    ids = [int(r.ref) for r in rows if r.kind == "scan"]
+    said = dict((await session.execute(
+        select(AgentTask.id, AgentTask.summary).where(AgentTask.id.in_(ids)))).all())
+    subj, hidden = await _subjects(session, ids)
     items = []
     for r in rows:
         at = r.at
@@ -286,7 +285,7 @@ async def timeline(
         if r.kind == "scan":
             host = subj.get(int(r.ref)) or None
             withheld = int(r.ref) in hidden
-            detail = detail if operator else said.get(int(r.ref))
+            detail = said.get(int(r.ref))
             if withheld and not operator and detail:
                 detail = redact.MASK
         items.append(TimelineItem(at=at, kind=r.kind, ref=r.ref, title=r.title or "",

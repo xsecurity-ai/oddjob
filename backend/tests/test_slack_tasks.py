@@ -146,7 +146,7 @@ async def test_subject_of_every_argument_shape(db):
                                  ("replay", {"dest_url": "https://r.example/x"}),
                                  ("replay", {"host": "h.example"}))))
     out = await run(db, "queue")
-    assert "d.example" in out and "https://r.example" in out and "h.example" in out
+    assert "d.example" in out and "https://r.example" in out.split() and "h.example" in out
     # A URL is cut to where it goes: a token can ride in a path.
     assert "r.example/x" not in out
 

@@ -10,10 +10,12 @@ import pathlib
 import sys
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app import katanaargs, redact  # noqa: E402
+from app import katanaargs, logbook, redact  # noqa: E402
+from app.routers.agents import TaskOut  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -248,6 +250,22 @@ for path in ("/api/targets/MASK/app.acme.example/timeline",
     st, doc = call(path, token=viewer)
     check(f"no proof output in {path.split('?')[0]}",
           st == 200 and "synthetic-2" not in json.dumps(doc), f"{st} {json.dumps(doc)[:300]}")
+
+for path in ("/api/logbook?project=MASK&q=synthetic-2",
+             "/api/timeline?project=MASK&q=synthetic", "/api/timeline?project=MASK&q=401"):
+    st, doc = call(path, token=admin)
+    check(f"a search cannot probe hidden text: {path.split('&q=')[0]}",
+          st == 200 and doc["total"] == 0, f"{st} {doc}")
+old = SimpleNamespace(detail="reproduced", auto_key="poc-task:1", url="https://app.acme.example/x",
+                      **{k: None for k in logbook.REF_FIELDS if k != "url"},
+                      outcome="success", action="a", technique="poc", created_at=None,
+                      actor=None, source="ghost", hands_on_minutes=None)
+check("an old proof entry keeps no reported URL", "url" not in logbook.line(old),
+      logbook.line(old))
+row = TaskOut(id=1, agent_id=1, project_code="MASK", kind="nmap", status="done",
+              sensitive=True, import_result={"needs_decision": True})
+check("needs_decision survives withholding",
+      TaskOut(**redact.hide(row.model_dump())).needs_decision, row)
 
 st, again = call(f"/api/ghosts/tasks/{TID}/retry?project=MASK", "POST", {}, token=admin)
 check("retry response is masked", st in (200, 409) and not leaked(again), f"{st} {again}")

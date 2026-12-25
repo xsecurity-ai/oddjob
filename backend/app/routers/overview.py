@@ -47,7 +47,8 @@ MAX_HOSTS_PER_TASK = 20
 
 def _hosts(args: str | None) -> list[str]:
     try:
-        return task_hosts(redact.args(json.loads(args or "{}")))[:MAX_HOSTS_PER_TASK]
+        shown = redact.origins(redact.args(json.loads(args or "{}")))
+        return task_hosts(shown)[:MAX_HOSTS_PER_TASK]
     except (ValueError, TypeError, AttributeError):
         return []
 

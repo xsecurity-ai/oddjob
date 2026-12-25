@@ -48,7 +48,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import and_, case, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -1063,8 +1063,16 @@ class TaskOut(BaseModel):
     region: str | None = None
     import_as: str | None = None
     import_result: dict | None = None
-    #: Sent with credentials: what it says back is for operators only.
+    #: Its output is withheld from read-only users and models (app/redact.py).
     sensitive: bool = False
+    #: Stated on its own so it survives when `import_result` is withheld.
+    needs_decision: bool = False
+
+    @model_validator(mode="after")
+    def _awaits_decision(self):
+        if self.import_result:
+            self.needs_decision = bool(self.import_result.get("needs_decision"))
+        return self
     #: Where it sits in the queue, as stored: 200 critical, 100 high
     #: (interactive), 0 normal, -100 low. Kept a number because the MCP
     #: server and the suites read it as one; `priority_level` is the
@@ -4645,6 +4653,14 @@ class TaskDetail(TaskRow):
     #: What the importer made of it: the counts, the surveyed hosts, the
     #: refusals. None until something has been imported (or tried).
     import_result: dict | None = None
+    #: Stated on its own so it survives when `import_result` is withheld.
+    needs_decision: bool = False
+
+    @model_validator(mode="after")
+    def _awaits_decision(self):
+        if self.import_result:
+            self.needs_decision = bool(self.import_result.get("needs_decision"))
+        return self
 
 
 #: Stored status -> what the table says. `claimed` is "in progress":
