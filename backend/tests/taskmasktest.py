@@ -153,9 +153,25 @@ for path in (f"/api/ghosts/tasks/{TID}?project=MASK",
 st, doc = call(f"/api/ghosts/tasks/{TID}?project=MASK", token=admin)
 check("an operator still reads the output", "401" in (doc or {}).get("output", ""), doc)
 check("and the task is marked for models", doc.get("sensitive") is True, doc)
-view = redact.model_view(doc)
-check("a model gets nothing the tool said either",
+view = redact.for_model({"tasks": [doc], "outer": {"row": doc}})
+check("a model gets nothing the tool said, however deep the row sits",
       not leaked(view) and "401" not in json.dumps(view), view)
+derived = redact.for_model({"sensitive": True, "kind": "nmap", "needs_decision": True,
+                            "unknown_hosts": ["synthetic-9.acme.example"],
+                            "import_result": {"needs_decision": True,
+                                              "unknown_hosts": [{"host": "synthetic-9"}]}})
+check("derived fields are hidden and keep their type",
+      derived["unknown_hosts"] == [] and derived["needs_decision"] is True
+      and "synthetic" not in json.dumps(derived), derived)
+for odd in (1, True, 4.5):
+    check(f"headers={odd!r} is withheld rather than raising",
+          redact.args({"headers": odd})["headers"] == redact.MASK)
+schemeless = redact.args({"headers": ["X-Session: synthetic-10"],
+                          "targets": ["app.acme.example/synthetic-10", "198.51.100.0/24"],
+                          "wordlist": "/opt/lists/common.txt"})
+check("a signed task's scheme-less target is cut to the host",
+      schemeless["targets"] == ["app.acme.example", "198.51.100.0/24"]
+      and schemeless["wordlist"] == "/opt/lists/common.txt", schemeless)
 for label, stored in (
         ("free-text header", {"extra": "-H 'X-Session: abc'"}),
         ("short cookie", {"cookies": "a=b"}),

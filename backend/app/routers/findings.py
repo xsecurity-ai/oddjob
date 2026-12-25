@@ -26,6 +26,7 @@ from .. import (
     manifest,
     pocscript,
     pocwork,
+    redact,
     secretcrypto,
     secretdetector,
     secretvalidate,
@@ -2955,6 +2956,7 @@ async def _last_poc_run(session: AsyncSession, project_id: int,
             continue
         out: dict = {
             "task_id": t.id, "state": t.status, "error": t.error,
+            "sensitive": redact.carries(t.args),
             "summary": t.summary,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -3051,7 +3053,7 @@ async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
 @router.get("/pocs/{poc_id}", response_model=PocDetail)
 async def get_poc(poc_id: int, project: str = Query(...),
                   pr: Project = Depends(require_project("readonly")),
-                  _: User = Depends(get_current_user),
+                  user: User = Depends(get_current_user),
                   session: AsyncSession = Depends(get_session)):
     """One proof, with its script.
 
@@ -3061,6 +3063,10 @@ async def get_poc(poc_id: int, project: str = Query(...),
     poc, target = await _poc_for(session, poc_id, pr)
     out = await _poc_detail(session, poc, target, pr.code)
     out.last_run = await _last_poc_run(session, pr.id, poc.id)
+    role = await effective_role(session, user, pr.id)
+    if out.last_run and out.last_run["sensitive"] and (
+            role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]):
+        out.last_run = redact.hide(out.last_run)
     return out
 
 

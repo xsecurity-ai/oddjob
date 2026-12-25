@@ -162,7 +162,7 @@ async def _via(fn, **kw):
     from .. import audit
     try:
         with audit.acting_as_agent():
-            return _as_dict(await fn(**kw))
+            return redact.for_model(_as_dict(await fn(**kw)))
     except HTTPException as e:
         return {"error": str(e.detail), "status": e.status_code}
 
@@ -1471,11 +1471,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.agents import list_project_tasks
         if (bad := _need_project()):
             return bad
-        rows = await _via(
+        return {"tasks": await _via(
             list_project_tasks, limit=max(1, min(int(limit), 5000)),
-            pr=project, _=user, session=session)
-        return {"tasks": ([redact.model_view(r) for r in rows]
-                          if isinstance(rows, list) else rows)}
+            pr=project, _=user, session=session)}
 
     async def feed_status() -> dict:
         from ..routers.vulnfeeds import feed_status as _fs
@@ -1701,7 +1699,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
                "needs_decision": bool(imp and imp.get("needs_decision")),
                "unknown_hosts": [u.get("host") for u in
                                  (imp or {}).get("unknown_hosts", [])]}
-        out = redact.model_view({**out, "sensitive": redact.carries(t.args)})
+        out = redact.for_model({**out, "sensitive": redact.carries(t.args)})
         if t.kind == "browser_replay":
             from ..browserkinds import agent_result, task_note
             from ..scopegate import task_hosts

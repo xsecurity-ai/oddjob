@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 import json
 import re
 from typing import Any
@@ -165,11 +166,27 @@ def carries(args: Any) -> bool:
     return False
 
 
+#: The argument names that say where a task goes.
+_PLACES = {"target", "targets", "domain", "domains", "url", "urls", "dest_url",
+           "host", "hosts"}
+
+
+def _is_network(value: str) -> bool:
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    return True
+
+
 def _place(value: str, origin_only: bool) -> str:
     """A target or URL without userinfo, query or fragment -- and without its
     path either when the task signs in, since a token can ride in any of them."""
     if "://" not in value:
-        return value.rsplit("@", 1)[-1].split("?", 1)[0]
+        value = value.rsplit("@", 1)[-1].split("?", 1)[0].split("#", 1)[0]
+        if origin_only and not _is_network(value):
+            value = value.split("/", 1)[0]
+        return value
     try:
         u = urlsplit(value)
     except ValueError:
@@ -184,13 +201,13 @@ def args(raw: Any) -> dict:
         return {}
     signed = carries(raw)
 
-    def shown(value: Any) -> Any:
+    def shown(value: Any, place: bool) -> Any:
         if value is None or isinstance(value, bool | int | float):
             return value
         if isinstance(value, str):
-            return text(_place(value, signed))
+            return text(_place(value, signed and place))
         if isinstance(value, list):
-            return [shown(v) for v in value]
+            return [shown(v, place) for v in value]
         return MASK
 
     out: dict = {}
@@ -198,23 +215,54 @@ def args(raw: Any) -> dict:
         name = str(key).lower()
         if value and name == "headers":
             lines = ([f"{k}: {v}" for k, v in value.items()] if isinstance(value, dict)
-                     else value.splitlines() if isinstance(value, str) else value)
-            out[key] = [f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
-                        for h in lines]
+                     else value.splitlines() if isinstance(value, str)
+                     else value if isinstance(value, list) else None)
+            # Nothing validates the shape; an odd one is withheld whole.
+            out[key] = MASK if lines is None else [
+                f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
+                for h in lines]
         elif name in SHOWN_ARGS or value is None or isinstance(value, bool | int | float):
-            out[key] = shown(value) if name not in SECRET_NAMES or not value else MASK
+            out[key] = (shown(value, name in _PLACES)
+                        if name not in SECRET_NAMES or not value else MASK)
         else:
             out[key] = MASK if value else value
     return out
 
 
-#: The parts of a task that repeat what a tool said.
-_SAID = ("notes", "summary", "error", "output", "import_result")
+#: What of a task sent with credentials may still be shown. An allowlist, so a
+#: new field that repeats what the tool said is withheld without anybody
+#: remembering to add it here. Numbers, booleans and dates are always kept.
+_KEPT = {
+    "id", "task_id", "kind", "state", "raw_status", "status", "subject", "args",
+    "agent", "agent_id", "agent_name", "priority", "priority_level", "created_at",
+    "started_at", "finished_at", "cancel_requested_at", "cancel_acked_at",
+    "requested_by", "region", "import_as", "project_code", "was", "note",
+}
 
 
-def model_view(row: dict) -> dict:
-    """A task row for a model: nothing a signed-in tool said."""
-    if not isinstance(row, dict) or not row.get("sensitive"):
-        return row
-    return {k: (None if k == "import_result" else MASK) if k in _SAID and v else v
-            for k, v in row.items()}
+def hide(row: dict) -> dict:
+    """A task row (or anything derived from one) without what the tool said."""
+    out: dict = {}
+    for key, value in row.items():
+        if key in _KEPT or not isinstance(value, str | list | dict) or not value:
+            out[key] = value
+        elif isinstance(value, str):
+            out[key] = MASK
+        else:
+            out[key] = [] if isinstance(value, list) else None
+    said = row.get("import_result")
+    if isinstance(said, dict):
+        out["needs_decision"] = bool(said.get("needs_decision"))
+    return out
+
+
+def for_model(payload: Any) -> Any:
+    """Anything about to be handed to a model, with every row marked
+    `sensitive` hidden, however deeply it sits."""
+    if isinstance(payload, list):
+        return [for_model(v) for v in payload]
+    if isinstance(payload, dict):
+        if payload.get("sensitive"):
+            return hide(payload)
+        return {k: for_model(v) for k, v in payload.items()}
+    return payload

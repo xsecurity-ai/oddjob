@@ -1278,6 +1278,14 @@ async def _operator(session: AsyncSession, user: User, pr: Project) -> bool:
     return role is not None and ROLE_ORDER[role] >= ROLE_ORDER["user"]
 
 
+def _served[Row: BaseModel](row: Row, operator: bool) -> Row:
+    """The one way a task row leaves this module: a caller who is not an
+    operator gets nothing that a task sent with credentials said."""
+    if operator or not row.sensitive:
+        return row
+    return type(row)(**redact.hide(row.model_dump()))
+
+
 def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
     def j(v):
         try:
@@ -1285,24 +1293,23 @@ def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
         except ValueError:
             return None
     replay = t.kind == browserkinds.REPLAY
-    return TaskOut(
+    return _served(TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
         status=t.status,
         summary=(browserkinds.task_note(t.status, t.summary) if replay
-                 else _said(t.summary, t, operator)),
+                 else t.summary),
         exit_code=t.exit_code,
         error=(browserkinds.task_note(t.status, t.error) if replay
-               else _said(t.error, t, operator)),
+               else t.error),
         region=t.region,
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
-        import_result=(j(t.import_result) if operator or not redact.carries(t.args)
-                       else None),
+        import_result=j(t.import_result),
         sensitive=redact.carries(t.args), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at,
         cancel_requested_at=t.cancel_requested_at,
-        cancel_acked_at=t.cancel_acked_at)
+        cancel_acked_at=t.cancel_acked_at), operator)
 
 
 def _stale(a: Agent, in_flight: int = 0) -> str:
@@ -4341,12 +4348,6 @@ class QueuedOut(BaseModel):
     queue_order: int | None = None
 
 
-def _said(value: str | None, t: AgentTask, operator: bool) -> str | None:
-    if value and not operator and redact.carries(t.args):
-        return f"{redact.MASK} this task was sent with credentials"
-    return value
-
-
 def _subject(kind: str, args: dict) -> str:
     """The one phrase that says what a task is for."""
     # `dest_url` is the replay kind's destination. It is not called
@@ -4740,7 +4741,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     for t, has_output in rows:
         args = json.loads(t.args) if t.args else {}
         qrank, brank, bsize, qorder = place.get(t.id, (None,) * 4)
-        out.append(TaskRow(
+        out.append(_served(TaskRow(
             priority=level_name(t.priority), queue_rank=qrank,
             band_rank=brank, band_size=bsize, queue_order=qorder,
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
@@ -4753,11 +4754,11 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             created_at=t.created_at, started_at=t.started_at,
             finished_at=t.finished_at,
             notes=(browserkinds.task_note(t.status, t.error)
-                   if t.kind == browserkinds.REPLAY else _said(t.error, t, operator)),
+                   if t.kind == browserkinds.REPLAY else t.error),
             sensitive=redact.carries(t.args),
             requested_by=who.get(t.requested_by),
             has_output=has_output,
-            import_as=t.import_as))
+            import_as=t.import_as), operator))
     return out
 
 
@@ -4860,7 +4861,7 @@ async def task_detail(task_id: int,
     if t.requested_by:
         u = await session.get(User, t.requested_by)
         requested_by = u.username if u else None
-    return TaskDetail(
+    return _served(TaskDetail(
         id=t.id, kind=t.kind, subject=_subject(t.kind, args),
         state=_state(t), raw_status=t.status,
         cancel_requested_at=t.cancel_requested_at,
@@ -4870,17 +4871,16 @@ async def task_detail(task_id: int,
         created_at=t.created_at, started_at=t.started_at,
         finished_at=t.finished_at,
         notes=(browserkinds.task_note(t.status, t.error)
-               if t.kind == browserkinds.REPLAY else _said(t.error, t, operator)),
+               if t.kind == browserkinds.REPLAY else t.error),
         requested_by=requested_by,
         has_output=bool((t.output or "").strip()),
         import_as=t.import_as,
         priority=level_name(t.priority),
         output=(browserkinds.task_output(t.output, args)
                 if t.kind == browserkinds.REPLAY
-                else _said(t.output, t, operator) or ""),
+                else t.output or ""),
         sensitive=redact.carries(t.args),
-        import_result=(import_result if operator or not redact.carries(t.args)
-                       else None))
+        import_result=import_result), operator)
 
 
 @router.post("/tasks/{task_id}/retry", response_model=TaskRow)
@@ -5576,7 +5576,7 @@ async def import_task_result(agent_id: int, task_id: int,
     await broker.publish("agents", action="result", project=pr.code)
     for ch in ("targets", "services", "vulns", "web"):
         await broker.publish(ch, action="agent", project=pr.code)
-    return res
+    return {**res.model_dump(mode="json"), "sensitive": redact.carries(t.args)}
 
 
 # --------------------------------------------------------- agent routes
