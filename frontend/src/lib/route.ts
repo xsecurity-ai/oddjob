@@ -609,7 +609,14 @@ export function consumeNext(): Route | null {
   const next = pendingNext()
   if (!next) return null
   const url = new URL(next, window.location.origin)
-  const route = parse(url.pathname, url.search)
+  // A destination captured from a bar that already held a `next` carries it.
+  url.searchParams.delete('next')
+  let route: Route
+  try {
+    route = parse(url.pathname, url.search)
+  } catch {
+    return null   // a bad percent escape; there is nowhere to go
+  }
   // Built over the DESTINATION's query, not the bar's. The bar is the
   // sign-in page and its query is `next=` itself; building on top of it
   // kept `next` in the address for the rest of the session -- and the
@@ -622,6 +629,29 @@ export function consumeNext(): Route | null {
   // while the bar named the page that had been asked for.
   announce()
   return route
+}
+
+/** Once signed in, `next` has no business in the bar. Followed from the
+ *  landing page; anywhere else it is left over and only removed. */
+export function settleNext(): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('next')) return
+  if ((url.pathname === '/' || url.pathname === '/projects') && consumeNext()) return
+  url.searchParams.delete('next')
+  window.history.replaceState(null, '', url.pathname + url.search)
+  announce()
+}
+
+/** The route after choosing another page. Tabs, open rows, filters and open
+ *  items belong to the page being left. */
+export function switchView(view: View, project: Route['project']): Route {
+  return { view, project }
+}
+
+/** The same page in another engagement. Open items are ids in the old one. */
+export function switchProject(r: Route, project: Route['project']): Route {
+  return { view: r.view, project, tab: r.tab === 'intel-result' ? undefined : r.tab,
+           filter: r.filter, logic: r.logic }
 }
 
 /** The engagement to assume when the URL does not name one.
