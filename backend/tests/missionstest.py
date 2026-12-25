@@ -34,7 +34,7 @@ from app.models import (  # noqa: E402
     Vuln,
     utcnow,
 )
-from app.routers.agents import _claim, _requeue_rest  # noqa: E402
+from app.routers.agents import _claim, _next_up, _requeue_rest  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -376,10 +376,17 @@ async def main():
         hidden = await missionscrub.stored(s, v_project)
     text = missionscrub.scrub(
         'a synthetic-only b\\r\\nAuthorization: Basic Zm9vOmJhcg== '
-        '"cookies": "sid=abc123" http://u:p@a.acme.example/ port 443', hidden)
+        '\\r\\n"cookies": "sid=abc123"\\r\\nhttp://u:p@a.acme.example/ port 443', hidden)
     check("credentials are masked",
           not any(x in text for x in ("synthetic-only", "Zm9vOmJhcg", "abc123", "u:p@"))
           and "port 443" in text, text)
+    jar = json.dumps({"evidence": "Set-Cookie: sid=\"quoted-synthetic-9\"",
+                      "log": "Authorization:\tBearer escaped-synthetic-9",
+                      "jar": {"name": "sid", "value": "stored-synthetic-9"}})
+    text = missionscrub.scrub(jar, missionscrub.redact.ordered(
+        missionscrub.redact.forms("sid=stored-synthetic-9", kind="cookie")))
+    check("escaped, quoted and username-less cookie values are masked",
+          "synthetic-9" not in text, text)
 
     queued = (await tasks(mid))[0]
     async with SessionLocal() as s:
@@ -390,6 +397,10 @@ async def main():
         t = await s.get(AgentTask, queued.id)
         check("past the deadline its queued work is not handed out",
               await _claim(s, agent_id, t, utcnow()) is False)
+        window = (await s.execute(
+            _next_up(AgentTask.project_id == t.project_id))).scalars().all()
+        check("nor does it take a place in the dispatch window",
+              queued.id not in [w.id for w in window], [w.id for w in window])
         await s.rollback()
     async with SessionLocal() as s:
         with missionctx.filing(mid):

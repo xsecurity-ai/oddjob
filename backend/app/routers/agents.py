@@ -1689,7 +1689,8 @@ def _next_up(*where) -> object:
     fair middle, and the ranking is `taskqueue.order_of`, shared with
     every listing so the order on the screen is the order it runs in.
     """
-    r = taskqueue.ranked(*where)
+    # Before the window: tasks _claim would refuse must not fill it.
+    r = taskqueue.ranked(*where, missionctx.not_orphaned())
     return (select(AgentTask)
             .join(r, AgentTask.id == r.c.id)
             .order_by(*taskqueue.order_of(r))
