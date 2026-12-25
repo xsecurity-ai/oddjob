@@ -313,6 +313,16 @@ def _iso(d: datetime | None) -> str | None:
     return d.isoformat() if d else None
 
 
+def shown_detail(detail: str | None) -> str | None:
+    """`detail` without what a proof run said. Entries written by older builds
+    hold the whole verdict after its first words; those words are all that stay."""
+    from .pocwork import VERDICTS
+    for word in VERDICTS.values():
+        if (detail or "").startswith(word + " — "):
+            return word
+    return detail
+
+
 def out(e: LogbookEntry, *, host: str | None = None,
         project: str | None = None, can_edit: bool = False) -> dict:
     """The full shape, for the API and the UI."""
@@ -320,14 +330,18 @@ def out(e: LogbookEntry, *, host: str | None = None,
         tags = json.loads(e.tags) if e.tags else []
     except ValueError:
         tags = []
+    detail = shown_detail(e.detail)
+    refs = {k: getattr(e, k) for k in REF_FIELDS}
+    if detail != e.detail and "url" in refs:
+        refs["url"] = None
     return {
         "id": e.id, "target_id": e.target_id, "host": host,
         "project": project, "created_at": _iso(e.created_at),
         "updated_at": _iso(e.updated_at),
         "author_user_id": e.author_user_id, "source": e.source,
         "actor": e.actor, "action": e.action, "outcome": e.outcome,
-        "technique": e.technique, "detail": e.detail, "hands_on_minutes": e.hands_on_minutes,
-        **{k: getattr(e, k) for k in REF_FIELDS},
+        "technique": e.technique, "detail": detail, "hands_on_minutes": e.hands_on_minutes,
+        **refs,
         "tags": tags, "automatic": e.auto_key is not None,
         "can_edit": can_edit,
     }
@@ -337,13 +351,15 @@ def line(e: LogbookEntry) -> dict:
     """The compact shape an agent reads: outcome | action | technique |
     when | who. Detail is cut to a line -- the agent can ask for more
     with list_logbook, and the digest's job is "has this been done"."""
-    d = " ".join((e.detail or "").split())
+    detail = shown_detail(e.detail)
+    d = " ".join((detail or "").split())
     return {"outcome": e.outcome, "action": e.action,
             "technique": e.technique, "when": _iso(e.created_at),
             "who": e.actor or e.source, "source": e.source,
             **({"hands_on_minutes": e.hands_on_minutes} if e.hands_on_minutes is not None else {}),
             **({"detail": d[:160] + ("…" if len(d) > 160 else "")} if d else {}),
-            **{k: getattr(e, k) for k in REF_FIELDS if getattr(e, k) is not None}}
+            **{k: getattr(e, k) for k in REF_FIELDS
+               if getattr(e, k) is not None and (k != "url" or detail == e.detail)}}
 
 
 async def counts(session: AsyncSession, target_id: int) -> dict[str, int]:

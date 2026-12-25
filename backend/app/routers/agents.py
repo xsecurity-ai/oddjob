@@ -1230,7 +1230,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         max_parallel=effective_parallel(a, ceiling if ceiling else NO_CEILING),
         parallel_override=a.parallel_override,
         running=[{"id": t.id, "kind": t.kind,
-                  "subject": _subject(t.kind, json.loads(t.args) if t.args else {}),
+                  "subject": _listed_subject(t),
                   "started_at": t.started_at.isoformat() if t.started_at else None}
                  for t in (running_rows or [])],
         connection_mode=a.connection_mode, target_os=a.target_os,
@@ -1306,7 +1306,7 @@ def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
         import_result=j(t.import_result),
-        sensitive=redact.carries(t.args), created_at=t.created_at,
+        sensitive=redact.sensitive(t.kind, t.args), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at,
         cancel_requested_at=t.cancel_requested_at,
         cancel_acked_at=t.cancel_acked_at), operator)
@@ -2342,7 +2342,8 @@ async def _import_names(session: AsyncSession, pr: Project, t: AgentTask,
         await session.flush()
         await record(session, tgt.id, "discovered",
                      f"found by {t.kind} under {domain or 'a submitted domain'}",
-                     detail=t.summary, actor=None, source=actor)
+                     detail=None if redact.sensitive(t.kind, t.args) else t.summary,
+                     actor=None, source=actor)
         created.append(name)
     await session.commit()
     return {"domain": domain, "found": len(seen), "created": created,
@@ -4369,6 +4370,12 @@ def _subject(kind: str, args: dict) -> str:
     return "—"
 
 
+def _listed_subject(t: AgentTask) -> str:
+    """The subject for a list that read-only users read."""
+    subject = _subject(t.kind, json.loads(t.args) if t.args else {})
+    return redact.cut(subject) if redact.sensitive(t.kind, t.args) else subject
+
+
 def _task_subject(t: AgentTask) -> str | None:
     """The host a task's findings belong to, for importers that need one.
 
@@ -4519,9 +4526,13 @@ async def list_queue(limit: int = Query(200, le=1000),
         if t is None:
             continue
         args = json.loads(t.args) if t.args else {}
+        # The queue is read by read-only users too.
+        subject, said = _subject(t.kind, args), redact.args(args)
+        if redact.sensitive(t.kind, args):
+            subject, said = redact.cut(subject), redact.origins(said)
         out.append(QueuedOut(
-            id=t.id, kind=t.kind, subject=_subject(t.kind, args),
-            args=redact.args(args), agent_id=t.agent_id,
+            id=t.id, kind=t.kind, subject=subject,
+            args=said, agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             region=t.region, requested_by=who.get(t.requested_by),
             created_at=t.created_at, status=t.status,
@@ -4755,7 +4766,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             finished_at=t.finished_at,
             notes=(browserkinds.task_note(t.status, t.error)
                    if t.kind == browserkinds.REPLAY else t.error),
-            sensitive=redact.carries(t.args),
+            sensitive=redact.sensitive(t.kind, t.args),
             requested_by=who.get(t.requested_by),
             has_output=has_output,
             import_as=t.import_as), operator))
@@ -4879,7 +4890,7 @@ async def task_detail(task_id: int,
         output=(browserkinds.task_output(t.output, args)
                 if t.kind == browserkinds.REPLAY
                 else t.output or ""),
-        sensitive=redact.carries(t.args),
+        sensitive=redact.sensitive(t.kind, t.args),
         import_result=import_result), operator)
 
 
@@ -4921,7 +4932,7 @@ async def retry_task(task_id: int,
         created_at=t.created_at,
         notes=(browserkinds.task_note(t.status, t.error)
                if t.kind == browserkinds.REPLAY else t.error),
-        sensitive=redact.carries(t.args),
+        sensitive=redact.sensitive(t.kind, t.args),
         priority=level_name(t.priority))
 
 
@@ -5576,7 +5587,7 @@ async def import_task_result(agent_id: int, task_id: int,
     await broker.publish("agents", action="result", project=pr.code)
     for ch in ("targets", "services", "vulns", "web"):
         await broker.publish(ch, action="agent", project=pr.code)
-    return {**res.model_dump(mode="json"), "sensitive": redact.carries(t.args)}
+    return {**res.model_dump(mode="json"), "sensitive": redact.sensitive(t.kind, t.args)}
 
 
 # --------------------------------------------------------- agent routes
@@ -7480,7 +7491,7 @@ async def _log_cancelled_poc(session: AsyncSession, t: AgentTask,
         detail="Stopped before it reported a verdict; it proves nothing "
                "either way.",
         poc_id=poc.id, task_id=t.id, vuln_id=poc.vuln_id,
-        url=poc.target_url or None)
+        )
 
 
 async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,

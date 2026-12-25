@@ -2923,6 +2923,9 @@ class PocDetail(BaseModel):
     #: its state, and once it reports, the matches it came back with.
     #: Only `GET /pocs/{id}` fills it in; null when it was never run.
     last_run: dict | None = None
+    #: `verdict`, `detail` and `target_url` are what a task said. Withheld
+    #: from read-only users and models (app/redact.py).
+    proof_sensitive: bool = False
 
 
 #: How many matches `last_run` carries. A template that matched every
@@ -2956,7 +2959,7 @@ async def _last_poc_run(session: AsyncSession, project_id: int,
             continue
         out: dict = {
             "task_id": t.id, "state": t.status, "error": t.error,
-            "sensitive": redact.carries(t.args),
+            "sensitive": redact.sensitive(t.kind, t.args),
             "summary": t.summary,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -3047,6 +3050,7 @@ async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
         target_url=poc.target_url, path=poc.path, notes=poc.notes,
         exit_code=poc.exit_code, verdict=poc.verdict,
         validated_at=poc.validated_at.isoformat() if poc.validated_at else None,
+        proof_sensitive=bool(poc.verdict or poc.target_url),
         updated_at=poc.updated_at.isoformat() if poc.updated_at else None)
 
 
@@ -3064,9 +3068,8 @@ async def get_poc(poc_id: int, project: str = Query(...),
     out = await _poc_detail(session, poc, target, pr.code)
     out.last_run = await _last_poc_run(session, pr.id, poc.id)
     role = await effective_role(session, user, pr.id)
-    if out.last_run and out.last_run["sensitive"] and (
-            role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]):
-        out.last_run = redact.hide(out.last_run)
+    if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
+        out = PocDetail(**redact.proof(out.model_dump()))
     return out
 
 

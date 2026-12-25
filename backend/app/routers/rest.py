@@ -33,6 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import logbook
 from ..db import get_session
 from ..models import Event, Implant, Poc, Project, Service, Target, Vuln, WebAddress
 from ..security import require_project
@@ -280,7 +281,7 @@ async def target_timeline(project: str, target: str, request: Request,
         "count": len(rows),
         "events": [{"at": e.at, "kind": e.kind, "summary": e.summary,
                     "actor": e.actor, "source": e.source,
-                    "detail": e.detail} for e in rows],
+                    "detail": logbook.shown_detail(e.detail)} for e in rows],
         "_links": _links(request, self=f"{base}/timeline", target=base),
     }
 

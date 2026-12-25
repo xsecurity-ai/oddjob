@@ -1106,7 +1106,10 @@ def _task_subject(kind: str, args: str | None) -> str:
         return "?"
     if not isinstance(a, dict):
         return "?"
+    cut = redact.sensitive(kind, a)
     a = redact.args(browserkinds.task_args(kind, a))  # replay URLs: origin only
+    if cut:
+        a = redact.origins(a)
     one = next((a[k] for k in ("target", "domain", "url", "dest_url", "host")
                 if a.get(k)), None)
     targets = a.get("targets") or a.get("domains") or a.get("urls") \
@@ -1251,7 +1254,7 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
             return f"No failed tasks in *{pr.code}* in the last {hours} h."
         lines = [f"*Failed in {pr.code}, last {hours} h:* {total}"]
         for t, text in page:
-            if redact.carries(t.args):
+            if redact.sensitive(t.kind, t.args):
                 text = f"{redact.MASK} see the task in Oddjob"
             err = text.strip().splitlines()
             last = err[-1][:160] if err else "no error recorded"

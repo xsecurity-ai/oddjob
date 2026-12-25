@@ -135,9 +135,10 @@ asyncio.run(apply_result(FakeSession(_untested), 3, payload(
     2, why="the host did not answer")))
 check("one that ran but could not test is not confirmed",
       availability(_untested) == UNCONFIRMED, availability(_untested))
-check("...and keeps the reason it could not",
-      "did not answer" in (why_unconfirmed(_untested) or ""),
-      why_unconfirmed(_untested))
+check("...and keeps the reason it could not on the proof, not in listings",
+      "did not answer" in (_untested.verdict or "")
+      and why_unconfirmed(_untested) == "could not test",
+      (_untested.verdict, why_unconfirmed(_untested)))
 
 # It ran and matched nothing. That is a proof which did not work,
 # which is exactly "not confirmed" -- and it must not read as a
