@@ -10,7 +10,7 @@ import { neon } from '../theme'
 interface Arg { name: string; type: string; required: boolean; description: string }
 interface ToolRow {
   name: string; description: string; agent: boolean; writes: boolean
-  args: Arg[]; mcp: { name: string; args: Arg[] }[]
+  args: Arg[]; mcp: { name: string; description: string; args: Arg[] }[]
 }
 
 const who = (t: ToolRow) => [t.agent && 'agent', t.mcp.length > 0 && 'MCP']
@@ -86,7 +86,15 @@ export function ToolsView() {
           <Typography sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>{open?.description}</Typography>
           {open?.agent && <Args title="Arguments for the agent" args={open.args} />}
           {open?.mcp.map((m) => (
-            <Args key={m.name} title={`Arguments over MCP, as ${m.name}`} args={m.args} />
+            <Box key={m.name}>
+              {/* Its own contract: what it asks for can differ from the agent's. */}
+              {open.agent && (
+                <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mb: 1 }}>
+                  {m.description}
+                </Typography>
+              )}
+              <Args title={`Arguments over MCP, as ${m.name}`} args={m.args} />
+            </Box>
           ))}
         </DialogContent>
       </Dialog>

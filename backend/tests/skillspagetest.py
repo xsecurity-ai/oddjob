@@ -175,6 +175,10 @@ check("as is a tool only the agent has, and the one only offered outside a proje
 check("each surface keeps its own arguments",
       "project" in [a["name"] for a in by["get_host"]["mcp"][0]["args"]]
       and "project" not in [a["name"] for a in by["get_host"]["args"]])
+types = {a["name"]: a["type"] for a in by["tag_items"]["args"]}
+check("keeps element types and allowed values",
+      types["ids"].startswith("array of ") and "|" in types["type"], types)
+check("keeps the MCP tool's own description", by["create_project"]["mcp"][0]["description"])
 check("needs a sign-in", call("/api/tools").status_code == 401)
 
 print("== the overview ==")

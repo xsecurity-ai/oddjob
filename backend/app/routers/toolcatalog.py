@@ -16,9 +16,23 @@ from ..security import get_current_user
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 
 
+def _type(spec: dict) -> str:
+    """A schema's shape in one line: `array of integer`, `string: a | b`."""
+    kind = spec.get("type") or ""
+    out = " or ".join(kind) if isinstance(kind, list) else str(kind)
+    if spec.get("enum"):
+        out += ": " + " | ".join(str(v) for v in spec["enum"])
+    if spec.get("items"):
+        out += f" of {_type(spec['items'])}"
+    if props := spec.get("properties"):
+        inner = ", ".join(f"{k}: {_type(v)}" for k, v in props.items())
+        out += f" {{{inner}}}"
+    return out
+
+
 def _agent_args(schema: dict) -> list[dict]:
     required = set(schema.get("required") or ())
-    return [{"name": name, "type": str(spec.get("type") or ""),
+    return [{"name": name, "type": _type(spec),
              "required": name in required,
              "description": str(spec.get("description") or "")}
             for name, spec in (schema.get("properties") or {}).items()]
@@ -43,7 +57,7 @@ def catalog() -> list[dict]:
             row = rows[m.name] = {
                 "name": m.name, "agent": False, "mcp": [], "writes": m.writes,
                 "description": m.description, "args": []}
-        row["mcp"].append({"name": m.name, "args": [
+        row["mcp"].append({"name": m.name, "description": m.description, "args": [
             {"name": n, "type": p["annotation"], "required": p["required"],
              "description": ""} for n, p in m.params.items()]})
         row["writes"] = row["writes"] or m.writes
