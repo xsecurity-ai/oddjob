@@ -32,6 +32,7 @@ drift.
 """
 from __future__ import annotations
 
+import contextvars
 from datetime import UTC, datetime
 
 from sqlalchemy import (
@@ -641,6 +642,12 @@ target_address_links = Table(
 )
 
 
+#: The mission on whose behalf rows are being written, if one. Set by
+#: app/agent/missionctx.py around its turns and around importing its scans.
+MISSION_ORIGIN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "oddjob_mission_origin", default=None)
+
+
 class Target(Base, TimestampMixin):
     __tablename__ = "targets"
     __table_args__ = (
@@ -652,6 +659,11 @@ class Target(Base, TimestampMixin):
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
+    #: The mission that first found this host. Automation leaves it alone
+    #: until a person tasks it (app/agent/missionctx.py).
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True,
+        default=MISSION_ORIGIN.get)
     #: The identity of this asset, unique per project and ALWAYS
     #: lowercase. A single FQDN, or a single IP literal when no name is
     #: known yet. Never a list and never a pattern — see `app/hosts.py`.
@@ -1232,6 +1244,12 @@ class Vuln(Base, TimestampMixin):
     #: of the queue, and keeping the timestamp records that this proof
     #: exists because a person asked rather than because a floor
     #: covered it.
+    #: The unattended mission that filed this, or whose scan found it. A
+    #: default, so every importer and tool that adds a finding sets it.
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True,
+        default=MISSION_ORIGIN.get)
+
     poc_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True)
     #: WHICH proof was asked for: `exposure` (the key is still served
@@ -5497,6 +5515,60 @@ class GhostIpHistory(Base):
         DateTime(timezone=True))
 
 
+class AgentMission(Base, TimestampMixin):
+    """A goal the project's agent works at with nobody typing.
+
+    The worker (app/agent/missions.py) runs one turn of the agent loop at a
+    time into an ordinary thread until the agent says it is done, a budget
+    runs out, or someone stops it. Everything needed to carry on is in this
+    row, so a restart resumes rather than repeats.
+    """
+    __tablename__ = "agent_missions"
+    __table_args__ = (
+        # One live mission per project, enforced where a race cannot get by.
+        Index("uq_agent_missions_active", "project_id", unique=True,
+              postgresql_where=text("status IN ('running', 'waiting', 'paused')")),
+        Index("ix_agent_missions_due", "status", "next_run_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_sessions.id", ondelete="CASCADE"), index=True)
+    #: Whose rights the mission acts with, re-checked every turn.
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    goal: Mapped[str] = mapped_column(Text)
+    #: running | waiting (on Ghost tasks) | paused (on approval) |
+    #: done | stopped | exhausted | failed
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="running", default="running")
+    reason: Mapped[str | None] = mapped_column(Text)
+    report: Mapped[str | None] = mapped_column(Text)
+    max_turns: Mapped[int] = mapped_column(Integer)
+    max_tokens: Mapped[int] = mapped_column(Integer)
+    turns_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    tokens_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    errors: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    #: Turns in a row that did nothing and left nothing to wait for.
+    idle: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_turn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Held by the worker running a turn, and refreshed while it does.
+    lease_owner: Mapped[str | None] = mapped_column(String(36))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: A turn started and has not been stored. Found set, it was cut short.
+    in_turn: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
+
+
 class AgentTask(Base, TimestampMixin):
     """One unit of work handed to an agent.
 
@@ -5531,6 +5603,10 @@ class AgentTask(Base, TimestampMixin):
         # the whole child table per row. See `e7a3f92c81d4`.
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+    #: The mission that queued this, so it knows what it is waiting for.
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
 
     #: For `geo` routing: which region this work must run from. Set by
     #: the operator, because the alternative is resolving the target's

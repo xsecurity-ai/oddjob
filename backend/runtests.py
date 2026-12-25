@@ -204,6 +204,9 @@ SUITES = [
     # Server: the approval gate end to end -- rules over HTTP, and the
     # enforcement/turbo/provenance through the tool chokepoint.
     "tests/approvaltest.py",
+    # Server + DB: unattended missions, with the model faked in-process and
+    # the server's own mission worker off so the suite drives it.
+    "tests/missionstest.py",
     # feat-10: the scope-aware egress guard -- destinations() as a pure
     # function, and the ruling driven in-process against a real project's
     # scope and through the tool chokepoint (in/out/fail-closed/warn).
@@ -340,6 +343,7 @@ SUITE_ENV = {
     # server's database. The server's own import worker would race it to
     # drain the `pending` task, so it is left unstarted here.
     "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
+    "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},

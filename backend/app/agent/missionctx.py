@@ -1,0 +1,275 @@
+"""What is different about a tool call made by an unattended mission.
+
+A mission has nobody reading along, so it may queue less than a chat can:
+only discovery kinds, and only hosts and ports, because a task's free-form
+arguments are how a scan becomes a password guess. Checked where tasks are
+created (routers/agents.py), so every route to a task passes through it.
+"""
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import ipaddress
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import exists, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval, Target
+from ..scopegate import as_host, task_hosts
+from ..targetshare import in_project
+
+#: Statuses that are still going.
+ACTIVE = ("running", "waiting", "paused")
+
+#: Nothing here sends a payload chosen by the model or tries a login with
+#: only hosts and ports to go on. Two that look as if they belong do not:
+#: a plain `nmap` task runs the curated scripts, which try empty passwords,
+#: and `nuclei_tech` is only a technology profile when its creator adds
+#: `-tags tech`; without it every template runs, default logins included.
+TASK_KINDS = frozenset({
+    "masscan", "portscan", "amass", "dnsx", "nslookup", "reverse_ip",
+    "httpx", "testssl", "gobuster", "vhost",
+})
+TASK_ARGS = frozenset({"targets", "ports"})
+
+#: A name or address with an optional port. It starts with a letter, digit or
+#: bracket, so it cannot be read as a scanner's option.
+_HOSTPORT = re.compile(
+    r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.-]*)(:[0-9]{1,5})?")
+
+
+def _bare_target(t: object) -> bool:
+    """Only somewhere to look. A URL's userinfo, path and query are all
+    places to put a login the model made up, so none is accepted."""
+    if not isinstance(t, str):
+        return False
+    scheme, sep, rest = t.partition("://")
+    if sep:
+        return (scheme.lower() in ("http", "https")
+                and _HOSTPORT.fullmatch(rest.removesuffix("/")) is not None)
+    if _HOSTPORT.fullmatch(t):
+        return True
+    try:
+        ipaddress.ip_network(t, strict=False)
+    except ValueError:
+        return False
+    return "%" not in t      # an IPv6 zone is free text
+
+
+def _bad_args(args: dict) -> str | None:
+    targets = args.get("targets", [])
+    if isinstance(targets, str):
+        targets = [t for t in re.split(r"[\s,]+", targets) if t]
+    if not isinstance(targets, list) or not all(_bare_target(t) for t in targets):
+        return ("a mission target is a host, address, range or bare "
+                "http(s)://host[:port], with no user, path or query")
+    if not re.fullmatch(r"[0-9, -]*", str(args.get("ports") or "")):
+        return "a mission's `ports` is numbers, commas and ranges"
+    return None
+
+@dataclass(frozen=True)
+class Turn:
+    """The turn a tool call belongs to."""
+    mission_id: int
+    #: The lease the worker took; a different one means it was replaced.
+    lease: str
+    thread: int
+
+
+_TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
+    "oddjob_mission_turn", default=None)
+
+
+@contextlib.contextmanager
+def active(turn: Turn) -> Iterator[None]:
+    token = _TURN.set(turn)
+    try:
+        with filing(turn.mission_id):
+            yield
+    finally:
+        _TURN.reset(token)
+
+
+@contextlib.contextmanager
+def filing(mission_id: int | None) -> Iterator[None]:
+    """Findings added inside belong to this mission (None: to nobody)."""
+    token = MISSION_ORIGIN.set(mission_id)
+    try:
+        yield
+    finally:
+        MISSION_ORIGIN.reset(token)
+
+
+def current() -> int | None:
+    """The mission this call belongs to, or None for everything else."""
+    turn = _TURN.get()
+    return None if turn is None else turn.mission_id
+
+
+async def held(session: AsyncSession, thread: int) -> str | None:
+    """What the approval gate is holding in this thread, if anything."""
+    name = (await session.execute(
+        select(Approval.tool_name).where(Approval.session_id == thread,
+                                         Approval.status == "pending")
+        .order_by(Approval.id).limit(1))).scalar_one_or_none()
+    return None if name is None else f"waiting for approval: {name}"
+
+
+async def halted(session: AsyncSession, turn: Turn, *, lock: bool = False) -> str | None:
+    """Why this turn may do nothing further, or None.
+
+    `lock` share-locks the mission until the caller commits, so a Stop
+    cannot slip between this check and the task it allows.
+    """
+    q = select(AgentMission.status, AgentMission.lease_owner,
+               AgentMission.lease_until, AgentMission.deadline
+               ).where(AgentMission.id == turn.mission_id)
+    if lock:
+        q = q.with_for_update(read=True)
+    row = (await session.execute(q)).first()
+    now = datetime.now(UTC)
+    if row is None or row.status not in ACTIVE:
+        return "the mission was stopped"
+    if row.lease_owner != turn.lease or row.lease_until is None or row.lease_until <= now:
+        return "this worker no longer holds the mission"
+    if now >= row.deadline:
+        return "the mission's time budget ran out"
+    return await held(session, turn.thread)
+
+
+async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | None:
+    """Why a mission may not queue this task now, or None.
+
+    Asked for every task, so one tool call that queues several (a skill)
+    stops at the first hold or Stop rather than after the last.
+    """
+    turn = _TURN.get()
+    if turn is None:
+        return None
+    if kind not in TASK_KINDS:
+        return (f"a mission may not queue {kind!r}. It may queue: "
+                f"{', '.join(sorted(TASK_KINDS))}. Note it for a person.")
+    if extra := set(args or {}) - TASK_ARGS:
+        return (f"a mission may only give `targets` and `ports`, not "
+                f"{', '.join(sorted(extra))}.")
+    if why := _bad_args(args or {}):
+        return why
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    return None
+
+
+def not_orphaned():
+    """For a task query: not left over from a mission that has ended or run
+    out of time. The clock is asked here because the worker may be busy."""
+    return or_(AgentTask.mission_id.is_(None),
+               exists().where(AgentMission.id == AgentTask.mission_id,
+                              AgentMission.status.in_(ACTIVE),
+                              AgentMission.deadline > datetime.now(UTC)))
+
+
+#: Automatic work that pushes on something rather than looking at it.
+FOLLOW_UPS = frozenset({"nuclei", "nuclei_confirm", "nuclei_dast", "poc",
+                        "secret_validate"})
+
+
+@dataclass(frozen=True)
+class Hold:
+    """What no automation may act on until a person has asked for it.
+
+    Every automatic queuer asks this one object. A host a mission FOUND is
+    held from all automatic work; a host a mission only SCANNED keeps its
+    standing discovery and is held from the follow-ups, because what the
+    mission's scan learned is what would set those off. A task a person
+    queues against the host releases it.
+    """
+    found: frozenset[str] = frozenset()
+    scanned: frozenset[str] = frozenset()
+    #: Target rows behind the hosts above, for queries that must not let a
+    #: held row take a place in a limited window.
+    target_ids: frozenset[int] = frozenset()
+
+    def blocks(self, kind: str, subject: str) -> bool:
+        host = (as_host(subject) or subject).lower()
+        return host in self.found or (kind in FOLLOW_UPS and host in self.scanned)
+
+
+def _networks(tasks) -> tuple[set[str], list]:
+    names: set[str] = set()
+    nets: list = []
+    for args in tasks:
+        try:
+            doc = json.loads(args or "{}")
+        except ValueError:
+            continue
+        for h in task_hosts(doc if isinstance(doc, dict) else {}):
+            if "/" in h and "://" not in h:
+                with contextlib.suppress(ValueError):
+                    nets.append(ipaddress.ip_network(h, strict=False))
+                    continue
+            names.add((as_host(h) or h).lower())
+    return names, nets
+
+
+def _inside(host: str, names: set[str], nets: list) -> bool:
+    if host in names:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in n for n in nets)
+
+
+async def hold(session: AsyncSession, project_id: int) -> Hold:
+    """What missions have found or scanned here that nobody has asked about."""
+    if (await session.execute(select(AgentMission.id).where(
+            AgentMission.project_id == project_id).limit(1))).first() is None \
+            and (await session.execute(select(Target.id).where(
+                in_project(project_id),       # one shared in keeps its mark
+                Target.mission_id.is_not(None)).limit(1))).first() is None:
+        return Hold()
+    theirs = (await session.execute(
+        select(AgentTask.id, AgentTask.args).where(
+            AgentTask.project_id == project_id,
+            AgentTask.mission_id.is_not(None)))).all()
+    people = (await session.execute(
+        select(AgentTask.id, AgentTask.args).where(
+            AgentTask.project_id == project_id, AgentTask.mission_id.is_(None),
+            AgentTask.requested_by.is_not(None)))).all()
+    since = min((i for i, _ in theirs), default=0)
+    asked_ever = _networks(a for _, a in people)
+    asked_since = _networks(a for i, a in people if i > since)
+    scanned = _networks(a for _, a in theirs)
+    found_ids: set[int] = set()
+    scanned_ids: set[int] = set()
+    found: set[str] = set()
+    seen: set[str] = set()
+    for tid, host, mission in (await session.execute(
+            select(Target.id, Target.host, Target.mission_id)
+            .where(in_project(project_id)))).all():
+        host = host.lower()
+        if mission is not None and not _inside(host, *asked_ever):
+            found.add(host)
+            found_ids.add(tid)
+        elif _inside(host, *scanned) and not _inside(host, *asked_since):
+            seen.add(host)
+            scanned_ids.add(tid)
+    # A name a mission scanned that has no row yet is held all the same.
+    seen |= {n for n in scanned[0] if not _inside(n, *asked_since)}
+    return Hold(frozenset(found), frozenset(seen), frozenset(found_ids | scanned_ids))
+
+
+async def writing(session: AsyncSession, thread: int) -> bool:
+    """Whether a mission is still the writer of this thread."""
+    return (await session.execute(
+        select(AgentMission.id).where(
+            AgentMission.session_id == thread,
+            or_(AgentMission.status.in_(ACTIVE),
+                AgentMission.lease_until > datetime.now(UTC)))
+        .limit(1))).first() is not None

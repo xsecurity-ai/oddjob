@@ -111,6 +111,8 @@ async def project_tick(pid: int, last_queued: dict[int, float],
         if pr is None:
             out["why"] = "no such project"
             return out
+        from .agent import missionctx
+        held = await missionctx.hold(s, pid)
         rows = (await s.execute(
             select(FindingSecret, Vuln, Target)
             .join(Vuln, Vuln.id == FindingSecret.vuln_id)
@@ -119,7 +121,11 @@ async def project_tick(pid: int, last_queued: dict[int, float],
             # validation task must be in the finding's own engagement
             # (secretvalidate._finding refuses anything else).
             .where(Target.project_id == pid,  # holder only
-                   FindingSecret.validation_status.is_(None))
+                   FindingSecret.validation_status.is_(None),
+                   # Sending a credential to its issuer is not something a
+                   # mission's own finding or discovery sets off.
+                   Vuln.mission_id.is_(None),
+                   Target.id.not_in(held.target_ids))
             # Newest first: a finding that just arrived is checked before
             # the backlog, so "on create" means within a step, not after
             # the whole history.

@@ -92,6 +92,7 @@ from .. import (
     taskqueue,
     useragents,
 )
+from ..agent import missionctx
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -99,6 +100,7 @@ from ..hosts import validate_host
 from ..importers.policy import Decision
 from ..lookups import LOOKUP_KINDS
 from ..models import (
+    MISSION_ORIGIN,
     ROLE_ORDER,
     Agent,
     AgentDebugLog,
@@ -345,7 +347,7 @@ async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
     for args in rest:
         session.add(AgentTask(
             agent_id=holder.id if holder else None, project_id=t.project_id,
-            requested_by=t.requested_by,
+            requested_by=t.requested_by, mission_id=t.mission_id,
             kind=t.kind, args=json.dumps(args), region=t.region,
             import_as=t.import_as, priority=t.priority, status="queued"))
     t.status = "failed"
@@ -1719,7 +1721,8 @@ def _next_up(*where) -> object:
     fair middle, and the ranking is `taskqueue.order_of`, shared with
     every listing so the order on the screen is the order it runs in.
     """
-    r = taskqueue.ranked(*where)
+    # Before the window: tasks _claim would refuse must not fill it.
+    r = taskqueue.ranked(*where, missionctx.not_orphaned())
     return (select(AgentTask)
             .join(r, AgentTask.id == r.c.id)
             .order_by(*taskqueue.order_of(r))
@@ -1765,7 +1768,8 @@ async def _claim(session: AsyncSession, agent_id: int, task: AgentTask,
         .where(AgentTask.id == task.id,
                AgentTask.status == "queued",
                or_(AgentTask.agent_id.is_(None),
-                   AgentTask.agent_id == agent_id))
+                   AgentTask.agent_id == agent_id),
+               missionctx.not_orphaned())
         .values(status="claimed", agent_id=agent_id, claimed_at=now)
         .execution_options(synchronize_session=False))
     if res.rowcount != 1:
@@ -3836,13 +3840,16 @@ async def create_task(agent_id: int, body: TaskIn,
             raise HTTPException(
                 422, f"not installable: {', '.join(bad)}. Allowed: "
                      f"{', '.join(INSTALLABLE)}")
+    if why := await missionctx.refusal(session, body.kind, body.args):
+        raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
     task_args = _prepare_args(body.kind, body.args, pr)
     # Credentials for the target this task names, when there are any.
     # Merged last so an argument the operator sent still wins over the
     # store; only web kinds read them — see CRED_TASK_KINDS.
-    if body.kind in CRED_TASK_KINDS:
+    # Never for a mission: nobody is there to decide to sign in.
+    if body.kind in CRED_TASK_KINDS and missionctx.current() is None:
         from ..credauth import auth_args_for_host
         for h in task_hosts(task_args):
             ca = await auth_args_for_host(session, pr.id, h)
@@ -3852,6 +3859,7 @@ async def create_task(agent_id: int, body: TaskIn,
     if body.kind == "nmap":
         task_args = {**task_args, "addressed_to": a.id}
     t = AgentTask(agent_id=a.id, project_id=pr.id, requested_by=user.id,
+                  mission_id=missionctx.current(),
                   kind=body.kind,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,
@@ -4290,12 +4298,15 @@ async def create_pooled_task(body: TaskIn,
         raise HTTPException(
             422, "this project routes by region, so a pooled task needs "
                  "`region` — or queue it against a specific agent")
+    if why := await missionctx.refusal(session, body.kind, body.args):
+        raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
     task_args = _prepare_args(body.kind, body.args, pr)
     # Same merge as the agent-addressed path: a credential on file for
     # the target this task names goes with it.
-    if body.kind in CRED_TASK_KINDS:
+    # Never for a mission: nobody is there to decide to sign in.
+    if body.kind in CRED_TASK_KINDS and missionctx.current() is None:
         from ..credauth import auth_args_for_host
         for h in task_hosts(task_args):
             ca = await auth_args_for_host(session, pr.id, h)
@@ -4303,6 +4314,7 @@ async def create_pooled_task(body: TaskIn,
                 task_args.update(ca)
                 break
     t = AgentTask(agent_id=None, project_id=pr.id, requested_by=user.id,
+                  mission_id=missionctx.current(),
                   kind=body.kind,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,
@@ -4992,6 +5004,8 @@ def _restart(t: AgentTask, user: User) -> None:
     was = t.error
     t.status = "queued"
     t.agent_id = None
+    # A person restarting it has taken it over from whatever mission it was.
+    t.mission_id = None
     # Back to the fair middle of its band in the POOL: a position it was
     # given in some agent's queue means nothing in this one.
     t.queue_pos = None
@@ -7522,6 +7536,12 @@ async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
     its own result, and never raises on a rejected import — a scan that
     ran and could not be filed is still evidence and is kept on the task.
     """
+    with missionctx.filing(t.mission_id):
+        return await _import_output(session, pr, t, actor=actor)
+
+
+async def _import_output(session: AsyncSession, pr: Project, t: AgentTask,
+                         *, actor: str) -> dict | None:
     from .. import importers
     from .scans import _run
     try:
@@ -7611,6 +7631,9 @@ async def submit_result(task_id: int, body: ResultIn,
     if t is None or t.agent_id != a.id:
         raise HTTPException(404, "no such task for this agent")
 
+    # Whatever this result creates, here or in the import, is the mission's.
+    # Set for this request only; each request has its own context.
+    MISSION_ORIGIN.set(t.mission_id)
     staged_signin = False
     if t.kind == "browser_replay":
         # Serialize terminal/cancel changes with the sealed verdict. An old
