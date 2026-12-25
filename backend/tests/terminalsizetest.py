@@ -17,7 +17,7 @@ class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
         async def send(data):
             self.sent.append(data)
         self.send = send
-        self.hub.register(1, send, "0.13.7")
+        self.hub.register(1, send, "0.13.5")
 
     def tearDown(self):
         shellhub._pending_sizes.clear()

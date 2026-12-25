@@ -72,7 +72,7 @@ MAX_PENDING = 256 * 1024
 SIZE_TTL = 90
 #: The first Ghost that knows RESIZE. An older one treats any unknown frame
 #: kind as lost framing and drops the tunnel, ending every shell on it.
-RESIZE_SINCE = (0, 13, 7)
+RESIZE_SINCE = (0, 13, 5)
 MAX_PENDING_SIZES = 256
 _pending_sizes: OrderedDict[int, tuple[tuple[int, int], float]] = OrderedDict()
 
