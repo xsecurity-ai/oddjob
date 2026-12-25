@@ -4222,7 +4222,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
     ] + _lb_writes + [tool for tool in report_tools + target_intel_tools if tool.writes]
 
 
-async def run(tool: Tool, args: dict) -> str:
+async def run(tool: Tool, args: dict,
+              scrub: Callable[[str], str] | None = None) -> str:
     """Call a tool and return its framed JSON result, or a readable error.
 
     A tool that raises must not end the conversation: the model can often
@@ -4251,19 +4252,27 @@ async def run(tool: Tool, args: dict) -> str:
     be confirmed in scope -- never reaches `tool.fn`, and the model is handed
     the guard's reason instead. It reuses the gate's context, so it too is
     strictly opt-in and silent for every non-agent caller.
+
+    `scrub` masks the serialised payload. It is applied here, before the
+    framing and before the length cut, because either one stops the payload
+    being decodable JSON.
     """
     from . import egress, gate
+
+    def wrap(body: str) -> str:
+        return frame((scrub(body) if scrub else body)[:60000])
+
     decision = await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:
-        return frame(json.dumps({"error": decision.reason,
-                                 "approval_required": True,
-                                 "decided_by": decision.decided_by,
-                                 "approval_id": decision.approval_id}))
+        return wrap(json.dumps({"error": decision.reason,
+                                "approval_required": True,
+                                "decided_by": decision.decided_by,
+                                "approval_id": decision.approval_id}))
     edecision = await egress.guard(tool.name, args or {})
     if edecision is not None and not edecision.allow:
-        return frame(json.dumps({"error": edecision.reason,
-                                 "egress_blocked": True,
-                                 "destination": edecision.destination}))
+        return wrap(json.dumps({"error": edecision.reason,
+                                "egress_blocked": True,
+                                "destination": edecision.destination}))
     try:
         out = await tool.fn(**(args or {}))
     except TypeError as e:
@@ -4274,7 +4283,7 @@ async def run(tool: Tool, args: dict) -> str:
         out = {"error": ("Target intel operation failed" if tool.name in LOCAL_INTEL_TOOLS
                          else f"{type(e).__name__}: {e}")}
     try:
-        body = json.dumps(out, default=str)[:60000]
+        body = json.dumps(out, default=str)
     except Exception:
         body = json.dumps({"error": "result could not be serialised"})
-    return frame(body)
+    return wrap(body)

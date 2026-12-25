@@ -99,6 +99,7 @@ from ..hosts import validate_host
 from ..importers.policy import Decision
 from ..lookups import LOOKUP_KINDS
 from ..models import (
+    MISSION_ORIGIN,
     Agent,
     AgentDebugLog,
     AgentTask,
@@ -7571,6 +7572,9 @@ async def submit_result(task_id: int, body: ResultIn,
     if t is None or t.agent_id != a.id:
         raise HTTPException(404, "no such task for this agent")
 
+    # Whatever this result creates, here or in the import, is the mission's.
+    # Set for this request only; each request has its own context.
+    MISSION_ORIGIN.set(t.mission_id)
     staged_signin = False
     if t.kind == "browser_replay":
         # Serialize terminal/cancel changes with the sealed verdict. An old

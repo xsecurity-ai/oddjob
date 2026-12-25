@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import ipaddress
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -18,7 +19,9 @@ from datetime import UTC, datetime
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval
+from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval, Target
+from ..scopegate import as_host, task_hosts
+from ..targetshare import in_project
 
 #: Statuses that are still going.
 ACTIVE = ("running", "waiting", "paused")
@@ -168,6 +171,98 @@ def not_orphaned():
                exists().where(AgentMission.id == AgentTask.mission_id,
                               AgentMission.status.in_(ACTIVE),
                               AgentMission.deadline > datetime.now(UTC)))
+
+
+#: Automatic work that pushes on something rather than looking at it.
+FOLLOW_UPS = frozenset({"nuclei", "nuclei_confirm", "nuclei_dast", "poc",
+                        "secret_validate"})
+
+
+@dataclass(frozen=True)
+class Hold:
+    """What no automation may act on until a person has asked for it.
+
+    Every automatic queuer asks this one object. A host a mission FOUND is
+    held from all automatic work; a host a mission only SCANNED keeps its
+    standing discovery and is held from the follow-ups, because what the
+    mission's scan learned is what would set those off. A task a person
+    queues against the host releases it.
+    """
+    found: frozenset[str] = frozenset()
+    scanned: frozenset[str] = frozenset()
+    #: Target rows behind the hosts above, for queries that must not let a
+    #: held row take a place in a limited window.
+    target_ids: frozenset[int] = frozenset()
+
+    def blocks(self, kind: str, subject: str) -> bool:
+        host = (as_host(subject) or subject).lower()
+        return host in self.found or (kind in FOLLOW_UPS and host in self.scanned)
+
+
+def _networks(tasks) -> tuple[set[str], list]:
+    names: set[str] = set()
+    nets: list = []
+    for args in tasks:
+        try:
+            doc = json.loads(args or "{}")
+        except ValueError:
+            continue
+        for h in task_hosts(doc if isinstance(doc, dict) else {}):
+            if "/" in h and "://" not in h:
+                with contextlib.suppress(ValueError):
+                    nets.append(ipaddress.ip_network(h, strict=False))
+                    continue
+            names.add((as_host(h) or h).lower())
+    return names, nets
+
+
+def _inside(host: str, names: set[str], nets: list) -> bool:
+    if host in names:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in n for n in nets)
+
+
+async def hold(session: AsyncSession, project_id: int) -> Hold:
+    """What missions have found or scanned here that nobody has asked about."""
+    if (await session.execute(select(AgentMission.id).where(
+            AgentMission.project_id == project_id).limit(1))).first() is None \
+            and (await session.execute(select(Target.id).where(
+                in_project(project_id),       # one shared in keeps its mark
+                Target.mission_id.is_not(None)).limit(1))).first() is None:
+        return Hold()
+    theirs = (await session.execute(
+        select(AgentTask.id, AgentTask.args).where(
+            AgentTask.project_id == project_id,
+            AgentTask.mission_id.is_not(None)))).all()
+    people = (await session.execute(
+        select(AgentTask.id, AgentTask.args).where(
+            AgentTask.project_id == project_id, AgentTask.mission_id.is_(None),
+            AgentTask.requested_by.is_not(None)))).all()
+    since = min((i for i, _ in theirs), default=0)
+    asked_ever = _networks(a for _, a in people)
+    asked_since = _networks(a for i, a in people if i > since)
+    scanned = _networks(a for _, a in theirs)
+    found_ids: set[int] = set()
+    scanned_ids: set[int] = set()
+    found: set[str] = set()
+    seen: set[str] = set()
+    for tid, host, mission in (await session.execute(
+            select(Target.id, Target.host, Target.mission_id)
+            .where(in_project(project_id)))).all():
+        host = host.lower()
+        if mission is not None and not _inside(host, *asked_ever):
+            found.add(host)
+            found_ids.add(tid)
+        elif _inside(host, *scanned) and not _inside(host, *asked_since):
+            seen.add(host)
+            scanned_ids.add(tid)
+    # A name a mission scanned that has no row yet is held all the same.
+    seen |= {n for n in scanned[0] if not _inside(n, *asked_since)}
+    return Hold(frozenset(found), frozenset(seen), frozenset(found_ids | scanned_ids))
 
 
 async def writing(session: AsyncSession, thread: int) -> bool:

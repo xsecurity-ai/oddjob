@@ -1326,6 +1326,8 @@ async def run_once(session: AsyncSession, pr: Project,
         session, pr.id, {c.kind for c in want} & BACKLOG_CAPPED_KINDS)
     queued: dict[str, int] = {}
     pending = 0
+    from .agent import missionctx
+    held = await missionctx.hold(session, pr.id)
     for c in want:
         if c.kind in room and room[c.kind] <= 0:
             continue
@@ -1351,6 +1353,8 @@ async def run_once(session: AsyncSession, pr: Project,
                 continue
         elif any((c.kind, a.lower()) in in_flight for a in aimed):
             continue
+        if any(held.blocks(c.kind, a) for a in aimed):
+            continue                    # a mission's discovery, not asked for
         # `cleared` holds which question each kind is asked and why.
         # It is shared with the gap report so the two cannot drift.
         if c.kind == "amass":

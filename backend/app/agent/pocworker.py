@@ -105,8 +105,11 @@ async def _next(session: AsyncSession, project_id: int,
     if severities:
         # A mission's own finding is not proved unasked: the proof is a
         # template a model writes and a Ghost runs, and may sign in.
+        from . import missionctx
+        held = await missionctx.hold(session, project_id)
         wanted.append(and_(Vuln.severity.in_(severities),
-                           Vuln.mission_id.is_(None)))
+                           Vuln.mission_id.is_(None),
+                           Target.id.not_in(held.target_ids)))
     return (await session.execute(
         select(Vuln)
         .join(Target, Target.id == Vuln.target_id)

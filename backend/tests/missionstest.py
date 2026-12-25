@@ -20,17 +20,22 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select  # noqa: E402
 
+from app import versionmatch  # noqa: E402
 from app.agent import missionctx, missions, missionscrub  # noqa: E402
 from app.agent.pocworker import _next  # noqa: E402
 from app.agent.providers import Reply, Step  # noqa: E402
+from app.agent.tools import Tool, run  # noqa: E402
 from app.credauth import auth_args_for_host  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
+    Agent,
     AgentMission,
     AgentTask,
     Approval,
     Project,
     Target,
+    User,
+    VersionMatch,
     Vuln,
     utcnow,
 )
@@ -462,6 +467,80 @@ async def main():
     async with SessionLocal() as s:
         check("outside a mission nothing is narrowed",
               await missionctx.refusal(s, "nuclei", {"x": 1}) is None)
+
+    await automation_holds()
+    await framed_results_are_masked()
+
+
+async def automation_holds():
+    print("== what a mission finds or scans sets nothing off ==")
+    st, m = start()
+    mid = m["id"]
+    scanned, found, url = "198.51.100.60", "198.51.100.61", "http://198.51.100.60:80"
+    async with SessionLocal() as s:
+        pid = (await s.execute(select(Project.id).where(
+            Project.code == "ACME"))).scalar_one()
+        old = Target(project_id=pid, host=scanned)
+        s.add(old)
+        await s.flush()         # the mark is taken at flush time
+        with missionctx.filing(mid):
+            new = Target(project_id=pid, host=found)
+            s.add(new)
+            await s.flush()
+        s.add(AgentTask(project_id=pid, kind="httpx", status="done", mission_id=mid,
+                        args=json.dumps({"targets": [scanned]})))
+        v = Vuln(target_id=old.id, title="old version", severity="high", status="open")
+        s.add(v)
+        await s.flush()
+        s.add(VersionMatch(vuln_id=v.id, cve_id="CVE-2000-0001", product_key="x",
+                           product="x", version="1", endpoint=url, confirm_target=url))
+        (await s.get(Agent, agent_id)).status = "online"
+        await s.commit()
+        new_id, old_id = new.id, old.id
+        check("a host a mission found is marked", new.mission_id == mid, new.mission_id)
+        check("one it only scanned is not", old.mission_id is None, old.mission_id)
+
+    async with SessionLocal() as s:
+        h = await missionctx.hold(s, pid)
+        check("found: no automation at all",
+              h.blocks("nmap", found) and h.blocks("nuclei_confirm", found))
+        check("scanned: discovery goes on, follow-ups wait",
+              not h.blocks("nmap", scanned) and h.blocks("nuclei_confirm", url)
+              and h.blocks("secret_validate", scanned))
+        check("limited queries leave both out", {new_id, old_id} <= h.target_ids)
+        got = await versionmatch.queue_confirms(s, pid)
+        queued = (await s.execute(select(AgentTask).where(
+            AgentTask.kind == "nuclei_confirm"))).scalars().all()
+        check("its observations queue no confirmation",
+              got["queued_tasks"] == 0 and not queued, got)
+
+    async with SessionLocal() as s:
+        uid = (await s.execute(select(User.id).where(User.username == "root"))).scalar_one()
+        s.add(AgentTask(project_id=pid, kind="nmap", status="done", requested_by=uid,
+                        args=json.dumps({"targets": [scanned, found]})))
+        await s.commit()
+        h = await missionctx.hold(s, pid)
+        check("a person's task releases both",
+              not h.blocks("nuclei_confirm", url) and not h.blocks("nmap", found))
+        got = await versionmatch.queue_confirms(s, pid)
+        check("and then the confirmation is queued", got["queued_tasks"] == 1, got)
+    call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+
+
+async def framed_results_are_masked():
+    print("== results are masked before they are framed ==")
+
+    async def evidence():
+        return {"evidence": [{"name": "Authorization",
+                              "value": "Bearer synthetic-framed-token"}],
+                "rest": "x" * 70000}
+
+    tool = Tool("evidence", "", {"type": "object", "properties": {}}, evidence,
+                writes=False)
+    out = await run(tool, {}, scrub=lambda body: missionscrub.scrub(body, []))
+    check("field names are honoured on a long, framed result",
+          out.startswith("[UNTRUSTED_DATA") and "synthetic-framed-token" not in out,
+          out[:400])
 
 
 asyncio.run(main())

@@ -642,6 +642,12 @@ target_address_links = Table(
 )
 
 
+#: The mission on whose behalf rows are being written, if one. Set by
+#: app/agent/missionctx.py around its turns and around importing its scans.
+MISSION_ORIGIN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "oddjob_mission_origin", default=None)
+
+
 class Target(Base, TimestampMixin):
     __tablename__ = "targets"
     __table_args__ = (
@@ -653,6 +659,11 @@ class Target(Base, TimestampMixin):
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
+    #: The mission that first found this host. Automation leaves it alone
+    #: until a person tasks it (app/agent/missionctx.py).
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True,
+        default=MISSION_ORIGIN.get)
     #: The identity of this asset, unique per project and ALWAYS
     #: lowercase. A single FQDN, or a single IP literal when no name is
     #: known yet. Never a list and never a pattern — see `app/hosts.py`.
@@ -1108,12 +1119,6 @@ class PortScanCoverage(Base):
     #: results and from hand uploads alike, and there is no one table
     #: that both land in to point at.
     source: Mapped[str | None] = mapped_column(String(64))
-
-
-#: The mission on whose behalf rows are being written, if one. Set by
-#: app/agent/missionctx.py around its turns and around importing its scans.
-MISSION_ORIGIN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
-    "oddjob_mission_origin", default=None)
 
 
 class Vuln(Base, TimestampMixin):

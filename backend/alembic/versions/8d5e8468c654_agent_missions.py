@@ -56,7 +56,7 @@ def upgrade() -> None:
         op.create_index(
             "uq_agent_missions_active", "agent_missions", ["project_id"], unique=True,
             postgresql_where=sa.text("status IN ('running', 'waiting', 'paused')"))
-    for table in ("agent_tasks", "vulns"):
+    for table in ("agent_tasks", "vulns", "targets"):
         cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
         if "mission_id" not in cols:
             op.add_column(table, sa.Column("mission_id", sa.Integer(), nullable=True))
@@ -67,7 +67,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table in ("agent_tasks", "vulns"):
+    for table in ("agent_tasks", "vulns", "targets"):
         op.drop_index(f"ix_{table}_mission_id", table_name=table)
         op.drop_constraint(f"fk_{table}_mission_id", table, type_="foreignkey")
         op.drop_column(table, "mission_id")

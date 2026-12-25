@@ -334,7 +334,8 @@ async def _turn(mission_id: int, token: str) -> None:
                 args = {**args, "confirm": False}
             calls += tool.name != "mission_complete"
             try:
-                return missionscrub.scrub(await run(tool, args), secrets)
+                return await run(tool, args,
+                                 scrub=lambda body: missionscrub.scrub(body, secrets))
             finally:
                 await release(ts, reload=_reload)
 

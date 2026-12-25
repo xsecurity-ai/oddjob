@@ -618,6 +618,7 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
     fleet, and the scope gate for every endpoint.
     """
     from . import portargs, roe
+    from .agent import missionctx
     from .automation import NUCLEI_PROFILES, _has_live_fleet, _import_as, cleared
     from .scopegate import index_for
     from .tasking import outstanding_subjects
@@ -687,6 +688,7 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
             AgentTask.project_id == project_id, AgentTask.kind == CONFIRM_KIND,
             AgentTask.status == "queued"))).scalar_one())
     room = max(0, min(MAX_CONFIRM_TASKS, CONFIRM_BACKLOG - waiting))
+    held = await missionctx.hold(session, project_id)
     for url in sorted(groups, key=lambda u: (worst[u], u)):
         sts = groups[url]
         if not cleared(idx, CONFIRM_KIND, url):
@@ -699,6 +701,8 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
                         v.description = _replace_confirm(v.description, st)
             out["refused"] += len(sts)
             continue
+        if held.blocks(CONFIRM_KIND, url):
+            continue                    # until a person asks
         if (CONFIRM_KIND, url.lower()) in in_flight:
             out["in_flight"] += 1
             continue
