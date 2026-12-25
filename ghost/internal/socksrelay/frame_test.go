@@ -50,6 +50,8 @@ var vectors = []struct {
 	{"a recording's browser opened", BROWSER, 9,
 		[]byte{0x00, 0x00, 0x00, 0x0b},
 		"0800000009" + "0000000b"},
+	{"a 100-column by 40-row terminal", RESIZE, 7,
+		[]byte{0x00, 0x28, 0x00, 0x64}, "0900000007" + "00280064"},
 }
 
 func TestVectorsMatchThePythonHalf(t *testing.T) {

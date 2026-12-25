@@ -76,6 +76,11 @@ const (
 	// PTY and a browser would put one operator's keystrokes into
 	// another operator's page.
 	BROWSER = 0x08
+	// RESIZE is server->agent only, on a HOSTSHELL stream. Rows and columns
+	// are uint16 network order. It goes to TIOCSWINSZ, never to the slave's
+	// input. Ghosts before it drop the tunnel on an unknown kind, so the
+	// server sends it only to ones new enough (shellhub.RESIZE_SINCE).
+	RESIZE = 0x09
 )
 
 // MaxPayload caps one frame's payload. Not a protocol limit -- it
@@ -98,7 +103,7 @@ type Frame struct {
 
 func known(kind byte) bool {
 	switch kind {
-	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER:
+	case OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER, RESIZE:
 		return true
 	}
 	return false
@@ -154,6 +159,35 @@ func EncodeOpen(stream uint32, host string, port int) ([]byte, error) {
 	binary.BigEndian.PutUint16(payload[:2], uint16(port))
 	copy(payload[2:], host)
 	return Encode(OPEN, stream, payload)
+}
+
+// EncodeResize changes a HOSTSHELL PTY to rows x cols. In that order --
+// the same order as a Unix winsize -- so it never depends on UI naming.
+func EncodeResize(stream uint32, rows, cols uint16) ([]byte, error) {
+	if rows == 0 || cols == 0 {
+		return nil, fmt.Errorf("%w: terminal size must be positive", ErrFrame)
+	}
+	payload := make([]byte, 4)
+	binary.BigEndian.PutUint16(payload[0:2], rows)
+	binary.BigEndian.PutUint16(payload[2:4], cols)
+	return Encode(RESIZE, stream, payload)
+}
+
+// DecodeResize reads exactly four bytes; missing or trailing data is
+// ignored by its caller rather than fed to the terminal as DATA.
+func DecodeResize(f Frame) (rows, cols uint16, err error) {
+	if f.Kind != RESIZE {
+		return 0, 0, fmt.Errorf("%w: not a RESIZE", ErrFrame)
+	}
+	if len(f.Payload) != 4 {
+		return 0, 0, fmt.Errorf("%w: RESIZE must be four bytes", ErrFrame)
+	}
+	rows, cols = binary.BigEndian.Uint16(f.Payload[0:2]),
+		binary.BigEndian.Uint16(f.Payload[2:4])
+	if rows == 0 || cols == 0 {
+		return 0, 0, fmt.Errorf("%w: terminal size must be positive", ErrFrame)
+	}
+	return rows, cols, nil
 }
 
 // HostShellPayload is a HOSTSHELL frame's body: the session id to bind

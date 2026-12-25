@@ -642,9 +642,12 @@ export function settleNext(): void {
   announce()
 }
 
-/** The route after choosing another page. Tabs, open rows, filters and open
- *  items belong to the page being left. */
-export function switchView(view: View, project: Route['project']): Route {
+/** The next nav view in the same engagement. Choosing another Ghost tab
+ *  leaves its terminal alone; that event has not changed the terminal route.
+ *  Changing a view, or choosing another project, drops the old focused item. */
+export function switchView(r: Route, view: View, project: Route['project']): Route {
+  const samePage = (project ?? null) === (r.project ?? null)
+  if (view === r.view && view === 'ghosts' && samePage) return r
   return { view, project }
 }
 

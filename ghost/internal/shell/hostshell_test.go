@@ -20,9 +20,18 @@ type fakeProc struct {
 	out     chan []byte
 	closed  bool
 	written []byte
+	rows    uint16
+	cols    uint16
 }
 
 func newFakeProc() *fakeProc { return &fakeProc{out: make(chan []byte, 8)} }
+
+func (f *fakeProc) resize(rows, cols uint16) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows, f.cols = rows, cols
+	return nil
+}
 
 func (f *fakeProc) write(b []byte) error {
 	f.mu.Lock()
@@ -195,3 +204,32 @@ func TestHostShellInputReachesTheShell(t *testing.T) {
 		return string(proc.typed()) == "id\n"
 	})
 }
+
+// A browser resize is a control on the same stream, not bytes typed at the
+// shell. This is the mux-to-proc half; a real PTY is exercised below too.
+func TestHostShellResizeChangesThePTYNotItsInput(t *testing.T) {
+	ctx := context.Background()
+	m, p, _ := newManager(t)
+	proc := newFakeProc()
+	swapSpawn(t, func() (hostShellProc, error) { return proc, nil })
+	m.ReconcileHostShells(ctx, []int{3})
+	waitFor(t, "the shell to be announced", func() bool {
+		return len(p.of(socksrelay.HOSTSHELL)) == 1
+	})
+	stream := p.of(socksrelay.HOSTSHELL)[0].Stream
+	resize, err := socksrelay.EncodeResize(stream, 55, 132)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.in <- resize
+	waitFor(t, "the PTY to be resized", func() bool {
+		proc.mu.Lock()
+		defer proc.mu.Unlock()
+		return proc.rows == 55 && proc.cols == 132
+	})
+	if len(proc.typed()) != 0 {
+		t.Fatalf("resize became shell input: %q", proc.typed())
+	}
+}
+
+// A real PTY, not just the fake, is exercised in hostshell_unix_test.go.

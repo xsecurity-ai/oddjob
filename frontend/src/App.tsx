@@ -147,7 +147,7 @@ export default function App() {
   const setView = useCallback((v: View) => {
     if (v === 'targets' && view !== v) warmTargets(scope, route.tab)
     setRoute((r) => {
-      const next = switchView(v, v === 'intel' ? scope : r.project)
+      const next = switchView(r, v, v === 'intel' ? scope : r.project)
       push(next)
       return next
     })
@@ -469,7 +469,7 @@ export default function App() {
     // would read as a second agent.
     agent: null,           // rendered below, kept mounted
     c2: <C2View project={project === ALL ? null : project} />,
-    timeline: <TimelineView project={project === ALL ? null : project} />,
+    timeline: <TimelineView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
     health: <HealthView />,

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"log"
 	"sync"
 	"sync/atomic"
 
@@ -14,9 +15,15 @@ import (
 // a connection: it is a peer address on a shared PacketConn, and
 // writing to it means sending a datagram rather than writing to a
 // stream. Both are the same thing to the mux -- somewhere bytes go.
+// An optional resizableSink is a PTY; reverse-shell sockets simply
+// ignore RESIZE, whose dimensions would be meaningless to them.
 type sink interface {
 	write(b []byte) error
 	close() error
+}
+
+type resizableSink interface {
+	resize(rows, cols uint16) error
 }
 
 // Mux is one shell tunnel carrying every listener this Ghost holds.
@@ -116,6 +123,17 @@ func (m *Mux) Run(ctx context.Context) error {
 			}
 		case socksrelay.CLOSE:
 			m.drop(ctx, f.Stream)
+		case socksrelay.RESIZE:
+			rows, cols, err := socksrelay.DecodeResize(f)
+			if err != nil {
+				continue // a bad control cannot end this terminal's session
+			}
+			if p, ok := s.(resizableSink); ok {
+				if err := p.resize(rows, cols); err != nil {
+					log.Printf("shell: stream %d resize to %dx%d failed: %v",
+						f.Stream, cols, rows, err)
+				}
+			}
 		}
 	}
 }

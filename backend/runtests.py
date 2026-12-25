@@ -298,6 +298,7 @@ SUITES = [
     "tests/countrytest.py",
     "tests/assettest.py",
     "tests/c2test.py",
+    "tests/terminalsizetest.py",
     "tests/softwaretest.py",
     "tests/exporttest.py",
     "tests/fingerprinttest.py",
