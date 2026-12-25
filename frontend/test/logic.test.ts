@@ -28,7 +28,7 @@ import { THEMES } from '../src/palettes'
 import { readChoice } from '../src/lib/useStoredChoice'
 import { coalesceDelay, touches } from '../src/lib/useLive'
 import { parse as parseRoute, build as buildRoute, isAlias, wireFilterOk,
-         SCOPED_VIEWS, GLOBAL_VIEWS } from '../src/lib/route'
+         SCOPED_VIEWS, GLOBAL_VIEWS, switchView } from '../src/lib/route'
 import { needsChange, shiftedCounts, triageAction, triageKey, verdictOf } from '../src/lib/triage'
 import { filtersFromWire } from '../src/lib/useServerTable'
 import { classifyScopeEntry, entryLabel } from '../src/lib/scopeEntry'
@@ -2713,6 +2713,14 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   const udp = nmapPlan({ ...NMAP_DEFAULTS, scan: 'udp' }, tg, true, false)
   check('nmap udp: top 100', UDP_TOP_PORTS === 100
         && udp.argv.includes('--top-ports 100'), udp.argv)
+}
+
+{
+  const from = parseRoute('/projects/ACME/software',
+                          '?tab=fleet&expand=1%3Adep-a&finding=7&filter=x&logic=or')
+  const to = buildRoute(switchView(from, 'ghosts', from.project), '')
+  check('switching page leaves the old page\'s settings behind',
+        to === '/projects/ACME/ghosts', to)
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
