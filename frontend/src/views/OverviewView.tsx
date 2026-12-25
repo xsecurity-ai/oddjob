@@ -10,13 +10,16 @@ import { req } from '../lib/api'
 import { neon, glow } from '../theme'
 import { Globe, type Arc, type Base, type Point } from '../components/Globe'
 
+interface Finding { id: number; title: string; severity: string; host: string; at: string }
+
 interface Overview {
   totals: { projects: number; targets: number; hacked: number; services: number
     open_ports: number; vulns: number; pocs: number
     by_severity: Record<string, number> } | null
   triage: Record<string, number>
   tasks: Record<string, number>
-  findings: { id: number; title: string; severity: string; host: string; at: string }[]
+  findings: Finding[]
+  top: Finding[]
   events: { at: string; kind: string; summary: string; actor: string | null; host: string }[]
   usage: { day: string | null; prompt: number; completion: number; cache_read: number
     calls: number }[]
@@ -27,6 +30,22 @@ interface Overview {
 }
 
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—')
+const SEVERITY: Record<string, string> = {
+  critical: neon.pink, high: neon.orange, medium: neon.yellow, low: neon.cyan,
+}
+
+function Panel({ title, onOpen, children }: {
+  title: string; onOpen: () => void; children: ReactNode }) {
+  return (
+    <Card variant="outlined" sx={{ minWidth: 0 }}>
+      <CardActionArea onClick={onOpen} aria-label={`Open ${title}`} sx={{ px: 2, py: 1 }}>
+        <Typography variant="subtitle2" color="text.secondary">{title}</Typography>
+      </CardActionArea>
+      <Box sx={{ maxHeight: 320, overflow: 'auto', px: 1, pb: 1 }}>{children}</Box>
+    </Card>
+  )
+}
+
 const short = (n: number) => new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n)
 
 function Grid({ head, rows, empty }: { head: string[]; rows: ReactNode[][]; empty: string }) {
@@ -77,7 +96,7 @@ export function OverviewView({ project }: { project: string | null }) {
         <Grid empty="No findings yet." head={['Severity', 'Title', 'Host', 'Found']}
           rows={d.findings.map((f) => [f.severity, f.title, f.host, when(f.at)])} />
       </> },
-    { key: 'assets', title: 'Assets', value: t?.targets ?? 0,
+    { key: 'assets', title: 'Targets', value: t?.targets ?? 0,
       sub: `${t?.services ?? 0} services · ${t?.open_ports ?? 0} open · ${t?.hacked ?? 0} compromised`,
       body: <Grid empty="No located assets." head={['Country', 'Addresses', 'Hosts']}
         rows={[...d.map.points].sort((a, b) => b.count - a.count).slice(0, 100)
@@ -97,6 +116,7 @@ export function OverviewView({ project }: { project: string | null }) {
         rows={d.events.map((e) => [when(e.at), e.kind, e.host, e.summary, e.actor ?? '—'])} /> },
   ]
   const shown = cards.find((c) => c.key === open)
+  const body = (key: string) => cards.find((c) => c.key === key)?.body
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
@@ -137,6 +157,22 @@ export function OverviewView({ project }: { project: string | null }) {
             </TextField>
           )}
         </Box>
+        <Box sx={{ display: 'grid', gap: 1.5,
+                   gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
+          <Panel title="Activity feed" onOpen={() => setOpen('activity')}>
+            <Grid empty="Nothing has happened yet." head={['When', 'Host', 'What']}
+              rows={d.events.map((e) => [when(e.at), e.host, e.summary])} />
+          </Panel>
+          <Panel title="Top findings" onOpen={() => setOpen('findings')}>
+            <Grid empty="No findings yet." head={['Severity', 'Title', 'Host']}
+              rows={d.top.map((f) => [
+                <Box key="s" component="span" sx={{ color: SEVERITY[f.severity] }}>{f.severity}</Box>,
+                f.title, f.host])} />
+          </Panel>
+        </Box>
+        <Panel title="Tasks in progress" onOpen={() => setOpen('tasks')}>
+          {body('tasks')}
+        </Panel>
       </Stack>
       <Dialog open={!!shown || !!spot} onClose={() => { setOpen(null); setSpot(null) }}
         fullWidth maxWidth="lg">
