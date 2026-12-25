@@ -156,6 +156,19 @@ check("a custom skill deletes", r.status_code == 204, r.text)
 check("a built-in one does not",
       call("/api/skills/weak-tls", "DELETE", token=admin).status_code == 404)
 
+print("== the tool catalogue ==")
+items = call("/api/tools", token=plain).json()["items"]
+by = {t["name"]: t for t in items}
+check("lists a tool both surfaces have as one row",
+      by.get("list_targets", {}).get("agent") and "list_targets" in by["list_targets"]["mcp"],
+      by.get("list_targets"))
+check("joins a renamed MCP tool to the agent's",
+      "get_target" in by.get("get_host", {}).get("mcp", []) and "get_target" not in by)
+check("marks what writes", by["task_ghost"]["writes"] and not by["list_targets"]["writes"])
+check("names a required argument", any(a["required"] for a in by["get_host"]["args"]),
+      by["get_host"]["args"])
+check("needs a sign-in", call("/api/tools").status_code == 401)
+
 print("== the overview ==")
 o = call("/api/overview", token=admin).json()
 check("it answers with every panel",

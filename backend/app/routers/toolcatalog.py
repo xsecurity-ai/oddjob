@@ -1,0 +1,49 @@
+"""What a model can call here: the built-in agent's tools and the MCP server's.
+
+Read from the two registries themselves, so the page cannot fall behind them.
+Names, descriptions and argument shapes only; nothing is callable from here.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+
+from ..agent.tools import build
+from ..models import User
+from ..security import get_current_user
+
+router = APIRouter(prefix="/api/tools", tags=["tools"])
+
+
+def _agent_args(schema: dict) -> list[dict]:
+    required = set(schema.get("required") or ())
+    return [{"name": name, "type": str(spec.get("type") or ""),
+             "required": name in required,
+             "description": str(spec.get("description") or "")}
+            for name, spec in (schema.get("properties") or {}).items()]
+
+
+def catalog() -> list[dict]:
+    """One row per capability; a tool both surfaces have is one row."""
+    import oddjob_mcp
+
+    # No session, project or user: building only declares the tools.
+    rows = {t.name: {"name": t.name, "agent": True, "mcp": [], "writes": t.writes,
+                     "description": t.description, "args": _agent_args(t.schema)}
+            for t in build(None, None, None, True)}
+    for m in oddjob_mcp.MANIFEST.values():
+        row = rows.get(m.agent_equivalent or m.name)
+        if row is None:
+            row = rows[m.name] = {
+                "name": m.name, "agent": False, "mcp": [], "writes": m.writes,
+                "description": m.description,
+                "args": [{"name": n, "type": p["annotation"],
+                          "required": p["required"], "description": ""}
+                         for n, p in m.params.items()]}
+        row["mcp"].append(m.name)
+        row["writes"] = row["writes"] or m.writes
+    return sorted(rows.values(), key=lambda r: r["name"])
+
+
+@router.get("")
+async def tools(_: User = Depends(get_current_user)):
+    return {"items": catalog()}
