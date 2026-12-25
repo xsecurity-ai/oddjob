@@ -29,7 +29,7 @@ import { THEMES } from '../src/palettes'
 import { readChoice } from '../src/lib/useStoredChoice'
 import { coalesceDelay, touches } from '../src/lib/useLive'
 import { parse as parseRoute, build as buildRoute, isAlias, wireFilterOk,
-         SCOPED_VIEWS, GLOBAL_VIEWS } from '../src/lib/route'
+         SCOPED_VIEWS, GLOBAL_VIEWS, switchView, switchProject, settleNext } from '../src/lib/route'
 import { needsChange, shiftedCounts, triageAction, triageKey, verdictOf } from '../src/lib/triage'
 import { filtersFromWire } from '../src/lib/useServerTable'
 import { classifyScopeEntry, entryLabel } from '../src/lib/scopeEntry'
@@ -2721,6 +2721,54 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   const udp = nmapPlan({ ...NMAP_DEFAULTS, scan: 'udp' }, tg, true, false)
   check('nmap udp: top 100', UDP_TOP_PORTS === 100
         && udp.argv.includes('--top-ports 100'), udp.argv)
+}
+
+{
+  const from = parseRoute('/projects/ACME/software',
+                          '?tab=fleet&expand=1%3Adep-a&finding=7&filter=x&logic=or')
+  const to = buildRoute(switchView(from, 'ghosts', from.project), '')
+  check('switching page leaves the old page\'s settings behind',
+        to === '/projects/ACME/ghosts', to)
+  const open = parseRoute('/projects/ACME/reports', '?report=7&poc=3&secret=2&packet=4&tab=a')
+  const other = buildRoute(switchProject(open, 'BETA'), '')
+  check('switching engagement closes what was open',
+        other === '/projects/BETA/reports?tab=a', other)
+  const ghost = parseRoute('/projects/ACME/ghosts', '?shell=11&tab=tasks')
+  check('changing only the Ghost tab leaves its terminal open',
+    switchView(ghost, 'ghosts', ghost.project) === ghost)
+  const away = buildRoute(switchView(ghost, 'vulns', ghost.project), '')
+  check('leaving Ghosts closes its open terminal',
+    away === '/projects/ACME/vulns', away)
+}
+
+{
+  // Signed in with `next` still in the bar, including after Back.
+  const had = (globalThis as { window?: unknown }).window
+  const settle = (from: string) => {
+    let url = new URL(from, 'https://oddjob.example')
+    ;(globalThis as { window?: unknown }).window = {
+      get location() { return url },
+      history: { replaceState: (_s: unknown, _t: string, to: string) => {
+        url = new URL(to, url) } },
+    }
+    settleNext()
+    return url.pathname + url.search
+  }
+  for (const [label, from, want] of [
+    ['followed from the root', '/?next=%2Fprojects%2FACME%2Fvulns', '/projects/ACME/vulns'],
+    ['followed from the project list', '/projects?next=%2Fprojects%2FACME%2Fvulns',
+     '/projects/ACME/vulns'],
+    ['only removed elsewhere', '/projects/ACME/ghosts?next=%2Fprojects%2FBETA%2Fvulns&tab=a',
+     '/projects/ACME/ghosts?tab=a'],
+    ['a nested next is not carried', '/?next=%2Fprojects%2FACME%2Fvulns%3Fnext%3D%252Fx',
+     '/projects/ACME/vulns'],
+    ['a bad escape is removed', '/?next=%2Fprojects%2FACME%2Ftargets%2F%25', '/'],
+    ['an off-site one is removed', '/?next=%2F%2Fevil.example', '/'],
+  ]) {
+    const got = settle(from)
+    check(`next: ${label}`, got === want, got)
+  }
+  ;(globalThis as { window?: unknown }).window = had
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
