@@ -115,7 +115,12 @@ export function OverviewView({ project }: { project: string | null }) {
       body: <Grid empty="Nothing has happened yet." head={['When', 'Kind', 'Host', 'What', 'Who']}
         rows={d.events.map((e) => [when(e.at), e.kind, e.host, e.summary, e.actor ?? '—'])} /> },
   ]
-  const shown = cards.find((c) => c.key === open)
+  const topFindings = <Grid empty="No findings yet." head={['Severity', 'Title', 'Host']}
+    rows={d.top.map((f) => [
+      <Box key="s" component="span" sx={{ color: SEVERITY[f.severity] }}>{f.severity}</Box>,
+      f.title, f.host])} />
+  const shown = open === 'top' ? { title: 'Top findings', body: topFindings }
+    : cards.find((c) => c.key === open)
   const body = (key: string) => cards.find((c) => c.key === key)?.body
 
   return (
@@ -163,12 +168,7 @@ export function OverviewView({ project }: { project: string | null }) {
             <Grid empty="Nothing has happened yet." head={['When', 'Host', 'What']}
               rows={d.events.map((e) => [when(e.at), e.host, e.summary])} />
           </Panel>
-          <Panel title="Top findings" onOpen={() => setOpen('findings')}>
-            <Grid empty="No findings yet." head={['Severity', 'Title', 'Host']}
-              rows={d.top.map((f) => [
-                <Box key="s" component="span" sx={{ color: SEVERITY[f.severity] }}>{f.severity}</Box>,
-                f.title, f.host])} />
-          </Panel>
+          <Panel title="Top findings" onOpen={() => setOpen('top')}>{topFindings}</Panel>
         </Box>
         <Panel title="Tasks in progress" onOpen={() => setOpen('tasks')}>
           {body('tasks')}
