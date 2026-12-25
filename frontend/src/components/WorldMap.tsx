@@ -30,7 +30,7 @@ const RINGS: [number, number][][] = (() => {
   })
 })()
 
-// The part of the world drawn: nobody is scanning the poles.
+// The part of the world drawn, widened if something is located beyond it.
 const NORTH = 84, SOUTH = -58
 
 /** A flat network map, in the style of an old hacking game: where the ghosts
@@ -50,12 +50,20 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     if (!canvas || !ctx) return
     const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     let frame = 0
+    let drawn: unknown = null
     let hits: { x: number; y: number; p: Point }[] = []
 
     const draw = (now: number) => {
+      frame = requestAnimationFrame(draw)
       const ratio = window.devicePixelRatio || 1
       const w = canvas.clientWidth, h = canvas.clientHeight
-      if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+      const resized = canvas.width !== Math.round(w * ratio)
+        || canvas.height !== Math.round(h * ratio)
+      // A still map is only drawn again when its data or its size changes.
+      const moving = !still && data.current.arcs.some((a) => a.live)
+      if (!resized && !moving && drawn === data.current) return
+      drawn = data.current
+      if (resized) {
         canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
       }
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
@@ -63,10 +71,14 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       ctx.fillStyle = '#020a1c'
       ctx.fillRect(0, 0, w, h)
       // Degrees to pixels, the same both ways, centred in the box.
-      const k = Math.min(w / 360, h / (NORTH - SOUTH))
-      const left = (w - 360 * k) / 2, top = (h - (NORTH - SOUTH) * k) / 2
+      const lats = [...data.current.points.map((p) => p.lat),
+                    ...data.current.ghosts.flatMap((g) => g.lat ?? [])]
+      const north = Math.max(NORTH, ...lats.map((lat) => lat + 3))
+      const south = Math.min(SOUTH, ...lats.map((lat) => lat - 3))
+      const k = Math.min(w / 360, h / (north - south))
+      const left = (w - 360 * k) / 2, top = (h - (north - south) * k) / 2
       const see = ([lat, lon]: [number, number]): [number, number] =>
-        [left + (lon + 180) * k, top + (NORTH - lat) * k]
+        [left + (lon + 180) * k, top + (north - lat) * k]
 
       ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(70,110,220,0.14)'
       ctx.beginPath()
@@ -75,7 +87,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       ctx.stroke()
 
       ctx.save()
-      ctx.beginPath(); ctx.rect(left, top, 360 * k, (NORTH - SOUTH) * k); ctx.clip()
+      ctx.beginPath(); ctx.rect(left, top, 360 * k, (north - south) * k); ctx.clip()
       ctx.beginPath()
       // Three times over, so what was carried off one edge comes in at the other.
       for (const turn of [-360, 0, 360]) {
@@ -127,7 +139,6 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
         ctx.font = "10px 'Share Tech Mono', monospace"
         ctx.fillText(g.name, x + 6, y - 4)
       }
-      frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
 

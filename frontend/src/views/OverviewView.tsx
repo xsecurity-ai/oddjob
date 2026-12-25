@@ -145,14 +145,15 @@ export function OverviewView({ project }: { project: string | null }) {
                    border: `1px solid ${alpha(neon.cyan, 0.3)}` }}>
           <WorldMap arcs={d.map.arcs} points={d.map.points} ghosts={d.ghosts} onPick={setSpot} />
           <Typography variant="caption" sx={{ position: 'absolute', left: 10, bottom: 8,
-            color: neon.muted, pointerEvents: 'none' }}>
+            color: '#9fb4e8', pointerEvents: 'none' }}>
             {d.map.arcs.filter((a) => a.live).length} live · {d.map.arcs.length} in the last 30 min
             {!d.map.points.length && ' · no located addresses: set up GeoIP in Site Config'}
           </Typography>
           {/* Every dot, for a keyboard or a screen reader. */}
           {d.map.points.length > 0 && (
             <TextField select size="small" label="Open a location" value=""
-              sx={{ position: 'absolute', right: 8, top: 8, width: 210 }}
+              sx={{ position: 'absolute', right: 8, top: 8, width: 210,
+                    bgcolor: 'background.paper', borderRadius: 1 }}
               onChange={(e) => setSpot(d.map.points[Number(e.target.value)])}>
               {d.map.points.map((q, i) => (
                 <MenuItem key={`${q.lat},${q.lon}`} value={i}>
