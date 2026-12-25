@@ -3814,7 +3814,8 @@ async def create_task(agent_id: int, body: TaskIn,
     # Credentials for the target this task names, when there are any.
     # Merged last so an argument the operator sent still wins over the
     # store; only web kinds read them — see CRED_TASK_KINDS.
-    if body.kind in CRED_TASK_KINDS:
+    # Never for a mission: nobody is there to decide to sign in.
+    if body.kind in CRED_TASK_KINDS and missionctx.current() is None:
         from ..credauth import auth_args_for_host
         for h in task_hosts(task_args):
             ca = await auth_args_for_host(session, pr.id, h)
@@ -4270,7 +4271,8 @@ async def create_pooled_task(body: TaskIn,
     task_args = _prepare_args(body.kind, body.args, pr)
     # Same merge as the agent-addressed path: a credential on file for
     # the target this task names goes with it.
-    if body.kind in CRED_TASK_KINDS:
+    # Never for a mission: nobody is there to decide to sign in.
+    if body.kind in CRED_TASK_KINDS and missionctx.current() is None:
         from ..credauth import auth_args_for_host
         for h in task_hosts(task_args):
             ca = await auth_args_for_host(session, pr.id, h)

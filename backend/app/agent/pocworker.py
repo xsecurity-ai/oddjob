@@ -38,7 +38,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import proofselect
@@ -103,7 +103,10 @@ async def _next(session: AsyncSession, project_id: int,
     has_poc = select(Poc.id).where(Poc.vuln_id == Vuln.id).exists()
     wanted = [Vuln.poc_requested_at.is_not(None)]
     if severities:
-        wanted.append(Vuln.severity.in_(severities))
+        # A mission's own finding is not proved unasked: the proof is a
+        # template a model writes and a Ghost runs, and may sign in.
+        wanted.append(and_(Vuln.severity.in_(severities),
+                           Vuln.mission_id.is_(None)))
     return (await session.execute(
         select(Vuln)
         .join(Target, Target.id == Vuln.target_id)

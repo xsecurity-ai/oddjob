@@ -1232,6 +1232,10 @@ class Vuln(Base, TimestampMixin):
     #: of the queue, and keeping the timestamp records that this proof
     #: exists because a person asked rather than because a floor
     #: covered it.
+    #: The unattended mission that filed this, when one did.
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+
     poc_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True)
     #: WHICH proof was asked for: `exposure` (the key is still served

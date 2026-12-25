@@ -65,6 +65,7 @@ from ..models import (
 from ..scopegate import index_for
 from ..targetshare import in_project, in_projects
 from ..timeline import record
+from . import missionctx
 from .inteltools import LOCAL_INTEL_TOOLS, IntelTools
 from .untrusted import frame
 
@@ -2537,7 +2538,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if sev not in ("critical", "high", "medium", "low", "info"):
             return {"error": "severity must be one of critical/high/medium/low/info"}
         v = Vuln(target_id=t.id, title=title[:1000], severity=sev,
-                 description=description or None)
+                 description=description or None,
+                 mission_id=missionctx.current())
         session.add(v)
         await record(session, t.id, "vuln", f"{sev.upper()}: {title}"[:400],
                      detail=description or None, actor=f"agent({user.username})")

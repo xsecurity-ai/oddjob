@@ -43,12 +43,14 @@ from .tools import Tool, build, run
 log = logging.getLogger("oddjob.missions")
 
 #: The write tools a mission may use. A list of what is allowed, so a tool
-#: added later is not handed to unattended runs by default.
+#: added later is not handed to unattended runs by default. Left out on
+#: purpose: `add_secret_finding` (a stored secret is checked against its
+#: issuer automatically), and `add_service` and `register_software` (a
+#: product or version the model asserts chooses what gets fired at a host).
 WRITE_TOOLS = frozenset({
     "task_ghost", "run_skill", "record_fact", "add_note", "add_finding",
-    "add_secret_finding", "add_service", "add_logbook_entry",
-    "add_exploration_step", "add_waf_observation", "mark_login_page",
-    "tag_items", "register_software", "run_fingerprints",
+    "add_logbook_entry", "add_exploration_step", "add_waf_observation",
+    "mark_login_page", "tag_items", "run_fingerprints",
 })
 #: Reads that release a credential or a client's traffic to whoever asks.
 NEVER_TOOLS = frozenset({"get_finding_secret", "get_test_recording"})

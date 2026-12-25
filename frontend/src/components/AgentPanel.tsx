@@ -341,7 +341,13 @@ function AgentConversations({ project, s }: {
                  flexDirection: 'column' }}>
       {project && (
         <MissionBar project={project} thread={active} configured={configured}
-          onOpen={(id) => { setSearch(''); setActive(id) }} />
+          onOpen={(id) => {
+            setSearch('')
+            // Someone else's mission may not be listed yet, and a thread
+            // that is not in the list cannot be selected.
+            void qc.refetchQueries({ queryKey: ['agent-sessions', project] })
+              .then(() => setActive(id))
+          }} />
       )}
       {/* The approval gate: a thread's held actions and its turbo
           switch, above the chat that triggered them (feat-03). */}

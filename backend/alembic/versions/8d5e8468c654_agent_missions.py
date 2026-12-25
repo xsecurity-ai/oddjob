@@ -56,17 +56,19 @@ def upgrade() -> None:
         op.create_index(
             "uq_agent_missions_active", "agent_missions", ["project_id"], unique=True,
             postgresql_where=sa.text("status IN ('running', 'waiting', 'paused')"))
-    cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("agent_tasks")}
-    if "mission_id" not in cols:
-        op.add_column("agent_tasks", sa.Column("mission_id", sa.Integer(), nullable=True))
-        op.create_foreign_key(
-            "fk_agent_tasks_mission_id", "agent_tasks", "agent_missions",
-            ["mission_id"], ["id"], ondelete="SET NULL")
-        op.create_index("ix_agent_tasks_mission_id", "agent_tasks", ["mission_id"])
+    for table in ("agent_tasks", "vulns"):
+        cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+        if "mission_id" not in cols:
+            op.add_column(table, sa.Column("mission_id", sa.Integer(), nullable=True))
+            op.create_foreign_key(
+                f"fk_{table}_mission_id", table, "agent_missions",
+                ["mission_id"], ["id"], ondelete="SET NULL")
+            op.create_index(f"ix_{table}_mission_id", table, ["mission_id"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_agent_tasks_mission_id", table_name="agent_tasks")
-    op.drop_constraint("fk_agent_tasks_mission_id", "agent_tasks", type_="foreignkey")
-    op.drop_column("agent_tasks", "mission_id")
+    for table in ("agent_tasks", "vulns"):
+        op.drop_index(f"ix_{table}_mission_id", table_name=table)
+        op.drop_constraint(f"fk_{table}_mission_id", table, type_="foreignkey")
+        op.drop_column(table, "mission_id")
     op.drop_table("agent_missions")

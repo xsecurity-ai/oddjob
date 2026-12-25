@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import ipaddress
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,6 +33,41 @@ TASK_KINDS = frozenset({
     "httpx", "testssl", "gobuster", "vhost",
 })
 TASK_ARGS = frozenset({"targets", "ports"})
+
+#: A name or address with an optional port. It starts with a letter, digit or
+#: bracket, so it cannot be read as a scanner's option.
+_HOSTPORT = re.compile(
+    r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.-]*)(:[0-9]{1,5})?")
+
+
+def _bare_target(t: object) -> bool:
+    """Only somewhere to look. A URL's userinfo, path and query are all
+    places to put a login the model made up, so none is accepted."""
+    if not isinstance(t, str):
+        return False
+    scheme, sep, rest = t.partition("://")
+    if sep:
+        return (scheme.lower() in ("http", "https")
+                and _HOSTPORT.fullmatch(rest.removesuffix("/")) is not None)
+    if _HOSTPORT.fullmatch(t):
+        return True
+    try:
+        ipaddress.ip_network(t, strict=False)
+    except ValueError:
+        return False
+    return "%" not in t      # an IPv6 zone is free text
+
+
+def _bad_args(args: dict) -> str | None:
+    targets = args.get("targets", [])
+    if isinstance(targets, str):
+        targets = [t for t in re.split(r"[\s,]+", targets) if t]
+    if not isinstance(targets, list) or not all(_bare_target(t) for t in targets):
+        return ("a mission target is a host, address, range or bare "
+                "http(s)://host[:port], with no user, path or query")
+    if not re.fullmatch(r"[0-9, -]*", str(args.get("ports") or "")):
+        return "a mission's `ports` is numbers, commas and ranges"
+    return None
 
 @dataclass(frozen=True)
 class Turn:
@@ -106,6 +143,8 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
     if extra := set(args or {}) - TASK_ARGS:
         return (f"a mission may only give `targets` and `ports`, not "
                 f"{', '.join(sorted(extra))}.")
+    if why := _bad_args(args or {}):
+        return why
     if why := await halted(session, turn, lock=True):
         return f"not queued: {why}"
     return None

@@ -21,9 +21,18 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from sqlalchemy import select  # noqa: E402
 
 from app.agent import missionctx, missions  # noqa: E402
+from app.agent.pocworker import _next  # noqa: E402
 from app.agent.providers import Reply, Step  # noqa: E402
+from app.credauth import auth_args_for_host  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import AgentMission, AgentTask, Approval, utcnow  # noqa: E402
+from app.models import (  # noqa: E402
+    AgentMission,
+    AgentTask,
+    Approval,
+    Project,
+    Vuln,
+    utcnow,
+)
 from app.routers.agents import _claim, _requeue_rest  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
@@ -129,6 +138,9 @@ async def tasks(mid):
 
 
 async def main():
+    async with SessionLocal() as s:
+        v_project = (await s.execute(
+            select(Project.id).where(Project.code == "ACME"))).scalar_one()
     print("== starting ==")
     st, _ = start()
     check("refused with no model configured", st == 422, st)
@@ -287,6 +299,65 @@ async def main():
         row = await s.get(AgentMission, mid)
         row.lease_owner = row.lease_until = None
         await s.commit()
+
+    print("== no route to a login ==")
+    st, m = start()
+    mid = m["id"]
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner, row.lease_until = "me", utcnow() + missions.LEASE
+        await s.commit()
+        with missionctx.active(missionctx.Turn(mid, "me", row.session_id)):
+            for bad in ("http://root:guess@198.51.100.7/", "root@198.51.100.7",
+                        "http://198.51.100.7/login?user=a&password=b",
+                        "https://198.51.100.7/admin", "ftp://198.51.100.7",
+                        "--script=ftp-brute"):
+                why = await missionctx.refusal(s, "vhost", {"targets": [bad]})
+                check(f"target refused: {bad}", why is not None)
+            for good in ("198.51.100.7", "198.51.100.0/28", "a.acme.example:8443",
+                         "https://a.acme.example/", "[2001:db8::1]:443", "2001:db8::1"):
+                why = await missionctx.refusal(s, "httpx", {"targets": [good]})
+                check(f"target accepted: {good}", why is None, why)
+            check("ports stay numbers", await missionctx.refusal(
+                s, "portscan", {"targets": [], "ports": "80 --script x"}))
+        await s.rollback()
+
+    st_, _ = call("/api/targets?project=ACME", "POST", {"host": "198.51.100.30"},
+                  token=ADMIN)
+    check("a target to work on", st_ == 201, st_)
+    st_, _ = call("/api/credentials?project=ACME", "POST",
+                  {"host": "198.51.100.30", "username": "tester",
+                   "secret": "synthetic-only", "kind": "password"}, token=ADMIN)
+    check("a credential is on file for the host", st_ == 201, st_)
+    async with SessionLocal() as s:
+        check("which a person's task would carry",
+              bool(await auth_args_for_host(s, v_project, "198.51.100.30")))
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner = row.lease_until = None
+        await s.commit()
+    SCRIPT.append([("task_ghost", {"kind": "httpx", "targets": "198.51.100.30"}),
+                   ("add_finding", {"host": "198.51.100.30", "title": "mission made",
+                                    "severity": "critical"})])
+    await step(mid)
+    queued = await tasks(mid)
+    check("a mission's task carries no stored credential",
+          len(queued) == 1 and set(json.loads(queued[0].args)) == {"targets"},
+          [t.args for t in queued])
+    check("no secret or software tools",
+          not SEEN["tools"] & {"add_secret_finding", "add_service",
+                               "register_software"}, SEEN["tools"])
+    async with SessionLocal() as s:
+        v = (await s.execute(select(Vuln).where(Vuln.title == "mission made"))).scalar_one()
+        check("its finding is marked", v.mission_id == mid, v.mission_id)
+        check("and is not proved unasked",
+              await _next(s, v_project, ("critical",)) is None)
+        v.poc_requested_at = utcnow()
+        await s.flush()
+        check("until a person asks",
+              (await _next(s, v_project, ("critical",))) is not None)
+        await s.rollback()
+    call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
 
     print("== budgets and restarts ==")
     st, m = start(max_turns=1)

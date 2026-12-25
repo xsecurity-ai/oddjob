@@ -16,7 +16,7 @@ const COLOR: Record<Mission['status'], string> = {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Start, watch and stop the agent's missions on this project. The bar
- *  shows the live one, or the one that wrote the chat in view. */
+ *  shows the live one, else the one that wrote the chat in view. */
 export function MissionBar({ project, thread, configured, onOpen }: {
   project: string
   thread: number | null
@@ -57,7 +57,8 @@ export function MissionBar({ project, thread, configured, onOpen }: {
   })
 
   const live = missions.data?.find((m) => m.active)
-  const shown = missions.data?.find((m) => m.thread === thread) ?? live
+  // The live one first: its Watch and Stop must be reachable from any chat.
+  const shown = live ?? missions.data?.find((m) => m.thread === thread)
   const failed = missions.error ?? stop.error
 
   return (
