@@ -1,0 +1,143 @@
+"""Task listings do not give out the credentials a task was sent with.
+
+The ghost gets the stored arguments unchanged; every listing, detail and
+response meant for a person or a model gets a masked copy (app/redact.py).
+"""
+import base64
+import json
+import os
+import urllib.error
+import urllib.request
+
+from app import redact
+
+BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
+ok = fail = 0
+
+
+def check(label, cond, extra=""):
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  PASS  {label}")
+    else:
+        fail += 1
+        print(f"  FAIL  {label} {extra}")
+
+
+def call(p, m="GET", b=None, token=None, key=None):
+    r = urllib.request.Request(BASE + p, method=m)
+    if b is not None:
+        r.data = json.dumps(b).encode()
+        r.add_header("Content-Type", "application/json")
+    if token:
+        r.add_header("Authorization", f"Bearer {token}")
+    if key:
+        r.add_header("X-Ghost-Key", key)
+    try:
+        with urllib.request.urlopen(r, timeout=60) as x:
+            raw = x.read()
+            return x.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()[:300]
+
+
+print("== the helper ==")
+for label, sample, secret in (
+        ("escaped tab after a header name", r"Authorization:\tBearer synthetic-token-1",
+         "synthetic-token-1"),
+        ("quoted cookie value", 'Set-Cookie: sid="synthetic-cookie-2"; Path=/',
+         "synthetic-cookie-2"),
+        ("header inside a JSON string",
+         json.dumps({"e": "Authorization:\tBearer synthetic-token-3\nHost: x"}),
+         "synthetic-token-3"),
+        ("name/value header",
+         json.dumps([{"name": "Authorization", "value": "Bearer synthetic-token-4"}]),
+         "synthetic-token-4"),
+        ("broken-off JSON", r'{"r": "GET /\r\nCookie: a=\"synthetic-cookie-5\"\r\nHost: x',
+         "synthetic-cookie-5")):
+    check(label, secret not in redact.text(sample), redact.text(sample))
+for line in ("sid=synthetic-cookie-6; theme=dark", 'sid="synthetic-cookie-6"'):
+    known = redact.ordered(redact.forms(line, kind="cookie"))
+    jar = json.dumps({"name": "sid", "value": "synthetic-cookie-6"})
+    check("a username-less cookie is found in a JSON jar",
+          "synthetic-cookie-6" not in redact.text(jar, known), redact.text(jar, known))
+
+PASSWORD = "Stored-Pass-7731"
+COOKIE = "sess-cookie-value-5521"
+TOKEN = "operator-token-value-9912"
+BASIC = base64.b64encode(f"svc:{PASSWORD}".encode()).decode()
+SECRETS = (PASSWORD, COOKIE, TOKEN, BASIC)
+
+
+def leaked(doc):
+    text = json.dumps(doc, default=str)
+    return [s for s in SECRETS if s in text]
+
+
+admin = call("/api/auth/setup", "POST",
+             {"username": "root", "password": "root-password-1"})[1]["access_token"]
+call("/api/projects", "POST", {"code": "MASK", "name": "Masking"}, token=admin)
+call("/api/projects/MASK/scope", "POST", {"lines": ["app.acme.example"]}, token=admin)
+call("/api/targets?project=MASK", "POST", {"host": "app.acme.example"}, token=admin)
+st, _ = call("/api/credentials?project=MASK", "POST",
+             {"host": "app.acme.example", "username": "svc", "secret": PASSWORD,
+              "kind": "password"}, token=admin)
+check("credential stored", st == 201, st)
+call("/api/credentials?project=MASK", "POST",
+     {"host": "app.acme.example", "username": "sid", "secret": COOKIE,
+      "kind": "cookie"}, token=admin)
+
+_, made = call("/api/ghosts?project=MASK", "POST", {"name": "mask-ghost"}, token=admin)
+KEY = made["callback_key"]
+AID = made["agent"]["id"]
+BEAT = {"platform": "linux", "arch": "amd64", "version": "test",
+        "hostname": "box", "privileged": True, "tools": {"katana": "1.1.0"}}
+call("/api/ghosts/register", "POST", BEAT, key=KEY)
+
+st, task = call(f"/api/ghosts/{AID}/tasks?project=MASK", "POST",
+                {"kind": "katana",
+                 "args": {"targets": ["app.acme.example"],
+                          "extra_header_note": f"Authorization: Bearer {TOKEN}"}},
+                token=admin)
+check("task queued", st == 201, f"{st} {task}")
+TID = task["id"]
+check("create response is masked", not leaked(task), leaked(task))
+check("header names survive",
+      any(h.startswith("Authorization: ") for h in task["args"].get("headers", [])),
+      task["args"])
+check("ordinary arguments survive",
+      task["args"]["targets"] == ["app.acme.example"], task["args"])
+
+for path in ("/api/ghosts/queue?project=MASK",
+             f"/api/ghosts/{AID}/tasks?project=MASK",
+             "/api/ghosts/tasks?project=MASK",
+             f"/api/ghosts/tasks/{TID}?project=MASK"):
+    st, doc = call(path, token=admin)
+    check(f"masked: {path.split('?')[0]}", st == 200 and not leaked(doc),
+          f"{st} {leaked(doc) if st == 200 else doc}")
+
+st, beat = call("/api/ghosts/heartbeat", "POST", BEAT, key=KEY)
+sent = [t for t in (beat or {}).get("tasks", []) if t.get("id") == TID]
+check("the ghost still gets the real arguments",
+      bool(sent) and PASSWORD in json.dumps(sent[0]) and COOKIE in json.dumps(sent[0]),
+      beat)
+
+call(f"/api/ghosts/tasks/{TID}/start", "POST", {}, key=KEY)
+echo = f"401 while sending Basic {BASIC} and sid={COOKIE}; password {PASSWORD}"
+call(f"/api/ghosts/tasks/{TID}/result", "POST",
+     {"exit_code": 1, "output": echo, "stderr": echo, "error": echo, "summary": echo},
+     key=KEY)
+for path in (f"/api/ghosts/tasks/{TID}?project=MASK",
+             f"/api/ghosts/{AID}/tasks?project=MASK",
+             "/api/ghosts/tasks?project=MASK",
+             "/api/ghosts/queue?project=MASK"):
+    st, doc = call(path, token=admin)
+    check(f"echoed secrets masked: {path.split('?')[0]}",
+          st == 200 and not leaked(doc), f"{st} {leaked(doc) if st == 200 else doc}")
+
+st, again = call(f"/api/ghosts/tasks/{TID}/retry?project=MASK", "POST", {}, token=admin)
+check("retry response is masked", st in (200, 409) and not leaked(again), f"{st} {again}")
+
+print(f"\n{ok} passed, {fail} failed")
+raise SystemExit(1 if fail else 0)

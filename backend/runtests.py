@@ -60,6 +60,7 @@ PG_IMAGE = os.environ.get("ODDJOB_TEST_PG_IMAGE", "postgres:18-alpine")
 # already listening — a dev server, say — and the run then reports failures
 # that belong to a different database entirely.
 SUITES = [
+    "tests/taskmasktest.py",
     "tests/apitest.py",
     # A real server and MCP: the desktop recorder over HTTP and the three
     # recording tools, including finish+save as the dialog sends them.

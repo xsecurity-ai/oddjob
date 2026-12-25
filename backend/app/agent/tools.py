@@ -37,7 +37,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, logbook, ranking, trafficcrypto
+from .. import assetsearch, dnsrecords, logbook, ranking, redact, trafficcrypto
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
@@ -1695,7 +1695,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 imp = None
         out = {"id": t.id, "kind": t.kind, "status": t.status,
                "agent": a.name if a else None,
-               "summary": t.summary, "error": t.error,
+               "summary": redact.note(t.summary, t.args),
+               "error": redact.note(t.error, t.args),
                "needs_decision": bool(imp and imp.get("needs_decision")),
                "unknown_hosts": [u.get("host") for u in
                                  (imp or {}).get("unknown_hosts", [])]}

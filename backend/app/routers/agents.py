@@ -80,6 +80,7 @@ from .. import (
     proxyhub,
     proxypolicy,
     proxytunnel,
+    redact,
     roe,
     scopegate,
     secretcrypto,
@@ -1276,14 +1277,17 @@ def _task_out(t: AgentTask, code: str) -> TaskOut:
     replay = t.kind == browserkinds.REPLAY
     return TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
-        args=browserkinds.task_args(t.kind, j(t.args) or {}), status=t.status,
-        summary=browserkinds.task_note(t.status, t.summary) if replay else t.summary,
+        args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
+        status=t.status,
+        summary=(browserkinds.task_note(t.status, t.summary) if replay
+                 else redact.note(t.summary, t.args)),
         exit_code=t.exit_code,
-        error=browserkinds.task_note(t.status, t.error) if replay else t.error,
+        error=(browserkinds.task_note(t.status, t.error) if replay
+               else redact.note(t.error, t.args)),
         region=t.region,
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
-        import_result=j(t.import_result), created_at=t.created_at,
+        import_result=redact.result(j(t.import_result), t.args), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at,
         cancel_requested_at=t.cancel_requested_at,
         cancel_acked_at=t.cancel_acked_at)
@@ -4335,11 +4339,11 @@ def _subject(kind: str, args: dict) -> str:
     args = browserkinds.task_args(kind, args)
     for key in ("domain", "url", "dest_url", "host"):
         if args.get(key):
-            return str(args[key])
+            return redact.text(str(args[key]))
     for key in ("targets", "domains", "urls"):
         v = args.get(key)
         if isinstance(v, list) and v:
-            head = ", ".join(str(x) for x in v[:3])
+            head = ", ".join(redact.text(str(x)) for x in v[:3])
             return head + (f" and {len(v) - 3} more" if len(v) > 3 else "")
     if kind == "install":
         return ", ".join(str(x) for x in (args.get("tools") or [])) or "tools"
@@ -4498,7 +4502,7 @@ async def list_queue(limit: int = Query(200, le=1000),
         args = json.loads(t.args) if t.args else {}
         out.append(QueuedOut(
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
-            args=args, agent_id=t.agent_id,
+            args=redact.args(args), agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             region=t.region, requested_by=who.get(t.requested_by),
             created_at=t.created_at, status=t.status,
@@ -4728,7 +4732,7 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             created_at=t.created_at, started_at=t.started_at,
             finished_at=t.finished_at,
             notes=(browserkinds.task_note(t.status, t.error)
-                   if t.kind == browserkinds.REPLAY else t.error),
+                   if t.kind == browserkinds.REPLAY else redact.note(t.error, t.args)),
             requested_by=who.get(t.requested_by),
             has_output=has_output,
             import_as=t.import_as))
@@ -4843,14 +4847,15 @@ async def task_detail(task_id: int,
         created_at=t.created_at, started_at=t.started_at,
         finished_at=t.finished_at,
         notes=(browserkinds.task_note(t.status, t.error)
-               if t.kind == browserkinds.REPLAY else t.error),
+               if t.kind == browserkinds.REPLAY else redact.note(t.error, t.args)),
         requested_by=requested_by,
         has_output=bool((t.output or "").strip()),
         import_as=t.import_as,
         priority=level_name(t.priority),
         output=(browserkinds.task_output(t.output, args)
-                if t.kind == browserkinds.REPLAY else t.output or ""),
-        import_result=import_result)
+                if t.kind == browserkinds.REPLAY
+                else redact.note(t.output, t.args) or ""),
+        import_result=redact.result(import_result, t.args))
 
 
 @router.post("/tasks/{task_id}/retry", response_model=TaskRow)
@@ -4890,7 +4895,7 @@ async def retry_task(task_id: int,
         state="awaiting", raw_status="queued", attempts=0,
         created_at=t.created_at,
         notes=(browserkinds.task_note(t.status, t.error)
-               if t.kind == browserkinds.REPLAY else t.error),
+               if t.kind == browserkinds.REPLAY else redact.note(t.error, t.args)),
         priority=level_name(t.priority))
 
 

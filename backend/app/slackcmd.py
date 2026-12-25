@@ -36,6 +36,7 @@ import logging
 
 import httpx
 
+from . import redact
 from .db import SessionLocal
 
 log = logging.getLogger("oddjob.slackcmd")
@@ -1112,7 +1113,7 @@ def _task_subject(kind: str, args: str | None) -> str:
         or ([one] if one else [])
     if not targets:
         return "-"
-    first = str(targets[0])[:80]
+    first = redact.text(str(targets[0]))[:80]
     return first + (f" (+{len(targets) - 1})" if len(targets) > 1 else "")
 
 
@@ -1250,7 +1251,7 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
             return f"No failed tasks in *{pr.code}* in the last {hours} h."
         lines = [f"*Failed in {pr.code}, last {hours} h:* {total}"]
         for t, text in page:
-            err = text.strip().splitlines()
+            err = (redact.note(text, t.args) or "").strip().splitlines()
             last = err[-1][:160] if err else "no error recorded"
             lines.append(f"• {row(t)} · {_task_age(t.finished_at, now)} ago · _{last}_")
         return "\n".join(_cap(lines, total))
