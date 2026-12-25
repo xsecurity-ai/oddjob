@@ -82,7 +82,9 @@ def why_unconfirmed(poc: Poc | None) -> str | None:
         return None
     if poc.validated_at is None:
         return "written, not run yet"
-    return poc.verdict or VERDICTS.get(poc.exit_code or 2, "could not test")
+    # The verdict's first words only. The rest is what the run said, which
+    # listings show to readers who may not see it; `PocDetail.verdict` has it.
+    return VERDICTS.get(poc.exit_code or 2, "could not test")
 
 
 async def apply_result(session: AsyncSession, poc_id: int,
@@ -150,7 +152,6 @@ async def apply_result(session: AsyncSession, poc_id: int,
             key=f"poc-task:{task_id}", source="ghost", actor=actor,
             action=f"PoC run: {poc.title}"[:logbook.ACTION_MAX],
             outcome={0: "success", 1: "failure", 2: "inconclusive"}[code],
-            technique="poc", detail=poc.verdict, poc_id=poc.id,
-            task_id=task_id, vuln_id=poc.vuln_id,
-            url=poc.target_url or None)
+            technique="poc", detail=VERDICTS[code], poc_id=poc.id,
+            task_id=task_id, vuln_id=poc.vuln_id)
     return poc

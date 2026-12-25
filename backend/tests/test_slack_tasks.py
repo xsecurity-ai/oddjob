@@ -146,7 +146,9 @@ async def test_subject_of_every_argument_shape(db):
                                  ("replay", {"dest_url": "https://r.example/x"}),
                                  ("replay", {"host": "h.example"}))))
     out = await run(db, "queue")
-    assert "d.example" in out and "https://r.example/x" in out and "h.example" in out
+    # Whole subjects. A URL is cut to where it goes: a token can ride in a path.
+    subjects = sorted(line.split(" · ")[2] for line in out.splitlines() if " · " in line)
+    assert subjects == ["-", "a.example (+1)", "d.example", "h.example", "https://r.example"]
 
 
 async def test_ghost_names_with_spaces_and_duplicates(db):

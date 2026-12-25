@@ -34,6 +34,7 @@ from .. import (
     assetscan,
     assetsearch,
     assetwork,
+    redact,
     roe,
     takeover,
     trafficcrypto,
@@ -50,6 +51,7 @@ from ..importers.burphistory import REQ_CAP, RESP_CAP
 from ..importers.model import scrub
 from ..loginforms import looks_like_login
 from ..models import (
+    ROLE_ORDER,
     Agent,
     AgentTask,
     FindingSecret,
@@ -75,6 +77,7 @@ from ..schemas import (
 from ..scopegate import assert_allowed
 from ..security import (
     assert_role_for_target,
+    effective_role,
     get_current_user,
     require_project,
     visible_project_ids,
@@ -627,6 +630,9 @@ class ReplayOut(BaseModel):
     #: listener: state, why, and what arrived. Null when none was asked
     #: for, or the ghost has not reported yet.
     callback: dict | None = None
+    #: A replayed request is free to hold a credential, so what came back is
+    #: withheld from read-only users and models (app/redact.py).
+    sensitive: bool = True
 
 
 def wire_form(raw: str) -> str:
@@ -1147,6 +1153,9 @@ async def replay_status(task_id: int,
         doc = None
     if isinstance(doc, dict) and isinstance(doc.get("callback"), dict):
         cb = doc["callback"]
+    role = await effective_role(session, user, t.project_id)
+    if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
+        web, cb, err = None, None, redact.MASK if err else None
     return ReplayOut(
         task_id=t.id,
         agent=ghost.name if ghost else "(no agent)",

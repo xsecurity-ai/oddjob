@@ -6,17 +6,21 @@ exact strings a stored credential can appear as, and only then match header
 shapes in free text.
 
 Tasks take the first way. Their arguments are shown from an allowlist, and
-the output of a task that was sent with credentials is not shown at all to a
-read-only user or a model. Nothing here tries to find a secret inside it.
+what a task says back is not shown to a read-only user or a model unless its
+kind and arguments are provably plain. Nothing here tries to decide whether a
+credential is in them.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 import json
 import re
 from typing import Any
 from urllib.parse import urlsplit
+
+from . import browserkinds, katanaargs, nmapscripts
 
 MASK = "[withheld]"
 
@@ -142,55 +146,124 @@ SHOWN_ARGS = {
     "language", "region", "resolver", "resolvers", "rate", "field_scope",
     "page_load_strategy", "addressed_to", "basis",
 }
-#: Arguments that mean the task was sent with something to sign in with.
-_SIGNS_IN = SECRET_NAMES | {"headers", "raw_b64", "username"}
-_FLAG = re.compile(r"(?:^|\s)(?:-H|-u|--header|--user|--cookie)(?:[\s=]|$)")
+#: The argument names that say where a task goes.
+_PLACES = {"target", "targets", "domain", "domains", "url", "urls", "dest_url",
+           "host", "hosts"}
 
 
-def carries(args: Any) -> bool:
-    """Whether a task was sent with credentials, so what it says back may
-    repeat them. Takes the stored JSON or the decoded arguments."""
-    if isinstance(args, str):
-        if args.lstrip()[:1] in ("{", "["):
-            try:
-                return carries(json.loads(args))
-            except ValueError:
-                pass
-        return bool(_NAMED.search(args) or _USERINFO.search(args) or _FLAG.search(args))
-    if isinstance(args, dict):
-        return any(v and (str(k).lower() in _SIGNS_IN or carries(v))
-                   for k, v in args.items())
-    if isinstance(args, list):
-        return any(carries(v) for v in args)
-    return False
+def _is_network(value: str) -> bool:
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    return True
 
 
-def _place(value: str, origin_only: bool) -> str:
+#: The kinds whose arguments can prove a task was sent with nothing but where to
+#: go. A proof, a replayed request, a browser, a shell, a secret check, a
+#: source scan and amass (given API keys at hand-over) are not among them, and
+#: neither is a kind added later until somebody puts it here.
+_PLAIN_KINDS = {"nmap", "masscan", "portscan", "gobuster", "vhost", "katana",
+                "screenshot", "nuclei", "nuclei_tech", "nuclei_confirm",
+                "nuclei_dast", "httpx", "dnsx", "testssl", "nslookup", "reverse_ip"}
+#: A bare name or address, or an http(s) origin. No userinfo, path or query.
+_ORIGIN = re.compile(
+    r"(?i)(?P<scheme>https?://)?(?P<host>\[[0-9a-f:.]+\]|[a-z0-9_][a-z0-9_.-]*)"
+    r"(?::\d{1,5})?/?")
+_PORTS = re.compile(r"(?:[TUS]:)?\d{1,5}(?:-\d{1,5})?(?:,(?:[TUS]:)?\d{1,5}(?:-\d{1,5})?)*")
+#: Switches and counts: the scanner defaults stored on a task.
+_NUMBERS = set(katanaargs.DEFAULTS) | {
+    "aggressive", "scheme_inferred", "host_discovery", "headless", "max_domain_pages",
+    "max_spec_endpoints", "rate", "timeout_seconds", "addressed_to"}
+#: Arguments that pick from a fixed list.
+_WORDS = {
+    "scripts": set(nmapscripts.MODES),
+    "technique": {"syn", "connect", "tcp", "udp"},
+    "profile": {"quick"},
+    "field_scope": {"rdn", "fqdn"},
+    "headless": {"off", "false", "standard", "on", "true", "headless", "hybrid"},
+}
+
+
+def _origin(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    if "://" not in value and _is_network(value):
+        return True
+    return bool(_ORIGIN.fullmatch(value))
+
+
+def _plain(name: str, value: Any) -> bool:
+    """Whether one argument is provably nothing to sign in with."""
+    if value is None or value is False or value == "" or value == [] or value == {}:
+        return True
+    if name in _PLACES:
+        return all(map(_origin, value if isinstance(value, list) else [value]))
+    if name in ("ports", "port", "store_port"):
+        return isinstance(value, int) or (isinstance(value, str)
+                                          and bool(_PORTS.fullmatch(value)))
+    if isinstance(value, int | float):
+        return name in _NUMBERS
+    return isinstance(value, str) and value.lower() in _WORDS.get(name, ())
+
+
+def sensitive(kind: str | None, args: Any) -> bool:
+    """Whether what a task says back is withheld from read-only users and
+    models: true unless its kind and every argument are provably plain. Takes
+    the stored JSON or the decoded arguments."""
+    if isinstance(args, str) or args is None:
+        try:
+            args = json.loads(args or "{}")
+        except ValueError:
+            return True
+    if kind not in _PLAIN_KINDS or not isinstance(args, dict):
+        return True
+    return not all(_plain(str(k), v) for k, v in args.items())
+
+
+def _place(value: str, origin_only: bool = False) -> str:
     """A target or URL without userinfo, query or fragment -- and without its
-    path either when the task signs in, since a token can ride in any of them."""
+    path either when asked, since a token can ride in any of them."""
     if "://" not in value:
-        return value.rsplit("@", 1)[-1].split("?", 1)[0]
+        value = value.rsplit("@", 1)[-1].split("?", 1)[0].split("#", 1)[0]
+        if origin_only and not _is_network(value):
+            value = value.split("/", 1)[0]
+        return value
     try:
         u = urlsplit(value)
     except ValueError:
         return MASK
-    host = u.netloc.rsplit("@", 1)[-1]
-    return f"{u.scheme}://{host}" + ("" if origin_only else u.path)
+    return f"{u.scheme}://{u.netloc.rsplit('@', 1)[-1]}" + ("" if origin_only else u.path)
+
+
+def cut(subject: str | None) -> str | None:
+    """A task's subject cut to where it goes, for a sensitive task."""
+    if subject and ("/" in subject or "@" in subject):
+        return _place(subject, True)
+    return subject
+
+
+def origins(shown: dict) -> dict:
+    """Shown arguments with every target and URL cut to where it goes."""
+    return {k: ([cut(v) if isinstance(v, str) else v for v in value]
+                if isinstance(value, list) else
+                cut(value) if isinstance(value, str) else value)
+            if str(k).lower() in _PLACES else value
+            for k, value in shown.items()}
 
 
 def args(raw: Any) -> dict:
     """A task's arguments as they are shown."""
     if not isinstance(raw, dict):
         return {}
-    signed = carries(raw)
 
-    def shown(value: Any) -> Any:
+    def shown(value: Any, place: bool) -> Any:
         if value is None or isinstance(value, bool | int | float):
             return value
         if isinstance(value, str):
-            return text(_place(value, signed))
+            return text(_place(value) if place else value)
         if isinstance(value, list):
-            return [shown(v) for v in value]
+            return [shown(v, place) for v in value]
         return MASK
 
     out: dict = {}
@@ -198,23 +271,79 @@ def args(raw: Any) -> dict:
         name = str(key).lower()
         if value and name == "headers":
             lines = ([f"{k}: {v}" for k, v in value.items()] if isinstance(value, dict)
-                     else value.splitlines() if isinstance(value, str) else value)
-            out[key] = [f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
-                        for h in lines]
+                     else value.splitlines() if isinstance(value, str)
+                     else value if isinstance(value, list) else None)
+            # Nothing validates the shape; an odd one is withheld whole.
+            out[key] = MASK if lines is None else [
+                f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
+                for h in lines]
         elif name in SHOWN_ARGS or value is None or isinstance(value, bool | int | float):
-            out[key] = shown(value) if name not in SECRET_NAMES or not value else MASK
+            out[key] = (shown(value, name in _PLACES)
+                        if name not in SECRET_NAMES or not value else MASK)
         else:
             out[key] = MASK if value else value
     return out
 
 
-#: The parts of a task that repeat what a tool said.
-_SAID = ("notes", "summary", "error", "output", "import_result")
+#: What of a sensitive task may still be shown. An allowlist, so a
+#: new field that repeats what the tool said is withheld without anybody
+#: remembering to add it here. Numbers, booleans and dates are always kept.
+_KEPT = {
+    "id", "task_id", "kind", "state", "raw_status", "status", "subject", "args",
+    "agent", "agent_id", "agent_name", "priority", "priority_level", "created_at",
+    "started_at", "finished_at", "cancel_requested_at", "cancel_acked_at",
+    "requested_by", "region", "import_as", "project_code", "was", "note",
+}
 
 
-def model_view(row: dict) -> dict:
-    """A task row for a model: nothing a signed-in tool said."""
-    if not isinstance(row, dict) or not row.get("sensitive"):
-        return row
-    return {k: (None if k == "import_result" else MASK) if k in _SAID and v else v
-            for k, v in row.items()}
+def hide(row: dict) -> dict:
+    """A task row (or anything derived from one) without what the tool said."""
+    out: dict = {}
+    for key, value in row.items():
+        if key == "args" and isinstance(value, dict):
+            out[key] = origins(value)
+        elif key == "subject" and isinstance(value, str):
+            out[key] = cut(value)
+        elif key in _KEPT or not isinstance(value, str | list | dict) or not value:
+            out[key] = value
+        elif isinstance(value, str):
+            out[key] = MASK
+        else:
+            out[key] = [] if isinstance(value, list) else None
+    # A sign-in check's receipt is rebuilt field by field from booleans,
+    # bounded numbers and fixed words, so it is plain whatever the run said.
+    if row.get("kind") == "browser_replay" and row.get("output"):
+        receipt = browserkinds.agent_result(row["output"])
+        out["output"] = json.dumps(receipt) if receipt else MASK
+    said = row.get("import_result")
+    if isinstance(said, dict):
+        out["needs_decision"] = bool(said.get("needs_decision"))
+    return out
+
+
+def for_model(payload: Any) -> Any:
+    """Anything about to be handed to a model, with every row marked
+    `sensitive` hidden, however deeply it sits."""
+    if isinstance(payload, list):
+        return [for_model(v) for v in payload]
+    if isinstance(payload, dict):
+        if payload.get("sensitive"):
+            return hide(payload)
+        if payload.get("proof_sensitive"):
+            return proof(payload)
+        if payload.get("output_sensitive") and payload.get("detail"):
+            return {**payload, "detail": MASK}
+        return {k: for_model(v) for k, v in payload.items()}
+    return payload
+
+
+def proof(row: dict) -> dict:
+    """A proof without what running it said. Its title, state, exit code and
+    the text a person wrote stay."""
+    out = dict(row)
+    for key in ("verdict", "target_url"):
+        if out.get(key):
+            out[key] = MASK
+    if isinstance(out.get("last_run"), dict):
+        out["last_run"] = hide(out["last_run"])
+    return out

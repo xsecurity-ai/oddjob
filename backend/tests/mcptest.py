@@ -1847,22 +1847,13 @@ _report(r1["task_id"], {"status": 200, "elapsed_ms": 12,
 s1 = run(M.replay_status("MCPR", r1["task_id"]))
 check("replay_status reads the answer back once it lands",
       s1.get("state") == "done" and s1.get("status_code") == 200, s1)
-check("...with the status line", s1.get("status_line") == "HTTP/1.1 200 OK", s1)
-check("...the headers, in order",
-      s1.get("headers") == [["Content-Type", "text/html"], ["X-Probe", "1"]],
-      s1.get("headers"))
-check("...a capped body excerpt that says it was cut",
-      len(s1.get("body", "")) == M.REPLAY_BODY_CAP
-      and s1.get("body_truncated") is True
-      and s1.get("body_length") == len(_body), {k: s1.get(k) for k in
-                                                ("body_length", "body_truncated")})
-check("...and the new exchange's id to read the whole of it",
-      s1.get("web_id") not in (None, _rwid), s1.get("web_id"))
-s1b = run(M.replay_status("MCPR", r1["task_id"], max_body=50))
-check("max_body narrows the excerpt",
-      len(s1b.get("body", "")) == 50 and s1b.get("body_truncated") is True)
-check("...and no callback was asked for, so none is reported",
-      s1.get("callback") is None, s1.get("callback"))
+check("...and nothing of what came back: a replay is a raw request",
+      "AAAA" not in json.dumps(s1) and not s1.get("body") and not s1.get("headers")
+      and s1.get("web_id") is None, s1)
+_full = call(f"/api/web/replays/{r1['task_id']}", token=admin)[1]
+check("...which an operator still reads on the route itself",
+      (_full.get("web") or {}).get("id") not in (None, _rwid)
+      and _full.get("sensitive") is True, _full)
 
 # By URL, with no raw at all: a plain GET is built for it, and the
 # out-of-band listener is asked for and its report read back.
@@ -1885,10 +1876,11 @@ _report(r2["task_id"], {"status": 204, "elapsed_ms": 3,
                             b"HTTP/1.1 204 No Content\r\n\r\n").decode(),
                         "callback": {"state": "absent", "proto": "tcp"}})
 s2 = run(M.replay_status("MCPR", r2["task_id"]))
-check("replay_status carries the ghost's callback report",
-      (s2.get("callback") or {}).get("state") == "absent", s2)
-check("...and an empty body is empty, not truncated",
-      s2.get("body") == "" and s2.get("body_truncated") is False, s2)
+check("replay_status withholds the ghost's callback report",
+      not s2.get("callback"), s2)
+_full = call(f"/api/web/replays/{r2['task_id']}", token=admin)[1]
+check("...which an operator still reads",
+      (_full.get("callback") or {}).get("state") == "absent", _full)
 
 r3 = run(M.replay_request(
     "MCPR", url="https://app.acme.example/x",
@@ -1959,9 +1951,13 @@ ps1 = run(M.poc_status("MCPR", pr_["poc_id"]))
 check("poc_status reports the verdict",
       ps1.get("exit_code") == 0 and "Confirmed" in (ps1.get("state") or ""), ps1)
 _lr = ps1.get("last_run") or {}
-check("...and the run's matches",
-      _lr.get("state") == "done" and _lr.get("matches") == 1
-      and _lr["hits"][0].get("matched-at") == "https://app.acme.example/", _lr)
+check("...without the run's matches",
+      _lr.get("state") == "done" and not _lr.get("hits")
+      and "https://app.acme.example" not in json.dumps(ps1), ps1)
+_full = call(f"/api/pocs/{pr_['poc_id']}?project=MCPR", token=admin)[1]
+check("...which an operator still reads",
+      (_full.get("last_run") or {}).get("hits", [{}])[0].get("matched-at")
+      == "https://app.acme.example/", _full)
 check("...without the template body in the answer", "template" not in ps1)
 # A proof run from run_poc_template reports back through the same
 # pocwork.apply_result as any other, so the log book gets its entry
