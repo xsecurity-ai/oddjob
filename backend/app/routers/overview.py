@@ -10,12 +10,14 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import geoip
 from ..db import get_session
 from ..models import (
+    DISMISSED_TRIAGE,
+    SEVERITIES,
     Agent,
     AgentTask,
     Event,
@@ -83,6 +85,14 @@ async def overview(project: str | None = None,
         .join(Target, Target.id == Vuln.target_id))
         .where(Vuln.severity.in_(("critical", "high", "medium")))
         .order_by(Vuln.id.desc()).limit(25))).all()
+    # The worst still standing, whenever it was found.
+    top = (await session.execute(on_targets(
+        select(Vuln.id, Vuln.title, Vuln.severity, Target.host, Vuln.created_at)
+        .join(Target, Target.id == Vuln.target_id))
+        .where(Vuln.triage.not_in(DISMISSED_TRIAGE))
+        .order_by(case({s: i for i, s in enumerate(SEVERITIES)}, value=Vuln.severity,
+                       else_=len(SEVERITIES)), Vuln.id.desc())
+        .limit(10))).all()
     events = (await session.execute(on_targets(
         select(Event.at, Event.kind, Event.summary, Event.actor, Target.host)
         .join(Target, Target.id == Event.target_id))
@@ -176,6 +186,8 @@ async def overview(project: str | None = None,
         "totals": totals, "triage": triage, "tasks": tasks,
         "findings": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
                      for r in findings],
+        "top": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
+                for r in top],
         "events": [dict(zip(("at", "kind", "summary", "actor", "host"), r, strict=True))
                    for r in events],
         "usage": [{"day": d.date() if d else None, "prompt": int(p or 0),
