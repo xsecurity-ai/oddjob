@@ -301,7 +301,8 @@ def args(raw: Any) -> dict:
             out[key] = (shown(value, name in _PLACES)
                         if name not in SECRET_NAMES or not value else MASK)
         else:
-            out[key] = MASK if value else value
+            # Zero is a value too; only something empty has nothing to hide.
+            out[key] = value if value in ("", [], {}) else MASK
     return out
 
 

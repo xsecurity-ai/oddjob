@@ -336,5 +336,9 @@ for url in ("https://app.acme.example?token=user@synthetic-tail",
     check(f"no userinfo left: {url[:30]}", "svc:" not in shown_url and
           ("?" in url or "synthetic" not in shown_url), shown_url)
 
+for zero in (0, 0.0):
+    check(f"an unlisted {zero!r} is masked",
+          redact.args({"pin": zero})["pin"] == redact.MASK, redact.args({"pin": zero}))
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
