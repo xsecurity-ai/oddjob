@@ -6,10 +6,14 @@ response meant for a person or a model gets a masked copy (app/redact.py).
 import base64
 import json
 import os
+import pathlib
+import sys
 import urllib.error
 import urllib.request
 
-from app import redact
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from app import redact  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -124,17 +128,43 @@ check("the ghost still gets the real arguments",
       beat)
 
 call(f"/api/ghosts/tasks/{TID}/start", "POST", {}, key=KEY)
-echo = f"401 while sending Basic {BASIC} and sid={COOKIE}; password {PASSWORD}"
+# Forms no pattern would find again: short, custom, encoded.
+echo = f"401 {BASIC} sid={COOKIE} {PASSWORD} " + base64.b64encode(PASSWORD.encode()).decode()
 call(f"/api/ghosts/tasks/{TID}/result", "POST",
-     {"exit_code": 1, "output": echo, "stderr": echo, "error": echo, "summary": echo},
-     key=KEY)
+     {"status": "failed", "exit_code": 1, "output": echo, "stderr": echo,
+      "error": echo, "summary": echo}, key=KEY)
+
+call("/api/users", "POST", {"username": "viewer", "password": "viewer-password-1",
+                           "email": "viewer@acme.example"}, token=admin)
+call("/api/projects/MASK/acl", "POST",
+     {"username": "viewer", "role": "readonly"}, token=admin)
+_, login = call("/api/auth/login", "POST",
+                {"username": "viewer", "password": "viewer-password-1"})
+viewer = (login or {}).get("access_token")
+check("a read-only user signs in", bool(viewer), login)
 for path in (f"/api/ghosts/tasks/{TID}?project=MASK",
              f"/api/ghosts/{AID}/tasks?project=MASK",
              "/api/ghosts/tasks?project=MASK",
              "/api/ghosts/queue?project=MASK"):
-    st, doc = call(path, token=admin)
-    check(f"echoed secrets masked: {path.split('?')[0]}",
-          st == 200 and not leaked(doc), f"{st} {leaked(doc) if st == 200 else doc}")
+    st, doc = call(path, token=viewer)
+    said = json.dumps(doc, default=str)
+    check(f"read-only gets nothing the tool said: {path.split('?')[0]}",
+          st == 200 and not leaked(doc) and "401" not in said, f"{st} {said[:300]}")
+st, doc = call(f"/api/ghosts/tasks/{TID}?project=MASK", token=admin)
+check("an operator still reads the output", "401" in (doc or {}).get("output", ""), doc)
+check("and the task is marked for models", doc.get("sensitive") is True, doc)
+view = redact.model_view(doc)
+check("a model gets nothing the tool said either",
+      not leaked(view) and "401" not in json.dumps(view), view)
+for label, stored in (
+        ("free-text header", {"extra": "-H 'X-Session: abc'"}),
+        ("short cookie", {"cookies": "a=b"}),
+        ("userinfo", {"targets": ["https://svc:synthetic-7@app.acme.example/"]}),
+        ("token in a query", {"url": "https://app.acme.example/?api_key=synthetic-8"}),
+        ("raw request", {"raw_b64": "R0VUIC8="})):
+    shown = json.dumps(redact.args(stored))
+    check(f"{label}: marked and not shown",
+          redact.carries(stored) and "synthetic" not in shown and "abc" not in shown, shown)
 
 st, again = call(f"/api/ghosts/tasks/{TID}/retry?project=MASK", "POST", {}, token=admin)
 check("retry response is masked", st in (200, 409) and not leaked(again), f"{st} {again}")

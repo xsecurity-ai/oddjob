@@ -1,8 +1,13 @@
 """Keep credentials out of what a person or a model is shown.
 
-One helper for every such boundary. The order of preference is: drop or
-replace a whole field by its name, then replace the exact strings a stored
-credential can appear as, and only then match header shapes in free text.
+One helper for every such boundary. The order of preference is: withhold a
+whole field or output, then replace a field by its name, then replace the
+exact strings a stored credential can appear as, and only then match header
+shapes in free text.
+
+Tasks take the first way. Their arguments are shown from an allowlist, and
+the output of a task that was sent with credentials is not shown at all to a
+read-only user or a model. Nothing here tries to find a secret inside it.
 """
 from __future__ import annotations
 
@@ -11,6 +16,7 @@ import binascii
 import json
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 MASK = "[withheld]"
 
@@ -23,7 +29,7 @@ SECRET_NAMES = {"password", "passwd", "secret", "token", "api_key", "apikey",
 # The value runs to the end of its line (real or escaped), quotes included.
 _NAMED = re.compile(
     r"(?i)((?:proxy-)?authorization|set-cookie|cookies?|x-api-key|x-auth-token|"
-    r"password|passwd|secret)((?:\\?[\"'])?(?:[ \t]|\\t)*[:=](?:[ \t]|\\t)*)"
+    r"api[_-]?key|token|password|passwd|secret)((?:\\?[\"'])?(?:[ \t]|\\t)*[:=](?:[ \t]|\\t)*)"
     r"(?:(?!\\[rn])[^\r\n])+")
 _USERINFO = re.compile(r"(://)[^/?#\s\"'\\@]+@")
 
@@ -127,73 +133,88 @@ def text(value: str, known: list[str] | None = None) -> str:
     return _USERINFO.sub(r"\1" + MASK + "@", value)
 
 
-def _headers(value: Any) -> list[str]:
-    if isinstance(value, dict):
-        return [f"{k}: {v}" for k, v in value.items()]
-    if isinstance(value, str):
-        return value.splitlines()
-    return [str(v) for v in value or []]
+#: The task arguments that are shown. Anything else -- headers, scanner
+#: flags, templates, scripts, a whole request -- is free to hold a credential.
+SHOWN_ARGS = {
+    "target", "targets", "domain", "domains", "url", "urls", "dest_url", "host",
+    "hosts", "ports", "port", "store_port", "mode", "technique", "scheme", "sni",
+    "method", "tools", "wordlist", "extensions", "strategy", "profile", "scripts",
+    "language", "region", "resolver", "resolvers", "rate", "field_scope",
+    "page_load_strategy", "addressed_to", "basis",
+}
+#: Arguments that mean the task was sent with something to sign in with.
+_SIGNS_IN = SECRET_NAMES | {"headers", "raw_b64", "username"}
+_FLAG = re.compile(r"(?:^|\s)(?:-H|-u|--header|--user|--cookie)(?:[\s=]|$)")
 
 
-def secrets_in(args: Any) -> list[str]:
-    """The secret strings a task's arguments carry, to find them elsewhere."""
-    found: set[str] = set()
-    if not isinstance(args, dict):
-        return []
-    for line in _headers(args.get("headers")):
-        found |= header_forms(line)
-    for key, value in args.items():
-        name = str(key).lower()
-        if name in SECRET_NAMES and isinstance(value, str):
-            found |= forms(value, kind="cookie" if "cookie" in name else "token")
-    raw = args.get("raw_b64")
-    if isinstance(raw, str):
-        head = _b64(raw).replace("\r\n", "\n").split("\n\n", 1)[0]
-        for line in head.splitlines()[1:]:
-            if _NAMED.search(line):
-                found |= header_forms(line.strip())
-    return ordered(found)
+def carries(args: Any) -> bool:
+    """Whether a task was sent with credentials, so what it says back may
+    repeat them. Takes the stored JSON or the decoded arguments."""
+    if isinstance(args, str):
+        if args.lstrip()[:1] in ("{", "["):
+            try:
+                return carries(json.loads(args))
+            except ValueError:
+                pass
+        return bool(_NAMED.search(args) or _USERINFO.search(args) or _FLAG.search(args))
+    if isinstance(args, dict):
+        return any(v and (str(k).lower() in _SIGNS_IN or carries(v))
+                   for k, v in args.items())
+    if isinstance(args, list):
+        return any(carries(v) for v in args)
+    return False
+
+
+def _place(value: str, origin_only: bool) -> str:
+    """A target or URL without userinfo, query or fragment -- and without its
+    path either when the task signs in, since a token can ride in any of them."""
+    if "://" not in value:
+        return value.rsplit("@", 1)[-1].split("?", 1)[0]
+    try:
+        u = urlsplit(value)
+    except ValueError:
+        return MASK
+    host = u.netloc.rsplit("@", 1)[-1]
+    return f"{u.scheme}://{host}" + ("" if origin_only else u.path)
 
 
 def args(raw: Any) -> dict:
-    """A copy of a task's arguments that is safe to show."""
+    """A task's arguments as they are shown."""
     if not isinstance(raw, dict):
         return {}
-    known = secrets_in(raw)
+    signed = carries(raw)
+
+    def shown(value: Any) -> Any:
+        if value is None or isinstance(value, bool | int | float):
+            return value
+        if isinstance(value, str):
+            return text(_place(value, signed))
+        if isinstance(value, list):
+            return [shown(v) for v in value]
+        return MASK
+
     out: dict = {}
     for key, value in raw.items():
         name = str(key).lower()
         if value and name == "headers":
-            # Any header an operator saved may be the credential, so only
-            # the names survive.
-            out[key] = [f"{h.partition(':')[0]}: {MASK}" if ":" in h else MASK
-                        for h in _headers(value)]
-        elif value and (name == "raw_b64" or name in SECRET_NAMES):
-            out[key] = MASK            # raw_b64 is a whole request, body and all
+            lines = ([f"{k}: {v}" for k, v in value.items()] if isinstance(value, dict)
+                     else value.splitlines() if isinstance(value, str) else value)
+            out[key] = [f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
+                        for h in lines]
+        elif name in SHOWN_ARGS or value is None or isinstance(value, bool | int | float):
+            out[key] = shown(value) if name not in SECRET_NAMES or not value else MASK
         else:
-            out[key] = clean(value, known)
+            out[key] = MASK if value else value
     return out
 
 
-def note(value: str | None, raw: str | None) -> str | None:
-    """A task's summary, error or output, without the secrets it was sent with.
-
-    Only the task's own secrets are replaced: a response header a tool
-    captured is evidence, and stays.
-    """
-    if not value or not raw:
-        return value
-    try:
-        known = secrets_in(json.loads(raw))
-    except (TypeError, ValueError):
-        return value
-    return replace(value, known)
+#: The parts of a task that repeat what a tool said.
+_SAID = ("notes", "summary", "error", "output", "import_result")
 
 
-def result(value: Any, raw: str | None) -> Any:
-    """`note` over every string of a parsed import result."""
-    if isinstance(value, dict):
-        return {k: result(v, raw) for k, v in value.items()}
-    if isinstance(value, list):
-        return [result(v, raw) for v in value]
-    return note(value, raw) if isinstance(value, str) else value
+def model_view(row: dict) -> dict:
+    """A task row for a model: nothing a signed-in tool said."""
+    if not isinstance(row, dict) or not row.get("sensitive"):
+        return row
+    return {k: (None if k == "import_result" else MASK) if k in _SAID and v else v
+            for k, v in row.items()}

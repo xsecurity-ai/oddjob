@@ -2938,6 +2938,14 @@ async def ghost_queue(project: str, limit: int = 100, offset: int = 0) -> Any:
     return out
 
 
+def _for_model(got: Any) -> Any:
+    """A task, or a list of them, without what a signed-in tool said."""
+    from app.redact import model_view
+    if isinstance(got, list):
+        return [model_view(r) for r in got]
+    return model_view(got) if isinstance(got, dict) else got
+
+
 @tool(agent_equivalent="list_ghost_tasks")
 async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0) -> Any:
     """Ghost tasks across the whole engagement, newest first.
@@ -2948,13 +2956,13 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0) -> A
     in the queue, which is the field worth reading first. `offset` skips the
     newest rows; `total` counts from there, at most 5,000.
     """
-    return _bare(await _req("GET", "/api/ghosts/tasks",
-                            params={"project": project, "limit": 5000,
-                                    "offset": max(0, int(offset))}),
+    return _bare(_for_model(await _req("GET", "/api/ghosts/tasks",
+                                       params={"project": project, "limit": 5000,
+                                               "offset": max(0, int(offset))})),
                  ("id", "kind", "subject", "state", "raw_status", "priority",
                   "queue_rank", "agent_id",
                   "agent_name", "attempts", "created_at", "started_at",
-                  "finished_at", "notes", "requested_by"), limit)
+                  "finished_at", "notes", "requested_by", "sensitive"), limit)
 
 
 @tool(agent_equivalent="ghost_task_status")
@@ -3018,6 +3026,7 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
         "unknown_hosts": [u.get("host") for u in imp.get("unknown_hosts", [])],
         "import_result": imp or None,
     })
+    out = _for_model({**out, "sensitive": bool(rich.get("sensitive"))})
     if row.get("kind") == "browser_replay":
         from app.browserkinds import agent_result
         detail = await _req("GET", f"/api/ghosts/tasks/{int(task_id)}", params={"project": project})
@@ -3406,8 +3415,8 @@ async def retry_ghost_task(project: str, task_id: int) -> Any:
     routing picks again — which is usually what you want when the ghost
     that failed it is the reason it failed.
     """
-    return await _req("POST", f"/api/ghosts/tasks/{task_id}/retry",
-                      params={"project": project})
+    return _for_model(await _req("POST", f"/api/ghosts/tasks/{task_id}/retry",
+                                 params={"project": project}))
 
 
 @tool(writes=True, agent_equivalent="retry_ghost_tasks")

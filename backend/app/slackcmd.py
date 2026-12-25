@@ -1106,14 +1106,14 @@ def _task_subject(kind: str, args: str | None) -> str:
         return "?"
     if not isinstance(a, dict):
         return "?"
-    a = browserkinds.task_args(kind, a)  # replay URLs are cut to their origin
+    a = redact.args(browserkinds.task_args(kind, a))  # replay URLs: origin only
     one = next((a[k] for k in ("target", "domain", "url", "dest_url", "host")
                 if a.get(k)), None)
     targets = a.get("targets") or a.get("domains") or a.get("urls") \
         or ([one] if one else [])
     if not targets:
         return "-"
-    first = redact.text(str(targets[0]))[:80]
+    first = str(targets[0])[:80]
     return first + (f" (+{len(targets) - 1})" if len(targets) > 1 else "")
 
 
@@ -1251,7 +1251,9 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
             return f"No failed tasks in *{pr.code}* in the last {hours} h."
         lines = [f"*Failed in {pr.code}, last {hours} h:* {total}"]
         for t, text in page:
-            err = (redact.note(text, t.args) or "").strip().splitlines()
+            if redact.carries(t.args):
+                text = f"{redact.MASK} see the task in Oddjob"
+            err = text.strip().splitlines()
             last = err[-1][:160] if err else "no error recorded"
             lines.append(f"• {row(t)} · {_task_age(t.finished_at, now)} ago · _{last}_")
         return "\n".join(_cap(lines, total))

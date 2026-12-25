@@ -1471,9 +1471,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.agents import list_project_tasks
         if (bad := _need_project()):
             return bad
-        return {"tasks": await _via(
+        rows = await _via(
             list_project_tasks, limit=max(1, min(int(limit), 5000)),
-            pr=project, _=user, session=session)}
+            pr=project, _=user, session=session)
+        return {"tasks": ([redact.model_view(r) for r in rows]
+                          if isinstance(rows, list) else rows)}
 
     async def feed_status() -> dict:
         from ..routers.vulnfeeds import feed_status as _fs
@@ -1695,11 +1697,11 @@ def build(session: AsyncSession, project: Project | None, user: User,
                 imp = None
         out = {"id": t.id, "kind": t.kind, "status": t.status,
                "agent": a.name if a else None,
-               "summary": redact.note(t.summary, t.args),
-               "error": redact.note(t.error, t.args),
+               "summary": t.summary, "error": t.error,
                "needs_decision": bool(imp and imp.get("needs_decision")),
                "unknown_hosts": [u.get("host") for u in
                                  (imp or {}).get("unknown_hosts", [])]}
+        out = redact.model_view({**out, "sensitive": redact.carries(t.args)})
         if t.kind == "browser_replay":
             from ..browserkinds import agent_result, task_note
             from ..scopegate import task_hosts
