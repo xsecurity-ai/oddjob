@@ -8,7 +8,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import { useQuery } from '@tanstack/react-query'
 import { req } from '../lib/api'
 import { neon, glow } from '../theme'
-import { Globe, type Arc, type Base, type Point } from '../components/Globe'
+import { WorldMap, type Arc, type Base, type Point } from '../components/WorldMap'
 
 interface Finding { id: number; title: string; severity: string; host: string; at: string }
 
@@ -141,9 +141,9 @@ export function OverviewView({ project }: { project: string | null }) {
             </Card>
           ))}
         </Box>
-        <Box sx={{ height: { xs: 360, md: 560 }, position: 'relative', borderRadius: 1,
+        <Box sx={{ height: { xs: 220, md: 460 }, position: 'relative', borderRadius: 1,
                    border: `1px solid ${alpha(neon.cyan, 0.3)}` }}>
-          <Globe arcs={d.map.arcs} points={d.map.points} ghosts={d.ghosts} onPick={setSpot} />
+          <WorldMap arcs={d.map.arcs} points={d.map.points} ghosts={d.ghosts} onPick={setSpot} />
           <Typography variant="caption" sx={{ position: 'absolute', left: 10, bottom: 8,
             color: neon.muted, pointerEvents: 'none' }}>
             {d.map.arcs.filter((a) => a.live).length} live · {d.map.arcs.length} in the last 30 min
