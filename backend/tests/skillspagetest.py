@@ -182,13 +182,20 @@ check("keeps the MCP tool's own description", by["create_project"]["mcp"][0]["de
 check("needs a sign-in", call("/api/tools").status_code == 401)
 
 print("== the overview ==")
+call(f"/api/targets?project={code}", "POST", {"host": "box.acme.example"}, admin)
+for title, severity in (("Small", "low"), ("Worst", "critical"), ("Middle", "medium")):
+    r = call(f"/api/vulns?project={code}", "POST",
+             {"host": "box.acme.example", "title": title, "severity": severity}, admin)
+    check(f"a {severity} finding is filed", r.status_code == 201, r.text)
 o = call("/api/overview", token=admin).json()
+check("top findings are worst first", [f["title"] for f in o["top"]]
+      == ["Worst", "Middle", "Small"], o["top"])
 check("it answers with every panel",
       {"totals", "tasks", "events", "usage", "ghosts", "map"} <= set(o), list(o))
 check("queued work is counted", o["tasks"].get("queued", 0) >= 1, o["tasks"])
 o = call("/api/overview", token=plain).json()
 check("someone with no project sees nothing of them",
-      o["totals"]["targets"] == 0 and not o["tasks"] and not o["findings"], o)
+      o["totals"]["targets"] == 0 and not o["tasks"] and not o["findings"] and not o["top"], o)
 o = call(f"/api/overview?project={code}", token=plain).json()
 check("nor by naming one", not o["tasks"] and not o["events"], o)
 
