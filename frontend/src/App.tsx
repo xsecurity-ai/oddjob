@@ -147,7 +147,7 @@ export default function App() {
   const setView = useCallback((v: View) => {
     if (v === 'targets' && view !== v) warmTargets(scope, route.tab)
     setRoute((r) => {
-      const next = switchView(r, v, v === 'intel' ? scope : r.project)
+      const next = switchView(v, v === 'intel' ? scope : r.project)
       push(next)
       return next
     })

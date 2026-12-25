@@ -644,8 +644,8 @@ export function settleNext(): void {
 
 /** The route after choosing another page. Tabs, open rows, filters and open
  *  items belong to the page being left. */
-export function switchView(r: Route, view: View, project: Route['project']): Route {
-  return { view, project, intelBrowse: r.intelBrowse }
+export function switchView(view: View, project: Route['project']): Route {
+  return { view, project }
 }
 
 /** The same page in another engagement. Open items are ids in the old one. */

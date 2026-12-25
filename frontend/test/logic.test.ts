@@ -2718,7 +2718,7 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
 {
   const from = parseRoute('/projects/ACME/software',
                           '?tab=fleet&expand=1%3Adep-a&finding=7&filter=x&logic=or')
-  const to = buildRoute(switchView(from, 'ghosts', from.project), '')
+  const to = buildRoute(switchView('ghosts', from.project), '')
   check('switching page leaves the old page\'s settings behind',
         to === '/projects/ACME/ghosts', to)
   const open = parseRoute('/projects/ACME/reports', '?report=7&poc=3&secret=2&packet=4&tab=a')
