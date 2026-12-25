@@ -28,7 +28,7 @@ import { THEMES } from '../src/palettes'
 import { readChoice } from '../src/lib/useStoredChoice'
 import { coalesceDelay, touches } from '../src/lib/useLive'
 import { parse as parseRoute, build as buildRoute, isAlias, wireFilterOk,
-         SCOPED_VIEWS, GLOBAL_VIEWS, switchView } from '../src/lib/route'
+         SCOPED_VIEWS, GLOBAL_VIEWS, switchView, switchProject } from '../src/lib/route'
 import { needsChange, shiftedCounts, triageAction, triageKey, verdictOf } from '../src/lib/triage'
 import { filtersFromWire } from '../src/lib/useServerTable'
 import { classifyScopeEntry, entryLabel } from '../src/lib/scopeEntry'
@@ -2721,6 +2721,10 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   const to = buildRoute(switchView(from, 'ghosts', from.project), '')
   check('switching page leaves the old page\'s settings behind',
         to === '/projects/ACME/ghosts', to)
+  const open = parseRoute('/projects/ACME/reports', '?report=7&poc=3&secret=2&packet=4&tab=a')
+  const other = buildRoute(switchProject(open, 'BETA'), '')
+  check('switching engagement closes what was open',
+        other === '/projects/BETA/reports?tab=a', other)
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

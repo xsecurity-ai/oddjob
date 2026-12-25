@@ -611,7 +611,12 @@ export function consumeNext(): Route | null {
   const url = new URL(next, window.location.origin)
   // A destination captured from a bar that already held a `next` carries it.
   url.searchParams.delete('next')
-  const route = parse(url.pathname, url.search)
+  let route: Route
+  try {
+    route = parse(url.pathname, url.search)
+  } catch {
+    return null   // a bad percent escape; there is nowhere to go
+  }
   // Built over the DESTINATION's query, not the bar's. The bar is the
   // sign-in page and its query is `next=` itself; building on top of it
   // kept `next` in the address for the rest of the session -- and the
@@ -641,6 +646,12 @@ export function settleNext(): void {
  *  items belong to the page being left. */
 export function switchView(r: Route, view: View, project: Route['project']): Route {
   return { view, project, intelBrowse: r.intelBrowse }
+}
+
+/** The same page in another engagement. Open items are ids in the old one. */
+export function switchProject(r: Route, project: Route['project']): Route {
+  return { view: r.view, project, tab: r.tab === 'intel-result' ? undefined : r.tab,
+           filter: r.filter, logic: r.logic }
 }
 
 /** The engagement to assume when the URL does not name one.

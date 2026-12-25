@@ -38,7 +38,7 @@ import { useAnyUnseen } from './lib/c2unseen'
 import { useStoredFlag } from './lib/useStoredFlag'
 import { firstTargetPage } from './lib/targetTable'
 import { isAlias, lastProject, onNavigate, parse, push, rememberProject, replace,
-         settleNext, switchView, type Route, type View } from './lib/route'
+         settleNext, switchProject, switchView, type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
 const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
@@ -167,10 +167,7 @@ export default function App() {
   const setProject = useCallback((code: string) => {
     rememberProject(code === ALL ? null : code)
     setRoute((r) => {
-      const next: Route = { ...r, project: code === ALL ? null : code,
-                             host: undefined, protocol: undefined, port: undefined,
-                             expand: undefined, finding: undefined,
-                             intelBrowse: undefined, tab: r.tab === 'intel-result' ? undefined : r.tab }
+      const next = switchProject(r, code === ALL ? null : code)
       push(next)
       return next
     })
@@ -234,7 +231,7 @@ export default function App() {
   // The bloom is global, so it goes on <body> rather than a wrapper — the
   // backdrop grid and scanlines are body pseudo-elements and have to glow too.
   const authed = !!me
-  useEffect(() => { if (authed) settleNext() }, [authed])
+  useEffect(() => { if (authed) settleNext() }, [authed, route])
   const live = useLive(authed)
   const theme = useTheme()
   const wide = useMediaQuery(theme.breakpoints.up('lg'))
