@@ -520,6 +520,5 @@ async def apply_failure(session: AsyncSession, t: AgentTask) -> None:
     if sec.validation_status != PENDING:
         return
     sec.validation_status = "undetermined"
-    sec.validation_message = (f"the validation task {t.status}: "
-                              f"{t.error or 'no reason given'}")[:500]
+    sec.validation_message = f"the validation task {t.status}: see the task"
     sec.validated_at = datetime.now(UTC)

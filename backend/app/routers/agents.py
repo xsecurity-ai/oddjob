@@ -48,7 +48,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import and_, case, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -80,6 +80,7 @@ from .. import (
     proxyhub,
     proxypolicy,
     proxytunnel,
+    redact,
     roe,
     scopegate,
     secretcrypto,
@@ -98,6 +99,7 @@ from ..hosts import validate_host
 from ..importers.policy import Decision
 from ..lookups import LOOKUP_KINDS
 from ..models import (
+    ROLE_ORDER,
     Agent,
     AgentDebugLog,
     AgentTask,
@@ -120,6 +122,7 @@ from ..models import (
 )
 from ..scopegate import as_host, check_task_targets, index_for, refuse, task_hosts
 from ..security import (
+    effective_role,
     get_current_user,
     new_agent_key,
     require_project,
@@ -1060,6 +1063,16 @@ class TaskOut(BaseModel):
     region: str | None = None
     import_as: str | None = None
     import_result: dict | None = None
+    #: Its output is withheld from read-only users and models (app/redact.py).
+    sensitive: bool = False
+    #: Stated on its own so it survives when `import_result` is withheld.
+    needs_decision: bool = False
+
+    @model_validator(mode="after")
+    def _awaits_decision(self):
+        if self.import_result:
+            self.needs_decision = bool(self.import_result.get("needs_decision"))
+        return self
     #: Where it sits in the queue, as stored: 200 critical, 100 high
     #: (interactive), 0 normal, -100 low. Kept a number because the MCP
     #: server and the suites read it as one; `priority_level` is the
@@ -1225,7 +1238,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         max_parallel=effective_parallel(a, ceiling if ceiling else NO_CEILING),
         parallel_override=a.parallel_override,
         running=[{"id": t.id, "kind": t.kind,
-                  "subject": _subject(t.kind, json.loads(t.args) if t.args else {}),
+                  "subject": _listed_subject(t),
                   "started_at": t.started_at.isoformat() if t.started_at else None}
                  for t in (running_rows or [])],
         connection_mode=a.connection_mode, target_os=a.target_os,
@@ -1267,26 +1280,44 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         active_blocks=blocks or [])
 
 
-def _task_out(t: AgentTask, code: str) -> TaskOut:
+async def _operator(session: AsyncSession, user: User, pr: Project) -> bool:
+    """Whether this caller may read what a signed-in task said."""
+    role = await effective_role(session, user, pr.id)
+    return role is not None and ROLE_ORDER[role] >= ROLE_ORDER["user"]
+
+
+def _served[Row: BaseModel](row: Row, operator: bool) -> Row:
+    """The one way a task row leaves this module: a caller who is not an
+    operator gets nothing that a task sent with credentials said."""
+    if operator or not row.sensitive:
+        return row
+    return type(row)(**redact.hide(row.model_dump()))
+
+
+def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
     def j(v):
         try:
             return json.loads(v) if v else None
         except ValueError:
             return None
     replay = t.kind == browserkinds.REPLAY
-    return TaskOut(
+    return _served(TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
-        args=browserkinds.task_args(t.kind, j(t.args) or {}), status=t.status,
-        summary=browserkinds.task_note(t.status, t.summary) if replay else t.summary,
+        args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
+        status=t.status,
+        summary=(browserkinds.task_note(t.status, t.summary) if replay
+                 else t.summary),
         exit_code=t.exit_code,
-        error=browserkinds.task_note(t.status, t.error) if replay else t.error,
+        error=(browserkinds.task_note(t.status, t.error) if replay
+               else t.error),
         region=t.region,
         import_as=t.import_as, priority=t.priority,
         priority_level=level_name(t.priority),
-        import_result=j(t.import_result), created_at=t.created_at,
+        import_result=j(t.import_result),
+        sensitive=redact.sensitive(t.kind, t.args), created_at=t.created_at,
         started_at=t.started_at, finished_at=t.finished_at,
         cancel_requested_at=t.cancel_requested_at,
-        cancel_acked_at=t.cancel_acked_at)
+        cancel_acked_at=t.cancel_acked_at), operator)
 
 
 def _stale(a: Agent, in_flight: int = 0) -> str:
@@ -2319,7 +2350,8 @@ async def _import_names(session: AsyncSession, pr: Project, t: AgentTask,
         await session.flush()
         await record(session, tgt.id, "discovered",
                      f"found by {t.kind} under {domain or 'a submitted domain'}",
-                     detail=t.summary, actor=None, source=actor)
+                     detail=None if redact.sensitive(t.kind, t.args) else t.summary,
+                     actor=None, source=actor)
         created.append(name)
     await session.commit()
     return {"domain": domain, "found": len(seen), "created": created,
@@ -4332,7 +4364,7 @@ def _subject(kind: str, args: dict) -> str:
     # see the note at the call site in routers/web.py -- so it is
     # named here too rather than having a replay show as a bare
     # hostname in the queue.
-    args = browserkinds.task_args(kind, args)
+    args = redact.args(browserkinds.task_args(kind, args))
     for key in ("domain", "url", "dest_url", "host"):
         if args.get(key):
             return str(args[key])
@@ -4344,6 +4376,12 @@ def _subject(kind: str, args: dict) -> str:
     if kind == "install":
         return ", ".join(str(x) for x in (args.get("tools") or [])) or "tools"
     return "—"
+
+
+def _listed_subject(t: AgentTask) -> str:
+    """The subject for a list that read-only users read."""
+    subject = _subject(t.kind, json.loads(t.args) if t.args else {})
+    return redact.cut(subject) if redact.sensitive(t.kind, t.args) else subject
 
 
 def _task_subject(t: AgentTask) -> str | None:
@@ -4496,9 +4534,13 @@ async def list_queue(limit: int = Query(200, le=1000),
         if t is None:
             continue
         args = json.loads(t.args) if t.args else {}
+        # The queue is read by read-only users too.
+        subject, said = _subject(t.kind, args), redact.args(args)
+        if redact.sensitive(t.kind, args):
+            subject, said = redact.cut(subject), redact.origins(said)
         out.append(QueuedOut(
-            id=t.id, kind=t.kind, subject=_subject(t.kind, args),
-            args=args, agent_id=t.agent_id,
+            id=t.id, kind=t.kind, subject=subject,
+            args=said, agent_id=t.agent_id,
             agent_name=names.get(t.agent_id) if t.agent_id else None,
             region=t.region, requested_by=who.get(t.requested_by),
             created_at=t.created_at, status=t.status,
@@ -4562,6 +4604,8 @@ class TaskRow(BaseModel):
     #: Why it failed, or why it went back in the queue. The one column
     #: that is empty on a task that behaved.
     notes: str | None = None
+    #: As on TaskOut.
+    sensitive: bool = False
     requested_by: str | None = None
     #: Whether the task carries raw tool output worth looking at. Kept as
     #: a flag rather than the text itself: `output` can be several
@@ -4609,6 +4653,14 @@ class TaskDetail(TaskRow):
     #: What the importer made of it: the counts, the surveyed hosts, the
     #: refusals. None until something has been imported (or tried).
     import_result: dict | None = None
+    #: Stated on its own so it survives when `import_result` is withheld.
+    needs_decision: bool = False
+
+    @model_validator(mode="after")
+    def _awaits_decision(self):
+        if self.import_result:
+            self.needs_decision = bool(self.import_result.get("needs_decision"))
+        return self
 
 
 #: Stored status -> what the table says. `claimed` is "in progress":
@@ -4711,11 +4763,12 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     # band" is a fact about tasks this page may not include.
     place = {o[0]: (*o[1:], n) for n, o in enumerate(
         await taskqueue.queue_order(session, pr.id), 1)}
+    operator = await _operator(session, _, pr)
     out = []
     for t, has_output in rows:
         args = json.loads(t.args) if t.args else {}
         qrank, brank, bsize, qorder = place.get(t.id, (None,) * 4)
-        out.append(TaskRow(
+        out.append(_served(TaskRow(
             priority=level_name(t.priority), queue_rank=qrank,
             band_rank=brank, band_size=bsize, queue_order=qorder,
             id=t.id, kind=t.kind, subject=_subject(t.kind, args),
@@ -4729,9 +4782,10 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             finished_at=t.finished_at,
             notes=(browserkinds.task_note(t.status, t.error)
                    if t.kind == browserkinds.REPLAY else t.error),
+            sensitive=redact.sensitive(t.kind, t.args),
             requested_by=who.get(t.requested_by),
             has_output=has_output,
-            import_as=t.import_as))
+            import_as=t.import_as), operator))
     return out
 
 
@@ -4800,7 +4854,7 @@ async def list_task_resources(project: str,
 @router.get("/tasks/{task_id}", response_model=TaskDetail)
 async def task_detail(task_id: int,
                       pr: Project = Depends(require_project("readonly")),
-                      _: User = Depends(get_current_user),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     """One task with its raw tool output and import result.
 
@@ -4825,6 +4879,7 @@ async def task_detail(task_id: int,
             import_result = json.loads(t.import_result)
         except (ValueError, TypeError):
             import_result = {"error": "import result is not valid JSON"}
+    operator = await _operator(session, user, pr)
     agent_name = None
     if t.agent_id:
         a = await session.get(Agent, t.agent_id)
@@ -4833,7 +4888,7 @@ async def task_detail(task_id: int,
     if t.requested_by:
         u = await session.get(User, t.requested_by)
         requested_by = u.username if u else None
-    return TaskDetail(
+    return _served(TaskDetail(
         id=t.id, kind=t.kind, subject=_subject(t.kind, args),
         state=_state(t), raw_status=t.status,
         cancel_requested_at=t.cancel_requested_at,
@@ -4849,8 +4904,10 @@ async def task_detail(task_id: int,
         import_as=t.import_as,
         priority=level_name(t.priority),
         output=(browserkinds.task_output(t.output, args)
-                if t.kind == browserkinds.REPLAY else t.output or ""),
-        import_result=import_result)
+                if t.kind == browserkinds.REPLAY
+                else t.output or ""),
+        sensitive=redact.sensitive(t.kind, t.args),
+        import_result=import_result), operator)
 
 
 @router.post("/tasks/{task_id}/retry", response_model=TaskRow)
@@ -4891,6 +4948,7 @@ async def retry_task(task_id: int,
         created_at=t.created_at,
         notes=(browserkinds.task_note(t.status, t.error)
                if t.kind == browserkinds.REPLAY else t.error),
+        sensitive=redact.sensitive(t.kind, t.args),
         priority=level_name(t.priority))
 
 
@@ -5470,7 +5528,7 @@ async def cancel_tasks(body: BulkCancelIn,
 @router.get("/{agent_id}/tasks", response_model=list[TaskOut])
 async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
                      pr: Project = Depends(require_project("readonly")),
-                     _: User = Depends(get_current_user),
+                     user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
     # TaskOut carries `summary`/`import_result` but never the raw
     # `output` or `stderr`, which can each be megabytes -- defer them so
@@ -5480,7 +5538,8 @@ async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
                                 AgentTask.project_id == pr.id)
         .options(defer(AgentTask.output), defer(AgentTask.stderr))
         .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
-    return [_task_out(t, pr.code) for t in rows]
+    operator = await _operator(session, user, pr)
+    return [_task_out(t, pr.code, operator) for t in rows]
 
 
 class TaskImportBody(BaseModel):
@@ -5544,7 +5603,7 @@ async def import_task_result(agent_id: int, task_id: int,
     await broker.publish("agents", action="result", project=pr.code)
     for ch in ("targets", "services", "vulns", "web"):
         await broker.publish(ch, action="agent", project=pr.code)
-    return res
+    return {**res.model_dump(mode="json"), "sensitive": redact.sensitive(t.kind, t.args)}
 
 
 # --------------------------------------------------------- agent routes
@@ -7448,7 +7507,7 @@ async def _log_cancelled_poc(session: AsyncSession, t: AgentTask,
         detail="Stopped before it reported a verdict; it proves nothing "
                "either way.",
         poc_id=poc.id, task_id=t.id, vuln_id=poc.vuln_id,
-        url=poc.target_url or None)
+        )
 
 
 async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,

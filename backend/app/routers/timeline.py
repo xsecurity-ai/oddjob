@@ -34,9 +34,11 @@ from pydantic import BaseModel
 from sqlalchemy import String, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import redact
 from ..db import get_session
 from ..filtering import apply_filters
 from ..models import (
+    ROLE_ORDER,
     AgentTask,
     Credential,
     Event,
@@ -50,7 +52,7 @@ from ..models import (
 )
 from ..query import apply_search
 from ..schemas import Page
-from ..security import get_current_user, require_project
+from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
 
 router = APIRouter(prefix="/api/timeline", tags=["timeline"])
@@ -74,6 +76,8 @@ class TimelineItem(BaseModel):
     ref: str | None = None
     title: str
     detail: str | None = None
+    #: A task row whose summary is withheld from read-only users and models.
+    output_sensitive: bool = False
     host: str | None = None
     status: str | None = None
 
@@ -90,7 +94,9 @@ def _sources(pr: Project) -> dict[str, sa.Select]:
             AgentTask.finished_at.label("at"), literal("scan").label("kind"),
             txt(AgentTask.id).label("ref"),
             (AgentTask.kind + literal(" ") + AgentTask.status).label("title"),
-            AgentTask.summary.label("detail"),
+            # The summary is what the tool said: filled in after paging, so
+            # that no search or count can probe it.
+            _null().label("detail"),
             # The subject lives in the task's JSON args; it is filled in
             # per row after paging (see `_subjects`), not filterable here.
             _null().label("host"), AgentTask.status.label("status"),
@@ -182,21 +188,26 @@ def _only_kind_filters(raw: str | None) -> bool:
                for i in items) and (not items or _kind_pushdown(raw, "and") is not None)
 
 
-async def _subjects(session: AsyncSession, ids: list[int]) -> dict[int, str]:
-    """What each finished task was run against, from its args."""
+async def _subjects(session: AsyncSession,
+                    ids: list[int]) -> tuple[dict[int, str], set[int]]:
+    """What each finished task was run against, from its args, and which of
+    them have a summary to withhold (app/redact.py)."""
     if not ids:
-        return {}
+        return {}, set()
     from .agents import _subject
     rows = (await session.execute(
         select(AgentTask.id, AgentTask.kind, AgentTask.args)
         .where(AgentTask.id.in_(ids)))).all()
     out = {}
+    hidden = {tid for tid, kind, args in rows if redact.sensitive(kind, args)}
     for tid, kind, args in rows:
         try:
             out[tid] = _subject(kind, json.loads(args) if args else {}) or ""
         except Exception:                        # noqa: BLE001
             out[tid] = ""
-    return out
+        if tid in hidden:
+            out[tid] = redact.cut(out[tid]) or ""
+    return out, hidden
 
 
 @router.get("", response_model=Page[TimelineItem])
@@ -214,6 +225,8 @@ async def timeline(
     session: AsyncSession = Depends(get_session),
 ):
     """Everything that happened on the engagement, newest first, in UTC."""
+    role = await effective_role(session, _, pr.id)
+    operator = role is not None and ROLE_ORDER[role] >= ROLE_ORDER["user"]
     srcs = _sources(pr)
     keep = _kind_pushdown(filters, logic)
     if keep is not None:
@@ -257,7 +270,10 @@ async def timeline(
         stmt.order_by(direction(u.c.at), u.c.kind, u.c.ref).offset(offset).limit(limit)
     )).all()
 
-    subj = await _subjects(session, [int(r.ref) for r in rows if r.kind == "scan"])
+    ids = [int(r.ref) for r in rows if r.kind == "scan"]
+    said = dict((await session.execute(
+        select(AgentTask.id, AgentTask.summary).where(AgentTask.id.in_(ids)))).all())
+    subj, hidden = await _subjects(session, ids)
     items = []
     for r in rows:
         at = r.at
@@ -265,9 +281,14 @@ async def timeline(
             at = datetime.fromisoformat(at)
         if at is not None and at.tzinfo is None:
             at = at.replace(tzinfo=UTC)
-        host = r.host
+        host, detail, withheld = r.host, r.detail, False
         if r.kind == "scan":
             host = subj.get(int(r.ref)) or None
+            withheld = int(r.ref) in hidden
+            detail = said.get(int(r.ref))
+            if withheld and not operator and detail:
+                detail = redact.MASK
         items.append(TimelineItem(at=at, kind=r.kind, ref=r.ref, title=r.title or "",
-                                  detail=r.detail, host=host, status=r.status))
+                                  detail=detail, host=host, status=r.status,
+                                  output_sensitive=withheld))
     return Page(items=items, total=total, limit=limit, offset=offset)

@@ -1082,7 +1082,11 @@ async def _req(method: str, path: str, *, params: dict | None = None,
                            "holds no role on it at all — the API does not "
                            "distinguish the two on purpose")
         return out
-    return r.json() if r.content else {"ok": True}
+    if not r.content:
+        return {"ok": True}
+    # The one door every API answer comes through on its way to a model.
+    from app.redact import for_model
+    return for_model(r.json())
 
 
 @tool(agent_equivalent="intel_ls")
@@ -2954,7 +2958,7 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0) -> A
                  ("id", "kind", "subject", "state", "raw_status", "priority",
                   "queue_rank", "agent_id",
                   "agent_name", "attempts", "created_at", "started_at",
-                  "finished_at", "notes", "requested_by"), limit)
+                  "finished_at", "notes", "requested_by", "sensitive"), limit)
 
 
 @tool(agent_equivalent="ghost_task_status")
@@ -3014,7 +3018,7 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
         "exit_code": rich.get("exit_code"),
         "error": rich.get("error"),
         "import_as": rich.get("import_as"),
-        "needs_decision": bool(imp.get("needs_decision")),
+        "needs_decision": bool(imp.get("needs_decision") or rich.get("needs_decision")),
         "unknown_hosts": [u.get("host") for u in imp.get("unknown_hosts", [])],
         "import_result": imp or None,
     })

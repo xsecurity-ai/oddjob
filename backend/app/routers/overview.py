@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import geoip
+from .. import geoip, redact
 from ..db import get_session
 from ..models import (
     DISMISSED_TRIAGE,
@@ -47,7 +47,8 @@ MAX_HOSTS_PER_TASK = 20
 
 def _hosts(args: str | None) -> list[str]:
     try:
-        return task_hosts(json.loads(args or "{}"))[:MAX_HOSTS_PER_TASK]
+        shown = redact.origins(redact.args(json.loads(args or "{}")))
+        return task_hosts(shown)[:MAX_HOSTS_PER_TASK]
     except (ValueError, TypeError, AttributeError):
         return []
 

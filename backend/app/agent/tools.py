@@ -37,7 +37,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, logbook, ranking, trafficcrypto
+from .. import assetsearch, dnsrecords, logbook, ranking, redact, trafficcrypto
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
@@ -162,7 +162,7 @@ async def _via(fn, **kw):
     from .. import audit
     try:
         with audit.acting_as_agent():
-            return _as_dict(await fn(**kw))
+            return redact.for_model(_as_dict(await fn(**kw)))
     except HTTPException as e:
         return {"error": str(e.detail), "status": e.status_code}
 
@@ -1699,6 +1699,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
                "needs_decision": bool(imp and imp.get("needs_decision")),
                "unknown_hosts": [u.get("host") for u in
                                  (imp or {}).get("unknown_hosts", [])]}
+        out = redact.for_model({**out, "sensitive": redact.sensitive(t.kind, t.args)})
         if t.kind == "browser_replay":
             from ..browserkinds import agent_result, task_note
             from ..scopegate import task_hosts
@@ -1723,7 +1724,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return {"host": t.host, "entries": [
             {"at": e.at.isoformat() if e.at else None, "kind": e.kind,
              "summary": e.summary, "actor": e.actor,
-             "detail": (e.detail or "")[:800]} for e in rows]}
+             "detail": (logbook.shown_detail(e.detail) or "")[:800]} for e in rows]}
 
     async def project_timeline(kinds: str = "", q: str = "", limit: int = 50) -> dict:
         import json as _json
@@ -2670,7 +2671,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         except HTTPException as e:
             return {"error": str(e.detail), "status": e.status_code}
         return {"ok": True, "task_id": out.id, "kind": out.kind,
-                "subject": _subject(out.kind, out.args),
+                "subject": (redact.cut(_subject(out.kind, out.args))
+                            if out.sensitive else _subject(out.kind, out.args)),
                 "assigned_to": chosen.name if chosen else
                                "the project pool — routing will pick an agent",
                 "note": "queued; results import when the agent reports back"}

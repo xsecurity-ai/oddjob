@@ -26,7 +26,7 @@ import json
 import logging
 from datetime import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import lineage
@@ -284,6 +284,14 @@ async def record_auto(session: AsyncSession, *, target_id: int,
 
 
 # ------------------------------------------------------------------ reads
+def _detail_matches(like: str):
+    """A search over `detail` that cannot reach what `shown_detail` trims, so
+    matches and counts do not give the text away."""
+    from .pocwork import VERDICTS
+    return and_(LogbookEntry.detail.ilike(like),
+                *(~LogbookEntry.detail.like(word + " — %") for word in VERDICTS.values()))
+
+
 def filtered(stmt, *, outcome: str | None = None, source: str | None = None,
              technique: str | None = None, q: str | None = None):
     """Narrow a SELECT over LogbookEntry by the shared filters.
@@ -303,7 +311,7 @@ def filtered(stmt, *, outcome: str | None = None, source: str | None = None,
     if q and q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(LogbookEntry.action.ilike(like),
-                              LogbookEntry.detail.ilike(like),
+                              _detail_matches(like),
                               LogbookEntry.technique.ilike(like),
                               LogbookEntry.tags.ilike(like)))
     return stmt
@@ -313,6 +321,21 @@ def _iso(d: datetime | None) -> str | None:
     return d.isoformat() if d else None
 
 
+def shown_detail(detail: str | None) -> str | None:
+    """`detail` without what a proof run said. Entries written by older builds
+    hold the whole verdict after its first words; those words are all that stay."""
+    from .pocwork import VERDICTS
+    for word in VERDICTS.values():
+        if (detail or "").startswith(word + " — "):
+            return word
+    return detail
+
+
+def _hides_url(e: LogbookEntry, detail: str | None) -> bool:
+    """A proof run's URL is the target it reported, whatever its verdict says."""
+    return detail != e.detail or (e.auto_key or "").startswith("poc-task:")
+
+
 def out(e: LogbookEntry, *, host: str | None = None,
         project: str | None = None, can_edit: bool = False) -> dict:
     """The full shape, for the API and the UI."""
@@ -320,14 +343,18 @@ def out(e: LogbookEntry, *, host: str | None = None,
         tags = json.loads(e.tags) if e.tags else []
     except ValueError:
         tags = []
+    detail = shown_detail(e.detail)
+    refs = {k: getattr(e, k) for k in REF_FIELDS}
+    if "url" in refs and _hides_url(e, detail):
+        refs["url"] = None
     return {
         "id": e.id, "target_id": e.target_id, "host": host,
         "project": project, "created_at": _iso(e.created_at),
         "updated_at": _iso(e.updated_at),
         "author_user_id": e.author_user_id, "source": e.source,
         "actor": e.actor, "action": e.action, "outcome": e.outcome,
-        "technique": e.technique, "detail": e.detail, "hands_on_minutes": e.hands_on_minutes,
-        **{k: getattr(e, k) for k in REF_FIELDS},
+        "technique": e.technique, "detail": detail, "hands_on_minutes": e.hands_on_minutes,
+        **refs,
         "tags": tags, "automatic": e.auto_key is not None,
         "can_edit": can_edit,
     }
@@ -337,13 +364,15 @@ def line(e: LogbookEntry) -> dict:
     """The compact shape an agent reads: outcome | action | technique |
     when | who. Detail is cut to a line -- the agent can ask for more
     with list_logbook, and the digest's job is "has this been done"."""
-    d = " ".join((e.detail or "").split())
+    detail = shown_detail(e.detail)
+    d = " ".join((detail or "").split())
     return {"outcome": e.outcome, "action": e.action,
             "technique": e.technique, "when": _iso(e.created_at),
             "who": e.actor or e.source, "source": e.source,
             **({"hands_on_minutes": e.hands_on_minutes} if e.hands_on_minutes is not None else {}),
             **({"detail": d[:160] + ("…" if len(d) > 160 else "")} if d else {}),
-            **{k: getattr(e, k) for k in REF_FIELDS if getattr(e, k) is not None}}
+            **{k: getattr(e, k) for k in REF_FIELDS
+               if getattr(e, k) is not None and (k != "url" or not _hides_url(e, detail))}}
 
 
 async def counts(session: AsyncSession, target_id: int) -> dict[str, int]:
@@ -421,7 +450,7 @@ async def check(session: AsyncSession, target_id: int, *,
     if text:
         like = f"%{text}%"
         conds.append(or_(LogbookEntry.action.ilike(like),
-                         LogbookEntry.detail.ilike(like),
+                         _detail_matches(like),
                          LogbookEntry.technique.ilike(like),
                          LogbookEntry.tags.ilike(like)))
     rows = (await session.execute(

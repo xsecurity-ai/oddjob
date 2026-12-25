@@ -30,6 +30,7 @@ from .. import (
     audit,
     intel,
     lifecycle,
+    logbook,
     pocwork,
     ranking,
     wafobs,
@@ -1956,7 +1957,10 @@ async def target_timeline(project: str, host: str,
     rows = (await session.execute(
         stmt.order_by(Event.at.desc(), Event.id.desc())
             .limit(limit).offset(offset))).scalars().all()
-    return Page[EventOut](items=[EventOut.model_validate(r) for r in rows],
+    items = [EventOut.model_validate(r) for r in rows]
+    for item in items:
+        item.detail = logbook.shown_detail(item.detail)
+    return Page[EventOut](items=items,
                           total=total, limit=limit, offset=offset)
 
 
