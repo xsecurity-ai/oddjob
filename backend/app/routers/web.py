@@ -1197,7 +1197,8 @@ async def _log_replay(session: AsyncSession, task: AgentTask, target_id: int,
     """
     from .. import logbook
     url = redact.cut_urls(url or "")
-    answer = status if status is not None else redact.cut_urls(err or "no answer")
+    # Never the error text: it can quote the request.
+    answer = status if status is not None else "no answer"
     await logbook.record_auto(
         session, target_id=target_id, project_id=task.project_id,
         key=f"replay-task:{task.id}", source="system", actor=actor,
@@ -1314,7 +1315,7 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
     pr = await session.get(Project, task.project_id)
     await record(session, known.id, "web",
                  f"request replayed via {actor}: {method} {redact.cut_urls(url)} -> "
-                 f"{status if status is not None else redact.cut_urls(str(err))}")
+                 f"{status if status is not None else 'no answer'}")
     await _log_replay(session, task, known.id, new.id, actor=who,
                       method=method, url=url, status=status, err=err)
     await session.commit()
