@@ -28,6 +28,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import TimelineIcon from '@mui/icons-material/Timeline'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
+import ChatIcon from '@mui/icons-material/ChatOutlined'
 import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
 import TerminalIcon from '@mui/icons-material/Terminal'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -81,7 +82,9 @@ const ALL = '__all__'
 interface NavLeaf { key: View; label: string; icon: React.ReactNode
                     /** Unread activity under this item -- see `blink`. */
                     alert?: boolean }
-interface NavNode extends NavLeaf { children?: NavLeaf[] }
+interface NavNode extends NavLeaf { children?: NavLeaf[]
+                    /** A line under this item. */
+                    ruled?: boolean }
 const RAIL = 186
 const RAIL_COLLAPSED = 58
 
@@ -342,26 +345,19 @@ export default function App() {
       )}
     </ListItemButton>)
 
-  const groupSx = (anyOn: boolean, collapsed: boolean) => ({
-    mx: 1, mb: 0.3, borderRadius: 1,
-    justifyContent: collapsed ? 'center' : 'flex-start',
-    px: collapsed ? 1 : 2,
+  const groupSx = (anyOn: boolean) => ({
+    mx: 1, mb: 0.3, borderRadius: 1, px: 2,
     '&.Mui-selected': { background: alpha(neon.cyan, 0.12) },
     '&:hover': { background: alpha(neon.pink, 0.08) },
-    ...(anyOn && !collapsed ? { borderLeft: `2px solid ${alpha(neon.cyan, 0.4)}` } : {}),
+    ...(anyOn ? { borderLeft: `2px solid ${alpha(neon.cyan, 0.4)}` } : {}),
   })
 
   const NAV: NavNode[] = [
+    { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" />,
+      ruled: true },
     { key: 'overview', label: 'Overview', icon: <DashboardIcon fontSize="small" /> },
-    { key: 'projects', label: 'Projects', icon: <FolderIcon fontSize="small" /> },
-    { key: 'agent', label: 'Chat', icon: <SmartToyIcon fontSize="small" /> },
-    { key: 'skills', label: 'Skills', icon: <DescriptionIcon fontSize="small" /> },
-    { key: 'tools', label: 'Tools', icon: <BuildIcon fontSize="small" /> },
     { key: 'targets', label: 'Targets', icon: <DnsIcon fontSize="small" /> },
-    // Services is a group, not a leaf: a URL is one protocol's view of a
-    // port, and SMB shares, SNMP trees and database instances will want
-    // the same treatment. Nesting them now means adding the next one is a
-    // line in this array rather than a fourth top-level entry.
+    // Services is a group: each child is one view of what is listening.
     {
       key: 'services', label: 'Services', icon: <LanIcon fontSize="small" />,
       children: [
@@ -372,42 +368,31 @@ export default function App() {
           ? ([{ key: 'web', label: 'Web',
                icon: <PublicIcon fontSize="small" /> }] satisfies NavLeaf[])
           : []),
+        { key: 'software', label: 'Software', icon: <SoftwareIcon fontSize="small" /> },
       ],
     },
-    { key: 'software', label: 'Software', icon: <SoftwareIcon fontSize="small" /> },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
-    // Which in-scope hosts have been looked at, from the lineage anchors
-    // folded over the existing sweep tables. Below Vulns because it reads
-    // the same testing effort from the other side: what is still dark.
-    { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
-    // The graph behind the coverage summary: the goal -> intent -> fact ->
-    // finding steps and their typed links, per host. Beside Coverage, which
-    // is its roll-up. The route key stays 'lineage' so existing URLs and
-    // bookmarks keep working; only the label the operator reads is "AI
-    // Investigator" -- it is the agent's own reasoning trail, made walkable.
-    { key: 'lineage', label: 'AI Investigator', icon: <LineageIcon fontSize="small" /> },
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
-    { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
-    // Its own entry, directly below Reports rather than nested inside
-    // it. Nesting cost a click to reach a view an operator checks while
-    // a scan is running, and hid it entirely until Reports was open.
-    // A LEAF, not a group. Debug was a child behind a dropdown,
-    // which cost a click to reach a view an operator checks while a
-    // scan is running and hid it until the group was open. It is a
-    // second view of the same fleet, so it is a tab on that page
-    // now. The `ghost-debug` route still resolves and opens that
-    // tab, so existing links keep working.
+    {
+      // The group's key is its first child's: where a click on it would go.
+      key: 'lineage', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
+      children: [
+        // The route key stays 'lineage' so existing links keep working.
+        { key: 'lineage', label: 'Investigator', icon: <LineageIcon fontSize="small" /> },
+        { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
+        { key: 'agent', label: 'Chat', icon: <ChatIcon fontSize="small" /> },
+        { key: 'skills', label: 'Skills', icon: <DescriptionIcon fontSize="small" /> },
+        { key: 'tools', label: 'Tools', icon: <BuildIcon fontSize="small" /> },
+      ],
+    },
+    // Debug is a tab on the Ghosts page; `ghost-debug` still opens it.
     { key: 'ghosts', label: 'Ghosts', icon: <MemoryIcon fontSize="small" /> },
-    // Below Ghosts, because that is what catches the callbacks: a
-    // session only exists because a Ghost was holding a port.
-    // Blinks while a shell has said something nobody has read. Only
-    // while you are somewhere else: on the page itself the session
-    // blinks instead, which says *which* one, and a nav item blinking
-    // at a page you are already looking at says nothing.
+    // Below Ghosts, because that is what catches the callbacks. Blinks while
+    // a shell has said something nobody has read, and only from elsewhere.
     { key: 'c2', label: 'C2', icon: <TerminalIcon fontSize="small" />,
       alert: c2Unread && view !== 'c2' },
-    // The whole engagement in order, under C2: scans finishing,
-    // findings, hosts, proofs, shells. Each row opens what it is about.
+    { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
+    // The whole engagement in order. Each row opens what it is about.
     { key: 'timeline', label: 'Timeline', icon: <TimelineIcon fontSize="small" /> },
     // No sidebar entry for Project Config: it is reached from the edit
     // button on its own row in Projects, which is where you already are
@@ -544,39 +529,37 @@ export default function App() {
       <Divider sx={{ borderColor: alpha(neon.pink, 0.22) }} />
       <List dense sx={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', pt: 1 }}>
         {NAV.flatMap((n) => {
-          const kids = (n as { children?: typeof NAV }).children
-          if (!kids) return [navItem(n, view === n.key, 0)]
+          const kids = n.children
+          if (!kids) {
+            const item = navItem(n, view === n.key, 0)
+            return n.ruled ? [item, <Divider key="rule" sx={{
+              my: 1, mx: isCollapsed ? 1 : 2, borderColor: alpha(neon.purple, 0.35) }} />]
+              : [item]
+          }
+          // The rail has no room to expand, so every page gets its own icon.
+          if (isCollapsed) {
+            return kids.map((k) => navItem(
+              k.label === 'All' ? { ...k, label: n.label } : k, view === k.key, 0))
+          }
           const anyOn = kids.some((k) => view === k.key)
           const expanded = openGroups[n.key] ?? anyOn
           return [
-            // Collapsed, clicking a group jumps straight to its first
-            // child rather than expanding, so the tooltip names the
-            // group — which is what the icon stands for either way.
-            withLabel(n.key, n.label, 0,
-            <ListItemButton key={n.key} selected={anyOn && isCollapsed}
-              onClick={() => {
-                if (isCollapsed) { setView(kids[0].key); setNavOpen(false); return }
-                setOpenGroups((g) => ({ ...g, [n.key]: !expanded }))
-              }}
-              sx={groupSx(anyOn, isCollapsed)}>
-              <ListItemIcon sx={{ minWidth: isCollapsed ? 0 : 34,
-                                  color: anyOn ? neon.cyan : neon.muted }}>
+            <ListItemButton key={`group-${n.key}`} aria-expanded={expanded}
+              onClick={() => setOpenGroups((g) => ({ ...g, [n.key]: !expanded }))}
+              sx={groupSx(anyOn)}>
+              <ListItemIcon sx={{ minWidth: 34, color: anyOn ? neon.cyan : neon.muted }}>
                 {n.icon}
               </ListItemIcon>
-              {!isCollapsed && (
-                <>
-                  <ListItemText primary={n.label} slotProps={{ primary: {
-                    sx: { fontFamily: `'Orbitron', sans-serif`, fontSize: 11,
-                          letterSpacing: '0.12em', textTransform: 'uppercase',
-                          color: anyOn ? neon.cyan : neon.muted } } }} />
-                  <ExpandMoreIcon sx={{
-                    fontSize: 16, color: neon.muted,
-                    transition: 'transform .15s',
-                    transform: expanded ? 'rotate(180deg)' : 'none' }} />
-                </>
-              )}
-            </ListItemButton>),
-            ...(!isCollapsed && expanded
+              <ListItemText primary={n.label} slotProps={{ primary: {
+                sx: { fontFamily: `'Orbitron', sans-serif`, fontSize: 11,
+                      letterSpacing: '0.12em', textTransform: 'uppercase',
+                      color: anyOn ? neon.cyan : neon.muted } } }} />
+              <ExpandMoreIcon sx={{
+                fontSize: 16, color: neon.muted,
+                transition: 'transform .15s',
+                transform: expanded ? 'rotate(180deg)' : 'none' }} />
+            </ListItemButton>,
+            ...(expanded
               ? kids.map((k) => navItem(k, view === k.key, 1))
               : []),
           ]
