@@ -160,13 +160,21 @@ print("== the tool catalogue ==")
 items = call("/api/tools", token=plain).json()["items"]
 by = {t["name"]: t for t in items}
 check("lists a tool both surfaces have as one row",
-      by.get("list_targets", {}).get("agent") and "list_targets" in by["list_targets"]["mcp"],
+      by.get("list_targets", {}).get("agent")
+      and "list_targets" in [m["name"] for m in by["list_targets"]["mcp"]],
       by.get("list_targets"))
 check("joins a renamed MCP tool to the agent's",
-      "get_target" in by.get("get_host", {}).get("mcp", []) and "get_target" not in by)
+      "get_target" in [m["name"] for m in by.get("get_host", {}).get("mcp", [])]
+      and "get_target" not in by)
 check("marks what writes", by["task_ghost"]["writes"] and not by["list_targets"]["writes"])
 check("names a required argument", any(a["required"] for a in by["get_host"]["args"]),
       by["get_host"]["args"])
+check("a project write is the agent's too", by["task_ghost"]["agent"])
+check("as is a tool only the agent has, and the one only offered outside a project",
+      "add_exploration_step" in by and "create_project" in by)
+check("each surface keeps its own arguments",
+      "project" in [a["name"] for a in by["get_host"]["mcp"][0]["args"]]
+      and "project" not in [a["name"] for a in by["get_host"]["args"]])
 check("needs a sign-in", call("/api/tools").status_code == 401)
 
 print("== the overview ==")

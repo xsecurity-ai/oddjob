@@ -5,6 +5,8 @@ Names, descriptions and argument shapes only; nothing is callable from here.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Depends
 
 from ..agent.tools import build
@@ -23,23 +25,27 @@ def _agent_args(schema: dict) -> list[dict]:
 
 
 def catalog() -> list[dict]:
-    """One row per capability; a tool both surfaces have is one row."""
+    """One row per capability; a tool both surfaces have is one row, with each
+    surface's own arguments."""
     import oddjob_mcp
 
-    # No session, project or user: building only declares the tools.
+    # Building only declares the tools, so a placeholder project will do. Both
+    # ways round: project writes exist only with a project in view, and
+    # `create_project` only without one.
+    anywhere = build(None, None, None, True)
+    inside = build(None, SimpleNamespace(id=0, code=""), None, True, role="admin")
     rows = {t.name: {"name": t.name, "agent": True, "mcp": [], "writes": t.writes,
                      "description": t.description, "args": _agent_args(t.schema)}
-            for t in build(None, None, None, True)}
+            for t in (*anywhere, *inside)}
     for m in oddjob_mcp.MANIFEST.values():
         row = rows.get(m.agent_equivalent or m.name)
         if row is None:
             row = rows[m.name] = {
                 "name": m.name, "agent": False, "mcp": [], "writes": m.writes,
-                "description": m.description,
-                "args": [{"name": n, "type": p["annotation"],
-                          "required": p["required"], "description": ""}
-                         for n, p in m.params.items()]}
-        row["mcp"].append(m.name)
+                "description": m.description, "args": []}
+        row["mcp"].append({"name": m.name, "args": [
+            {"name": n, "type": p["annotation"], "required": p["required"],
+             "description": ""} for n, p in m.params.items()]})
         row["writes"] = row["writes"] or m.writes
     return sorted(rows.values(), key=lambda r: r["name"])
 
