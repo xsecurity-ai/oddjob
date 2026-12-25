@@ -1959,7 +1959,7 @@ async def target_timeline(project: str, host: str,
             .limit(limit).offset(offset))).scalars().all()
     items = [EventOut.model_validate(r) for r in rows]
     for item in items:
-        item.detail = logbook.shown_detail(item.detail)
+        item.summary, item.detail = logbook.shown_event(item.summary, item.detail)
     return Page[EventOut](items=items,
                           total=total, limit=limit, offset=offset)
 

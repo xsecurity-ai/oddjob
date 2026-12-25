@@ -1090,7 +1090,7 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
                          f"back — nothing else in {code} is beating",
     }[where]
     await record(session, known.id, "web",
-                 f"request queued for replay via {ghost.name}: {method} {url}",
+                 f"request queued for replay via {ghost.name}: {method} {redact.cut_urls(url)}",
                  actor=user)
     await session.commit()
     await broker.publish("agents", action="task", project=code)
@@ -1196,7 +1196,8 @@ async def _log_replay(session: AsyncSession, task: AgentTask, target_id: int,
     delivered twice is still one entry.
     """
     from .. import logbook
-    answer = status if status is not None else (err or "no answer")
+    url = redact.cut_urls(url or "")
+    answer = status if status is not None else redact.cut_urls(err or "no answer")
     await logbook.record_auto(
         session, target_id=target_id, project_id=task.project_id,
         key=f"replay-task:{task.id}", source="system", actor=actor,
@@ -1312,8 +1313,8 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
     await session.flush()
     pr = await session.get(Project, task.project_id)
     await record(session, known.id, "web",
-                 f"request replayed via {actor}: {method} {url} -> "
-                 f"{status if status is not None else err}")
+                 f"request replayed via {actor}: {method} {redact.cut_urls(url)} -> "
+                 f"{status if status is not None else redact.cut_urls(str(err))}")
     await _log_replay(session, task, known.id, new.id, actor=who,
                       method=method, url=url, status=status, err=err)
     await session.commit()

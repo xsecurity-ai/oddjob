@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import String, cast, func, literal, select
+from sqlalchemy import String, case, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import redact
@@ -142,7 +142,11 @@ def _sources(pr: Project) -> dict[str, sa.Select]:
         ).where(Report.project_id == pr.id),
         "event": select(
             Event.at.label("at"), literal("event").label("kind"),
-            Target.host.label("ref"), Event.summary.label("title"),
+            Target.host.label("ref"),
+            # Cut in SQL, so that a search matches what is shown.
+            case((Event.summary.like("%eplay%"),
+                  func.regexp_replace(Event.summary, redact.URL_PATTERN, r"\1\2", "g")),
+                 else_=Event.summary).label("title"),
             Event.actor.label("detail"), Target.host.label("host"),
             Event.kind.label("status"),
         ).join(Target, Target.id == Event.target_id)

@@ -6973,6 +6973,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                     targs = {**targs, "user_agent": _choice}
             elif _static:
                 targs = {**targs, "user_agent": _static}
+                # The project's own string can hold anything, and the
+                # request the tool reports carries it. Recorded on the
+                # stored task, which is what decides who reads its output.
+                t.args = json.dumps({**(json.loads(t.args or "{}")),
+                                     "added_user_agent": True})
         if t.kind == katanaargs.KIND:
             # The engagement's permission to validate secrets, as it
             # stands NOW. See katanaargs.for_handover.

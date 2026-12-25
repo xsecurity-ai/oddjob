@@ -137,6 +137,21 @@ def text(value: str, known: list[str] | None = None) -> str:
     return _USERINFO.sub(r"\1" + MASK + "@", value)
 
 
+#: A URL, as Python and Postgres both read it: the scheme and host are kept.
+URL_PATTERN = r"([A-Za-z]+://)(?:[^/@ ]*@)?([^/?# ]*)[^ ]*"
+
+
+def cut_urls(value: str) -> str:
+    """Every URL in a line of text cut to where it goes."""
+    return re.sub(URL_PATTERN, r"\1\2", value)
+
+
+def replayed(value: str) -> str:
+    """A log or timeline line, with the URLs cut if it is about a replay: the
+    request's path can hold a token. Older rows stored the whole URL."""
+    return cut_urls(value) if "eplay" in value else value
+
+
 #: The task arguments that are shown. Anything else -- headers, scanner
 #: flags, templates, scripts, a whole request -- is free to hold a credential.
 SHOWN_ARGS = {
@@ -175,6 +190,10 @@ _PORTS = re.compile(r"(?:[TUS]:)?\d{1,5}(?:-\d{1,5})?(?:,(?:[TUS]:)?\d{1,5}(?:-\
 _NUMBERS = set(katanaargs.DEFAULTS) | {
     "aggressive", "scheme_inferred", "host_discovery", "headless", "max_domain_pages",
     "max_spec_endpoints", "rate", "timeout_seconds", "addressed_to"}
+#: Numbers that are shown. A number under any other name may be a PIN or a code.
+_SHOWN_NUMBERS = _NUMBERS | {
+    "account_id", "recording_id", "step_count", "poc_id", "vuln_id", "callback_wait_s",
+    "timeout", "concurrency", "threads", "depth"}
 #: Arguments that pick from a fixed list.
 _WORDS = {
     "scripts": set(nmapscripts.MODES),
@@ -277,7 +296,8 @@ def args(raw: Any) -> dict:
             out[key] = MASK if lines is None else [
                 f"{str(h).partition(':')[0]}: {MASK}" if ":" in str(h) else MASK
                 for h in lines]
-        elif name in SHOWN_ARGS or value is None or isinstance(value, bool | int | float):
+        elif (name in SHOWN_ARGS or value is None or isinstance(value, bool)
+              or (isinstance(value, int | float) and name in _SHOWN_NUMBERS)):
             out[key] = (shown(value, name in _PLACES)
                         if name not in SECRET_NAMES or not value else MASK)
         else:

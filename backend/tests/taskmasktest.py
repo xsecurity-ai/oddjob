@@ -3,6 +3,7 @@
 The ghost gets the stored arguments unchanged; every listing, detail and
 response meant for a person or a model gets a masked copy (app/redact.py).
 """
+import asyncio
 import base64
 import json
 import os
@@ -14,7 +15,11 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from sqlalchemy import select  # noqa: E402
+
 from app import katanaargs, logbook, redact  # noqa: E402
+from app.db import SessionLocal  # noqa: E402
+from app.models import Target  # noqa: E402
 from app.routers.agents import TaskOut  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
@@ -266,6 +271,58 @@ row = TaskOut(id=1, agent_id=1, project_code="MASK", kind="nmap", status="done",
               sensitive=True, import_result={"needs_decision": True})
 check("needs_decision survives withholding",
       TaskOut(**redact.hide(row.model_dump())).needs_decision, row)
+
+for name in ("auth_code", "pin", "otp"):
+    check(f"a number under {name} is not shown",
+          redact.args({name: 123456})[name] == redact.MASK)
+check("a count the scanner takes is shown", redact.args({"depth": 3})["depth"] == 3)
+line = "log book: [info] Replayed request: GET https://u:p@app.acme.example/r/synthetic-30 -> 200"
+said, detail = logbook.shown_event(line, None)
+check("a replayed URL is cut to where it went",
+      "synthetic" not in said and "https://app.acme.example -> 200" in said, said)
+check("an old discovery line keeps no tool summary",
+      logbook.shown_event("found by amass under acme.example", "synthetic-31")[1] is None)
+
+# Rows written by an older build: the whole URL and verdict were copied.
+async def _old_rows():
+    async with SessionLocal() as s:
+        target = (await s.execute(select(Target).where(
+            Target.host == "app.acme.example"))).scalar_one()
+        url = "https://app.acme.example/r/synthetic-32"
+        for key, action, detail in (
+                ("replay-task:9001", f"Replayed request: GET {url} -> 200", None),
+                ("poc-task:9002", "PoC run: old", "reproduced — synthetic-33")):
+            entry = await logbook.create(
+                s, target, target.project_id, source="system", actor="old", user_id=None,
+                fields={"action": action, "outcome": "info", "technique": "replay",
+                        "detail": detail, "url": url})
+            entry.auto_key = key
+        await s.commit()
+
+
+asyncio.run(_old_rows())
+for path in ("/api/logbook?project=MASK", "/api/targets/MASK/app.acme.example/timeline",
+             "/api/timeline?project=MASK", "/api/overview?project=MASK",
+             "/api/exploration/lineage?project=MASK"):
+    st, doc = call(path, token=viewer)
+    check(f"old rows are cut in {path.split('?')[0]}",
+          st == 200 and "synthetic-3" not in json.dumps(doc), f"{st} {json.dumps(doc)[:300]}")
+for path in ("/api/logbook?project=MASK&q=synthetic-3", "/api/timeline?project=MASK&q=synthetic-3"):
+    st, doc = call(path, token=viewer)
+    check(f"nor found by searching {path.split('?')[0]}",
+          st == 200 and doc["total"] == 0, f"{st} {doc}")
+st, doc = call("/api/logbook?project=MASK&q=reproduced", token=viewer)
+check("an old verdict word is still searchable", st == 200 and doc["total"] >= 1, doc)
+
+call("/api/projects/MASK", "PATCH", {"user_agent": "synthetic-agent-40"}, token=admin)
+call("/api/ghosts/register", "POST", {**BEAT, "tools": {"httpx": "1.0.0"}}, key=KEY)
+_, ua = call(f"/api/ghosts/{AID}/tasks?project=MASK", "POST",
+             {"kind": "httpx", "args": {"targets": ["app.acme.example"]}}, token=admin)
+st, beat = call("/api/ghosts/heartbeat", "POST", {**BEAT, "ready": True}, key=KEY)
+_, after = call(f"/api/ghosts/tasks/{ua['id']}?project=MASK", token=admin)
+check("a task handed a project user agent is withheld",
+      "synthetic-agent-40" in json.dumps(beat) and after["sensitive"] is True,
+      f"{json.dumps(beat)[:200]} {after}")
 
 st, again = call(f"/api/ghosts/tasks/{TID}/retry?project=MASK", "POST", {}, token=admin)
 check("retry response is masked", st in (200, 409) and not leaked(again), f"{st} {again}")
