@@ -1151,6 +1151,8 @@ A mission can do less than a chat, never more:
   reads, scope or fleet changes, and `confirm` is never passed;
 - it queues discovery scans only, naming hosts and ports and nothing else.
   Not `nmap` or `nuclei_tech`, whose defaults can try logins;
+- it reads from a short list of tools: no captured traffic, task arguments
+  or account records, and stored credentials are masked in what it does read;
 - it cannot sign in: no stored credentials on its tasks, no user, path or
   query in a target, no storing secrets or asserting software, and its
   findings are not proved automatically.

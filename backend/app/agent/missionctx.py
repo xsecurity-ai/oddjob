@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import AgentMission, AgentTask, Approval
+from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval
 
 #: Statuses that are still going.
 ACTIVE = ("running", "waiting", "paused")
@@ -86,9 +86,20 @@ _TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
 def active(turn: Turn) -> Iterator[None]:
     token = _TURN.set(turn)
     try:
-        yield
+        with filing(turn.mission_id):
+            yield
     finally:
         _TURN.reset(token)
+
+
+@contextlib.contextmanager
+def filing(mission_id: int | None) -> Iterator[None]:
+    """Findings added inside belong to this mission (None: to nobody)."""
+    token = MISSION_ORIGIN.set(mission_id)
+    try:
+        yield
+    finally:
+        MISSION_ORIGIN.reset(token)
 
 
 def current() -> int | None:
@@ -151,10 +162,12 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
 
 
 def not_orphaned():
-    """For a task query: not left over from a mission that has ended."""
+    """For a task query: not left over from a mission that has ended or run
+    out of time. The clock is asked here because the worker may be busy."""
     return or_(AgentTask.mission_id.is_(None),
                exists().where(AgentMission.id == AgentTask.mission_id,
-                              AgentMission.status.in_(ACTIVE)))
+                              AgentMission.status.in_(ACTIVE),
+                              AgentMission.deadline > datetime.now(UTC)))
 
 
 async def writing(session: AsyncSession, thread: int) -> bool:

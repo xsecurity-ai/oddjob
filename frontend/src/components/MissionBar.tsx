@@ -33,7 +33,7 @@ export function MissionBar({ project, thread, configured, onOpen }: {
   const missions = useQuery({
     queryKey: ['agent-missions', project],
     queryFn: () => api.missions(project),
-    refetchInterval: (q) => (q.state.data?.some((m) => m.active) ? 5000 : 30000),
+    refetchInterval: (q) => (q.state.data?.some((m) => m.active || m.writing) ? 5000 : 30000),
   })
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['agent-missions', project] })

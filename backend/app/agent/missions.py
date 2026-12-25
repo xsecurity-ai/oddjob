@@ -33,7 +33,7 @@ from ..models import (
     User,
 )
 from ..security import effective_role
-from . import gate, missionctx
+from . import gate, missionctx, missionscrub
 from .accounting import llm_call_from_reply, usage_totals
 from .budget import fit as budget_fit
 from .providers import anthropic_chat, openai_chat
@@ -52,8 +52,23 @@ WRITE_TOOLS = frozenset({
     "add_logbook_entry", "add_exploration_step", "add_waf_observation",
     "mark_login_page", "tag_items", "run_fingerprints",
 })
-#: Reads that release a credential or a client's traffic to whoever asks.
-NEVER_TOOLS = frozenset({"get_finding_secret", "get_test_recording"})
+#: The read tools, also by name. Not here: anything handing back captured
+#: traffic, raw task arguments (they carry stored logins), credential or
+#: account records, raw intel files or other projects.
+READ_TOOLS = frozenset({
+    "project_overview", "list_ghost", "list_targets", "get_host",
+    "get_waf_observations", "get_finding", "list_findings", "list_pocs",
+    "list_actions", "list_services", "port_summary", "list_web_addresses",
+    "list_web_urls", "list_ports", "list_scope", "scan_coverage", "whoami",
+    "explore", "scope_violations", "domain_roots", "domain_candidates",
+    "ghost_routing", "ghost_task_kinds", "ghost_task_status", "feed_status",
+    "get_cve", "service_leads", "exploit_leads", "search_exploits",
+    "rank_targets", "plan_campaign", "find_by_technology", "list_skills",
+    "get_skill", "read_facts", "list_tags", "tagged_items", "host_timeline",
+    "project_timeline", "list_logbook", "logbook_check", "list_fingerprint_rules",
+    "software_exposure", "software_guide", "list_known_software",
+    "get_software_intel", "web_research",
+})
 
 LEASE = timedelta(minutes=2)
 HEARTBEAT = 30
@@ -253,7 +268,8 @@ async def _turn(mission_id: int, token: str) -> None:
             steps = verdict.step_ceiling
 
         allow = _agent_writes(bool(cfg.get("agent.allow_writes", False)), pr, role)
-        news = await _news(s, m)
+        secrets = await missionscrub.stored(s, pr.id)
+        news = missionscrub.scrub(await _news(s, m), secrets)
         # The goal every time: an old turn can be trimmed to fit the context.
         prompt = f"Mission goal:\n{m.goal}"
         if m.last_turn_at is not None:
@@ -286,7 +302,7 @@ async def _turn(mission_id: int, token: str) -> None:
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
         tools = [t for t in build(ts, pr, user, allow, role=role)
-                 if (t.name in WRITE_TOOLS if t.writes else t.name not in NEVER_TOOLS)]
+                 if t.name in (WRITE_TOOLS if t.writes else READ_TOOLS)]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
             {"type": "object", "properties": {"summary": {"type": "string"}},
@@ -318,7 +334,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 args = {**args, "confirm": False}
             calls += tool.name != "mission_complete"
             try:
-                return await run(tool, args)
+                return missionscrub.scrub(await run(tool, args), secrets)
             finally:
                 await release(ts, reload=_reload)
 

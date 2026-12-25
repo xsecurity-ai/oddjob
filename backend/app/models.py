@@ -32,6 +32,7 @@ drift.
 """
 from __future__ import annotations
 
+import contextvars
 from datetime import UTC, datetime
 
 from sqlalchemy import (
@@ -1109,6 +1110,12 @@ class PortScanCoverage(Base):
     source: Mapped[str | None] = mapped_column(String(64))
 
 
+#: The mission on whose behalf rows are being written, if one. Set by
+#: app/agent/missionctx.py around its turns and around importing its scans.
+MISSION_ORIGIN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "oddjob_mission_origin", default=None)
+
+
 class Vuln(Base, TimestampMixin):
     __tablename__ = "vulns"
     __table_args__ = (
@@ -1232,9 +1239,11 @@ class Vuln(Base, TimestampMixin):
     #: of the queue, and keeping the timestamp records that this proof
     #: exists because a person asked rather than because a floor
     #: covered it.
-    #: The unattended mission that filed this, when one did.
+    #: The unattended mission that filed this, or whose scan found it. A
+    #: default, so every importer and tool that adds a finding sets it.
     mission_id: Mapped[int | None] = mapped_column(
-        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True,
+        default=MISSION_ORIGIN.get)
 
     poc_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True)

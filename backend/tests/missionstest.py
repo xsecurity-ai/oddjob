@@ -20,7 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select  # noqa: E402
 
-from app.agent import missionctx, missions  # noqa: E402
+from app.agent import missionctx, missions, missionscrub  # noqa: E402
 from app.agent.pocworker import _next  # noqa: E402
 from app.agent.providers import Reply, Step  # noqa: E402
 from app.credauth import auth_args_for_host  # noqa: E402
@@ -30,6 +30,7 @@ from app.models import (  # noqa: E402
     AgentTask,
     Approval,
     Project,
+    Target,
     Vuln,
     utcnow,
 )
@@ -358,6 +359,60 @@ async def main():
               (await _next(s, v_project, ("critical",))) is not None)
         await s.rollback()
     call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+
+    print("== what it reads, what it leaves behind, when it stops ==")
+    st, m = start()
+    mid = m["id"]
+    SCRIPT.append([("task_ghost", {"kind": "testssl", "targets": "198.51.100.30"}),
+                   ("get_host", {"host": "198.51.100.30"})])
+    await step(mid)
+    check("no raw task, traffic or account reads",
+          not SEEN["tools"] & {"ghost_queue", "list_ghost_tasks", "get_web_packet",
+                               "list_credentials", "list_test_accounts",
+                               "intel_read", "search_web_headers"}, SEEN["tools"])
+    check("every listed read exists", SEEN["tools"] >= missions.READ_TOOLS,
+          missions.READ_TOOLS - SEEN["tools"])
+    async with SessionLocal() as s:
+        hidden = await missionscrub.stored(s, v_project)
+    text = missionscrub.scrub(
+        'a synthetic-only b\\r\\nAuthorization: Basic Zm9vOmJhcg== '
+        '"cookies": "sid=abc123" http://u:p@a.acme.example/ port 443', hidden)
+    check("credentials are masked",
+          not any(x in text for x in ("synthetic-only", "Zm9vOmJhcg", "abc123", "u:p@"))
+          and "port 443" in text, text)
+
+    queued = (await tasks(mid))[0]
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.deadline = utcnow()
+        await s.commit()
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, queued.id)
+        check("past the deadline its queued work is not handed out",
+              await _claim(s, agent_id, t, utcnow()) is False)
+        await s.rollback()
+    async with SessionLocal() as s:
+        with missionctx.filing(mid):
+            tid = (await s.execute(select(Target.id).where(
+                Target.host == "198.51.100.30"))).scalar_one()
+            s.add(Vuln(target_id=tid, title="from a scan", severity="critical"))
+            await s.flush()
+        v = (await s.execute(select(Vuln).where(Vuln.title == "from a scan"))).scalar_one()
+        check("a finding from its scan is marked", v.mission_id == mid, v.mission_id)
+        await s.rollback()
+
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner, row.lease_until = "me", utcnow() + missions.LEASE
+        await s.commit()
+    call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+    check("stopped mid-turn still holds its chat",
+          get(mid)["writing"] is True and get(mid)["active"] is False, get(mid))
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner = row.lease_until = None
+        await s.commit()
+    check("and lets it go after", get(mid)["writing"] is False)
 
     print("== budgets and restarts ==")
     st, m = start(max_turns=1)

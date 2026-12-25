@@ -2422,6 +2422,8 @@ export interface Mission {
   reason: string | null
   report: string | null
   active: boolean
+  /** The thread is still the mission's to write, so chat is refused. */
+  writing: boolean
   owner: string | null
   turns_used: number
   max_turns: number

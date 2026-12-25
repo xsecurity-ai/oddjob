@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agent import missions
-from ..agent.missionctx import ACTIVE
+from ..agent.missionctx import ACTIVE, writing
 from ..db import get_session
 from ..models import AgentMission, AgentSession, Project, User
 from ..security import get_current_user, require_project
@@ -34,6 +34,8 @@ class MissionOut(BaseModel):
     reason: str | None = None
     report: str | None = None
     active: bool
+    #: Its thread takes no other messages: live, or still finishing a turn.
+    writing: bool = False
     owner: str | None = None
     turns_used: int
     max_turns: int
@@ -50,6 +52,7 @@ async def _out(session: AsyncSession, m: AgentMission) -> MissionOut:
     owner = await session.get(User, m.owner_id) if m.owner_id else None
     return MissionOut(
         thread=m.session_id, active=m.status in ACTIVE,
+        writing=await writing(session, m.session_id),
         owner=owner.username if owner else None,
         waiting_on=await missions.outstanding(session, m.id),
         **{k: getattr(m, k) for k in (

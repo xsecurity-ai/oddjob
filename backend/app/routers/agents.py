@@ -7475,6 +7475,12 @@ async def import_scan_result(session: AsyncSession, pr: Project, t: AgentTask,
     its own result, and never raises on a rejected import — a scan that
     ran and could not be filed is still evidence and is kept on the task.
     """
+    with missionctx.filing(t.mission_id):
+        return await _import_output(session, pr, t, actor=actor)
+
+
+async def _import_output(session: AsyncSession, pr: Project, t: AgentTask,
+                         *, actor: str) -> dict | None:
     from .. import importers
     from .scans import _run
     try:
