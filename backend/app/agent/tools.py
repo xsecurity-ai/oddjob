@@ -584,7 +584,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "in_scope": ruling.allowed,
             "scope_reason": None if ruling.allowed else ruling.reason,
             "recent_activity": [{"at": e.at.isoformat() if e.at else None,
-                                 "kind": e.kind, "summary": e.summary,
+                                 "kind": e.kind, "summary": redact.replayed(e.summary),
                                  "actor": e.actor} for e in events],
             "not_known": gaps,
             # What has been TRIED here and how it went, failures first.
@@ -1723,8 +1723,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
             .order_by(Event.at.desc()).limit(max(1, min(int(limit), MAX_ROWS))))).scalars().all()
         return {"host": t.host, "entries": [
             {"at": e.at.isoformat() if e.at else None, "kind": e.kind,
-             "summary": e.summary, "actor": e.actor,
-             "detail": (logbook.shown_detail(e.detail) or "")[:800]} for e in rows]}
+             "summary": summary, "actor": e.actor, "detail": (detail or "")[:800]}
+            for e in rows for summary, detail in [logbook.shown_event(e.summary, e.detail)]]}
 
     async def project_timeline(kinds: str = "", q: str = "", limit: int = 50) -> dict:
         import json as _json

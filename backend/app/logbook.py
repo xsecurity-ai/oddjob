@@ -26,10 +26,10 @@ import json
 import logging
 from datetime import datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import lineage
+from . import lineage, redact
 from .models import (
     LOGBOOK_OUTCOMES,
     LOGBOOK_SOURCES,
@@ -284,12 +284,18 @@ async def record_auto(session: AsyncSession, *, target_id: int,
 
 
 # ------------------------------------------------------------------ reads
-def _detail_matches(like: str):
-    """A search over `detail` that cannot reach what `shown_detail` trims, so
-    matches and counts do not give the text away."""
+def _shown_detail_sql():
+    """`shown_detail` in SQL, so a search matches what is shown and no more."""
     from .pocwork import VERDICTS
-    return and_(LogbookEntry.detail.ilike(like),
-                *(~LogbookEntry.detail.like(word + " — %") for word in VERDICTS.values()))
+    return case(*((LogbookEntry.detail.like(word + " — %"), word) for word in VERDICTS.values()),
+                else_=LogbookEntry.detail)
+
+
+def _shown_action_sql():
+    """`redact.replayed` in SQL."""
+    return case((LogbookEntry.action.like("%eplay%"),
+                 func.regexp_replace(LogbookEntry.action, redact.URL_PATTERN, r"\1\2", "g")),
+                else_=LogbookEntry.action)
 
 
 def filtered(stmt, *, outcome: str | None = None, source: str | None = None,
@@ -310,8 +316,8 @@ def filtered(stmt, *, outcome: str | None = None, source: str | None = None,
         stmt = stmt.where(LogbookEntry.technique == technique.strip().lower())
     if q and q.strip():
         like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(LogbookEntry.action.ilike(like),
-                              _detail_matches(like),
+        stmt = stmt.where(or_(_shown_action_sql().ilike(like),
+                              _shown_detail_sql().ilike(like),
                               LogbookEntry.technique.ilike(like),
                               LogbookEntry.tags.ilike(like)))
     return stmt
@@ -331,6 +337,20 @@ def shown_detail(detail: str | None) -> str | None:
     return detail
 
 
+def shown_event(summary: str, detail: str | None) -> tuple[str, str | None]:
+    """A timeline line and its detail as they are shown. Older builds copied a
+    tool's own summary onto the names it discovered."""
+    if summary.startswith("found by amass"):
+        detail = None
+    return redact.replayed(summary), shown_detail(detail)
+
+
+def _shown_url(e: LogbookEntry, url: str | None) -> str | None:
+    if url and (e.auto_key or "").startswith("replay-task:"):
+        return redact.cut_urls(url)
+    return url
+
+
 def _hides_url(e: LogbookEntry, detail: str | None) -> bool:
     """A proof run's URL is the target it reported, whatever its verdict says."""
     return detail != e.detail or (e.auto_key or "").startswith("poc-task:")
@@ -347,12 +367,14 @@ def out(e: LogbookEntry, *, host: str | None = None,
     refs = {k: getattr(e, k) for k in REF_FIELDS}
     if "url" in refs and _hides_url(e, detail):
         refs["url"] = None
+    if "url" in refs:
+        refs["url"] = _shown_url(e, refs["url"])
     return {
         "id": e.id, "target_id": e.target_id, "host": host,
         "project": project, "created_at": _iso(e.created_at),
         "updated_at": _iso(e.updated_at),
         "author_user_id": e.author_user_id, "source": e.source,
-        "actor": e.actor, "action": e.action, "outcome": e.outcome,
+        "actor": e.actor, "action": redact.replayed(e.action), "outcome": e.outcome,
         "technique": e.technique, "detail": detail, "hands_on_minutes": e.hands_on_minutes,
         **refs,
         "tags": tags, "automatic": e.auto_key is not None,
@@ -366,12 +388,12 @@ def line(e: LogbookEntry) -> dict:
     with list_logbook, and the digest's job is "has this been done"."""
     detail = shown_detail(e.detail)
     d = " ".join((detail or "").split())
-    return {"outcome": e.outcome, "action": e.action,
+    return {"outcome": e.outcome, "action": redact.replayed(e.action),
             "technique": e.technique, "when": _iso(e.created_at),
             "who": e.actor or e.source, "source": e.source,
             **({"hands_on_minutes": e.hands_on_minutes} if e.hands_on_minutes is not None else {}),
             **({"detail": d[:160] + ("…" if len(d) > 160 else "")} if d else {}),
-            **{k: getattr(e, k) for k in REF_FIELDS
+            **{k: _shown_url(e, e.url) if k == "url" else getattr(e, k) for k in REF_FIELDS
                if getattr(e, k) is not None and (k != "url" or not _hides_url(e, detail))}}
 
 
@@ -422,7 +444,7 @@ def verdict(rows: list[LogbookEntry]) -> str:
         got = [e for e in rows if e.outcome == o]
         if not got:
             continue
-        names = "; ".join(e.action for e in got[:3])
+        names = "; ".join(redact.replayed(e.action) for e in got[:3])
         more = f"; +{len(got) - 3} more" if len(got) > 3 else ""
         parts.append(f"{len(got)} {words[o]} ({names}{more})")
     n = len(rows)
@@ -449,8 +471,8 @@ async def check(session: AsyncSession, target_id: int, *,
         conds.append(LogbookEntry.technique == tech)
     if text:
         like = f"%{text}%"
-        conds.append(or_(LogbookEntry.action.ilike(like),
-                         _detail_matches(like),
+        conds.append(or_(_shown_action_sql().ilike(like),
+                         _shown_detail_sql().ilike(like),
                          LogbookEntry.technique.ilike(like),
                          LogbookEntry.tags.ilike(like)))
     rows = (await session.execute(

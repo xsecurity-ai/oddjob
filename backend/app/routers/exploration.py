@@ -22,6 +22,7 @@ from sqlalchemy import distinct, func, or_, select
 from sqlalchemy.dialects.postgresql import INT4MULTIRANGE
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import redact
 from ..db import get_session
 from ..models import (
     LOGBOOK_OUTCOMES,
@@ -442,6 +443,19 @@ async def frontier(
         truncated=truncated)
 
 
+async def _auto_keys(session: AsyncSession, nodes) -> dict[int, str]:
+    """node id -> the key of the automatic log book entry it mirrors.
+
+    A deleted entry no longer says what it was, so it is taken for the kind
+    whose URL is withheld."""
+    mirrored = {n.id: n.logbook_id for n in nodes if n.logbook_id}
+    found = dict((await session.execute(
+        select(LogbookEntry.id, LogbookEntry.auto_key).where(
+            LogbookEntry.id.in_(set(mirrored.values()))))).all())
+    return {node: (found[entry] or "") if entry in found else "poc-task:deleted"
+            for node, entry in mirrored.items()}
+
+
 @router.get("/lineage", response_model=LineageOut)
 async def lineage_graph(
     project: str = Query(..., description="the engagement to read the graph in"),
@@ -504,7 +518,18 @@ async def lineage_graph(
         anchors = [AnchorOut(id=a.id, node_id=a.node_id, target_id=a.target_id,
                              host=h, service_id=a.service_id, web_id=a.web_id,
                              endpoint=a.endpoint) for a, h in anchor_rows]
+        # Older proof and replay runs copied their URL onto the graph.
+        keys = await _auto_keys(session, nodes)
+        for anchor in anchors:
+            key = keys.get(anchor.node_id, "")
+            if anchor.endpoint and key.startswith("poc-task:"):
+                anchor.endpoint = None
+            elif anchor.endpoint and key.startswith("replay-task:"):
+                anchor.endpoint = redact.cut_urls(anchor.endpoint)
 
+    shown = [NodeOut.model_validate(n) for n in nodes]
+    for node in shown:
+        node.title = redact.replayed(node.title)
     return LineageOut(
-        nodes=[NodeOut.model_validate(n) for n in nodes],
+        nodes=shown,
         edges=edges, anchors=anchors, truncated=truncated)

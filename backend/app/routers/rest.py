@@ -279,9 +279,10 @@ async def target_timeline(project: str, target: str, request: Request,
     base = f"/api/projects/{pr.code}/targets/{t.host}"
     return {
         "count": len(rows),
-        "events": [{"at": e.at, "kind": e.kind, "summary": e.summary,
-                    "actor": e.actor, "source": e.source,
-                    "detail": logbook.shown_detail(e.detail)} for e in rows],
+        "events": [{"at": e.at, "kind": e.kind, "summary": summary,
+                    "actor": e.actor, "source": e.source, "detail": detail}
+                   for e in rows
+                   for summary, detail in [logbook.shown_event(e.summary, e.detail)]],
         "_links": _links(request, self=f"{base}/timeline", target=base),
     }
 

@@ -189,8 +189,9 @@ async def overview(project: str | None = None,
                      for r in findings],
         "top": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
                 for r in top],
-        "events": [dict(zip(("at", "kind", "summary", "actor", "host"), r, strict=True))
-                   for r in events],
+        "events": [{"at": at, "kind": kind, "summary": redact.replayed(summary),
+                    "actor": actor, "host": host}
+                   for at, kind, summary, actor, host in events],
         "usage": [{"day": d.date() if d else None, "prompt": int(p or 0),
                    "completion": int(c or 0), "cache_read": int(r or 0), "calls": n}
                   for d, p, c, r, n in usage],
