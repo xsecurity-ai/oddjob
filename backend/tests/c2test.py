@@ -806,6 +806,22 @@ st, r = call(f"/api/c2/sessions/{moving['id']}/target?project=OTHER", "POST",
              {"host": "dc01.acme.example"}, token=admin)
 check("a session in another engagement cannot be moved", st == 404, st)
 
+# PTY resize is a control on OUR host shell, not an escape sequence on the
+# byte path of a caught TCP reverse shell. The route does not record input.
+_resize = f"/api/c2/sessions/{moving['id']}/resize?project=C2T"
+st, r = call(_resize, "POST", {"rows": 40, "cols": 120}, token=admin)
+check("resizing a reverse TCP callback is refused, not written to its socket",
+      st == 409 and "no PTY" in (r.get("detail") or ""), f"{st} {r}")
+st, r = call(_resize, "POST", {"rows": 1.5, "cols": 120}, token=admin)
+check("non-integer terminal dimensions get 422", st == 422, f"{st} {r}")
+
+call("/api/users", "POST", {"username": "resize-reader", "password": "resize-reader-password-1"}, token=admin)
+call("/api/projects/C2T/acl", "POST", {"username": "resize-reader", "role": "readonly"}, token=admin)
+_ro = call("/api/auth/login", "POST", {"username": "resize-reader", "password": "resize-reader-password-1"})[1]["access_token"]
+st, r = call(_resize, "POST", {"rows": 40, "cols": 120}, token=_ro)
+check("a read-only member cannot change an operator's terminal",
+      st in (401, 403), f"{st} {r}")
+
 print("\n== live and ended are separate views ==")
 # Three tabs: what can be typed at now, what is kept for the
 # record, and the listeners. The first question on opening the
@@ -939,6 +955,51 @@ check("the ghost's HOSTSHELL flips the row to open",
       asyncio.run(host_shell_opens(HSID, 777)) == "open")
 check("...and the hub now holds it, so keystrokes have a route home",
       hub.holds(HSID) is True)
+
+# The browser's initial size can arrive while the PTY is being started. It is
+# cached without a route, and attaching applies exactly the newest one.
+# Check the pure cross-language codec first: 40 rows x 120 columns, no payload
+# leaking into the shell's typed command stream.
+check("resize control has a bounded, typed HTTP body",
+      proxytunnel.ResizeIn(cols=120, rows=40).model_dump()
+      == {"rows": 40, "cols": 120})
+try:
+    call(f"/api/c2/sessions/{HSID}/resize?project=C2T", "POST",
+         {"rows": 40, "cols": 120}, token=admin)
+    resize_call_failed = False
+except Exception:
+    resize_call_failed = True
+check("a host terminal accepts a validated resize without an exception",
+      not resize_call_failed)
+check("the cross-language PTY frame is rows, then uint16 columns",
+      proxytunnel.encode_resize(7, 40, 100).hex() == "090000000700280064",
+      proxytunnel.encode_resize(7, 40, 100).hex())
+try:
+    proxytunnel.decode_resize(proxytunnel.decode(bytes.fromhex("09000000070028")))
+    resize_refused = False
+except proxytunnel.FrameError:
+    resize_refused = True
+check("a truncated RESIZE frame is refused", resize_refused)
+
+async def cached_resize_applies(sid):
+    async with SessionLocal() as s:
+        row = await s.get(ShellSession, sid)
+        row.state = "pending"
+        await s.commit()
+        _sent.clear()
+        hub.detach(GID, 777)
+        await hub.resize(sid, 40, 120)
+        a = await s.get(Agent, GID)
+        frame = proxytunnel.decode(proxytunnel.encode_hostshell(778, sid))
+        await shellwork.on_frame(s, a, frame)
+        return _sent[:]
+
+
+_resize_sent = asyncio.run(cached_resize_applies(HSID))
+check("the pending browser size is sent when the new PTY attaches",
+      any(proxytunnel.decode(raw).kind == proxytunnel.RESIZE and
+          proxytunnel.decode_resize(proxytunnel.decode(raw)) == (40, 120)
+          for raw in _resize_sent if isinstance(raw, bytes)), repr(_resize_sent))
 
 
 print("\n== a jailed terminal confined to one target ==")

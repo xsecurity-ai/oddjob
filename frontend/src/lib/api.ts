@@ -2857,6 +2857,12 @@ export const api = {
     req<{ seq: number; sent: boolean }>(
       `/api/c2/sessions/${sid}/input` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ data }) }),
+  /** Synchronize the kernel PTY with xterm's sized viewport. Idempotent:
+   *  a request lost during a resize drag is simply superseded by the next. */
+  c2Resize: (project: string, sid: number, rows: number, cols: number) =>
+    req<{ ok: boolean; rows: number; cols: number }>(
+      `/api/c2/sessions/${sid}/resize` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ rows, cols }) }),
   /** Terminate a session: kills the shell on the host, not just the
    *  row. `terminated` is false when there was no route to the ghost
    *  — the row closes here and that shell, if it is still alive,

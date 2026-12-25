@@ -13,6 +13,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
 import { terminalBadge, endedBanner } from '../src/lib/terminalHeader'
+import { terminalResizeGrid } from '../src/lib/terminalInput'
 import { cancelQuestion } from '../src/components/CancelTaskDialog'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { NMAP_DEFAULTS, UDP_TOP_PORTS, nmapPlan } from '../src/components/ghostTasking'
@@ -64,6 +65,13 @@ const check = (label: string, cond: boolean, extra = '') => {
   else { fail++; console.log(`  FAIL  ${label} ${extra}`) }
 }
 const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+console.log('== PTY window sizes ==')
+check('a terminal gives its actual current cell size',
+  terminalResizeGrid(132, 55) === '132x55')
+check('an invalid terminal size is refused rather than sent to the PTY', (() => {
+  try { terminalResizeGrid(0, 40); return false } catch { return true }
+})())
 
 console.log('== pruning stale table state ==')
 const fields = new Set(['host', 'severity', 'port'])

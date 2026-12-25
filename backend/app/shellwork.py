@@ -118,6 +118,12 @@ async def _host_shell_opened(session: AsyncSession, agent: Agent,
     s.last_seen_at = datetime.now(UTC)
     await session.commit()
     hub.attach(agent.id, frame.stream, sid)
+    try:
+        await hub.replay_size(sid)
+    except Exception as e:  # noqa: BLE001 -- transport lost just after bind
+        # Opening did succeed; keep it visible rather than turning a failed
+        # viewport-size notification into a vanished (or pending) terminal.
+        log.warning("could not apply terminal %d's initial size: %s", sid, e)
     log.info("host shell session %d open on %s", sid, agent.name)
     # shell_kind rides the event so the C2 nav badge can tell a caught
     # callback (worth blinking at — a foothold spoke) from an operator
