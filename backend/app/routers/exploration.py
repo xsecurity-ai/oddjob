@@ -444,11 +444,16 @@ async def frontier(
 
 
 async def _auto_keys(session: AsyncSession, nodes) -> dict[int, str]:
-    """node id -> the key of the automatic log book entry it mirrors."""
-    by_entry = {n.logbook_id: n.id for n in nodes if n.logbook_id}
-    rows = await session.execute(select(LogbookEntry.id, LogbookEntry.auto_key).where(
-        LogbookEntry.id.in_(by_entry), LogbookEntry.auto_key.is_not(None)))
-    return {by_entry[entry]: key for entry, key in rows}
+    """node id -> the key of the automatic log book entry it mirrors.
+
+    A deleted entry no longer says what it was, so it is taken for the kind
+    whose URL is withheld."""
+    mirrored = {n.id: n.logbook_id for n in nodes if n.logbook_id}
+    found = dict((await session.execute(
+        select(LogbookEntry.id, LogbookEntry.auto_key).where(
+            LogbookEntry.id.in_(set(mirrored.values()))))).all())
+    return {node: (found[entry] or "") if entry in found else "poc-task:deleted"
+            for node, entry in mirrored.items()}
 
 
 @router.get("/lineage", response_model=LineageOut)

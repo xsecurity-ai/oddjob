@@ -35,7 +35,7 @@ _NAMED = re.compile(
     r"(?i)((?:proxy-)?authorization|set-cookie|cookies?|x-api-key|x-auth-token|"
     r"api[_-]?key|token|password|passwd|secret)((?:\\?[\"'])?(?:[ \t]|\\t)*[:=](?:[ \t]|\\t)*)"
     r"(?:(?!\\[rn])[^\r\n])+")
-_USERINFO = re.compile(r"(://)[^/?#\s\"'\\@]+@")
+_USERINFO = re.compile(r"(://)[^/?#\s\"'\\]+@")
 
 
 def _b64(value: str) -> str:
@@ -138,7 +138,7 @@ def text(value: str, known: list[str] | None = None) -> str:
 
 
 #: A URL, as Python and Postgres both read it: the scheme and host are kept.
-URL_PATTERN = r"([A-Za-z]+://)(?:[^/@ ]*@)?([^/?# ]*)[^ ]*"
+URL_PATTERN = r"([A-Za-z]+://)(?:[^/?# ]*@)?([^/?# @]*)[^ ]*"
 
 
 def cut_urls(value: str) -> str:

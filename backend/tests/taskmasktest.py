@@ -327,5 +327,14 @@ check("a task handed a project user agent is withheld",
 st, again = call(f"/api/ghosts/tasks/{TID}/retry?project=MASK", "POST", {}, token=admin)
 check("retry response is masked", st in (200, 409) and not leaked(again), f"{st} {again}")
 
+print("== where the userinfo ends ==")
+for url in ("https://app.acme.example?token=user@synthetic-tail",
+            "https://svc:synthetic@synthetic-tail@app.acme.example/r"):
+    cut = redact.cut_urls(url)
+    check(f"cut to the host: {url[:30]}", cut == "https://app.acme.example", cut)
+    shown_url = redact.text(url.split("?")[0])
+    check(f"no userinfo left: {url[:30]}", "svc:" not in shown_url and
+          ("?" in url or "synthetic" not in shown_url), shown_url)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)
