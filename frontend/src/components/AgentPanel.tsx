@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type AgentSessionBrief, type AgentStatus,
          type AgentStep } from '../lib/api'
 import { ApprovalsPanel } from './ApprovalsPanel'
+import { MissionBar } from './MissionBar'
 import { neon, TAB_SX } from '../theme'
 
 // Lazy: the usage table pulls in DataTable (and the table stack), and
@@ -338,6 +339,10 @@ function AgentConversations({ project, s }: {
       )}
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex',
                  flexDirection: 'column' }}>
+      {project && (
+        <MissionBar project={project} thread={active} configured={configured}
+          onOpen={(id) => { setSearch(''); setActive(id) }} />
+      )}
       {/* The approval gate: a thread's held actions and its turbo
           switch, above the chat that triggered them (feat-03). */}
       {project && (
@@ -451,6 +456,18 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
     queryFn: () => api.agentSession(project, thread ?? undefined),
     enabled: shared,
   })
+  // The same query MissionBar polls; shared by its key.
+  const missions = useQuery({
+    queryKey: ['agent-missions', project],
+    queryFn: () => api.missions(project),
+    enabled: shared,
+  })
+  const mission = missions.data?.find((m) => m.thread === thread)
+  const driven = !!mission?.active
+  const progress = mission ? `${mission.turns_used}:${mission.status}` : ''
+  useEffect(() => {
+    if (progress) void qc.invalidateQueries({ queryKey: ['agent-session', project, thread] })
+  }, [progress, project, thread, qc])
 
   useEffect(() => {
     if (!shared || asking.current) return
@@ -564,19 +581,21 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
         }}>
           <TextField
             fullWidth size="small" multiline maxRows={full ? 14 : 6} value={input}
-            disabled={!configured || busy}
+            disabled={!configured || busy || driven}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               // Enter sends; Shift+Enter is a newline. A chat box that
               // needs a mouse to send is a chat box nobody uses.
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() }
             }}
-            placeholder={configured
+            placeholder={driven
+              ? 'A mission is writing this chat. Stop it, or ask in another one.'
+              : configured
               ? (placeholder ?? 'Ask about this engagement…')
               : 'No agent token configured'}
             slotProps={{ htmlInput: { style: { fontSize: 12.5 } } }} />
           <IconButton size="small" onClick={() => { void send() }}
-            disabled={!input.trim() || busy || !configured}
+            disabled={!input.trim() || busy || !configured || driven}
             sx={{ mb: 0.3, color: neon.cyan,
                   '&.Mui-disabled': { color: alpha(neon.muted, 0.35) } }}>
             <SendIcon sx={{ fontSize: 19 }} />

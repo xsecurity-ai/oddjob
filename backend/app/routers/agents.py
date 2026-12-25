@@ -91,6 +91,7 @@ from .. import (
     taskqueue,
     useragents,
 )
+from ..agent import missionctx
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -3804,6 +3805,8 @@ async def create_task(agent_id: int, body: TaskIn,
             raise HTTPException(
                 422, f"not installable: {', '.join(bad)}. Allowed: "
                      f"{', '.join(INSTALLABLE)}")
+    if why := missionctx.refusal(body.kind, body.args):
+        raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
     task_args = _prepare_args(body.kind, body.args, pr)
@@ -3820,6 +3823,7 @@ async def create_task(agent_id: int, body: TaskIn,
     if body.kind == "nmap":
         task_args = {**task_args, "addressed_to": a.id}
     t = AgentTask(agent_id=a.id, project_id=pr.id, requested_by=user.id,
+                  mission_id=missionctx.current(),
                   kind=body.kind,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,
@@ -4258,6 +4262,8 @@ async def create_pooled_task(body: TaskIn,
         raise HTTPException(
             422, "this project routes by region, so a pooled task needs "
                  "`region` — or queue it against a specific agent")
+    if why := missionctx.refusal(body.kind, body.args):
+        raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
     task_args = _prepare_args(body.kind, body.args, pr)
@@ -4271,6 +4277,7 @@ async def create_pooled_task(body: TaskIn,
                 task_args.update(ca)
                 break
     t = AgentTask(agent_id=None, project_id=pr.id, requested_by=user.id,
+                  mission_id=missionctx.current(),
                   kind=body.kind,
                   args=json.dumps(task_args),
                   region=(body.region or "").strip().lower() or None,

@@ -51,6 +51,7 @@ from .routers import (
     logbook,
     magic,
     meta,
+    missions,
     overview,
     planner,
     projects,
@@ -221,6 +222,12 @@ async def lifespan(app: FastAPI):
     # on `validate_secrets` (owner's decision; see app/secretautoverify.py).
     from .secretautoverify import worker as secret_autoverify
     secret_autoverify.start()
+
+    # Missions: the agent working a goal an operator gave it. Inert until
+    # someone starts one. See app/agent/missions.py.
+    if os.environ.get("ODDJOB_MISSION_WORKER", "1") != "0":
+        from .agent.missions import worker as mission_worker
+        mission_worker.start()
 
     from .slack_socket import worker as slack_worker
     slack_worker.start()
@@ -867,7 +874,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
-          approvals.router,
+          approvals.router, missions.router,
           browser_sessions.router,
           c2.router,
           cloud.router, cloud.site_router,

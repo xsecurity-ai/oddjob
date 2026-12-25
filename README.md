@@ -1133,6 +1133,26 @@ Three things it will not do, whatever it is asked:
   "Queued 1,700 of your 1,738" is how you notice thirty-eight assets are
   covered by nothing.
 
+### Missions
+
+A mission is a goal the project's agent works at with nobody typing. Start,
+watch and stop one from the Chat page, or `/api/agent/missions`. It writes
+into its own thread and runs until it reports done, spends its turn, token
+or time budget, or is stopped. One per project; nothing runs until someone
+starts one.
+
+A mission can do less than a chat, never more:
+
+- it acts as the person who started it, under `agent.allow_writes` and
+  their role at each turn;
+- scope, rules of engagement, the noise governor and the approval gate
+  apply. A held action pauses it, and thread turbo does not apply;
+- its write tools are a fixed list, with no replay, proofs, credential
+  reads, scope or fleet changes, and `confirm` is never passed;
+- it queues discovery scans only, naming hosts and ports and nothing else.
+
+`ODDJOB_MISSION_WORKER=0` leaves the worker off.
+
 ## Exploits and CVEs, held locally
 
 Oddjob keeps its own copy of Exploit-DB and the NVD CVE list, and does

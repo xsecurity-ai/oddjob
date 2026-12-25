@@ -43,18 +43,18 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import logbook
-from ..agent import AgentError, Focus, build, gate, run, token_kind
+from ..agent import AgentError, Focus, build, gate, missionctx, run, token_kind
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.inteltools import LOCAL_INTEL_TOOLS
 from ..agent.providers import anthropic_chat, openai_chat
 from ..agent.taskbudget import Budget as TaskBudget
 from ..db import get_session, release
-from ..models import AgentSession, AgentTurn, LlmCall, Project, Target, User
+from ..models import AgentMission, AgentSession, AgentTurn, LlmCall, Project, Target, User
 from ..security import (
     effective_role,
     get_current_user,
@@ -694,6 +694,35 @@ def _stored_intel_steps(steps, text: str) -> list[dict]:
                 {"kind": "text", "text": text}]
 
 
+def shareable(reply, messages: list, *, threaded: bool):
+    """What of one reply may be shown and stored.
+
+    -> (text, history, live tool trace, stored tool trace). Shared by the
+    chat route and the mission worker, so a thread written by either one
+    withholds the same things.
+    """
+    steps_out = _redact_steps(reply.steps)
+    stored_steps = steps_out
+    history = reply.history
+    shared_text = reply.text
+    if any(step.tool == "get_test_recording" for step in reply.steps):
+        # Later model messages and tool arguments can quote trace values too.
+        # The model saw the real tool result during this request; do not put
+        # any of that request's assistant tail into reusable shared history.
+        shared_text = WITHHELD_TRACE
+        history = [*messages, {"role": "assistant", "content": shared_text}]
+        steps_out = [{"kind": "text", "text": shared_text}]
+        stored_steps = steps_out
+    elif threaded and any(step.tool in INTEL_TRACE_TOOLS for step in reply.steps):
+        # Keep the answer for the authorized conversation, and send the
+        # live tool trace to the requestor, but don't store replayable raw
+        # calls/results in the shared thread. An unshare or revision purge
+        # would otherwise leave the original tool payloads in every turn.
+        history = [*messages, {"role": "assistant", "content": shared_text}]
+        stored_steps = _stored_intel_steps(reply.steps, shared_text)
+    return shared_text, history, steps_out, stored_steps
+
+
 def _turn_out(t, who: dict[int, str]) -> TurnOut:
     try:
         steps = [StepOut(**x) for x in json.loads(t.steps or "[]")]
@@ -743,7 +772,10 @@ async def _current(session: AsyncSession, pr: Project, user: User,
                # conversation". Without this, asking the engagement
                # panel a question right after somebody used a host's
                # session would land in that host's transcript.
-               AgentSession.target_id.is_(None))
+               AgentSession.target_id.is_(None),
+               # Nor is a mission's thread: a question with no thread
+               # named must not land in the middle of an unattended run.
+               ~exists().where(AgentMission.session_id == AgentSession.id))
         .order_by(AgentSession.last_at.desc().nullslast(),
                   AgentSession.id.desc())
         .limit(1))).scalars().first()
@@ -1155,6 +1187,11 @@ async def chat(body: ChatRequest, project: str = Query(...),
             # once. Say which it was instead; the caller can start one.
             raise HTTPException(
                 409, f"thread {sess.id} is closed. Start a new one.")
+        if await missionctx.writing(session, sess.id):
+            # One writer per thread: the mission numbers its own turns.
+            raise HTTPException(
+                409, f"a mission is running in thread {sess.id}. Stop it, or "
+                     "ask in another chat.")
         await session.refresh(sess, ["turns"])
         stored = thread_messages(t.content for t in sess.turns)
         # A client that posts history is not trusted over the thread:
@@ -1293,25 +1330,8 @@ async def chat(body: ChatRequest, project: str = Query(...),
             raise HTTPException(502, str(last_error)) from last_error
         raise HTTPException(502, f"{type(last_error).__name__}: {last_error}") from last_error
 
-    steps_out = _redact_steps(reply.steps)
-    stored_steps = steps_out
-    history = reply.history
-    shared_text = reply.text
-    if any(step.tool == "get_test_recording" for step in reply.steps):
-        # Later model messages and tool arguments can quote trace values too.
-        # The model saw the real tool result during this request; do not put
-        # any of that request's assistant tail into reusable shared history.
-        shared_text = WITHHELD_TRACE
-        history = [*messages, {"role": "assistant", "content": shared_text}]
-        steps_out = [{"kind": "text", "text": shared_text}]
-        stored_steps = steps_out
-    elif sess is not None and any(step.tool in INTEL_TRACE_TOOLS for step in reply.steps):
-        # Keep the answer for the authorized conversation, and send the
-        # live tool trace to the requestor, but don't store replayable raw
-        # calls/results in the shared thread. An unshare or revision purge
-        # would otherwise leave the original tool payloads in every turn.
-        history = [*messages, {"role": "assistant", "content": shared_text}]
-        stored_steps = _stored_intel_steps(reply.steps, shared_text)
+    shared_text, history, steps_out, stored_steps = shareable(
+        reply, messages, threaded=sess is not None)
 
     # One usage row per call, whatever it landed in. Recorded in the
     # same transaction as the turns below when there is a thread, so a

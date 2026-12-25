@@ -2407,6 +2407,32 @@ export interface SkillStats {
   recent: { slug: string; via: string; found: boolean; at: string; project: string | null }[]
 }
 
+export interface MissionIn {
+  goal: string
+  max_turns: number
+  max_minutes: number
+  max_tokens: number
+}
+
+export interface Mission {
+  id: number
+  thread: number
+  goal: string
+  status: 'running' | 'waiting' | 'paused' | 'done' | 'stopped' | 'exhausted' | 'failed'
+  reason: string | null
+  report: string | null
+  active: boolean
+  owner: string | null
+  turns_used: number
+  max_turns: number
+  tokens_used: number
+  max_tokens: number
+  waiting_on: number
+  deadline: string
+  created_at: string
+  finished_at: string | null
+}
+
 export const api = {
   // auth
   setupRequired: () => req<{ setup_required: boolean }>('/api/auth/setup-required'),
@@ -3388,6 +3414,15 @@ export const api = {
               thread?: number) =>
     req<AgentReply>('/api/agent/chat' + qs({ project, thread }),
       { method: 'POST', body: JSON.stringify({ message, history }) }),
+  /** This project's recent agent missions, newest first. */
+  missions: (project: string) =>
+    req<Mission[]>('/api/agent/missions' + qs({ project })),
+  startMission: (project: string, body: MissionIn) =>
+    req<Mission>('/api/agent/missions' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
+  stopMission: (project: string, id: number) =>
+    req<Mission>(`/api/agent/missions/${id}/stop` + qs({ project }),
+      { method: 'POST', body: '{}' }),
   /** This engagement's open threads, newest activity first. Everyone
    *  on the project sees the same list. */
   agentSessions: (project: string) =>

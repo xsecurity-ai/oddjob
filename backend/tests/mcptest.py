@@ -1578,6 +1578,8 @@ print("\n--- which of the API's surfaces the server can reach ---")
 # it has to be written down rather than left to whoever reads the
 # route table next.
 NEVER_EXPOSED = {
+    "/agent/missions": "starting an unattended agent run is a person's decision; "
+                       "a client with its own model is already that agent",
     "/tools": "the catalogue of these tools, for the web page; an MCP client "
               "already has the list from the protocol",
     "/overview": "the dashboard's own aggregate; a client reads the same facts "
