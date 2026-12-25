@@ -93,20 +93,24 @@ async def cancel_queued(session, mission_id: int) -> None:
         .execution_options(synchronize_session=False))
 
 
+async def cancel_ended(session) -> None:
+    """Work requeued for a mission that has since ended (a retry, a lost
+    Ghost) is closed. `_claim` already refuses to hand it out."""
+    await session.execute(
+        update(AgentTask)
+        .where(AgentTask.status == "queued", AgentTask.mission_id.is_not(None),
+               ~missionctx.not_orphaned())
+        .values(status="cancelled", finished_at=_now(),
+                error="the mission that queued this ended")
+        .execution_options(synchronize_session=False))
+
+
 async def outstanding(session, mission_id: int) -> int:
     return (await session.execute(
         select(func.count(AgentTask.id)).where(
             AgentTask.mission_id == mission_id,
             or_(AgentTask.status.in_(("queued", "claimed", "running")),
                 AgentTask.import_state == "pending")))).scalar_one()
-
-
-async def _held(session, thread: int) -> str | None:
-    row = (await session.execute(
-        select(Approval).where(Approval.session_id == thread,
-                               Approval.status == "pending")
-        .order_by(Approval.id).limit(1))).scalars().first()
-    return None if row is None else f"waiting for approval: {row.tool_name}"
 
 
 async def _news(session, m: AgentMission) -> str:
@@ -218,7 +222,7 @@ async def _turn(mission_id: int, token: str) -> None:
             await cancel_queued(s, m.id)
             await s.commit()
             return
-        if held := await _held(s, sess.id):
+        if held := await missionctx.held(s, sess.id):
             m.status, m.reason = "paused", held
             m.next_run_at = _now() + RECHECK
             await s.commit()
@@ -248,10 +252,12 @@ async def _turn(mission_id: int, token: str) -> None:
 
         allow = _agent_writes(bool(cfg.get("agent.allow_writes", False)), pr, role)
         news = await _news(s, m)
-        # Until a turn has been stored the thread does not hold the goal.
-        prompt = (f"Mission goal:\n{m.goal}\n{news}".strip()
-                  if m.last_turn_at is None else
-                  "Continue the mission.\n" + (news or "Nothing new has arrived."))
+        # The goal every time: an old turn can be trimmed to fit the context.
+        prompt = f"Mission goal:\n{m.goal}"
+        if m.last_turn_at is not None:
+            prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
+        elif news:
+            prompt += "\n\n" + news
         prompt += (f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}; "
                    f"{max(0, m.max_tokens - m.tokens_used)} tokens left.)")
         await s.refresh(sess, ["turns"])
@@ -265,6 +271,7 @@ async def _turn(mission_id: int, token: str) -> None:
         await s.commit()
 
     done: dict[str, str] = {}
+    turn = missionctx.Turn(mission_id, token, thread)
     halted: str | None = None
     calls = 0
 
@@ -298,15 +305,11 @@ async def _turn(mission_id: int, token: str) -> None:
 
         async def runner(tool, args):
             nonlocal halted, calls
+            if halted is None and "report" in done:
+                halted = "the mission is complete"
             if halted is None:
                 async with SessionLocal() as s:
-                    m = await s.get(AgentMission, mission_id)
-                    if m.status == "stopped":
-                        halted = "the mission was stopped"
-                    elif _now() >= m.deadline:
-                        halted = "the mission's time budget ran out"
-                    else:
-                        halted = await _held(s, thread)
+                    halted = await missionctx.halted(s, turn)
             if halted:
                 return json.dumps({"error": f"Not run: {halted}. End your turn."})
             if "confirm" in (args or {}):
@@ -325,7 +328,7 @@ async def _turn(mission_id: int, token: str) -> None:
                                     turbo=False)
         for provider, ptoken, model, _src, base_url, _cfg in chain:
             try:
-                with gate.active(gate_ctx), missionctx.active(mission_id):
+                with gate.active(gate_ctx), missionctx.active(turn):
                     if provider == "anthropic":
                         reply = await anthropic_chat(ptoken, model, system,
                                                      messages, tools, runner, steps)
@@ -388,9 +391,10 @@ async def _turn(mission_id: int, token: str) -> None:
         elif "report" in done:
             m.report = done["report"]
             finish(m, "done", "the agent reported the goal complete")
+            await cancel_queued(s, m.id)
         else:
             m.next_run_at = _now()
-            if held := await _held(s, thread):
+            if held := await missionctx.held(s, thread):
                 m.status, m.reason, m.idle = "paused", held, 0
             elif n := await outstanding(s, m.id):
                 m.status, m.idle = "waiting", 0
@@ -408,6 +412,9 @@ async def run_one() -> bool:
     token = str(uuid.uuid4())
     mission_id = await _claim(token)
     if mission_id is None:
+        async with SessionLocal() as s:
+            await cancel_ended(s)
+            await s.commit()
         return False
     beat = asyncio.create_task(_heartbeat(mission_id, token))
     try:

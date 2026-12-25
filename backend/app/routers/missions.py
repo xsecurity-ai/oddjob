@@ -42,6 +42,7 @@ class MissionOut(BaseModel):
     waiting_on: int = 0
     deadline: datetime
     created_at: datetime
+    last_turn_at: datetime | None = None
     finished_at: datetime | None = None
 
 
@@ -54,7 +55,7 @@ async def _out(session: AsyncSession, m: AgentMission) -> MissionOut:
         **{k: getattr(m, k) for k in (
             "id", "goal", "status", "reason", "report", "turns_used",
             "max_turns", "tokens_used", "max_tokens", "deadline",
-            "created_at", "finished_at")})
+            "created_at", "last_turn_at", "finished_at")})
 
 
 @router.get("", response_model=list[MissionOut])

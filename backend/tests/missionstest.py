@@ -23,7 +23,8 @@ from sqlalchemy import select  # noqa: E402
 from app.agent import missionctx, missions  # noqa: E402
 from app.agent.providers import Reply, Step  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import AgentMission, AgentTask, utcnow  # noqa: E402
+from app.models import AgentMission, AgentTask, Approval, utcnow  # noqa: E402
+from app.routers.agents import _claim, _requeue_rest  # noqa: E402
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -71,6 +72,11 @@ async def fake_chat(token, model, system, messages, tools, runner, max_steps,
                 results=[])
     steps = []
     for name, args in (SCRIPT.pop(0) if SCRIPT else []):
+        if name == "!steal":
+            async with SessionLocal() as s:
+                (await s.get(AgentMission, args)).lease_owner = "another-worker"
+                await s.commit()
+            continue
         if name == "!stop":
             call(f"/api/agent/missions/{args}/stop?project=ACME", "POST", token=ADMIN)
             continue
@@ -89,6 +95,10 @@ ADMIN = call("/api/auth/setup", "POST",
              {"username": "root", "password": "root-password-1"})[1]["access_token"]
 call("/api/projects", "POST", {"code": "ACME", "name": "Missions"}, token=ADMIN)
 call("/api/projects/ACME/scope", "POST", {"lines": ["198.51.100.0/24"]}, token=ADMIN)
+
+
+_st, _en = call("/api/ghosts?project=ACME", "POST", {"name": "acme-ghost"}, token=ADMIN)
+agent_id = _en["agent"]["id"]
 
 
 def start(goal="map the estate", **kw):
@@ -137,18 +147,22 @@ async def main():
     check("nobody else writes its thread", st == 409, st)
 
     print("== a turn that queues a task, then waits ==")
-    SCRIPT.append([("task_ghost", {"kind": "nmap", "targets": "198.51.100.7"}),
+    SCRIPT.append([("task_ghost", {"kind": "masscan", "targets": "198.51.100.7"}),
                    ("task_ghost", {"kind": "nuclei", "targets": "198.51.100.7"}),
-                   ("task_ghost", {"kind": "nmap", "targets": "198.51.100.8",
-                                   "args": {"scripts": "none"}}),
-                   ("task_ghost", {"kind": "nmap", "targets": "203.0.113.9"})])
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.8",
+                                   "args": {"rate": 100000}}),
+                   ("task_ghost", {"kind": "masscan", "targets": "203.0.113.9"}),
+                   ("task_ghost", {"kind": "nmap", "targets": "198.51.100.7"}),
+                   ("task_ghost", {"kind": "nuclei_tech", "targets": "198.51.100.7"})])
     m = await step(mid)
     queued = await tasks(mid)
-    check("the scan is queued and tagged", [t.kind for t in queued] == ["nmap"],
+    check("the scan is queued and tagged", [t.kind for t in queued] == ["masscan"],
           [(t.kind, t.args) for t in queued] + SEEN["results"])
     check("a payload kind is refused", "may not queue" in SEEN["results"][1])
     check("free-form arguments are refused", "may only give" in SEEN["results"][2])
     check("out of scope stays out", "error" in SEEN["results"][3])
+    check("kinds whose defaults try logins are refused",
+          all("may not queue" in r for r in SEEN["results"][4:6]), SEEN["results"])
     check("it waits on the task", m["status"] == "waiting" and m["waiting_on"] == 1, m)
     check("tokens are counted", m["tokens_used"] == 120, m["tokens_used"])
     check("no credential, replay, sweep or scope tool",
@@ -169,9 +183,9 @@ async def main():
          {"name": "hold notes", "pattern_type": "string",
           "pattern": "record_fact", "effect": "require"}, token=ADMIN)
     SCRIPT.append([("record_fact", {"subject": "a.acme.example", "body": "one"}),
-                   ("task_ghost", {"kind": "nmap", "targets": "198.51.100.9"})])
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.9"})])
     m = await step(mid)
-    check("told what finished", f"Task {queued[0].id} (nmap) done" in SEEN["prompt"],
+    check("told what finished", f"Task {queued[0].id} (masscan) done" in SEEN["prompt"],
           SEEN["prompt"])
 
     print("== a held action pauses it ==")
@@ -187,6 +201,7 @@ async def main():
          {"decision": "deny"}, token=ADMIN)
     SCRIPT.append([("mission_complete", {"summary": "one host, one scan"})])
     m = await step(mid)
+    check("the goal is in every prompt", "map the estate" in SEEN["prompt"])
     check("told it was denied", "Do not retry" in SEEN["prompt"], SEEN["prompt"])
     check("done with its report",
           m["status"] == "done" and m["report"] == "one host, one scan", m)
@@ -198,14 +213,80 @@ async def main():
     print("== stop ==")
     st, m = start()
     mid = m["id"]
-    SCRIPT.append([("task_ghost", {"kind": "nmap", "targets": "198.51.100.10"}),
+    SCRIPT.append([("task_ghost", {"kind": "masscan", "targets": "198.51.100.10"}),
                    ("!stop", mid),
-                   ("task_ghost", {"kind": "nmap", "targets": "198.51.100.11"})])
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.11"})])
     m = await step(mid)
     check("stopped mid-turn stays stopped", m["status"] == "stopped", m)
     got = await tasks(mid)
     check("nothing more ran, and the queued task is cancelled",
           [t.status for t in got] == ["cancelled"], [t.status for t in got])
+
+    print("== a requeued task of an ended mission ==")
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, got[0].id)
+        t.status = "queued"           # as a retry or a lost Ghost leaves it
+        await s.commit()
+        handed = await _claim(s, agent_id, t, utcnow())
+        await s.rollback()
+    check("is not handed to a Ghost", handed is False, handed)
+    await missions.run_one()
+    check("and is closed", [t.status for t in await tasks(mid)] == ["cancelled"])
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, got[0].id)
+        # Only nmap is ever split, so make this one look like a long one.
+        t.kind, t.args = "nmap", json.dumps(
+            {"targets": [f"198.51.100.{n}" for n in range(20, 24)]})
+        await _requeue_rest(s, t, set(), utcnow(), "time limit")
+        await s.commit()
+    check("a timeout's replacements keep the mission",
+          len(await tasks(mid)) > 1, [t.status for t in await tasks(mid)])
+    await missions.run_one()
+    check("and are closed with it",
+          not [t for t in await tasks(mid) if t.status == "queued"])
+
+    print("== nothing runs after completion or a lost lease ==")
+    st, m = start()
+    mid = m["id"]
+    SCRIPT.append([("task_ghost", {"kind": "masscan", "targets": "198.51.100.12"}),
+                   ("mission_complete", {"summary": "enough"}),
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.13"})])
+    m = await step(mid)
+    check("no tool after mission_complete", "Not run" in SEEN["results"][2],
+          SEEN["results"])
+    check("completing cancels what was still queued",
+          m["status"] == "done" and
+          [t.status for t in await tasks(mid)] == ["cancelled"],
+          [t.status for t in await tasks(mid)])
+    st, m = start()
+    mid = m["id"]
+    SCRIPT.append([("!steal", mid),
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.14"})])
+    await step(mid)
+    check("no tool once another worker holds it",
+          "no longer holds" in SEEN["results"][0] and not await tasks(mid),
+          SEEN["results"])
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner, row.lease_until = "me", utcnow() + missions.LEASE
+        await s.commit()
+        turn = missionctx.Turn(mid, "me", row.session_id)
+        with missionctx.active(turn):
+            check("the task route allows the holder",
+                  await missionctx.refusal(s, "masscan", {"targets": []}) is None)
+            s.add(Approval(project_id=row.project_id, session_id=row.session_id,
+                           tool_name="task_ghost", subject="x", subject_key="x",
+                           status="pending"))
+            await s.flush()
+            check("and nothing once a hold exists, mid-skill included",
+                  "approval" in (await missionctx.refusal(
+                      s, "masscan", {"targets": []}) or ""))
+        await s.rollback()
+    call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.lease_owner = row.lease_until = None
+        await s.commit()
 
     print("== budgets and restarts ==")
     st, m = start(max_turns=1)
@@ -241,8 +322,9 @@ async def main():
     check("writes off means no write tools",
           not SEEN["tools"] & missions.WRITE_TOOLS, SEEN["tools"])
 
-    check("outside a mission nothing is narrowed",
-          missionctx.refusal("nuclei", {"x": 1}) is None)
+    async with SessionLocal() as s:
+        check("outside a mission nothing is narrowed",
+              await missionctx.refusal(s, "nuclei", {"x": 1}) is None)
 
 
 asyncio.run(main())

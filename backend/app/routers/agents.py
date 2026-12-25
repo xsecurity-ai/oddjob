@@ -343,7 +343,7 @@ async def _requeue_rest(session: AsyncSession, t: AgentTask, done: set[str],
     for args in rest:
         session.add(AgentTask(
             agent_id=holder.id if holder else None, project_id=t.project_id,
-            requested_by=t.requested_by,
+            requested_by=t.requested_by, mission_id=t.mission_id,
             kind=t.kind, args=json.dumps(args), region=t.region,
             import_as=t.import_as, priority=t.priority, status="queued"))
     t.status = "failed"
@@ -1735,7 +1735,8 @@ async def _claim(session: AsyncSession, agent_id: int, task: AgentTask,
         .where(AgentTask.id == task.id,
                AgentTask.status == "queued",
                or_(AgentTask.agent_id.is_(None),
-                   AgentTask.agent_id == agent_id))
+                   AgentTask.agent_id == agent_id),
+               missionctx.not_orphaned())
         .values(status="claimed", agent_id=agent_id, claimed_at=now)
         .execution_options(synchronize_session=False))
     if res.rowcount != 1:
@@ -3805,7 +3806,7 @@ async def create_task(agent_id: int, body: TaskIn,
             raise HTTPException(
                 422, f"not installable: {', '.join(bad)}. Allowed: "
                      f"{', '.join(INSTALLABLE)}")
-    if why := missionctx.refusal(body.kind, body.args):
+    if why := await missionctx.refusal(session, body.kind, body.args):
         raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
@@ -4262,7 +4263,7 @@ async def create_pooled_task(body: TaskIn,
         raise HTTPException(
             422, "this project routes by region, so a pooled task needs "
                  "`region` — or queue it against a specific agent")
-    if why := missionctx.refusal(body.kind, body.args):
+    if why := await missionctx.refusal(session, body.kind, body.args):
         raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
@@ -4941,6 +4942,8 @@ def _restart(t: AgentTask, user: User) -> None:
     was = t.error
     t.status = "queued"
     t.agent_id = None
+    # A person restarting it has taken it over from whatever mission it was.
+    t.mission_id = None
     # Back to the fair middle of its band in the POOL: a position it was
     # given in some agent's queue means nothing in this one.
     t.queue_pos = None

@@ -2430,6 +2430,8 @@ export interface Mission {
   waiting_on: number
   deadline: string
   created_at: string
+  /** When the newest stored turn started; it moves when a reply lands. */
+  last_turn_at: string | null
   finished_at: string | null
 }
 

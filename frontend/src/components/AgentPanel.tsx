@@ -464,7 +464,7 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
   })
   const mission = missions.data?.find((m) => m.thread === thread)
   const driven = !!mission?.active
-  const progress = mission ? `${mission.turns_used}:${mission.status}` : ''
+  const progress = mission ? `${mission.status}:${mission.last_turn_at}` : ''
   useEffect(() => {
     if (progress) void qc.invalidateQueries({ queryKey: ['agent-session', project, thread] })
   }, [progress, project, thread, qc])

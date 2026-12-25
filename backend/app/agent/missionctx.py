@@ -10,46 +10,95 @@ from __future__ import annotations
 import contextlib
 import contextvars
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import AgentMission
+from ..models import AgentMission, AgentTask, Approval
 
 #: Statuses that are still going.
 ACTIVE = ("running", "waiting", "paused")
 
-#: Nothing here sends a payload chosen by the model or tries a login. The
-#: nuclei vulnerability profiles, proofs, replay, crawling, browsers, shell
-#: and install stay with a person.
+#: Nothing here sends a payload chosen by the model or tries a login with
+#: only hosts and ports to go on. Two that look as if they belong do not:
+#: a plain `nmap` task runs the curated scripts, which try empty passwords,
+#: and `nuclei_tech` is only a technology profile when its creator adds
+#: `-tags tech`; without it every template runs, default logins included.
 TASK_KINDS = frozenset({
-    "nmap", "masscan", "portscan", "amass", "dnsx", "nslookup", "reverse_ip",
-    "httpx", "testssl", "gobuster", "vhost", "nuclei_tech",
+    "masscan", "portscan", "amass", "dnsx", "nslookup", "reverse_ip",
+    "httpx", "testssl", "gobuster", "vhost",
 })
 TASK_ARGS = frozenset({"targets", "ports"})
 
-_MISSION: contextvars.ContextVar[int | None] = contextvars.ContextVar(
-    "oddjob_mission", default=None)
+@dataclass(frozen=True)
+class Turn:
+    """The turn a tool call belongs to."""
+    mission_id: int
+    #: The lease the worker took; a different one means it was replaced.
+    lease: str
+    thread: int
+
+
+_TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
+    "oddjob_mission_turn", default=None)
 
 
 @contextlib.contextmanager
-def active(mission_id: int) -> Iterator[None]:
-    token = _MISSION.set(mission_id)
+def active(turn: Turn) -> Iterator[None]:
+    token = _TURN.set(turn)
     try:
         yield
     finally:
-        _MISSION.reset(token)
+        _TURN.reset(token)
 
 
 def current() -> int | None:
     """The mission this call belongs to, or None for everything else."""
-    return _MISSION.get()
+    turn = _TURN.get()
+    return None if turn is None else turn.mission_id
 
 
-def refusal(kind: str, args: dict | None) -> str | None:
-    """Why a mission may not queue this task, or None."""
-    if current() is None:
+async def held(session: AsyncSession, thread: int) -> str | None:
+    """What the approval gate is holding in this thread, if anything."""
+    name = (await session.execute(
+        select(Approval.tool_name).where(Approval.session_id == thread,
+                                         Approval.status == "pending")
+        .order_by(Approval.id).limit(1))).scalar_one_or_none()
+    return None if name is None else f"waiting for approval: {name}"
+
+
+async def halted(session: AsyncSession, turn: Turn, *, lock: bool = False) -> str | None:
+    """Why this turn may do nothing further, or None.
+
+    `lock` share-locks the mission until the caller commits, so a Stop
+    cannot slip between this check and the task it allows.
+    """
+    q = select(AgentMission.status, AgentMission.lease_owner,
+               AgentMission.lease_until, AgentMission.deadline
+               ).where(AgentMission.id == turn.mission_id)
+    if lock:
+        q = q.with_for_update(read=True)
+    row = (await session.execute(q)).first()
+    now = datetime.now(UTC)
+    if row is None or row.status not in ACTIVE:
+        return "the mission was stopped"
+    if row.lease_owner != turn.lease or row.lease_until is None or row.lease_until <= now:
+        return "this worker no longer holds the mission"
+    if now >= row.deadline:
+        return "the mission's time budget ran out"
+    return await held(session, turn.thread)
+
+
+async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | None:
+    """Why a mission may not queue this task now, or None.
+
+    Asked for every task, so one tool call that queues several (a skill)
+    stops at the first hold or Stop rather than after the last.
+    """
+    turn = _TURN.get()
+    if turn is None:
         return None
     if kind not in TASK_KINDS:
         return (f"a mission may not queue {kind!r}. It may queue: "
@@ -57,7 +106,16 @@ def refusal(kind: str, args: dict | None) -> str | None:
     if extra := set(args or {}) - TASK_ARGS:
         return (f"a mission may only give `targets` and `ports`, not "
                 f"{', '.join(sorted(extra))}.")
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
     return None
+
+
+def not_orphaned():
+    """For a task query: not left over from a mission that has ended."""
+    return or_(AgentTask.mission_id.is_(None),
+               exists().where(AgentMission.id == AgentTask.mission_id,
+                              AgentMission.status.in_(ACTIVE)))
 
 
 async def writing(session: AsyncSession, thread: int) -> bool:
