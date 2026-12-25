@@ -227,9 +227,9 @@ func (m *Manager) open(ctx context.Context, spec Spec) {
 // so the open/pump logic here is exercised in a test with a fake pair
 // of pipes rather than a real terminal.
 type hostShellProc interface {
-	write(b []byte) error
+	sink
 	read(b []byte) (int, error)
-	close() error
+	resize(rows, cols uint16) error
 }
 
 // ReconcileHostShells opens the interactive shells the operator has

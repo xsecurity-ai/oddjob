@@ -13,6 +13,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
 import { terminalBadge, endedBanner } from '../src/lib/terminalHeader'
+import { terminalResizeGrid } from '../src/lib/terminalInput'
 import { cancelQuestion } from '../src/components/CancelTaskDialog'
 import { enumerateGate } from '../src/components/EnumerateMenu'
 import { NMAP_DEFAULTS, UDP_TOP_PORTS, nmapPlan } from '../src/components/ghostTasking'
@@ -64,6 +65,13 @@ const check = (label: string, cond: boolean, extra = '') => {
   else { fail++; console.log(`  FAIL  ${label} ${extra}`) }
 }
 const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+console.log('== PTY window sizes ==')
+check('a terminal gives its actual current cell size',
+  terminalResizeGrid(132, 55) === '132x55')
+check('an invalid terminal size is refused rather than sent to the PTY', (() => {
+  try { terminalResizeGrid(0, 40); return false } catch { return true }
+})())
 
 console.log('== pruning stale table state ==')
 const fields = new Set(['host', 'severity', 'port'])
@@ -2718,13 +2726,19 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
 {
   const from = parseRoute('/projects/ACME/software',
                           '?tab=fleet&expand=1%3Adep-a&finding=7&filter=x&logic=or')
-  const to = buildRoute(switchView('ghosts', from.project), '')
+  const to = buildRoute(switchView(from, 'ghosts', from.project), '')
   check('switching page leaves the old page\'s settings behind',
         to === '/projects/ACME/ghosts', to)
   const open = parseRoute('/projects/ACME/reports', '?report=7&poc=3&secret=2&packet=4&tab=a')
   const other = buildRoute(switchProject(open, 'BETA'), '')
   check('switching engagement closes what was open',
         other === '/projects/BETA/reports?tab=a', other)
+  const ghost = parseRoute('/projects/ACME/ghosts', '?shell=11&tab=tasks')
+  check('changing only the Ghost tab leaves its terminal open',
+    switchView(ghost, 'ghosts', ghost.project) === ghost)
+  const away = buildRoute(switchView(ghost, 'vulns', ghost.project), '')
+  check('leaving Ghosts closes its open terminal',
+    away === '/projects/ACME/vulns', away)
 }
 
 {

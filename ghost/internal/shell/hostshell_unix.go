@@ -32,6 +32,15 @@ type hostProc struct {
 func (p *hostProc) write(b []byte) error       { _, err := p.master.Write(b); return err }
 func (p *hostProc) read(b []byte) (int, error) { return p.master.Read(b) }
 
+// resize updates the actual kernel terminal, not just xterm's display.
+// TIOCSWINSZ also sends SIGWINCH to its foreground process group, so vim,
+// less, top and readline redraw at the new size. It holds no lock: the PTY
+// driver serialises the ioctl with reads and writes, and waiting for a slow
+// shell write would only leave the terminal at the previous size.
+func (p *hostProc) resize(rows, cols uint16) error {
+	return pty.Setsize(p.master, &pty.Winsize{Rows: rows, Cols: cols})
+}
+
 // close ends the shell. The master is closed AND the process killed:
 // closing the pty alone leaves a shell reading from a dead terminal,
 // and an operator who closed the terminal meant the shell gone, not

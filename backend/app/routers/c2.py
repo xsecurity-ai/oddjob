@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, hosts, listeners
+from .. import audit, hosts, listeners, proxytunnel
 from ..db import SessionLocal, get_session
 from ..events import broker
 from ..models import Agent, Project, ShellExchange, ShellListener, ShellSession, Target, User
@@ -352,6 +352,27 @@ async def send(sid: int, body: InputIn, project: str = Query(...),
         detail=f"session {sid}: {row.command[:300]}")
     await broker.publish("c2", action="input", project=pr.code, session=sid)
     return {"seq": nxt, "sent": ok}
+
+
+@router.post("/sessions/{sid}/resize", response_model=dict)
+async def resize_session(sid: int, body: proxytunnel.ResizeIn,
+                         project: str = Query(...),
+                         pr: Project = Depends(require_project("user")),
+                         _: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Set a host/jail PTY's kernel size from its browser terminal.
+
+    HTTP rather than TEXT on the legacy binary-only terminal websocket:
+    receiving text there closes the connection. This control is never a
+    command, never transcript output, and is idempotent for retries.
+    """
+    s = await _session(session, sid, pr)
+    if s.kind not in ("host", "jail"):
+        raise HTTPException(409, "a reverse TCP shell has no PTY to resize")
+    if s.state not in ("pending", "open"):
+        raise HTTPException(409, f"session {sid} is {s.state}")
+    await hub.resize(sid, body.rows, body.cols)
+    return {"ok": True, "rows": body.rows, "cols": body.cols}
 
 
 @router.post("/sessions/{sid}/close", response_model=dict)
@@ -803,6 +824,9 @@ async def terminal(ws: WebSocket, sid: int, project: str = Query(...),
 
     try:
         while True:
+            # This remains BINARY-only. Starlette's receive_bytes raises when
+            # a text frame arrives, so PTY controls use the resize HTTP route
+            # above rather than breaking an existing terminal socket.
             data = await ws.receive_bytes()
             if not await hub.write(sid, data):
                 # No route. Said rather than swallowed: an operator

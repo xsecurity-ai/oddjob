@@ -1,5 +1,8 @@
 """The frames that carry a proxied stream down to a Ghost.
 
+PTY controls have their own HTTP route and tunnel frames, never the raw shell
+byte stream. A paste or terminal escape sequence remains ordinary DATA.
+
 One WebSocket per Ghost, many streams multiplexed over it. The Ghost
 dials OUT to hold it open, because that is the only direction that
 works: a Ghost sits behind NAT with nothing exposed, which is the
@@ -35,6 +38,8 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+
+from pydantic import BaseModel, Field
 
 HEADER = 5
 #: A stream id is the server's to allocate; the Ghost only ever echoes
@@ -85,8 +90,12 @@ HOSTSHELL = 0x07
 #: reason the ghost's `socksrelay.BROWSER` gives: a mixup between a PTY
 #: and a browser puts one operator's keystrokes into another's page.
 BROWSER = 0x08
+#: Server -> Ghost, on a host/jail PTY stream. Four bytes: rows then columns,
+#: both uint16. A control frame, never DATA: writing it to the shell would
+#: make the terminal size someone else's command.
+RESIZE = 0x09
 
-TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER)
+TYPES = (OPEN, OPENED, FAILED, DATA, CLOSE, ARRIVED, HOSTSHELL, BROWSER, RESIZE)
 
 #: Biggest payload in one frame. Not a protocol limit -- it is a cap
 #: on how much a single misbehaving stream can make the other side
@@ -131,6 +140,35 @@ def decode(raw: bytes) -> Frame:
     if len(payload) > MAX_PAYLOAD:
         raise FrameError("payload over the cap")
     return Frame(kind, stream, payload)
+
+
+class ResizeIn(BaseModel):
+    """An idempotent terminal window-size control, not shell input."""
+    rows: int = Field(strict=True, ge=1, le=0xFFFF)
+    cols: int = Field(strict=True, ge=1, le=0xFFFF)
+
+
+def encode_resize(stream: int, rows: int, cols: int) -> bytes:
+    """A PTY resize: four bytes, rows before columns, network order."""
+    if not isinstance(rows, int) or isinstance(rows, bool) \
+            or not 1 <= rows <= 0xFFFF:
+        raise FrameError("rows out of range")
+    if not isinstance(cols, int) or isinstance(cols, bool) \
+            or not 1 <= cols <= 0xFFFF:
+        raise FrameError("columns out of range")
+    return encode(RESIZE, stream, struct.pack("!HH", rows, cols))
+
+
+def decode_resize(f: Frame) -> tuple[int, int]:
+    """`(rows, cols)` from a RESIZE, with no missing or trailing bytes."""
+    if f.kind != RESIZE:
+        raise FrameError("not a RESIZE frame")
+    if len(f.payload) != 4:
+        raise FrameError("RESIZE frame must be four bytes")
+    rows, cols = struct.unpack("!HH", f.payload)
+    if not (rows and cols):
+        raise FrameError("terminal rows and columns must be positive")
+    return rows, cols
 
 
 def encode_open(stream: int, host: str, port: int) -> bytes:
@@ -217,6 +255,8 @@ VECTORS: tuple[tuple[str, int, int, bytes, str], ...] = (
     # A live browser opened for recording job 11 on stream 9.
     ("a recording's browser opened", BROWSER, 9, struct.pack("!I", 11),
      "0800000009" + "0000000b"),
+    ("a 100-column by 40-row terminal", RESIZE, 7, struct.pack("!HH", 40, 100),
+     "0900000007" + "00280064"),
 )
 
 

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -63,6 +65,16 @@ FLUSH_IDLE = 0.3
 #: `find /` produces megabytes and holding it all to pair it with one
 #: command would be holding megabytes.
 MAX_PENDING = 256 * 1024
+
+#: A browser's viewport is ephemeral view state. The latest dimensions live
+#: here only until its HOSTSHELL opens, or that pending session's 90s limit.
+#: Evict under hostile volume rather than accumulating ghost sessions forever.
+SIZE_TTL = 90
+#: The first Ghost that knows RESIZE. An older one treats any unknown frame
+#: kind as lost framing and drops the tunnel, ending every shell on it.
+RESIZE_SINCE = (0, 13, 5)
+MAX_PENDING_SIZES = 256
+_pending_sizes: OrderedDict[int, tuple[tuple[int, int], float]] = OrderedDict()
 
 Send = Callable[[bytes], Awaitable[None]]
 
@@ -104,6 +116,8 @@ class Live:
     #: bytes back have already been classified. See shellprobe.
     probe_timer: object | None = None
     judged: bool = False
+    #: Last browser PTY dimensions; a reverse TCP callback has no PTY.
+    size: tuple[int, int] | None = None
 
 
 @dataclass
@@ -113,6 +127,28 @@ class Tunnel:
     send: Send
     #: stream id -> the live session on it
     streams: dict[int, Live] = field(default_factory=dict)
+    resizes: bool = False
+
+
+def _knows_resize(version: str | None) -> bool:
+    # Unparseable ("dev", "unstamped") counts as old: the wrong guess one
+    # way is an unsized terminal, the other way it is dead shells.
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", (version or "").strip())
+    return bool(m) and tuple(int(x) for x in m.groups()) >= RESIZE_SINCE
+
+
+def _clear_size(session_id: int) -> None:
+    _pending_sizes.pop(session_id, None)
+
+
+def _pending_size(session_id: int) -> tuple[int, int] | None:
+    found = _pending_sizes.get(session_id)
+    if found is None:
+        return None
+    if found[1] <= asyncio.get_running_loop().time():
+        _clear_size(session_id)
+        return None
+    return found[0]
 
 
 class Hub:
@@ -126,7 +162,8 @@ class Hub:
         self._tunnels: dict[int, Tunnel] = {}
         self._by_session: dict[int, tuple[int, int]] = {}
 
-    def register(self, agent_id: int, send: Send) -> Tunnel:
+    def register(self, agent_id: int, send: Send,
+                 version: str | None = None) -> Tunnel:
         """Take over as the tunnel for this agent.
 
         Replaces any existing one. A Ghost that reconnects has a new
@@ -135,7 +172,7 @@ class Hub:
         reporting them as sent.
         """
         self.drop(agent_id)
-        t = Tunnel(agent_id=agent_id, send=send)
+        t = Tunnel(agent_id=agent_id, send=send, resizes=_knows_resize(version))
         self._tunnels[agent_id] = t
         return t
 
@@ -157,9 +194,11 @@ class Hub:
 
     def attach(self, agent_id: int, stream: int, session_id: int) -> Live:
         t = self._tunnels[agent_id]
-        live = Live(session_id=session_id, stream=stream, agent_id=agent_id)
+        live = Live(session_id=session_id, stream=stream, agent_id=agent_id,
+                    size=_pending_size(session_id))
         t.streams[stream] = live
         self._by_session[session_id] = (agent_id, stream)
+        _clear_size(session_id)  # owned by this PTY now
         return live
 
     def detach(self, agent_id: int, stream: int) -> int | None:
@@ -254,6 +293,33 @@ class Hub:
         await t.send(proxytunnel.encode(proxytunnel.DATA, stream, data))
         return True
 
+    async def resize(self, session_id: int, rows: int, cols: int) -> None:
+        """Apply a PTY size now or at its HOSTSHELL announcement."""
+        loop = asyncio.get_running_loop()
+        found = self._by_session.get(session_id)
+        if found is None:
+            size = (rows, cols)
+            deadline = loop.time() + SIZE_TTL
+            _pending_sizes[session_id] = (size, deadline)
+            _pending_sizes.move_to_end(session_id)
+            while len(_pending_sizes) > MAX_PENDING_SIZES:
+                _pending_sizes.popitem(last=False)
+            return
+        agent_id, stream = found
+        t = self._tunnels.get(agent_id)
+        if t is None:
+            return
+        live = t.streams.get(stream)
+        if live is not None:
+            live.size = (rows, cols)
+        if t.resizes:
+            await t.send(proxytunnel.encode_resize(stream, rows, cols))
+
+    async def replay_size(self, session_id: int) -> None:
+        live = self.live(session_id)
+        if live is not None and live.size is not None:
+            await self.resize(session_id, *live.size)
+
     async def terminate(self, session_id: int) -> bool:
         """Close the shell on the far end. -> whether the signal went.
 
@@ -271,10 +337,12 @@ class Hub:
         """
         found = self._by_session.get(session_id)
         if found is None:
+            _clear_size(session_id)
             return False
         agent_id, stream = found
         t = self._tunnels.get(agent_id)
         if t is None:
+            _clear_size(session_id)
             return False
         await t.send(proxytunnel.encode(proxytunnel.CLOSE, stream, b""))
         # Detached here rather than waiting for the Ghost's own CLOSE
