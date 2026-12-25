@@ -166,6 +166,11 @@ check("derived fields are hidden and keep their type",
 for odd in (1, True, 4.5):
     check(f"headers={odd!r} is withheld rather than raising",
           redact.args({"headers": odd})["headers"] == redact.MASK)
+for label, stored in (("a proof that fetches its secret", {"needs_secret": True, "poc_id": 1}),
+                      ("a secret validation", {"vuln_id": 1, "basis": "auto"})):
+    check(f"{label} is marked", redact.carries(stored), stored)
+check("a proof with no secret is not", not redact.carries({"needs_secret": False,
+                                                          "url": "https://app.acme.example/"}))
 schemeless = redact.args({"headers": ["X-Session: synthetic-10"],
                           "targets": ["app.acme.example/synthetic-10", "198.51.100.0/24"],
                           "wordlist": "/opt/lists/common.txt"})
@@ -177,7 +182,10 @@ for label, stored in (
         ("short cookie", {"cookies": "a=b"}),
         ("userinfo", {"targets": ["https://svc:synthetic-7@app.acme.example/"]}),
         ("token in a query", {"url": "https://app.acme.example/?api_key=synthetic-8"}),
-        ("raw request", {"raw_b64": "R0VUIC8="})):
+        ("raw request", {"raw_b64": "R0VUIC8="}),
+        ("a signed URL", {"url": "https://app.acme.example/f?X-Sig=synthetic-11"}),
+        ("a scheme-less query", {"targets": ["app.acme.example/f?k=synthetic-12"]}),
+        ("a path with a query", {"path": "/f?k=synthetic-13"})):
     shown = json.dumps(redact.args(stored))
     check(f"{label}: marked and not shown",
           redact.carries(stored) and "synthetic" not in shown and "abc" not in shown, shown)

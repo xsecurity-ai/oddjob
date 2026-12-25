@@ -145,6 +145,9 @@ SHOWN_ARGS = {
 }
 #: Arguments that mean the task was sent with something to sign in with.
 _SIGNS_IN = SECRET_NAMES | {"headers", "raw_b64", "username"}
+#: A query string on a URL or a path. Signed URLs carry their credential there
+#: under any parameter name, so none is listed: a query is enough.
+_QUERY = re.compile(r"://[^\s\"']*\?|^/[^\s]*\?")
 _FLAG = re.compile(r"(?:^|\s)(?:-H|-u|--header|--user|--cookie)(?:[\s=]|$)")
 
 
@@ -157,9 +160,15 @@ def carries(args: Any) -> bool:
                 return carries(json.loads(args))
             except ValueError:
                 pass
-        return bool(_NAMED.search(args) or _USERINFO.search(args) or _FLAG.search(args))
+        return bool(_NAMED.search(args) or _USERINFO.search(args)
+                    or _FLAG.search(args) or _QUERY.search(args))
     if isinstance(args, dict):
-        return any(v and (str(k).lower() in _SIGNS_IN or carries(v))
+        # Some credentials are handed to the ghost when the task runs and are
+        # never in the arguments: a proof's secret, a secret being validated.
+        if args.get("needs_secret") or {"vuln_id", "basis"} <= args.keys():
+            return True
+        return any(v and (str(k).lower() in _SIGNS_IN or carries(v)
+                          or (str(k).lower() in _PLACES and "?" in str(v)))
                    for k, v in args.items())
     if isinstance(args, list):
         return any(carries(v) for v in args)
