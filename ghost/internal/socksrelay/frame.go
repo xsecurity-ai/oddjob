@@ -78,7 +78,8 @@ const (
 	BROWSER = 0x08
 	// RESIZE is server->agent only, on a HOSTSHELL stream. Rows and columns
 	// are uint16 network order. It goes to TIOCSWINSZ, never to the slave's
-	// input; older Ghosts and ordinary callback sinks ignore this new kind.
+	// input. Ghosts before it drop the tunnel on an unknown kind, so the
+	// server sends it only to ones new enough (shellhub.RESIZE_SINCE).
 	RESIZE = 0x09
 )
 

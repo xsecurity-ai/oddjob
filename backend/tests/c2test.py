@@ -944,7 +944,7 @@ check("the pending host shell is in the beat's desired set",
 async def host_shell_opens(sid, stream, reason=""):
     async with SessionLocal() as s:
         a = await s.get(Agent, GID)
-        hub.register(a.id, _record)
+        hub.register(a.id, _record, "0.13.7")
         frame = proxytunnel.decode(
             proxytunnel.encode_hostshell(stream, sid, reason))
         await shellwork.on_frame(s, a, frame)

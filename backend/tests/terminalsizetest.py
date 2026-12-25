@@ -16,7 +16,8 @@ class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
 
         async def send(data):
             self.sent.append(data)
-        self.hub.register(1, send)
+        self.send = send
+        self.hub.register(1, send, "0.13.7")
 
     def tearDown(self):
         shellhub._pending_sizes.clear()
@@ -57,6 +58,15 @@ class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
                          [proxytunnel.RESIZE, proxytunnel.DATA])
         self.assertEqual(frames[-1].payload, b"stty size\r")
         self.assertEqual(frames[0].stream, frames[-1].stream)
+
+    async def test_an_older_ghost_is_never_sent_one(self):
+        # It would drop the tunnel, and every shell on it.
+        for version in ("0.13.4", "dev", None):
+            self.hub.register(1, self.send, version)
+            self.hub.attach(1, 12, 90)
+            await self.hub.resize(90, 45, 130)
+            await self.hub.replay_size(90)
+        self.assertEqual(self.sent, [])
 
 
 if __name__ == "__main__":

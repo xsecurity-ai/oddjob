@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -69,6 +70,9 @@ MAX_PENDING = 256 * 1024
 #: here only until its HOSTSHELL opens, or that pending session's 90s limit.
 #: Evict under hostile volume rather than accumulating ghost sessions forever.
 SIZE_TTL = 90
+#: The first Ghost that knows RESIZE. An older one treats any unknown frame
+#: kind as lost framing and drops the tunnel, ending every shell on it.
+RESIZE_SINCE = (0, 13, 7)
 MAX_PENDING_SIZES = 256
 _pending_sizes: OrderedDict[int, tuple[tuple[int, int], float]] = OrderedDict()
 
@@ -123,6 +127,14 @@ class Tunnel:
     send: Send
     #: stream id -> the live session on it
     streams: dict[int, Live] = field(default_factory=dict)
+    resizes: bool = False
+
+
+def _knows_resize(version: str | None) -> bool:
+    # Unparseable ("dev", "unstamped") counts as old: the wrong guess one
+    # way is an unsized terminal, the other way it is dead shells.
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", (version or "").strip())
+    return bool(m) and tuple(int(x) for x in m.groups()) >= RESIZE_SINCE
 
 
 def _clear_size(session_id: int) -> None:
@@ -150,7 +162,8 @@ class Hub:
         self._tunnels: dict[int, Tunnel] = {}
         self._by_session: dict[int, tuple[int, int]] = {}
 
-    def register(self, agent_id: int, send: Send) -> Tunnel:
+    def register(self, agent_id: int, send: Send,
+                 version: str | None = None) -> Tunnel:
         """Take over as the tunnel for this agent.
 
         Replaces any existing one. A Ghost that reconnects has a new
@@ -159,7 +172,7 @@ class Hub:
         reporting them as sent.
         """
         self.drop(agent_id)
-        t = Tunnel(agent_id=agent_id, send=send)
+        t = Tunnel(agent_id=agent_id, send=send, resizes=_knows_resize(version))
         self._tunnels[agent_id] = t
         return t
 
@@ -299,7 +312,8 @@ class Hub:
         live = t.streams.get(stream)
         if live is not None:
             live.size = (rows, cols)
-        await t.send(proxytunnel.encode_resize(stream, rows, cols))
+        if t.resizes:
+            await t.send(proxytunnel.encode_resize(stream, rows, cols))
 
     async def replay_size(self, session_id: int) -> None:
         live = self.live(session_id)

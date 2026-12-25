@@ -8146,7 +8146,7 @@ async def shell_tunnel(ws: WebSocket,
     await session.commit()
 
     await ws.accept()
-    shell_connection = shellhub.hub.register(agent.id, ws.send_bytes)
+    shell_connection = shellhub.hub.register(agent.id, ws.send_bytes, agent.version)
     # The same socket carries live browsers for recordings, which are not
     # shells and must not be filed as them -- see `app/livebrowser.py` for
     # why the relay is apart and what it refuses to be.
