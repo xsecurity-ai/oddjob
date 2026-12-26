@@ -665,7 +665,7 @@ async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
         "exit_code", "verdict", "validated_at", "updated_at")}
 
 
-@tool(title="Run proof",
+@tool(title="Run proof of concept",
       summary="Runs an approved proof script from a Ghost.",
       writes=True, agent_equivalent="run_poc")
 async def run_poc(project: str, poc_id: int, url: str | None = None) -> Any:
