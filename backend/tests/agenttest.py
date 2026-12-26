@@ -29,8 +29,9 @@ ok = fail = 0
 
 def check(l, c, e=""):
     global ok, fail
-    if c: ok += 1; print(f"  PASS  {l} {e}")
-    else: fail += 1; print(f"  FAIL  {l} {e}")
+    # The detail is not printed: here it can be a stored secret.
+    if c: ok += 1; print(f"  PASS  {l}")
+    else: fail += 1; print(f"  FAIL  {l}")
 
 
 def call(p, m="GET", b=None, token=None, key=None):
