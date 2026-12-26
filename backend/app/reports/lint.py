@@ -119,9 +119,9 @@ _SECRETS = [
 #: call time when the site knows its own base URL and extra origins, so a
 #: draft pasted with an internal URL of THIS deployment is caught by name
 #: and not only by the generic rules above.
-_SECTION = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_LINK = re.compile(r"\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+#: Where a link destination ends. A single character class, so it cannot backtrack.
+_LINK_END = re.compile(r"[)\s>]")
 _REFDEF = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*(\S+)")
 
 #: Schemes a link may have without being resolved as a file in the bundle.
@@ -203,11 +203,65 @@ def _scan(original: str, rules, severity: str, label: str, where: str) -> list[F
     return out
 
 
+def _heading(line: str) -> str | None:
+    """The text of an ATX heading, or None. `#` one to six times, then space."""
+    rest = line.lstrip("#")
+    level = len(line) - len(rest)
+    if not (1 <= level <= 6 and rest[:1].isspace()):
+        return None
+    return rest.strip() or None
+
+
+def _past_space(line: str, at: int) -> int:
+    while at < len(line) and line[at].isspace():
+        at += 1
+    return at
+
+
+def _inline_links(line: str) -> Iterable[str]:
+    """The destination of each `[text](destination "title")` on one line.
+
+    Parsed by hand: the regular expression for this took quadratic time on a
+    line of repeated brackets, and a report's text is whatever was pasted or
+    imported. Every position below only moves forward.
+    """
+    at, stop = 0, -1
+    while (opening := line.find("[", at)) >= 0:
+        close = line.find("]", opening + 1)
+        if close < 0:
+            return
+        # Every "[" up to this "]" shares it, so if this one fails they all do.
+        at = close + 1
+        if not line.startswith("(", at):
+            continue
+        start = _past_space(line, at + 1)
+        # `<destination>`; a "<" with nothing usable after it is the destination.
+        if (line.startswith("<", start) and start + 1 < len(line)
+                and not _LINK_END.match(line, start + 1)):
+            start += 1
+        # Several failed openings can sit inside one unbroken run; find its end once.
+        if stop < start:
+            found = _LINK_END.search(line, start)
+            stop = found.start() if found else len(line)
+        if stop == start:
+            continue
+        end = stop + 1 if line.startswith(">", stop) else stop
+        after = _past_space(line, end)
+        if after > end and line.startswith('"', after):
+            quote = line.find('"', after + 1)
+            if quote < 0:
+                continue
+            after = _past_space(line, quote + 1)
+        if line.startswith(")", after):
+            yield line[start:stop]
+            at = after + 1
+
+
 def _link_targets(text: str) -> Iterable[tuple[int, str]]:
     """Every local link target with its line number, in the ORIGINAL text."""
     for i, raw in enumerate(text.splitlines(), start=1):
-        for m in _LINK.finditer(raw):
-            yield i, m.group(2).strip().strip("<>")
+        for target in _inline_links(raw):
+            yield i, target.strip().strip("<>")
         m = _REFDEF.match(raw)
         if m:
             yield i, m.group(2).strip().strip("<>")
@@ -283,9 +337,8 @@ def lint_sections(text: str, required: Iterable[str]) -> list[Finding]:
     """Which required sections the document does not have."""
     heads = set()
     for raw in (text or "").splitlines():
-        m = _SECTION.match(raw)
-        if m:
-            heads.add(normalize(m.group(2)).strip().casefold())
+        if (heading := _heading(raw)) is not None:
+            heads.add(normalize(heading).strip().casefold())
     out = []
     for name in required:
         want = normalize(name).strip().casefold()

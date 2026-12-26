@@ -408,6 +408,43 @@ required sections, a template, and writing guidance. Project admins can
 copy or import a type and append revisions. Each report pins one type
 revision; updating a type does not update reports already using it.
 
+**Creating many at once.** In **New report**, every selector may be left
+blank, and blank means no restriction: all findings, any severity, all
+targets. **Create reports** makes reports for everything that matches.
+Findings triaged false positive or verified benign never match; open, fixed
+and closed ones do. **One report per** chooses what a report covers:
+
+| value | one report covers | default for |
+|---|---|---|
+| `finding` | one finding on its target | finding report types |
+| `target` | one target's matching findings | |
+| `all` | every match, up to 100 targets | other report types |
+
+Without authored Markdown each report is filled in from the stored finding
+(description, affected target, severity, remediation) under the type's
+required sections; sections Oddjob has no data for say "Not yet written."
+Review them like any draft. With **Write each with AI**, the configured model
+writes each one under the same rules as a single draft, one call per report,
+checked against the project's token and turn budgets; a spent budget stops the
+batch and keeps what was made. A drafted report takes at most 30 findings.
+
+The server counts before creating. More than 10 reports needs confirmation:
+the UI shows the total in a dialog, and the API refuses with 409 unless
+`confirm_count` equals that total (a count that has changed is refused too).
+One batch makes at most 500, and one batch runs per project at a time.
+Creating again with the same selection creates a second set.
+
+| route | does |
+|---|---|
+| `POST /api/reports/bulk/preview?project=` | count and breakdown; creates nothing |
+| `POST /api/reports/bulk?project=` | create; 201 when done, 202 when running in the background |
+| `GET /api/reports/bulk/{job_id}` | progress, created ids, failures |
+
+All three need the role that creating one report needs (`user`; status needs
+read access). Background progress is held in memory, so a restart ends the
+batch: reports already created stay. MCP: `report_bulk_preview`,
+`report_bulk_create`, `report_bulk_status`.
+
 Saves append revisions. History lets a writer compare or restore an older
 revision, and a save against an outdated revision is refused. Archive takes
 reports out of the working list without deleting them. Previously generated

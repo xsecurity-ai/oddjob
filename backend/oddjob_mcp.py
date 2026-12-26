@@ -819,6 +819,61 @@ async def report_create(project: str, pack_revision_id: int,
     return await _req("POST", "/api/reports/draft", params={"project": project}, json=body)
 
 
+def _bulk_body(**fields: Any) -> dict[str, Any]:
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+@tool(agent_equivalent="report_bulk_preview", writes=True)
+async def report_bulk_preview(project: str, pack_revision_id: int | None = None,
+                              finding_ids: list[int] | None = None,
+                              severities: list[str] | None = None,
+                              target_ids: list[int] | None = None,
+                              group_by: Literal["finding", "target", "all"] | None = None,
+                              title: str | None = None, markdown: str | None = None,
+                              draft: bool = False, text: str | None = None) -> Any:
+    """How many reports a selection would make. Creates nothing.
+
+    Every selector is optional and an empty one means no restriction: all
+    findings, any severity, all targets. False positive and verified benign
+    findings never match. `group_by` is one report per finding (default for a
+    finding report type), per target, or all matches in one."""
+    return await _req("POST", "/api/reports/bulk/preview", params={"project": project},
+                      json=_bulk_body(
+                          pack_revision_id=pack_revision_id, finding_ids=finding_ids,
+                          severities=severities, target_ids=target_ids, group_by=group_by,
+                          title=title, markdown=markdown, draft=draft, text=text))
+
+
+@tool(agent_equivalent="report_bulk_create", writes=True)
+async def report_bulk_create(project: str, pack_revision_id: int | None = None,
+                             finding_ids: list[int] | None = None,
+                             severities: list[str] | None = None,
+                             target_ids: list[int] | None = None,
+                             group_by: Literal["finding", "target", "all"] | None = None,
+                             title: str | None = None, markdown: str | None = None,
+                             draft: bool = False, text: str | None = None,
+                             confirm_count: int | None = None) -> Any:
+    """Create a report for everything the selection matches; see report_bulk_preview.
+
+    More than 10 reports is refused unless `confirm_count` equals the number
+    that would be made: tell the user that number and get their agreement
+    before sending it. `draft` has the server's model write each report. A
+    large or drafted batch returns `status: running`; follow it with
+    report_bulk_status."""
+    return await _req("POST", "/api/reports/bulk", params={"project": project},
+                      json=_bulk_body(
+                          pack_revision_id=pack_revision_id, finding_ids=finding_ids,
+                          severities=severities, target_ids=target_ids, group_by=group_by,
+                          title=title, markdown=markdown, draft=draft, text=text,
+                          confirm_count=confirm_count))
+
+
+@tool(agent_equivalent="report_bulk_status")
+async def report_bulk_status(job_id: str) -> Any:
+    """Progress of a background batch: reports made so far, failures, and why it stopped."""
+    return await _req("GET", f"/api/reports/bulk/{quote(job_id, safe='')}")
+
+
 @tool(agent_equivalent="report_save", writes=True)
 async def report_save(report_id: int, expected_revision: int,
                        markdown: str | None = None, title: str | None = None,

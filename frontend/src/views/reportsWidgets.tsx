@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, Menu, MenuItem, Stack,
+  Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, Divider, FormControlLabel, LinearProgress, Menu, MenuItem, Stack,
   TextField, Typography, alpha,
 } from '@mui/material'
 import LockIcon from '@mui/icons-material/LockOutlined'
@@ -14,7 +14,8 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, type Report, type ReportEvent, type ReportTarget, type Vuln,
+  api, ApiError, type BulkGroup, type BulkJob, type BulkPreview, type Report, type ReportEvent,
+  type ReportTarget, type Vuln,
 } from '../lib/api'
 import { neon } from '../theme'
 import { iconSx, TYPE } from './reportStyles'
@@ -151,8 +152,10 @@ export function ReportRowMenu({ target, tab, isAdmin,
   )
 }
 
-export function TargetPicker({ project, value, onChange, disabled }: {
+export function TargetPicker({ project, value, onChange, disabled, emptyMeans }: {
   project: string; value: ReportTarget[]; onChange: (value: ReportTarget[]) => void; disabled?: boolean
+  /** What picking nothing means, where nothing is a choice. */
+  emptyMeans?: string
 }) {
   const [search, setSearch] = useState('')
   const targets = useQuery({ queryKey: ['report-target-options', project, search],
@@ -164,7 +167,10 @@ export function TargetPicker({ project, value, onChange, disabled }: {
     isOptionEqualToValue={(a, b) => a.id === b.id && (a.id !== null || a.label === b.label)}
     onInputChange={(_, text) => setSearch(text)} onChange={(_, next) => onChange(next)}
     noOptionsText={targets.isError ? 'Could not load targets' : 'No matching targets'}
-    renderInput={params => <TextField {...params} label="Targets" placeholder="Search project targets" />} />
+    renderInput={params => <TextField {...params} label="Targets"
+      placeholder={emptyMeans && !value.length ? emptyMeans : 'Search project targets'}
+      slotProps={emptyMeans ? { ...params.slotProps,
+        inputLabel: { ...params.slotProps.inputLabel, shrink: true } } : params.slotProps} />} />
 }
 
 export function SeverityPicker({ value, onChange, disabled }: {
@@ -178,7 +184,46 @@ export function SeverityPicker({ value, onChange, disabled }: {
   </TextField>
 }
 
-/** Start manually or ask the server to draft from selected project sources. */
+const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info', 'unrated']
+const severityName = (s: string) => s === 'info' ? 'Informational' : s[0].toUpperCase() + s.slice(1)
+const GROUP_LABEL: Record<BulkGroup, string> = {
+  finding: 'Finding', target: 'Target', all: 'All matches together',
+}
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+
+/** Progress of a batch. It runs on the server, so closing this stops nothing. */
+function Batch({ job, onClose }: { job: BulkJob; onClose: () => void }) {
+  const qc = useQueryClient()
+  const live = useQuery({
+    queryKey: ['report-batch', job.job_id],
+    queryFn: () => api.reportBatch(job.job_id),
+    initialData: job,
+    refetchInterval: q => q.state.data?.status === 'running' ? 1000 : false,
+  })
+  const state = live.data
+  useEffect(() => {
+    if (state.status !== 'running') void qc.invalidateQueries({ queryKey: ['reports'] })
+  }, [state.status, qc])
+  const made = `Created ${state.report_ids.length} of ${count(state.total, 'report')}`
+  return (
+    <Box sx={{ px: 2, pb: 0.8, maxWidth: 866 }}>
+      {live.isError && <LoadError e={live.error} />}
+      <Alert variant="outlined" sx={{ fontSize: TYPE.cell }}
+        severity={state.status === 'stopped' || state.failures.length ? 'warning'
+          : state.status === 'done' ? 'success' : 'info'}
+        action={<Button size="small" color="inherit" onClick={onClose}>Close</Button>}>
+        {state.status === 'running' ? `${made}…` : `${made}.`}
+        {state.stopped_reason && <Box>Stopped: {state.stopped_reason}</Box>}
+        {state.failures.slice(0, 5).map((f, i) => <Box key={i}>Not created: {f.title}. {f.error}</Box>)}
+        {state.failures.length > 5 && <Box>and {state.failures.length - 5} more not created.</Box>}
+      </Alert>
+      {state.status === 'running' && <LinearProgress variant="determinate" aria-label="Report creation progress"
+        value={100 * (state.report_ids.length + state.failures.length) / state.total} />}
+    </Box>
+  )
+}
+
+/** Start one report by hand, or make one for everything a selection matches. */
 export function NewReportBar({ project, onCreated, onClose }: {
   project: string
   onCreated: (id: number) => void
@@ -186,13 +231,17 @@ export function NewReportBar({ project, onCreated, onClose }: {
 }) {
   const [title, setTitle] = useState('')
   const [targets, setTargets] = useState<ReportTarget[]>([])
-  const [severity, setSeverity] = useState<string | null>(null)
+  const [severities, setSeverities] = useState<string[]>([])
+  const [group, setGroup] = useState<BulkGroup | ''>('')
+  const [aiEach, setAiEach] = useState(false)
   const [markdown, setMarkdown] = useState('')
   const [packRev, setPackRev] = useState<number | ''>('')
   const [selected, setSelected] = useState<Vuln[]>([])
   const [text, setText] = useState('')
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
+  const [confirm, setConfirm] = useState<{ preview: BulkPreview; changed: boolean } | null>(null)
+  const [job, setJob] = useState<BulkJob | null>(null)
   const qc = useQueryClient()
   const input = useRef<HTMLInputElement>(null)
   const packs = useQuery({
@@ -216,23 +265,79 @@ export function NewReportBar({ project, onCreated, onClose }: {
     ?? (usable.length === 1 ? usable[0].latest_revision_id : null)
   useEffect(() => { input.current?.focus() }, [])
 
+  const targetIds = targets.flatMap(t => t.id === null ? [] : [t.id])
+  const selection = revision == null ? null : {
+    pack_revision_id: revision, finding_ids: selected.map(f => f.id), severities,
+    target_ids: targetIds, group_by: group || undefined, draft: aiEach,
+  }
+  // Under the `vulns` key so that triaging a finding recounts it.
+  const preview = useQuery({
+    queryKey: ['vulns', project, 'report-preview', selection],
+    queryFn: () => api.previewReports(project, selection!),
+    enabled: selection !== null && job === null,
+  })
+  const matched = preview.data
+
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['reports'] })
+    void qc.invalidateQueries({ queryKey: ['pack-usage'] })
+  }
+  // A single report has one severity: the filter's, when it names exactly one.
+  const severity = severities.length === 1 ? severities[0] : null
   const go = useMutation({
     mutationFn: (draft: boolean) => {
       if (revision == null) throw new Error('Choose a report type')
-      const target_ids = targets.flatMap(t => t.id === null ? [] : [t.id])
       return draft ? api.draftReport(project, {
-        title: title.trim() || undefined, pack_revision_id: revision, target_ids, severity,
+        title: title.trim() || undefined, pack_revision_id: revision, severity,
+        target_ids: targetIds.length ? targetIds : undefined,
         finding_ids: selected.map((f) => f.id), text: text.trim() || undefined,
       }) : api.createReport(project, {
-        title: title.trim() || 'Untitled report', pack_revision_id: revision, target_ids, severity, markdown,
+        title: title.trim() || 'Untitled report', pack_revision_id: revision,
+        target_ids: targetIds, severity, markdown,
       })
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['reports'] })
-      void qc.invalidateQueries({ queryKey: ['pack-usage'] })
-    },
+    onSuccess: refresh,
   })
   const create = (draft: boolean) => go.mutate(draft, { onSuccess: (r) => onCreated(r.id) })
+
+  const request = (agreed: number) => ({
+    ...selection!, confirm_count: agreed, title: title.trim() || undefined,
+    markdown: aiEach ? undefined : markdown || undefined,
+    text: aiEach ? text.trim() || undefined : undefined,
+  })
+  const make = useMutation({
+    mutationFn: (agreed: number) => api.createReports(project, request(agreed)),
+    onSuccess: (made) => {
+      setConfirm(null)
+      refresh()
+      if (made.status === 'done' && made.report_ids.length === 1 && !made.failures.length) {
+        onCreated(made.report_ids[0])
+      } else setJob(made)
+    },
+    onError: async (error) => {
+      // The count moved between asking and creating: ask again with the new one.
+      if (!(error instanceof ApiError && error.status === 409 && error.message.includes('"count"'))) {
+        setConfirm(null)
+        return
+      }
+      const fresh = await preview.refetch()
+      if (fresh.data) setConfirm({ preview: fresh.data, changed: true })
+    },
+  })
+  /** Count again at the moment of asking, then confirm if there are many. */
+  const start = useMutation({
+    mutationFn: () => api.previewReports(project, selection!),
+    onSuccess: (fresh) => {
+      make.reset()
+      if (fresh.confirm_required) setConfirm({ preview: fresh, changed: false })
+      else if (fresh.count) make.mutate(fresh.count)
+      else void preview.refetch()
+    },
+  })
+  const busy = go.isPending || start.isPending || make.isPending
+  const tooMany = !!matched && matched.count > matched.max_reports
+
+  if (job) return <Batch job={job} onClose={onClose} />
 
   return (
     <Box sx={{ px: 2, pb: 0.8 }}>
@@ -240,7 +345,7 @@ export function NewReportBar({ project, onCreated, onClose }: {
       <Stack spacing={1} sx={{ maxWidth: 850 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
           <TextField select size="small" label="Report type" value={revision ?? ''}
-            disabled={!usable.length || go.isPending}
+            disabled={!usable.length || busy}
             onChange={(e) => setPackRev(Number(e.target.value))} sx={{ minWidth: 230 }}>
             {usable.map((p) => (
               <MenuItem key={p.id} value={p.latest_revision_id!}>
@@ -249,22 +354,9 @@ export function NewReportBar({ project, onCreated, onClose }: {
             ))}
           </TextField>
           <TextField inputRef={input} size="small" label="Title (optional)" fullWidth
-            value={title} disabled={go.isPending} onChange={(e) => setTitle(e.target.value)} />
+            value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
         </Stack>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <Box sx={{ flex: 1 }}><TargetPicker project={project} value={targets} onChange={setTargets} disabled={go.isPending} /></Box>
-          <SeverityPicker value={severity} onChange={setSeverity} disabled={go.isPending} />
-        </Stack>
-        <TextField size="small" multiline minRows={3} maxRows={8} label="Authored Markdown"
-          value={markdown} disabled={go.isPending} onChange={e => setMarkdown(e.target.value)} />
-        <Button component="label" size="small" sx={{ alignSelf: 'flex-start' }}>Import Markdown
-          <input type="file" hidden accept=".md,.markdown,text/markdown,text/plain" onChange={async e => {
-            const f = e.target.files?.[0]; if (f) setMarkdown(await f.text()); e.target.value = ''
-          }} />
-        </Button>
-        <Box component="details" sx={{ '& summary': { cursor: 'pointer', mb: 1 } }}>
-          <summary>Optional AI drafting from selected sources</summary>
-        <Autocomplete multiple size="small" value={selected} disabled={go.isPending}
+        <Autocomplete multiple size="small" value={selected} disabled={busy}
           options={findings.data?.items ?? []} filterOptions={(options) => options}
           filterSelectedOptions loading={findings.isFetching}
           isOptionEqualToValue={(a, b) => a.id === b.id}
@@ -273,19 +365,71 @@ export function NewReportBar({ project, onCreated, onClose }: {
           onInputChange={(_, value) => setSearch(value)}
           noOptionsText={findings.isError ? 'Could not load findings' : 'No matching findings'}
           renderInput={(params) => <TextField {...params} label="Findings"
-            placeholder="Search project findings" />} />
-        <TextField size="small" multiline minRows={2} maxRows={6} label="Source text (optional)"
-          placeholder="Paste notes, documentation, or additional context"
-          helperText="Drafting sends the selected sources to the server’s configured AI provider. Don’t paste secrets."
-          value={text} disabled={go.isPending} onChange={(e) => setText(e.target.value)} />
+            placeholder={selected.length ? 'Search project findings' : 'All findings'}
+            slotProps={{ ...params.slotProps,
+              inputLabel: { ...params.slotProps.inputLabel, shrink: true } }} />} />
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <Box sx={{ flex: 1 }}><TargetPicker project={project} value={targets} onChange={setTargets}
+            disabled={busy} emptyMeans="All Targets" /></Box>
+          <TextField select size="small" label="Severity" value={severities} disabled={busy}
+            onChange={e => setSeverities(e.target.value as unknown as string[])} sx={{ minWidth: 170 }}
+            slotProps={{ inputLabel: { shrink: true }, select: { multiple: true, displayEmpty: true,
+              renderValue: v => (v as string[]).map(severityName).join(', ') || 'Any severity' } }}>
+            {SEVERITY_ORDER.slice(0, 5).map(s => <MenuItem key={s} value={s}>{severityName(s)}</MenuItem>)}
+          </TextField>
+          <TextField select size="small" label="One report per" sx={{ minWidth: 200 }}
+            value={group || matched?.group_by || ''} disabled={busy}
+            onChange={e => setGroup(e.target.value as BulkGroup)}>
+            {(Object.keys(GROUP_LABEL) as BulkGroup[]).map(g =>
+              <MenuItem key={g} value={g}>{GROUP_LABEL[g]}</MenuItem>)}
+          </TextField>
+        </Stack>
+        <TextField size="small" multiline minRows={2} maxRows={8}
+          label="Authored Markdown (blank: filled in from the findings)"
+          value={markdown} disabled={busy || aiEach} onChange={e => setMarkdown(e.target.value)} />
+        <Box component="details" sx={{ '& summary': { cursor: 'pointer', mb: 1 } }}>
+          <summary>Optional AI drafting from selected sources</summary>
+          <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
+            <FormControlLabel label="Write each created report with AI (one model call per report)"
+              control={<Checkbox size="small" checked={aiEach} disabled={busy}
+                onChange={e => setAiEach(e.target.checked)} />} />
+            <TextField size="small" multiline minRows={2} maxRows={6} label="Source text (optional)"
+              fullWidth placeholder="Paste notes, documentation, or additional context"
+              helperText="Drafting sends the selected sources to the server’s configured AI provider. Don’t paste secrets."
+              value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+            <Button size="small" disabled={revision == null || busy
+              || (!selected.length && (!text.trim() || !targetIds.length))} onClick={() => create(true)}>
+              {go.isPending && go.variables ? 'Drafting…' : 'Draft one report from these sources'}
+            </Button>
+          </Stack>
         </Box>
+        {matched && <Typography role="status" sx={{ fontSize: TYPE.body, color: neon.muted }}>
+          {matched.count
+            ? `Matches ${count(matched.findings, 'finding')} on ${count(matched.targets, 'target')}: ${count(matched.count, 'report')}.`
+            : 'No findings match this selection.'}
+          {matched.excluded_dismissed > 0
+            && ` ${matched.excluded_dismissed} false positive or verified benign left out.`}
+          {tooMany && ` One batch makes at most ${matched.max_reports}; narrow the selection.`}
+        </Typography>}
+        {revision == null && usable.length > 1 && <Typography role="status" sx={{ fontSize: TYPE.body, color: neon.muted }}>
+          Choose a report type to see how many reports match.
+        </Typography>}
+        {preview.isError && <LoadError e={preview.error} />}
         <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-          <Button size="small" onClick={onClose} disabled={go.isPending}>Cancel</Button>
-          <Button size="small" variant="contained" disabled={revision == null || !targets.length || go.isPending}
-            onClick={() => create(false)}>{markdown ? 'Create from Markdown' : 'Start blank'}</Button>
-          <Button size="small" disabled={revision == null || !targets.length || go.isPending
-            || (!selected.length && !text.trim())} onClick={() => create(true)}>
-            {go.isPending ? (go.variables ? 'Drafting…' : 'Creating…') : 'Draft with AI'}
+          <Button component="label" size="small" sx={{ mr: 'auto !important' }} disabled={busy || aiEach}>
+            Import Markdown
+            <input type="file" hidden accept=".md,.markdown,text/markdown,text/plain" onChange={async e => {
+              const f = e.target.files?.[0]; if (f) setMarkdown(await f.text()); e.target.value = ''
+            }} />
+          </Button>
+          <Button size="small" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button size="small" disabled={revision == null || !targetIds.length || busy}
+            title={targetIds.length ? undefined : 'Choose targets to start a single report by hand'}
+            onClick={() => create(false)}>{markdown ? 'Create one from Markdown' : 'Start blank'}</Button>
+          <Button size="small" variant="contained" disabled={!matched?.count || tooMany || busy}
+            onClick={() => start.mutate()}>
+            {make.isPending ? 'Creating…'
+              : matched?.count ? `Create ${count(matched.count, 'report')}` : 'Create reports'}
           </Button>
         </Stack>
       </Stack>
@@ -296,6 +440,42 @@ export function NewReportBar({ project, onCreated, onClose }: {
         </Typography>
       )}
       {go.isError && <LoadError e={go.error} />}
+      {start.isError && <LoadError e={start.error} />}
+      {make.isError && !confirm && <LoadError e={make.error} />}
+      {confirm && (
+        <Dialog open onClose={() => { if (!make.isPending) setConfirm(null) }} maxWidth="xs" fullWidth
+          slotProps={{ paper: { sx: dialogPaper } }}>
+          <DialogTitle sx={titleSx}>Create {count(confirm.preview.count, 'report')}?</DialogTitle>
+          <DialogContent>
+            <Stack spacing={1.2} sx={{ mt: 1.5, fontSize: TYPE.body }}>
+              {confirm.changed && <Alert severity="warning" variant="outlined">
+                The matching findings changed. This is the new total.</Alert>}
+              <Box>
+                This will create <b>{confirm.preview.count} reports</b> in {project} from{' '}
+                {count(confirm.preview.findings, 'finding')} on {count(confirm.preview.targets, 'target')},
+                one per {GROUP_LABEL[confirm.preview.group_by].toLowerCase()}.
+              </Box>
+              <Box component="ul" sx={{ m: 0, pl: 2.5 }} aria-label="Reports by severity">
+                {SEVERITY_ORDER.filter(s => confirm.preview.by_severity[s]).map(s =>
+                  <li key={s}>{severityName(s)}: {confirm.preview.by_severity[s]}</li>)}
+              </Box>
+              {confirm.preview.excluded_dismissed > 0 && <Box sx={{ color: neon.muted }}>
+                {confirm.preview.excluded_dismissed} false positive or verified benign left out.</Box>}
+              {aiEach && <Box>Each report is written by the configured model:{' '}
+                {confirm.preview.count} model calls against the project’s budget.</Box>}
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2 }}>
+            <Button onClick={() => setConfirm(null)} disabled={make.isPending}
+              sx={{ color: neon.muted }}>Cancel</Button>
+            <Button variant="contained" disabled={make.isPending || !confirm.preview.count
+              || confirm.preview.count > confirm.preview.max_reports}
+              onClick={() => make.mutate(confirm.preview.count)}>
+              {make.isPending ? 'Creating…' : `Create ${count(confirm.preview.count, 'report')}`}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
     </Box>
   )
 }

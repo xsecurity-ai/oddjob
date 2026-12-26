@@ -1489,6 +1489,22 @@ export interface Report {
   legacy: boolean
 }
 export interface ReportTarget { id: number | null; label: string }
+/** A selection to make many reports from. An empty selector is no restriction. */
+export interface BulkReportIn {
+  pack_revision_id: number; finding_ids: number[]; severities: string[]; target_ids: number[]
+  group_by?: BulkGroup; draft: boolean; title?: string; markdown?: string; text?: string
+  confirm_count?: number
+}
+export type BulkGroup = 'finding' | 'target' | 'all'
+export interface BulkPreview {
+  count: number; findings: number; targets: number; excluded_dismissed: number
+  group_by: BulkGroup; by_severity: Record<string, number>; sample_titles: string[]
+  confirm_required: boolean; confirm_above: number; max_reports: number
+}
+export interface BulkJob {
+  job_id: string; status: 'running' | 'done' | 'stopped'; total: number; report_ids: number[]
+  failures: { title: string; error: string }[]; stopped_reason: string | null
+}
 export interface ReportDetail extends Report {
   markdown: string; lint: LintResult; files_detail: ReportFile[]
 }
@@ -3190,8 +3206,15 @@ export const api = {
                                       markdown?: string; target_ids: number[]; severity?: string | null }) =>
     req<ReportDetail>('/api/reports' + qs({ project }),
       { method: 'POST', body: JSON.stringify(b) }),
+  previewReports: (project: string, b: BulkReportIn) =>
+    req<BulkPreview>('/api/reports/bulk/preview' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(b) }),
+  createReports: (project: string, b: BulkReportIn) =>
+    req<BulkJob>('/api/reports/bulk' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(b) }),
+  reportBatch: (jobId: string) => req<BulkJob>(`/api/reports/bulk/${jobId}`),
   draftReport: (project: string, b: { pack_revision_id: number; title?: string;
-                                     finding_ids?: number[]; text?: string; target_ids: number[];
+                                     finding_ids?: number[]; text?: string; target_ids?: number[];
                                      severity?: string | null }) =>
     req<ReportDetail>('/api/reports/draft' + qs({ project }),
       { method: 'POST', body: JSON.stringify(b) }),
