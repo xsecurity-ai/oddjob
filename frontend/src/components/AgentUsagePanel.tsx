@@ -113,6 +113,7 @@ export function AgentUsagePanel({ project }: { project: string | null }) {
                    whiteSpace: 'nowrap' }}>{p.value as string}</Box>
       ),
     },
+    { field: 'connection', headerName: 'Connection', width: 140 },
     num('prompt_tokens', 'Prompt'),
     num('completion_tokens', 'Completion', 104),
     {

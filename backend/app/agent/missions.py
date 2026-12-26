@@ -473,7 +473,8 @@ async def _turn(mission_id: int, token: str) -> None:
         try:
             await jobs.admit(s, job, cfg)
         except jobs.NotYet as e:
-            _sleep(m, "waiting", e.reason, RECHECK)
+            _sleep(m, "waiting", f"{jobs.QUEUED}{e.reason}" if e.status == "queued"
+                   else e.reason, RECHECK)
             await _put_down(s, m, job)
             return
         job.connection, job.model = llmroute.name_of(_src), model

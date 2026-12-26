@@ -1,15 +1,14 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { Alert, Box, Button, Chip, Link, Stack, Typography, alpha } from '@mui/material'
+import { useState, type ReactNode } from 'react'
+import { Alert, Box, Button, Chip, Stack, Typography, alpha } from '@mui/material'
 import BackIcon from '@mui/icons-material/ArrowBack'
 import RocketIcon from '@mui/icons-material/RocketLaunch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DataTable } from '../components/DataTable'
 import { MISSION_COLOR, NewMissionDialog } from '../components/NewMissionDialog'
 import { api, type AgentTurn, type Mission } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import type { ColumnDef } from '../lib/columns'
 import { push, useRouteId } from '../lib/route'
 import { neon } from '../theme'
+import { JobQueue } from './JobQueue'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—')
@@ -32,8 +31,7 @@ function Status({ status }: { status: Mission['status'] }) {
     sx={{ color: MISSION_COLOR[status], borderColor: MISSION_COLOR[status] }} />
 }
 
-/** The project's missions: what each was asked, how it is going, what came
- *  of it. A mission is the only kind of agent task there is. */
+/** The queue of AI work (JobQueue), and a task opened from it. */
 export function TasksView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const [open, setOpen] = useRouteId('aitask')
@@ -44,56 +42,23 @@ export function TasksView({ project }: { project: string | null }) {
     enabled: !!project,
     refetchInterval: (q) => (q.state.data?.some((m) => m.active) ? 5000 : 30000),
   })
-  const { data, dataUpdatedAt } = missions
-  const rows = useMemo(() => (data ?? []).map((m) => ({
-    ...m, runtime: runtime(m, dataUpdatedAt),
-  })), [data, dataUpdatedAt])
-  const columns = useMemo<ColumnDef<Mission & { runtime: number }>[]>(() => [
-    { field: 'status', headerName: 'Status', width: 120,
-      renderCell: ({ row: m }) => <Status status={m.status} /> },
-    { field: 'goal', headerName: 'Goal', flex: 2, minWidth: 260,
-      // A button, so a keyboard reaches what the row click does.
-      renderCell: ({ row: m }) => (
-        <Link component="button" underline="hover" onClick={() => setOpen(m.id)}
-          sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap', textAlign: 'left', color: 'inherit',
-                font: 'inherit' }}>
-          {m.goal}
-        </Link>
-      ) },
-    { field: 'scanned', headerName: 'Targets scanned', width: 140, type: 'number' },
-    { field: 'findings', headerName: 'Findings', width: 100, type: 'number' },
-    { field: 'runtime', headerName: 'Runtime', width: 110, type: 'number',
-      renderCell: ({ row: m }) => duration(m.runtime) },
-    { field: 'turns_used', headerName: 'Turns', width: 90, type: 'number',
-      renderCell: ({ row: m }) => `${m.turns_used}/${m.max_turns}` },
-    { field: 'owner', headerName: 'Started by', width: 120 },
-    { field: 'created_at', headerName: 'Started', width: 170,
-      renderCell: ({ row: m }) => when(m.created_at) },
-  ], [setOpen])
-
-  if (!project) {
-    return <Box sx={{ flex: 1 }}><Alert severity="info">Choose a project to see its tasks.</Alert></Box>
-  }
   const live = missions.data?.some((m) => m.active)
+
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0,
                display: 'flex', flexDirection: 'column' }}>
-      {open !== null
+      {open !== null && project
         ? <Detail key={open} project={project} id={open} canWrite={canWrite(project)}
             onBack={() => setOpen(null)} />
-        : <DataTable rows={rows} columns={columns as ColumnDef[]} tableId="agent-tasks"
-            project={project} loading={missions.isLoading} error={missions.error}
-            initialSort={{ field: 'created_at', sort: 'desc' }}
-            onRowClick={(m: Mission) => setOpen(m.id)}
-            note={live ? 'One task runs at a time on a project.' : undefined}
-            extraActions={canWrite(project) && (
+        : <JobQueue project={project} onOpenTask={setOpen}
+            actions={project && canWrite(project) && (
               <Button size="small" startIcon={<RocketIcon />} variant="outlined"
                 disabled={live || missions.isLoading} onClick={() => setCreating(true)}>
                 New task
               </Button>
             )} />}
-      {creating && <NewMissionDialog project={project} title="New task" onClose={() => setCreating(false)}
+      {creating && project && <NewMissionDialog project={project} title="New task"
+        onClose={() => setCreating(false)}
         onStarted={(m) => { setCreating(false); setOpen(m.id) }} />}
     </Box>
   )

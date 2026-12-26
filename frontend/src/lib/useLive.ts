@@ -88,6 +88,7 @@ const KIND_KEYS: Record<string, string[]> = {
   logbook: [...DATA, 'exploration-coverage', 'logbook'],
   actions: ['actions', 'audit'],
   trash: ['trash'],
+  jobs: ['jobs', 'agent-missions', 'agentic-sessions'],
   users: ['users', 'groups', 'acl', 'me', 'api-keys'],
   acl: ['acl', 'users', 'groups', 'project', 'me', 'intel', 'exploration-coverage'],
   settings: ['settings', 'site-health', 'slack-bot-status', 'project-slack',

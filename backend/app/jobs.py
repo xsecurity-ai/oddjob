@@ -66,6 +66,8 @@ OPEN = ("queued", RUNNING, *ASLEEP)
 ENDED = ("completed", "failed", "cancelled")
 #: Higher first; age breaks ties.
 CHAT_PRIORITY = 100
+#: Marks the reason of a task that is waiting its turn rather than asleep.
+QUEUED = "queued: "
 SEVERITY_PRIORITY = {"critical": 40, "high": 30, "medium": 20, "low": 10}
 #: Kinds that can do nothing without a Ghost.
 NEEDS_GHOST = frozenset({"session"})
@@ -519,6 +521,8 @@ def of_mission(m: AgentMission, job: AgentJob) -> None:
         return
     if job.paused_by:
         park(job, "paused", f"paused by {job.paused_by}")
+    elif want == "sleeping" and (m.reason or "").startswith(QUEUED):
+        park(job, "queued", m.reason.removeprefix(QUEUED), m.next_run_at)
     elif want == "sleeping":
         park(job, want, f"Sleeping: {m.reason or 'waiting'}", m.next_run_at)
     else:

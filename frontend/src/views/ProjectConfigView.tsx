@@ -24,6 +24,7 @@ import { useOptimistic } from '../lib/useOptimistic'
 import { neon, glow } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
+import { ProjectAiCard } from '../components/ProjectAiCard'
 import { CloudAccountEditor } from '../components/CloudAccountPanel'
 import { AutoscalingPanel } from '../components/AutoscalingPanel'
 
@@ -509,6 +510,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
       </Paper>
 
       <TrashRetentionCard project={data.project.code} />
+      {isAdmin(project) && <ProjectAiCard key={data.project.code} project={data.project} />}
       <ProjectSlackCard project={data.project.code} />
       <DecepticonCard key={data.project.code} project={data.project.code} />
         </>) },

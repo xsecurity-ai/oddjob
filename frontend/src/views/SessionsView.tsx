@@ -52,7 +52,10 @@ function outcome(s: AgenticSession): string {
     : 'Not counted as tested; the standing order tries it once more.'
 }
 
-const why = (s: AgenticSession) => [s.reason?.replace(/\.$/, ''), outcome(s)]
+const asleep = (s: AgenticSession) => (s.status === 'waiting' && s.reason
+  && !s.reason.startsWith('queued: ') ? `Sleeping: ${s.reason}` : s.reason)
+
+const why = (s: AgenticSession) => [asleep(s)?.replace(/\.$/, ''), outcome(s)]
   .filter(Boolean).join('. ')
 
 /** Agentic testing sessions: the agent working one host through a Ghost. */
