@@ -88,9 +88,9 @@ that does not report `prompt_tokens_details.cached_tokens` shows 0 cached.
 ## Agentic testing sessions
 
 What a session does is in [Agentic usage](agentic.md#agentic-testing-sessions). The
-rules are in `backend/app/agent/sessions.py`. Both switches are fields on
-`PATCH /api/projects/{code}`, for project admins: `agentic_testing` and
-`agentic_auto_approve`. Turning the first off stops open sessions. Approvals made
+rules are in `backend/app/agent/sessions.py`. The switches are fields on
+`PATCH /api/projects/{code}`, for project admins: `agentic_testing`,
+`agentic_auto_approve` and `agentic_auto_edit`. Turning the first off stops open sessions. Approvals made
 by the second are recorded as `auto`, under whoever turned it on.
 
 | Route | Role | |

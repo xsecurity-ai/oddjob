@@ -41,7 +41,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import roe, targetshare
+from .. import roe, targetshare, tooldefs
 from ..cooperate import Slicer
 from ..events import broker
 from ..models import (
@@ -385,16 +385,18 @@ async def is_shared(session: AsyncSession, target_id: int) -> bool:
 
 
 async def auto_approver(session: AsyncSession, project_id: int,
-                        target_id: int | None) -> int | None:
+                        target_id: int | None, *, edits: bool = False) -> int | None:
     """The user an automatic approval is recorded against, or None when a
     person must decide: the switch is off, whoever set it has lost the role
-    that may approve, or another engagement also has this host."""
+    that may approve, or another engagement also has this host. `edits` asks
+    for changing and deleting records, which has a switch of its own."""
     row = (await session.execute(
         select(Project.agentic_testing, Project.agentic_auto_approve,
-               Project.agentic_auto_by_id)
+               Project.agentic_auto_by_id, Project.agentic_auto_edit)
         .where(Project.id == project_id))).first()
     if (row is None or not row.agentic_testing or not row.agentic_auto_approve
-            or row.agentic_auto_by_id is None):
+            or row.agentic_auto_by_id is None
+            or (edits and not row.agentic_auto_edit)):
         return None
     if target_id is None or await is_shared(session, target_id):
         return None
@@ -783,6 +785,9 @@ async def take_approved(session: AsyncSession, thread: int) -> list[tuple[int, s
         .order_by(Approval.id).with_for_update())).scalars().all()
     out = []
     for a in rows:
+        if tooldefs.MASK in a.subject:
+            # A secret is not in the record: the agent makes the call again.
+            continue
         a.ran_at = _now()
         if (args := call_of(a)) is not None:
             out.append((a.id, a.tool_name, args))

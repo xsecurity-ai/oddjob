@@ -49,8 +49,25 @@ function when(iso: string): string {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-function Entry({ e }: { e: TimelineEvent }) {
+function Entry({ e, project, canWrite }: {
+  e: TimelineEvent; project: string; canWrite: boolean
+}) {
   const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const qc = useQueryClient()
+  const change = useMutation({
+    mutationFn: async (v: { summary: string; detail: string | null } | null) => {
+      if (v) await api.editTimelineEntry(project, e.id, v)
+      else await api.deleteTimelineEntry(project, e.id)
+    },
+    onSuccess: () => {
+      setDraft(null)
+      void qc.invalidateQueries({ queryKey: ['timeline', project] })
+    },
+  })
+  // Everything else on the timeline follows the record it describes. Whose
+  // note it is, the server checks.
+  const byHand = canWrite && e.kind === 'note' && e.source !== 'c2'
   const color = KIND_COLOR[e.kind] ?? neon.muted
   const hasDetail = !!e.detail?.trim()
 
@@ -94,12 +111,38 @@ function Entry({ e }: { e: TimelineEvent }) {
             {e.source}
           </Typography>
         )}
+        {byHand && draft === null && (
+          <>
+            <Button size="small" sx={{ minWidth: 0, p: 0, fontSize: 10.5, color: neon.muted }}
+              onClick={() => setDraft(e.summary)}>Edit</Button>
+            <Button size="small" sx={{ minWidth: 0, p: 0, fontSize: 10.5, color: neon.muted }}
+              disabled={change.isPending}
+              onClick={() => {
+                if (window.confirm('Delete this note?')) change.mutate(null)
+              }}>Delete</Button>
+          </>
+        )}
       </Stack>
+      {change.error && (
+        <Typography sx={{ fontSize: 11.5, color: neon.red }}>{change.error.message}</Typography>
+      )}
+      {draft !== null && (
+        <Stack direction="row" spacing={1} sx={{ mt: 0.5, alignItems: 'flex-start' }}>
+          <TextField fullWidth multiline size="small" value={draft}
+            slotProps={{ htmlInput: { 'aria-label': 'Note', maxLength: 2000 } }}
+            onChange={(ev) => setDraft(ev.target.value)} />
+          <Button size="small" disabled={!draft.trim() || change.isPending}
+            onClick={() => change.mutate({ summary: draft.trim(), detail: e.detail })}>
+            Save</Button>
+          <Button size="small" sx={{ color: neon.muted }} onClick={() => setDraft(null)}>
+            Cancel</Button>
+        </Stack>
+      )}
 
-      <Typography sx={{
+      {draft === null && <Typography sx={{
         mt: 0.4, fontSize: 12.5, color: neon.text, lineHeight: 1.55,
         whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-      }}>{e.summary}</Typography>
+      }}>{e.summary}</Typography>}
 
       {hasDetail && (
         <>
@@ -217,7 +260,7 @@ export function Timeline({ project, host, canWrite }: {
           Nothing recorded{kind ? ` under “${kind}”` : ''} yet.
         </Typography>
       )}
-      {data?.items.map((e) => <Entry key={e.id} e={e} />)}
+      {data?.items.map((e) => <Entry key={e.id} e={e} project={project} canWrite={canWrite} />)}
       {data && data.total > data.items.length && (
         <Typography sx={{ fontSize: 11, color: neon.muted, pl: 3 }}>
           Showing the {data.items.length} most recent of {data.total}.

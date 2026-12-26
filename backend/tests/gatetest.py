@@ -100,7 +100,7 @@ check("a substring of an argument value matches",
 check("an absent literal does not match",
       not matches("string", "curl", "x", {"cmd": "nmap host.acme.example"}))
 check("a regex searches the rendered call",
-      matches("regex", r"nmap.*acme", "x", {"cmd": "nmap host.acme.example"}))
+      matches("regex", r"nmap [^ ]*acme", "x", {"cmd": "nmap host.acme.example"}))
 check("an uncompilable regex is inert, not an error",
       not matches("regex", "([", "x", {"cmd": "nmap x"}))
 

@@ -35,6 +35,7 @@ from ..security import (
     effective_role,
     get_current_user,
     require_project,
+    visible_project,
     visible_project_ids,
 )
 from . import approvals
@@ -235,17 +236,18 @@ async def _project_of(session_id: int, request: Request,
 @router.get("", response_model=list[AgenticSessionOut])
 async def list_sessions(project: str | None = Query(None),
                         limit: int = Query(200, ge=1, le=1000),
+                        offset: int = Query(0, ge=0),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     """Sessions on one project, or on every project you can see; newest first."""
     q = (select(AgentMission).where(AgentMission.kind == "session")
-         .order_by(AgentMission.id.desc()).limit(limit))
+         .order_by(AgentMission.id.desc()).limit(limit).offset(offset))
     ids = await visible_project_ids(session, user)
     if ids is not None:
         q = q.where(AgentMission.project_id.in_(ids))
     if project:
-        q = q.join(Project, Project.id == AgentMission.project_id).where(
-            Project.code == project.strip().upper())
+        pr = await visible_project(session, user, project)
+        q = q.where(AgentMission.project_id == pr.id)
     return await _out(session, list((await session.execute(q)).scalars()))
 
 
@@ -265,14 +267,14 @@ async def _one(session: AsyncSession, pr: Project, session_id: int,
 @router.get("/waiting", response_model=list[WaitingOut])
 async def waiting_approvals(project: str | None = Query(None),
                             limit: int = Query(500, ge=1, le=2000),
+                            offset: int = Query(0, ge=0),
                             user: User = Depends(get_current_user),
                             session: AsyncSession = Depends(get_session)):
     """What is waiting for a person, to read. Deciding is
     `POST /api/approvals/bulk` or `/api/approvals/{id}/decide`; the MCP server
     reads this and has no way to decide."""
-    rows = await approvals.waiting(limit=limit, user=user, session=session)
-    want = (project or "").strip().upper()
-    return [r for r in rows if not want or r.project_code == want]
+    pr = await visible_project(session, user, project) if project else None
+    return await approvals.waiting_rows(session, user, limit, offset, pr)
 
 
 class StartIn(BaseModel):

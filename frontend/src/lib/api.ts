@@ -67,6 +67,7 @@ export interface Project {
   agentic_testing: boolean
   /** Standing order: approve what those sessions would wait for. */
   agentic_auto_approve: boolean
+  agentic_auto_edit: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string
@@ -1308,9 +1309,11 @@ export interface AgentSessionBrief {
 
 /** A pending or settled decision the interception/approval gate made. */
 export interface WaitingApproval extends ApprovalRow {
-  project_code: string
-  /** An agentic session, a task (mission) or a chat thread. */
-  source: 'session' | 'mission' | 'chat'
+  /** Null for a call made outside any project. */
+  project_code: string | null
+  /** An agentic session, a task (mission), a chat thread, or a call with no
+   *  thread: an MCP client's or Slack's. */
+  source: 'session' | 'mission' | 'chat' | 'tool'
   source_id: number | null
   title: string | null
   can_decide: boolean
@@ -1382,6 +1385,10 @@ export interface ApprovalRow {
   decided_at: string | null
   note: string | null
   requested_at: string | null
+  /** What the call would do, where the call alone does not say it. */
+  preview: string | null
+  /** What the person deciding must hold. */
+  min_role: 'user' | 'admin' | 'site'
 }
 
 /** One LLM call the in-product agent made, with what it cost.
@@ -3273,6 +3280,13 @@ export const api = {
       req<Report>(`/api/reports/${id}/archive`, { method: 'POST' }),
   moveReport: (id: number, position: number) => req<Report>(`/api/reports/${id}/move`,
     { method: 'POST', body: JSON.stringify({ position }) }),
+  /** Archived reports only: revisions and files go with it. */
+  deleteReport: (id: number) => req<void>(`/api/reports/${id}`, { method: 'DELETE' }),
+  editTimelineEntry: (project: string, id: number, body: { summary: string; detail: string | null }) =>
+    req<unknown>(`/api/timeline/entries/${id}` + qs({ project }),
+      { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteTimelineEntry: (project: string, id: number) =>
+    req<void>(`/api/timeline/entries/${id}` + qs({ project }), { method: 'DELETE' }),
   unarchiveReport: (id: number) =>
     req<Report>(`/api/reports/${id}/unarchive`, { method: 'POST' }),
   upgradeReportPack: (id: number, packRevisionId: number, expected: number) =>
@@ -3802,9 +3816,12 @@ export const api = {
   googleStatus: () => req<{ enabled: boolean; reason: string | null }>('/api/auth/google/status'),
   updateProfile: (body: Record<string, unknown>) =>
     req<User>('/api/auth/me', { method: 'PATCH', body: JSON.stringify(body) }),
-  apiKeys: () => req<Array<{ id: number; name: string; prefix: string; revoked: boolean; last_used_at: string | null; created_at: string }>>('/api/auth/keys'),
+  apiKeys: () => req<Array<{ id: number; name: string; prefix: string; revoked: boolean; bypass_approvals: boolean; last_used_at: string | null; created_at: string }>>('/api/auth/keys'),
   createApiKey: (name: string) =>
     req<{ id: number; key: string; prefix: string }>('/api/auth/keys' + qs({ name }), { method: 'POST' }),
+  setApiKeyBypass: (id: number, on: boolean) =>
+    req<void>(`/api/auth/keys/${id}`, {
+      method: 'PATCH', body: JSON.stringify({ bypass_approvals: on }) }),
   revokeApiKey: (id: number) => req<void>(`/api/auth/keys/${id}`, { method: 'DELETE' }),
 
   patchTarget: (project: string, host: string, body: Partial<Pick<Target,

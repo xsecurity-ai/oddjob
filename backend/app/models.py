@@ -397,6 +397,10 @@ class Project(Base, TimestampMixin):
     #: budgets apply as before. A separate decision from the one above.
     agentic_auto_approve: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
+    #: Let those sessions also edit and delete what is recorded about targets,
+    #: approved the same way. Its own decision, and off once the one above is.
+    agentic_auto_edit: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
     #: Who switched each on. Sessions act with the first one's rights, and
     #: an automatic approval is recorded against the second.
     agentic_by_id: Mapped[int | None] = mapped_column(
@@ -1925,6 +1929,10 @@ class ApiKey(Base, TimestampMixin):
     key_hash: Mapped[str] = mapped_column(String(255))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    #: Tools called with this key skip Require Approval, deletes included.
+    #: Off, and only its owner signed in to the UI can turn it on.
+    bypass_approvals: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
 
 
 # =================================================================== actions
@@ -2701,6 +2709,12 @@ class AgentSession(Base, TimestampMixin):
     #: effects. Off by everywhere until someone sets it per thread.
     turbo: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
+    #: Who switched it on. A call with Require Approval skips it only on the
+    #: word of somebody who could have approved it: whoever is calling, or a
+    #: person holding the role the call needs. Null, as on a switch thrown
+    #: before Require Approval existed, covers none of those.
+    turbo_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
     turns: Mapped[list[AgentTurn]] = relationship(
         back_populates="session", cascade="all, delete-orphan",
@@ -6475,7 +6489,9 @@ class ExplorationAnchor(Base, TimestampMixin):
 #: later deciders (a model self-approval, a system policy) and are not
 #: produced by this first slice -- kept in the set so the column's domain
 #: is the whole vocabulary from the start rather than widened later.
-DECIDERS = ("human", "rule", "model", "system", "turbo", "auto")
+#: `turbo`, `auto` and `key` are auto-approval: a chat's switch, a project's
+#: standing order, and an API key's switch.
+DECIDERS = ("human", "rule", "model", "system", "turbo", "auto", "key")
 
 #: What a rule does when it matches. `require` holds the action for a
 #: human (or turbo) to approve; `deny` refuses it, and NOTHING overrides
@@ -6605,6 +6621,55 @@ class Approval(Base, TimestampMixin):
     #: allowed through. An agentic session runs a call a person approved
     #: itself, once, and this is what stops a restart running it again.
     ran_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: What the call would do, for the person deciding: a delete's preview.
+    #: Null where `subject` says it all.
+    preview: Mapped[str | None] = mapped_column(Text)
+    #: Whose model asked. An approval with no project is theirs to decide, or
+    #: a site admin's. SET NULL like every other person here.
+    requested_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: The role the action itself needs, and so the least its approver holds:
+    #: "user", "admin" or "site".
+    min_role: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="user", default="user")
+
+
+class ToolPolicy(Base, TimestampMixin):
+    """A site admin's answer to "does this tool wait for a person?".
+
+    One row per tool that was changed. Without one the default in
+    `app/tooldefs.py` holds.
+    """
+    __tablename__ = "tool_policies"
+
+    name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    require_approval: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ToolConfirmation(Base):
+    """A delete that was previewed and not yet carried out.
+
+    The caller holds the token; only its hash is here. It is good for one use,
+    by one person, on one project, for exactly the rows it was made for, and
+    only while they still look as they did (`fingerprint`).
+    """
+    __tablename__ = "tool_confirmations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: sha256 of the tool's name and arguments, token left out.
+    call_hash: Mapped[str] = mapped_column(String(64))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    preview: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------- test accounts
