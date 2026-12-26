@@ -119,8 +119,57 @@ def regressions():
           == ["a.acme.example", "www.acme.example"])
 
 
+async def edges(pid: int, user, tid: int):
+    print("== aliases, addresses, shared secrets, failed runs ==")
+    async with SessionLocal() as s:
+        t = await s.get(Target, tid)
+        was, t.hostnames = t.hostnames, '["alias.acme.example"]'
+        await s.flush()
+        for word in ("alias.acme.example", HOST):
+            got = await dossier.resolve(s, [word], Target.project_id == pid)
+            check(f"{word} resolves to the target", [x.id for x in got] == [tid])
+        other = Target(project_id=pid, host="other.acme.example")
+        s.add(other)
+        await s.flush()
+        await s.commit()
+        other_id = other.id
+    st, got = call("/api/secrets/finding?project=ACME", "POST",
+                   {"host": "other.acme.example", "title": "key", "severity": "low",
+                    "secret": "Zq7-plainly-unlabelled-value"}, token=ADMIN)
+    check("secret filed on the other host", st in (200, 201), (st, got))
+    async with SessionLocal() as s:
+        t = await s.get(Target, tid)
+        said = (await dossier.cleaner(s, t)).free("saw Zq7-plainly-unlabelled-value")
+        check("a key found on another host is replaced",
+              "Zq7-plainly" not in said, said)
+        task = AgentTask(project_id=pid, kind="replay", status="queued",
+                         args=json.dumps({"url": f"https://{HOST}/"}))
+        s.add(task)
+        await s.flush()
+        with writeback.acting(f"assistant({user.username})"):
+            await writeback.queued(s, pid, task)
+        task.status, task.error = "failed", "connection refused"
+        await s.commit()
+        await writeback.finished(s, task.id)
+        row = (await s.execute(select(LogbookEntry).where(
+            LogbookEntry.auto_key == f"ai-task:{task.id}:{tid}"))).scalar_one_or_none()
+        check("a failed replay is recorded",
+              row is not None and row.outcome == "inconclusive")
+        t = await s.get(Target, tid)
+        t.hostnames = was
+        await s.delete(await s.get(Target, other_id))
+        await s.commit()
+
+
+def ipv6():
+    words = dossier._words("inspect 2001:db8:: and ::1. also host.acme.example:")
+    check("IPv6 keeps its colons",
+          {"2001:db8::", "::1", "host.acme.example"} <= set(words), words)
+
+
 async def main():
     regressions()
+    ipv6()
     call("/api/facts?project=ACME", "POST",
          {"kind": "fact", "subject": HOST + "0", "body": "belongs-to-seventy"},
          token=ADMIN)
@@ -207,6 +256,10 @@ async def main():
     check("its failure is the same entry, inconclusive",
           len(rows) == 1 and rows[0].outcome == "inconclusive"
           and "failed" in rows[0].action, (st, res, [(r.action, r.outcome) for r in rows]))
+
+    async with SessionLocal() as s:
+        first = (await s.execute(select(Target.id).where(Target.host == HOST))).scalar_one()
+    await edges(pr.id, user, first)
 
     print("== a mission leaves itself on the hosts it touched ==")
     async with SessionLocal() as s:
