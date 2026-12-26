@@ -1,7 +1,7 @@
 ---
 name: "ML Model Extraction and Membership Inference"
 description: "Extract a functional clone of a black-box ML model via prediction API queries, and infer whether specific records were in the training set (membership inference)."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

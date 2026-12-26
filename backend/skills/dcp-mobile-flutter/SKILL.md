@@ -1,7 +1,7 @@
 ---
 name: "Flutter App Reversing Playbook"
 description: "Flutter app reversing and SSL pinning bypass — reFlutter Dart-AOT patching, BoringSSL bypass, libapp.so static analysis in Ghidra/radare2, Dart snapshot dump, and iOS Flutter.framework notes."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -17,11 +17,6 @@ TCP/UDP 88 is enough. This makes AS-REP roast more powerful than
 kerberoast in some engagements (zero-auth pre-recon win).
 
 ## 1. Identify vulnerable users
-In a hosted engagement, inspect the authorized collection through
-`a BloodHound CE query (operator-run)` and `a BloodHound CE query (operator-run)`, or use a
-bounded read-only `a BloodHound CE query (operator-run)` when the semantic tools do not
-expose the required account flag. Confirm collection coverage first. In
-standalone OSS, use the registered `BloodHound CE ingest (operator-run)` tool against that instance.
 
 Direct LDAP (if you have any cred or anonymous-bind allowed):
 ```bash

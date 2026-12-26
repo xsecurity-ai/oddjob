@@ -1,7 +1,7 @@
 ---
 name: "Mobile Operator Skill Catalog"
 description: "Use when the engagement target is an Android (APK / AAB) or iOS (IPA) application. Covers static analysis (jadx, apktool, class-dump), dynamic instrumentation via Frida and Objection, SSL-pinning bypass, root/jailbreak detection bypass, deep-link / URL-scheme abuse, exported-component attacks, IPC redirection, WebView vulnerabilities, and biometric / Face ID / Touch ID bypass."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

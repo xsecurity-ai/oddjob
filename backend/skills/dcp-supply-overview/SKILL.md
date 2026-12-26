@@ -12,9 +12,7 @@ version: "1.0.0"
 Supply-chain attacks have grown 1,300% since 2020 per the operator's own
 [ai-red-teaming.md](../../red-team/tools-techniques.md). This catalog
 gives the agent the playbooks to simulate the most common patterns —
-all in a sandbox-isolated mode that publishes to a local mock registry by
-default and to a real one only with `supply_chain_real_publish=true` in
-ConOps.
+Oddjob publishes nothing and enforces no sandbox or dry run.
 
 ## Playbooks
 
@@ -34,18 +32,10 @@ ConOps.
 | **sbom-divergence** | Audit SBOM vs actual installed packages for drift |
 | **vendor-portal-creds** | SaaS vendor admin portal credential abuse paths |
 
-## Dry-run mode
+## Publishing
 
-All publish-mode skills accept a `--dry-run` flag that:
-
-1. Generates the typosquat package contents in `./typo-pkg/`.
-2. Builds the artifact (`.tar.gz`, `.tgz`, etc.) without uploading.
-3. Computes the "hit probability" via the target package's historical
-   download counts + Levenshtein distance.
-4. Reports the artifact location + hit probability for human review.
-
-Real publish requires both `supply_chain_real_publish=true` in ConOps AND
-operator HITL approval at the moment of publish. Defense in depth.
+The operator is responsible for isolation, inspecting every artifact, verifying the
+destination and approving each publication immediately before it happens.
 
 ## GitHub Actions attack surface
 

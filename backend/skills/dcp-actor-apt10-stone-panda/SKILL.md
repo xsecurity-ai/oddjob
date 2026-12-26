@@ -64,18 +64,6 @@ APT10 (MITRE ATT&CK **G0045**) is a long-running Chinese cyber-espionage group a
 - **T1068** — Exploitation for privilege escalation: exploited ZeroLogon (CVE-2020-1472) for domain-level access.
 - **T1548.002** — Bypass User Account Control: UPPERCUT and QuasarRAT include UAC bypass capabilities.
 
-### Defense Evasion
-- **T1027 / T1027.013** — Obfuscation / encrypted-encoded files: base64 encoding, single-byte XOR (key 0x40), and multi-layer encryption (Ecipekac — four layers of loaders with different encryption).
-- **T1036 / T1036.003 / T1036.005** — Masquerading: renamed `certutil` and moved it to evade detection; changed malicious file extensions and names to match legitimate software.
-- **T1070.003** — Clear command history: used `wevtutil` to remove PowerShell execution logs.
-- **T1070.004** — File deletion: macros delete decoded/decompressed payloads after use; implants clean up dropped files.
-- **T1140** — Deobfuscate/decode: used `certutil -decode` to decode base64-encoded payloads in macros and during UPPERCUT deployment.
-- **T1218.004** — InstallUtil: used `InstallUtil.exe` to execute malicious .NET assemblies, bypassing application whitelisting.
-- **T1553.002** — Code signing: resized and modified certificate tables to sign altered files with legitimate signatures (Ecipekac loader chain).
-- **T1112** — Modify registry: implants modify registry for configuration storage and persistence.
-- **T1564.001 / T1564.003** — Hidden files and hidden windows: PlugX and QuasarRAT use hidden files/directories and hidden windows.
-- **T1497** — Virtualization/sandbox evasion: SodaMaster and P8RAT perform system and time-based checks to detect analysis environments.
-
 ### Credential Access
 - **T1003.002** — SAM: used modified `secretsdump.py` and `pwdump6` to dump SAM database credentials.
 - **T1003.003** — NTDS: used `ntdsutil` to dump the Active Directory database.
@@ -126,7 +114,6 @@ APT10 (MITRE ATT&CK **G0045**) is a long-running Chinese cyber-espionage group a
 
 ### Exfiltration
 - **T1041** — Exfiltration over C2 channel: PlugX and other implants exfiltrate data over the same HTTPS C2 channel.
-- **T1030** — Data transfer size limits: staged data in multi-part archives to avoid detection thresholds.
 - **T1048** — Exfiltration over alternative protocol: used PSCP (SSH) and other non-C2 channels for bulk data exfiltration.
 
 ## Signature tooling & malware

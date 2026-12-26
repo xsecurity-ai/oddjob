@@ -59,13 +59,6 @@ APT29 (MITRE ATT&CK **G0016**; also tracked as Cozy Bear, Midnight Blizzard, NOB
 - **T1068** — Exploitation for privilege escalation; **T1548.002** — UAC bypass.
 - **T1484.002** — Domain/tenant trust modification (add federated IdP / trusted domain to mint tokens).
 
-### Defense Evasion
-- **T1027.006** — HTML smuggling; **T1027.002** — software packing.
-- **T1036.005** — Match legitimate name/location; **T1218.011** — rundll32 proxy execution.
-- **T1070.004 / .006 / .008** — File deletion (sdelete), timestomp, and **clear mailbox data**.
-- **T1553.002** — Code signing with valid/abused certificates; **T1497** — sandbox/VM evasion; **T1620** — reflective/in-memory loading (TEARDROP).
-- Operational hallmark: **residential-proxy / "TOR-like" rotating egress** to defeat IOC- and geo-based detection.
-
 ### Credential Access
 - **T1110.003** — Password spraying (low-and-slow, distributed proxies).
 - **T1003.001 / .003 / .006** — LSASS dumping, NTDS.dit theft, and **DCSync**.

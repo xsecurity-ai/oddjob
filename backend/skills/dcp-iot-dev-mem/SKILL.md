@@ -300,5 +300,4 @@ cat /proc/kallsyms | grep sys_call_table >> "$EVDIR/notes.txt"
 - mtd-utils documentation: `https://github.com/sigma-star/mtd-utils`
 - Linux MTD subsystem: `https://www.linux-mtd.infradead.org/doc/general.html`
 - devmem2 tool: `https://github.com/VCTLabs/devmem2`
-- Kernel exploitation via /dev/mem: `references/devmem-kernel-exploit.md`
 - U-Boot env format: `https://u-boot.readthedocs.io/en/latest/usage/environment.html`

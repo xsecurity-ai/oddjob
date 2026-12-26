@@ -22,11 +22,6 @@ filter = f"(&(uid={user})(userPassword={pw}))"
 user = "*"
 pw   = "*"
 # → (&(uid=*)(userPassword=*)) → matches first user, often admin
-
-user = "admin)(|(uid=*"
-pw   = "anything"
-# → (&(uid=admin)(|(uid=*))(userPassword=anything))
-# → matches admin OR anyone (second clause), password check ignored
 ```
 
 ## 2. Blind extraction

@@ -15,12 +15,6 @@ version: "1.0.0"
 Any valid domain user. No special privileges required.
 
 ## 1. Identify roastable accounts
-In a hosted engagement, inspect the authorized collection through
-`a BloodHound CE query (operator-run)` and `a BloodHound CE query (operator-run)`, or use a
-bounded read-only `a BloodHound CE query (operator-run)` when the semantic tools do not
-expose the SPN property. Confirm collection coverage first. In standalone OSS,
-use the registered `BloodHound CE ingest (operator-run)` tool against that instance.
-Or LDAP-direct:
 ```bash
 ldapsearch -x -H ldap://DC_IP -D 'USER@DOM' -w 'PASS' \
   -b 'DC=corp,DC=local' \

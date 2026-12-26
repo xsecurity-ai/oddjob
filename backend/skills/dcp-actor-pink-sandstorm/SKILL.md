@@ -52,19 +52,6 @@ Pink Sandstorm (MITRE ATT&CK **G1030**) is an Iranian threat actor active since 
 ### Privilege Escalation
 - **T1078.002** — Valid accounts: obtained via credential dumping and brute force to escalate domain privileges.
 
-### Defense Evasion
-- **T1140** — Deobfuscate/decode files: base64-encoded ASPXSpy variants decoded at runtime.
-- **T1036** — Masquerading: Plink renamed to `systems.exe`; DEADWOOD masquerades as a legitimate service (T1036.004).
-- **T1685** — Disable or modify tools: modified EDR service auto-start settings; used GMER64.sys anti-rootkit driver to terminate security software processes.
-- **T1685.005** — Clear Windows event logs: Apostle, MultiLayer, and Fantasy wipers clear all Windows event logs to destroy forensic evidence.
-- **T1027.009** — Embedded payloads: DEADWOOD, Moneybird, and MultiLayer embed payloads within the binary.
-- **T1027.013** — Encrypted/encoded file: DEADWOOD and IPsec Helper use encrypted configuration and payload data.
-- **T1070.004** — File deletion: wipers self-delete after execution; Apostle and Fantasy remove traces.
-- **T1070.006** — Timestomp: MultiLayer wiper modifies file timestamps as anti-forensics.
-- **T1070.009** — Clear persistence: IPsec Helper clears its own persistence artifacts.
-- **T1497.003** — Time-based evasion checks: IPsec Helper performs time-based sandbox/VM evasion.
-- **T1112** — Modify registry: IPsec Helper modifies registry entries for configuration and persistence.
-
 ### Credential Access
 - **T1003.001** — LSASS memory: Mimikatz used to dump LSASS process memory for credential extraction.
 - **T1003.002** — Security Account Manager: SAM file dumped on victim machines.

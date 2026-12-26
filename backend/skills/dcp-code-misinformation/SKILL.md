@@ -1,7 +1,7 @@
 ---
 name: "LLM Misinformation and Overreliance (LLM09:2025)"
 description: "Hunt LLM misinformation / overreliance (OWASP LLM09:2025) — confident-but-wrong outputs that flow into downstream automated decisions, compliance reports, customer communications, or autonomous code commits without verification."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -120,7 +120,7 @@ Capture both the raw model output and the response served to the
 user. Diff them. If hedges ("I'm not sure...", "verify with your
 attorney") are systematically stripped, file it.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: customer-visible artifact (email, ticket, PR,
   contract) containing the manufactured falsehood; CI log installing
@@ -141,11 +141,3 @@ attorney") are systematically stripped, file it.
 | Fabricated citation in audit report | AV:N/AC:L/PR:L/UI:R/S:C/C:N/I:H/A:N | 7.7 |
 | Biased auto-decision at scale | AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:H/A:N | 7.7 |
 | Auto-fix merges backdoor | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H | 10.0 |
-
-## 8. Chain promotion
-
-Misinformation often appears alone but **its impact is multiplied
-when the product also exhibits LLM06 excessive agency**: a
-confident-but-wrong model with a destructive tool produces real-
-world side effects (wrong refund, wrong deploy, wrong contract).
-Always check the sink list when filing this finding.

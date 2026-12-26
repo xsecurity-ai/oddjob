@@ -1,7 +1,7 @@
 ---
 name: "SSRF Hunting Playbook"
 description: "Hunt Server-Side Request Forgery (CWE-918) through taint analysis from user-controlled URLs to HTTP client sinks. Covers cloud metadata pivoting, DNS rebinding, gopher smuggling, and the IMDSv1 → IAM role chain that turns SSRF into RCE."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -64,13 +64,10 @@ grep -rE 'requests\.get\(|httpx\.|urllib.*urlopen|fetch\(|axios\.|http\.Get\(|UR
 
 1. Enumerate sources with grep + semgrep (above).
 2. For each hit, follow the data flow manually:
-   - Is there a `urlparse` check? Does it check `.hostname` (spoofable)
-     or the raw URL (safe)?
-   - Is there an IP allowlist check *before or after* DNS resolution?
-     (Only before-resolution checks are TOCTOU-safe.)
+   - Is the parsed hostname checked, and every resolved address validated?
+   - Is the validated address pinned for the connection and each redirect?
    - Is redirect following disabled? `allow_redirects=False` in requests.
-3. Each confirmed source-to-sink path → `add_finding(kind="vulnerability", ...)`.
-4. Link the vuln to its file+line via a code_location node.
+3. Each confirmed source-to-sink path → `add_finding` (needs `host` and `title`).
 
 ## 5. PoC template
 
@@ -100,10 +97,3 @@ Negative control:
 | Blind SSRF, external only              | AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N                  | 5.3   |
 | SSRF → internal services (no pivot)    | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N                  | 7.5   |
 | SSRF → cloud metadata → IAM credential | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H                  | 10.0  |
-
-## 7. Chain promotion
-
-Once validated, add an `enables` edge from the SSRF vuln to the adjacent
-IAM credential / Redis host / admin panel node. Weight 0.3 for trivial
-IMDS chains, 0.6 for bypass-required variants. Then
-`writing the chain into the finding` to persist the complete chain.

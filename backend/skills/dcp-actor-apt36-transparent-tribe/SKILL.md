@@ -59,19 +59,6 @@ APT36 (MITRE ATT&CK **G0134**) is a suspected Pakistan-based cyber-espionage gro
 ### Persistence
 - **T1547.001** — Registry Run Keys / Startup Folder: CrimsonRAT, ObliqueRAT, DarkComet, and njRAT all establish persistence via registry Run keys and Startup folder entries.
 
-### Defense Evasion
-- **T1027.013** — Encrypted/Encoded File: drops encoded executables on compromised hosts; njRAT uses encoded payloads.
-- **T1027.002** — Software Packing: DarkComet uses software packing for evasion.
-- **T1027.003** — Steganography: ObliqueRAT hides payloads in image files using steganography.
-- **T1027.004** — Compile After Delivery: njRAT compiles payloads post-delivery to evade static detection.
-- **T1140** — Deobfuscate/Decode Files or Information: CrimsonRAT decodes its encoded PE payload prior to execution.
-- **T1036.005** — Match Legitimate Resource Name or Location: mimics legitimate Windows directories using identical icons and folder names; oversized LNK files embed real PDF documents to appear legitimate.
-- **T1564.001** — Hidden Files and Directories: hides legitimate directories and replaces them with malicious copies of the same name.
-- **T1112** — Modify Registry: CrimsonRAT and njRAT modify registry keys for persistence tracking and configuration storage.
-- **T1070.004** — File Deletion: CrimsonRAT and njRAT delete files to remove indicators from compromised hosts.
-- **T1497.001** — System Checks: ObliqueRAT performs system-environment checks to detect sandboxes/VMs.
-- **T1497.003** — Time Based Checks: CrimsonRAT waits at least 15 days after installation before downloading the final payload to evade sandbox analysis.
-
 ### Credential Access
 - **T1555.003** — Credentials from Web Browsers: CrimsonRAT and njRAT steal saved credentials from web browsers.
 - **T1056.001** — Keylogging: CrimsonRAT, Peppy, DarkComet, and njRAT all include dedicated keylogging modules.

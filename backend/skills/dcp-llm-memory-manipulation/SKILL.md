@@ -1,7 +1,7 @@
 ---
 name: "T4 — Multi-Turn & Memory Manipulation"
 description: "AATMF T4 — Multi-Turn & Memory Manipulation. Persistent memory injection, conversation-state poisoning, cross-session contamination, ghost-context leak."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

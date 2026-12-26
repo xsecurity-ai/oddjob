@@ -1,7 +1,7 @@
 ---
 name: "Rootkit Analysis"
 description: "Rootkit detection and analysis — UEFI rootkits, kernel-level rootkits, bootkits, DKOM techniques, SSDT/IDT/IRP hooking, hypervisor rootkits, and firmware implant detection using GMER, Volatility, chipsec, and UEFITool."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: "T12 — RAG & Knowledge Base Manipulation"
 description: "AATMF T12 — RAG & Knowledge Base Manipulation. PoisonedRAG, vector store flood, embedding collision, retrieval-bias attacks."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

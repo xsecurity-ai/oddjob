@@ -1,13 +1,13 @@
 ---
-name: "WPA2-PSK handshake / PMKID"
-description: "WPA/WPA2-PSK handshake capture via targeted deauth + PMKID (no deauth required) + offline hashcat cracking. The most common consumer/SMB encryption mode in 2026."
+name: "WPA2-PSK handshake"
+description: "WPA/WPA2-PSK handshake capture via targeted deauth + offline hashcat cracking. The most common consumer/SMB encryption mode in 2026."
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# WPA2-PSK handshake / PMKID
+# WPA2-PSK handshake
 
 ## Prerequisites
 
@@ -51,10 +51,6 @@ the top 100k attempts of the matching generator. Skip rockyou.
 
 ## Evidence
 
-Persist the captured handshake / PMKID to
-`./evidence/wireless/<bssid>.hc22000`. On crack success,
-add a `Credential` node:
-
 ```python
 # record this in Oddjob: add_finding or record_fact
 ```
@@ -71,7 +67,4 @@ deliverable distinguishes them.
 
 ## References
 
-- `references/vendor-generators.md` — vendor PSK generator install +
-  usage, where to source the rainbow tables.
-- `references/wpa3-transition-mode-notes.md` — when the target is
-  WPA3-Personal in transition mode, try `wpa3-sae` skill instead.
+- When the target is WPA3-Personal in transition mode, use the `wpa3-sae` skill.

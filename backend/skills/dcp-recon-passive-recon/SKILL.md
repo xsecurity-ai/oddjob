@@ -1,13 +1,15 @@
 ---
-name: "Passive Reconnaissance Knowledge Base"
-description: "Passive intelligence gathering without touching the target — DNS, WHOIS, subdomain enumeration, Certificate Transparency, technology fingerprinting, ASN mapping."
-roe_tier: recon
+name: "Reconnaissance Knowledge Base"
+description: "Subdomain, DNS, WHOIS, certificate and technology reconnaissance. Some steps (httpx, DNS brute force, nuclei) contact the target."
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Passive Reconnaissance Knowledge Base
+# Reconnaissance Knowledge Base
+
+Not all of this is passive: the httpx, curl, DNS brute-force and nuclei steps contact the target.
 
 Passive reconnaissance gathers intelligence **without directly interacting with the target's systems**. This leaves no logs, no alerts, and no fingerprints on the target. Always exhaust passive methods before transitioning to active techniques.
 
@@ -304,6 +306,3 @@ Before moving to active reconnaissance, you must have:
 
 ### References
 - `references/dns-techniques.md` — DNS record types, subdomain tool comparison, CT deep dive, ASN/BGP intel, passive DNS databases. Read when you need detailed technique reference beyond this skill's quick-reference commands.
-
-### Scripts
-- `scripts/parse_subdomains.py` — Parse and deduplicate subdomain results from multiple tools. Usage: `python scripts/parse_subdomains.py recon/*.txt -d <TARGET> -o recon/all_subs.txt`

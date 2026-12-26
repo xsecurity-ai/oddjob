@@ -1,7 +1,7 @@
 ---
 name: "ROP Chain Construction Playbook"
 description: "ROP/JOP gadget hunting and exploit-chain construction — for NX/DEP bypass on x86/x64/ARM binaries."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -174,11 +174,6 @@ ROP gadgets ending in `ret` get blocked at return. Mitigations:
 - Use `ENDBR64`-prefixed gadgets (JOP-style)
 - Use syscalls that don't return (`execve`)
 - Bypass via CET-disable techniques where possible
-
-## 7. Promote (knowledge graph)
-```
-# record this in Oddjob: add_finding or record_fact
-```
 
 ## CVSS
 - Working RCE chain: 9.8-10.0 (network-reachable)

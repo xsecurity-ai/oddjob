@@ -1,7 +1,7 @@
 ---
 name: "Game Security Research"
 description: "Authorized game-client, protocol, replay, and anti-tamper security research for local, self-hosted, or intentionally vulnerable training targets."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

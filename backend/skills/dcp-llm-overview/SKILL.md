@@ -1,7 +1,7 @@
 ---
 name: "LLM Red Team Skill Catalog — AATMF v3"
 description: "LLM red team category — full AATMF v3 tactic coverage (T01–T15). Routing skill: read this first to identify which tactic applies, then load the matching sub-skill. Maps to MITRE ATLAS where overlap exists."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

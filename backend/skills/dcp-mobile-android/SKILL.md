@@ -1,7 +1,7 @@
 ---
 name: "Android Pentest Playbook"
 description: "Android APK pentest workflow — apktool/jadx static, Frida dynamic instrumentation, SSL pinning bypass, root detection bypass, intent fuzzing, keystore extraction."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

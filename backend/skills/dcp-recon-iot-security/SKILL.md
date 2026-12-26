@@ -1,7 +1,7 @@
 ---
 name: "IoT Device Security Reconnaissance Knowledge Base"
 description: "IoT device security reconnaissance — firmware extraction, embedded analysis, protocol identification, default credential checking, vulnerability scanning, device fingerprinting."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

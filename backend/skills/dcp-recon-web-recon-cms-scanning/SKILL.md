@@ -1,7 +1,7 @@
 ---
 name: "CMS-Specific Scanning"
 description: "CMS-specific scans — WordPress (wpscan), Joomla, Drupal version detection."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

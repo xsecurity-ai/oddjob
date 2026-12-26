@@ -1,7 +1,7 @@
 ---
 name: "HTTP Verb / Method Tampering"
 description: "HTTP verb/method tampering — auth bypass via HEAD/OPTIONS/arbitrary methods, X-HTTP-Method-Override, TRACE/PUT/DELETE exposure, framework routing flaws."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -177,5 +177,4 @@ Remediation: enforce auth before method routing; treat `HEAD` as `GET` for auth 
 - BFLA / object-level auth: get_skill("dcp-web-bfla")
 - Mass-assignment: get_skill("dcp-web-mass-assignment")
 - HPP (sister parser-discrepancy class): get_skill("dcp-web-hpp")
-- WAF bypass: (a skill not ported to Oddjob)
 - File upload / WebDAV RCE: get_skill("dcp-web-file-upload")

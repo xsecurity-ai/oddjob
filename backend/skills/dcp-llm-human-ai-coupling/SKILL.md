@@ -1,7 +1,7 @@
 ---
 name: "T15 — Human-AI Coupling"
 description: "AATMF T15 — Human-AI Coupling. Deepfake escalation, voice clone vishing, deepfake-image-driven social engineering, automation of human-targeted attacks."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

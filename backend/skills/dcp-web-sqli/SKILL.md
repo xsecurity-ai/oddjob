@@ -78,7 +78,7 @@ Once SQLi is confirmed (any of: error string, boolean differential, time delay),
 |-------|--------|
 | SQLi confirmed, no extraction yet | Run `sqlmap --batch -u "<URL>" --dump --threads=5` FIRST |
 | sqlmap fails or is blocked (WAF, custom encoding) | Write ONE harness script (Python/bash) that does length-probe → binary-search → reconstruct in a single invocation |
-| Harness produces partial output | LET IT FINISH. Do NOT switch to manual curl probes. Do NOT edit_file the running harness. |
+| Harness produces partial output | LET IT FINISH. Do NOT switch to manual curl probes. Do NOT edit the running harness. |
 | Harness completes with partial extraction | Submit/verify the partial result before launching a second harness |
 
 **Anti-pattern**: iterating dozens of manual single-character curls when `sqlmap --dump` would extract the same column in one invocation. Manual single-char extraction is a teaching exercise, not an attack technique against a confirmed sink.

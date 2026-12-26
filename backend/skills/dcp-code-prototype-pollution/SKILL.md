@@ -1,7 +1,7 @@
 ---
 name: "Prototype Pollution Playbook"
 description: "Hunt JavaScript prototype pollution (CWE-1321) — the 2023-2026 meta-vulnerability that chains into RCE, auth bypass, and SSRF on most Node.js stacks."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -94,14 +94,3 @@ specially and the finding is unrelated.
 | DoS (crash Node process)              | AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H          | 7.5   |
 | Auth bypass via `isAdmin` pollution   | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N          | 9.1   |
 | RCE via spawn gadget                  | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H          | 10.0  |
-
-## 8. Chain promotion
-
-Prototype pollution is almost always the *first* hop of a chain. After
-validation, add an `enables` edge from the pollution vuln to:
-- the spawn / template gadget vuln (RCE chain)
-- the auth check vuln (privilege escalation chain)
-- the SSRF vuln if the downstream request lib has an options pollution
-  surface
-
-Chain weight 0.4 — pollution is cheap once the merge sink is known.

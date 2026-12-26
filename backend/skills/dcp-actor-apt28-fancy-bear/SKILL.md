@@ -72,17 +72,6 @@ APT28 (MITRE ATT&CK **G0007**) is a long-running cyber-espionage group attribute
 - **T1548.002** — UAC bypass (Koadic, Downdelph).
 - **T1134.001 / .005** — Token impersonation (CVE-2015-1701 → SYSTEM) and SID-History injection (Mimikatz).
 
-### Defense Evasion
-- **T1027 / .002 / .011 / .013** — Obfuscation: base64/XOR/RC4, software packing (Zebrocy), fileless storage (CHOPSTICK), encrypted/encoded files.
-- **T1036 / .005** — Masquerading: renamed WinRAR, file-extension and location spoofing.
-- **T1070.004 / .006** — File deletion (CCleaner) and timestomping.
-- **T1112** — Registry modification (LoJax).
-- **T1218.005 / .010 / .011** — Mshta/Regsvr32 (Koadic), Rundll32 (CHOPSTICK).
-- **T1553.004** — Install root certificate via certutil.
-- **T1564.001 / .003 / .004** — Hidden files, hidden PowerShell windows (`-WindowStyle Hidden`), NTFS attribute hiding (LoJax).
-- **T1497** — Sandbox/VM evasion (CHOPSTICK).
-- **T1202** — Indirect command execution via Forfiles.
-
 ### Credential Access
 - **T1110.001 / .003** — Password guessing and **large-scale password spraying** (reconstituted spray infra, Tor/VPN-fronted).
 - **T1557.001** — NBT-NS/LLMNR poisoning (Responder).

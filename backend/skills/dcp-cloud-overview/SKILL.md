@@ -21,7 +21,6 @@ version: "1.0.0"
 ## Workflow (authenticated engagement)
 1. `aws sts get-caller-identity`
 2. `aws iam list-attached-user-policies --user-name <me>`
-3. For each attached policy: fetch JSON and a manual policy/state review
-4. Feed Terraform state via `aws s3 cp s3://bucket/terraform.tfstate -` → a manual policy/state review
-5. `kubectl get pods -A -o json` → a manual policy/state review
-6. Every privesc primitive → add_finding + chain edges
+3. For each attached policy: fetch JSON and review it by hand
+4. Feed Terraform state via `aws s3 cp s3://bucket/terraform.tfstate -` → review by hand
+5. `kubectl get pods -A -o json` → review by hand

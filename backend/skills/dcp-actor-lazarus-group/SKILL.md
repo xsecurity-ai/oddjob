@@ -60,14 +60,6 @@ Lazarus Group (MITRE ATT&CK **G0032**) is a North Korean state-sponsored threat 
 - **T1134.002 (Create Process with Token):** token manipulation to run as another user.
 - **T1548.002 (Bypass UAC):** elevation on Windows hosts.
 
-**Defense Evasion**
-- **T1574.001 (DLL Side-Loading):** plants malicious DLLs next to signed binaries (a Lazarus signature, used in 3CX-era tooling).
-- **T1553.002 (Code Signing) + T1587.001/T1588.003 (Develop/Obtain Code-Signing Certs):** signs malware with stolen or acquired certificates.
-- **T1027.002 / .007 / .009 (Software Packing / Dynamic API Resolution / Embedded Payloads), T1140 (Deobfuscate/Decode), T1620 (Reflective Code Loading):** packed, encoded, in-memory payloads.
-- **T1036.004 / .005 (Masquerade Task or Service / Match Legitimate Name or Location), T1564.001 (Hidden Files):** disguises artifacts as legitimate software.
-- **T1070.003 / .004 / .006 (Clear Command History / File Deletion / Timestomp), T1197 (BITS Jobs), T1622 (Debugger Evasion):** cleanup and stealth.
-- **T1497.001 / .003 (Sandbox System Checks / Time-Based Checks):** anti-analysis/anti-VM logic.
-
 **Credential Access**
 - **T1056.001 (Keylogging):** captures credentials and keystrokes.
 - **T1110.003 (Password Spraying):** credential guessing against exposed services.

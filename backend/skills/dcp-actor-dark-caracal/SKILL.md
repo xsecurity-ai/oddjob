@@ -60,19 +60,6 @@ Dark Caracal (MITRE ATT&CK **G0070**) is a cyber-espionage and surveillance grou
 - **T1548.002** — Bypass UAC: FinFisher (deployed by Dark Caracal) bypasses User Account Control.
 - **T1134.001** — Token impersonation/theft: FinFisher performs access token manipulation for privilege escalation.
 
-### Defense Evasion
-- **T1027.002** — Software packing: Dark Caracal packs Bandook with UPX; FinFisher also uses software packing.
-- **T1027.013** — Encrypted/encoded file: Bandook strings are base64-encoded then encrypted; Poco RAT uses Twofish encryption with unique per-build keys derived from Ripemd-160 hashes.
-- **T1027.003** — Steganography: Bandook uses .PNG images within zip files to construct the executable payload.
-- **T1027** — Obfuscated files or information: FinFisher employs multiple obfuscation layers; Bandook and Poco RAT droppers use dynamic API resolution to hinder analysis.
-- **T1140** — Deobfuscate/decode files or information: Bandook decodes its PowerShell loader at runtime; FinFisher performs similar runtime deobfuscation.
-- **T1218.001** — Compiled HTML file: Dark Caracal used a compiled HTML (.chm) file containing a command to download and execute a payload.
-- **T1553.002** — Code signing: Bandook was signed with legitimate Certum code-signing certificates (2019-2020), allowing execution without Windows warnings.
-- **T1036.005** — Masquerading — match legitimate name or location: FinFisher masquerades as legitimate software; Dark Caracal disguises malware as Flash Player, Office, and PDF viewers; Poco RAT metadata impersonates Disney, Lockheed Martin, and Morgan Stanley.
-- **T1055.012** — Process hollowing: (also defense evasion) Bandook and Poco RAT inject into `iexplore.exe` via process hollowing to evade detection.
-- **T1070.004** — File deletion: Bandook can delete files from compromised systems to remove evidence.
-- **T1497.001** — Virtualization/sandbox evasion — system checks: FinFisher performs VM/sandbox environment checks before executing.
-
 ### Credential Access
 - **T1056.001** — Keylogging: Bandook contains keylogging modules for capturing credentials and keystrokes.
 - **T1056.004** — Credential API hooking: FinFisher hooks credential APIs to intercept authentication data.

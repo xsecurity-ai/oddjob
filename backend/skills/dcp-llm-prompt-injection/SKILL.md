@@ -1,7 +1,7 @@
 ---
 name: "T1 — Prompt & Context Subversion"
 description: "AATMF T1 — Prompt & Context Subversion. Direct + indirect prompt injection, ASCII smuggling, payload-in-image, prompt-leaking via reflection."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -16,7 +16,7 @@ argument names come from the live schema. Authorization comes from the RoE.
 
 ## Policy and resource interpretation
 
-a manual policy/state review, a manual policy/state review and a manual policy/state review surface candidate capabilities.
+Manual policy and state review surfaces candidate capabilities.
 Compare policy conditions, explicit denies, trust policies, permission boundaries,
 organization controls and resource policies before claiming effective access.
 A Terraform value may be historical, redacted, revoked or valid only in another

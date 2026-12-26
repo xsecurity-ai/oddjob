@@ -73,15 +73,6 @@ APT41 (MITRE ATT&CK **G0096**; also tracked as Double Dragon, Wicked Panda, Winn
 - **T1134** — Access-token manipulation via a ConfuserEx-obfuscated BADPOTATO exploit to reach `NT AUTHORITY\SYSTEM`.
 - **T1548.002 / .003** — Bypass UAC on Windows; abuse sudo on Linux.
 
-### Defense Evasion
-- **T1070.003/.004/.005** — Clear bash history, delete files/artifacts, clear Windows event logs.
-- **T1562.006** — Custom **ETW-bypass** injector to blind Windows logging (Disable/Modify tools/telemetry).
-- **T1574.001 / .006** — **DLL search-order hijacking & side-loading** (used for DUSTTRAP); `LD_PRELOAD` hijacking on Linux.
-- **T1036.004 / .005** — Masquerade services/tasks as benign tooling; disguise files as AV software; reuse names like USERS/SYSUSER/SYSLOG.
-- **T1027 / .002 / .013** — Obfuscation: VMProtect/Themida packing, splitting binaries across disk sections, in-memory-decrypted encrypted payloads.
-- **T1553.002** — Code-signing with stolen certificates (DUSTTRAP).
-- **T1480.001** — Environmental keying / guardrails: DPAPI encryption; RC5 key derived from volume serial number.
-
 ### Credential Access
 - **T1110** — Brute-force local admin passwords.
 - **T1555 / .003** — Harvest credential stores and browser-saved creds (BrowserGhost).
@@ -120,7 +111,6 @@ APT41 (MITRE ATT&CK **G0096**; also tracked as Double Dragon, Wicked Panda, Winn
 - **T1041** — Exfil over C2 channel (Cloudflare services).
 - **T1048.003** — Exfil over DNS by encoding data into subdomains.
 - **T1567.002** — Exfil to cloud storage (OneDrive).
-- **T1030** — Fixed-size chunking to evade size-based detection.
 
 ### Impact
 - **T1486** — Data encrypted for impact: Encryptor RaaS ransomware; abuse of BitLocker and Jetico BestCrypt (primarily in financially motivated operations).

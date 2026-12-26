@@ -16,7 +16,7 @@ set that proves the objective.
 
 ## Inputs
 
-- `plan/roe.json`: permitted pretext classes, out-of-scope users,
+- the rules of engagement: permitted pretext classes, out-of-scope users,
   VIP exclusions, `data_handling`.
 - OSINT handoff (from the OsintOperator): employee list, org chart,
   email format, tech stack, current events (mergers, migrations).
@@ -29,7 +29,7 @@ set that proves the objective.
    the org actually uses (read the tech stack from OSINT).
 2. **Choose the sender persona.** Internal IT, a known SaaS vendor, or
    a real internal sender — but ONLY impersonate an internal employee
-   if `plan/roe.json:permitted_actions` allows it.
+   if `the permitted actions in the rules of engagement` allows it.
 3. **Define the call to action.** One click → the lure domain. Keep it
    single-step.
 
@@ -48,7 +48,3 @@ set that proves the objective.
 - NEVER use a brand that could be confused with a different customer.
 
 ## Output
-
-Write `plan/phisher/pretext.md` (scenario, persona, CTA, send window,
-target shortlist with rationale) and create the target `User` nodes in
-the knowledge graph. This file is the input to `evilginx2-proxy` and to the mandatory `lure-deconfliction` handshake.

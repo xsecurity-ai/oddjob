@@ -26,4 +26,4 @@ version: "1.0.0"
 4. Attempt command execution via framework-specific gadget chain.
 
 ## Validation
-Use reproduction with a negative control with a positive execution signal and a benign negative control.
+Reproduce with a negative control, using a positive execution signal and a benign negative control.

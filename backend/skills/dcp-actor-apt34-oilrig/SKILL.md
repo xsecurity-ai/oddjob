@@ -57,16 +57,6 @@ APT34 — tracked as OilRig, Helix Kitten, Hazel Sandstorm, Earth Simnavaz, Cram
 - **T1068** — Exploitation for privilege escalation via Windows Kernel CVE-2024-30088.
 - **T1543.003** — Service creation for elevated execution.
 
-### Defense Evasion
-- **T1140** — Decode base64 with certutil/PowerShell.
-- **T1070.004** — Delete payload files post-execution.
-- **T1027.005 / .013** — Modify samples to evade AV; base64-encrypted/encoded files.
-- **T1036 / T1036.005** — Masquerading (e.g., `.doc`-extension executables; Plink renamed `\ProgramData\Adobe.exe`).
-- **T1553.002 / T1588.003** — Code signing with stolen certificates (and acquiring those certs).
-- **T1497.001** — Sandbox evasion via mouse-presence/system checks.
-- **T1112** — Modify registry via reg.exe.
-- **T1686.003** — Disable/modify Windows firewall for remote access.
-
 ### Credential Access
 - **T1003.001 / .004 / .005** — LSASS (Mimikatz S0002), LSA Secrets and cached domain creds (LaZagne S0349).
 - **T1555 / .003 / .004** — Password stores; browser creds (LaZagne, PICKPOCKET); Windows Credential Manager (VALUEVAULT).

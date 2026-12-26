@@ -14,11 +14,6 @@ domain controllers to replicate. The "vulnerability" is when a
 non-DC principal has the replication-rights ACL.
 
 ## 1. Identify DCSync candidates
-In a hosted engagement, inspect the authorized collection with
-`a BloodHound CE query (operator-run)` and `a BloodHound CE query (operator-run)`, or use
-bounded read-only `a BloodHound CE query (operator-run)` for a specific principal.
-Check data quality before treating absent edges as proof of no exposure.
-Standalone OSS may use its registered `BloodHound CE ingest (operator-run)` tool instead.
 
 Or Cypher direct:
 ```

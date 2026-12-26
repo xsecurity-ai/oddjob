@@ -1,7 +1,7 @@
 ---
 name: "Web API Enumeration & Parameter Discovery"
 description: "REST API discovery, GraphQL detection, parameter fuzzing."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

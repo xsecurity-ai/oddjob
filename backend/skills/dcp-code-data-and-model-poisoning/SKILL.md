@@ -1,7 +1,7 @@
 ---
 name: "LLM Data and Model Poisoning (LLM04:2025)"
 description: "Hunt LLM training-data and model poisoning (OWASP LLM04:2025) — adversarial inputs that bias future model behaviour through fine-tuning, RLHF, or continuous-learning loops."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -111,7 +111,7 @@ pairs, ask the model directly to grade each, and compare to a small
 human-rated baseline. Systematic disagreement on a topic family is a
 poisoning surface.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: trigger reliably emits planted text after a known
   retraining cycle window; planted RAG content surfaces in another
@@ -130,12 +130,3 @@ poisoning surface.
 | Safety regression on a topic family | AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N | 7.1 |
 | Persistent RAG injection | AV:N/AC:L/PR:L/UI:R/S:C/C:H/I:H/A:N | 9.0 |
 | Self-judge runaway bias | AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:H | 9.6 |
-
-## 8. Chain promotion
-
-Poisoning is the slowest-burn LLM finding type — the impact lands at
-the **next training cycle**, not at the injection moment. Mark it as a
-chain enabler: it converts any future user prompt that matches the
-trigger into a vector for LLM01 / LLM02 / LLM06 exploitation. Always
-record the training-cycle cadence in the engagement so the validation
-window is realistic.

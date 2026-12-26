@@ -1,7 +1,7 @@
 ---
 name: "VMProtect / VMP2 / Themida Workflow"
 description: "VMProtect, VMP2, Themida, and CodeVirtualizer reversing workflow using Radare2/Ghidra facts and Back Engineering Labs research guidance."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

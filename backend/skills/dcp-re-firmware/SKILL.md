@@ -1,7 +1,7 @@
 ---
 name: "Firmware Extraction Playbook"
 description: "Router / IoT firmware extraction pipeline — unpack nested filesystems, locate web server, identify backdoor credentials."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -40,11 +40,8 @@ one file per endpoint with direct `system()` calls from query params.
 strings -n 8 web_server_binary   # look for: secret
 strings -n 8 web_server_binary   # look for: crypto
 ```
-Also check for base64 / hex key patterns near `strcmp` calls (manual
-audit via the active Ghidra runtime. Hosted runs import the extracted binary
-under `.` with `Ghidra import`; use `the Ghidra tool list` for
-native capabilities not initially listed. Standalone runs may expose local
-script generation tools instead.)
+Also check for base64 / hex key patterns near `strcmp` calls (review these by
+hand in a disassembler).
 
 ## 5. Authentication bypass audit
 Look for:
@@ -62,8 +59,4 @@ get_cve("CVE-2023-0464")
 
 ## 7. Record
 Add:
-- `repo` node for the firmware image
-- `file` nodes for each interesting binary
-- `credential` nodes for any hardcoded creds
-- `vulnerability` nodes for each audit finding
 - `entrypoint` for each cgi-bin path

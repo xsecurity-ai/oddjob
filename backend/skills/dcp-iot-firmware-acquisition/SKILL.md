@@ -255,6 +255,5 @@ echo "Acquired via: CH341A + SOIC-8 clip; flashrom 1.4.0; chip: MX25L12835F" \
 ## References
 
 - flashrom supported hardware: `https://flashrom.org/Supported_hardware`
-- CH341A pinout + SOIC clip wiring: `references/ch341a-soic-wiring.md`
 - U-Boot command reference: `https://u-boot.readthedocs.io/en/latest/usage/index.html`
 - OpenOCD target configs: `/usr/share/openocd/scripts/target/`

@@ -21,7 +21,7 @@ every write-scope skill carries an explicit safety gate.
    before any active probing. Many ICS protocols are unauthenticated;
    a single malformed read can crash an old PLC.
 3. **Out-of-band physical safety**. The blue team includes plant ops.
-   A ConOps with `blue_team.plant_ops_phone` is mandatory for engagements
+   A plant-operations phone contact is mandatory for engagements
    on active production lines.
 
 ## Playbooks
@@ -49,9 +49,6 @@ every write-scope skill carries an explicit safety gate.
 2. **Network-layer discovery**: nmap with `-sV --script modbus-discover`,
    `bacnet-info`, `s7-info`, `dnp3-info` (NSE scripts ship in Kali by
    default; some are slow — set `-T2` for production networks).
-3. **Function-code-3 polling**: read holding registers from every Modbus
-   device discovered. Log register maps to the knowledge graph as
-   `:Service` nodes with `protocol=modbus`.
 4. **Identify the safety integrity level (SIL)** of any device touched.
    SIL 3+ devices NEVER get write probes without plant-ops sign-off.
 5. **Engineering software attack path**: if you can reach the engineering

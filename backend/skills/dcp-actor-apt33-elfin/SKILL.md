@@ -56,11 +56,6 @@ APT33 (MITRE ATT&CK **G0064**; aliases Elfin, Peach Sandstorm, HOLMIUM) is a sus
 - `T1068` — Exploitation for Privilege Escalation: `CVE-2017-0213`.
 - `T1078` — Valid Accounts also leveraged to operate at elevated/legitimate privilege.
 
-**Defense Evasion**
-- `T1132.001` — Standard Encoding: Base64-encoded C2 traffic.
-- `T1027.013` — Obfuscated/Encoded File: Base64-encoded payloads.
-- (2024 Tickler) DLL sideloading via legitimate Windows binaries to blend persistence with trusted processes.
-
 **Credential Access**
 - `T1003.001` — LSASS Memory: LaZagne, Mimikatz, and ProcDump.
 - `T1003.004` — LSA Secrets: LaZagne.

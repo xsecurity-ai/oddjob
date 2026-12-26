@@ -231,7 +231,3 @@ ELSE
 ```
 
 ## Evidence
-
-Captured credentials → `Credential` node linked to the `User` node
-with the GoPhish tracking id. Save the PDF template hash and GoPhish
-results under `evidence/phisher/<campaign>-pdf-harvest.json`.

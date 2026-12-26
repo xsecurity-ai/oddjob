@@ -1,7 +1,7 @@
 ---
 name: "YARA Rule Authoring + Hunting"
 description: "YARA rule authoring + hunting — `condition:` syntax, hex patterns with wildcards, `for`/`any of them`, PE module, ELF module, hash module, math module. Build per-family signatures, hunt at scale via VT/MalwareBazaar/Hybrid Analysis. Avoid common pitfalls (collisions, slow rules, regex traps)."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

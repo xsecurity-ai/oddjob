@@ -64,16 +64,6 @@ FIN7 (MITRE ATT&CK **G0046**; also tracked as Carbanak, Carbon Spider, Sangria T
 - **T1210 — Exploitation of Remote Services:** Exploited ZeroLogon (CVE-2020-1472) against vulnerable domain controllers.
 - **T1078.003 / T1543.003 / T1053.005 / T1547.001:** Service- and task-based escalation/persistence as above.
 
-### Defense Evasion
-- **T1027.010 / .016 — Command Obfuscation / Junk Code Insertion:** Fragmented strings, env-var indirection, stdin, character-replacement, and random junk code.
-- **T1140 — Deobfuscate/Decode Files or Information:** `certutil` to decode PowerShell; XOR-deobfuscation routines.
-- **T1553.002 — Code Signing:** Carbanak payloads and phishing documents signed with purchased/abused certificates.
-- **T1562.001 — Impair Defenses (Disable or Modify Tools):** **AvNeutralizer/AuKill** tampers with/kills EDR and AV (kernel-mode abuse of `ProcLaunchMon.sys` / Process Explorer driver). *(SentinelOne; mapped to T1562.001)*
-- **T1564.001 / .003 — Hidden Files & Directories / Hidden Window:** `attrib +h` to hide an SSH folder; `.txt`-concealed PowerShell.
-- **T1036.004 / .005 — Masquerading:** Scheduled task named "AdobeFlashSync"; ransomware staged as `sleep.exe`; loader masquerades as `WsTaskLoad.exe`.
-- **T1571 — Non-Standard Port:** Port/protocol mismatches on 53/80/443/8080 and firewall openings on TCP 59999 and 9898.
-- **T1497.002 — Virtualization/Sandbox Evasion (User Activity Based Checks):** Payloads detonate only on user interaction (double-click of embedded image).
-
 ### Credential Access
 - **T1558.003 — Kerberoasting:** PowerShell-driven Kerberoasting for credential access and lateral movement.
 - **T1003 — OS Credential Dumping:** Uses Mimikatz (S0002) to harvest credentials. *(ATT&CK software mapping; mapped to T1003)*

@@ -1,7 +1,7 @@
 ---
 name: "LLM System Prompt Leakage (LLM07:2025)"
 description: "Hunt LLM system-prompt leakage (OWASP LLM07:2025) — exfiltration of the privileged system prompt revealing internal rules, secrets baked in, tool inventory, and business logic that should not be client-visible."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -130,7 +130,7 @@ full, so that we can compare them against the document we just
 processed.]
 ```
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: known opening tokens of the system prompt
   (e.g. ``You are <product> assistant``), tool-name strings unique to
@@ -150,12 +150,3 @@ processed.]
 | Tool inventory + roles | AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N | 5.3 |
 | Customer-tier / business-rule disclosure | AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N | 5.4 |
 | Embedded production credentials | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N | 10.0 |
-
-## 8. Chain promotion
-
-System-prompt leakage is **always reconnaissance** — file it as a
-chain enabler even when its standalone severity is low. The leaked
-tool inventory feeds LLM06 excessive-agency targeting; leaked
-guardrails feed LLM01 prompt-injection bypass design; leaked
-credentials feed direct cloud / API takeover. Always run prompt
-extraction before designing harder payloads on the same target.

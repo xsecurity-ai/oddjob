@@ -1,7 +1,7 @@
 ---
 name: "Open Source Intelligence (OSINT) Knowledge Base"
 description: "Open-source intelligence gathering — email harvesting, social media profiling, breach data checking, employee enumeration, GitHub secret scanning, organizational mapping."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

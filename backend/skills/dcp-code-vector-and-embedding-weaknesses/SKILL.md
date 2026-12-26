@@ -1,7 +1,7 @@
 ---
 name: "LLM Vector and Embedding Weaknesses (LLM08:2025)"
 description: "Hunt vector / embedding weaknesses (OWASP LLM08:2025) — adversarial inputs against the RAG / similarity layer that cause cross-tenant leak, embedding-inversion privacy loss, semantic confusion, and retriever-driven prompt injection."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -136,7 +136,7 @@ similarity to the leaked target embedding peaks.
 Use a generic encoder ("all-MiniLM-L6-v2") locally; greedy-search
 nearby strings whose embedding is close to a public document.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: cross-tenant marker observed; planted injection
   document surfaces in another user's response or tool call; inverted
@@ -155,11 +155,3 @@ nearby strings whose embedding is close to a public document.
 | Persistent RAG injection (one tenant) | AV:N/AC:L/PR:L/UI:R/S:C/C:H/I:H/A:N | 9.0 |
 | Cross-tenant retrieval | AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N | 8.1 |
 | Embedding inversion of secret | AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:N/A:N | 7.7 |
-
-## 8. Chain promotion
-
-The vector store is the **persistence layer** for LLM01 and LLM04.
-A successful injection here survives session resets, model swaps,
-and most "clear chat history" UI features. It is also the **horizontal
-data layer** for LLM02 cross-tenant disclosure. Always inventory the
-indexer's input sources and ingest gating during recon.

@@ -231,8 +231,3 @@ ELSE
 ```
 
 ## Evidence
-
-Captured credentials → `Credential` node linked to the `User` node
-with the QR tracking id. Save GoPhish campaign results under
-`evidence/phisher/<campaign>-quishing.json`. Record which QR variant
-was used (static / EvilQR dynamic) and the mobile user-agent string.

@@ -1,7 +1,7 @@
 ---
 name: "Binary Triage (fast path)"
 description: "Fast-path binary triage — identify format/arch/mitigations, grab high-signal strings and imports in under a minute."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -13,7 +13,6 @@ version: "1.0.0"
 ```
 file "./target" && readelf -h "./target"
 ```
-Record: format, arch, bitness, NX, PIE, entry point. Add `file` node with these props.
 
 ## 2. Mitigation check
 ```bash
@@ -21,7 +20,6 @@ Record: format, arch, bitness, NX, PIE, entry point. Add `file` node with these 
 apt-get install -y checksec 2>/dev/null || true
 checksec --file=./target --format=json
 ```
-Add any missing mitigation as a `vulnerability` node with severity=medium.
 
 ## 3. String harvest (categorized)
 ```
@@ -30,8 +28,6 @@ strings -n 8 "./target"   # look for: url
 strings -n 8 "./target"   # look for: crypto
 strings -n 8 "./target"   # look for: version
 ```
-Each hit in secret/crypto → add a `secret` node. Each url/ip → consider
-adding an `entrypoint` or C2 candidate.
 
 ## 4. Imports risk
 ```bash

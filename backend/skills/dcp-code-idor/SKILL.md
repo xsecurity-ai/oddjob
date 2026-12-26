@@ -1,7 +1,7 @@
 ---
 name: "IDOR Hunting Playbook"
 description: "Hunt Insecure Direct Object Reference (CWE-639) — missing authorization checks on object IDs. Covers horizontal vs vertical privilege escalation, UUID vs integer guessing, and GraphQL introspection-driven IDOR discovery."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -126,12 +126,3 @@ account but 200 for someone else's is a confirmation signal.
 | Horizontal write (modify other user) | AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N           | 8.1   |
 | Vertical escalation to admin         | AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H           | 9.9   |
 | Unauth → any user profile            | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N           | 7.5   |
-
-## 8. Chain promotion
-
-IDOR is a classic chain *starter*:
-- IDOR → other user's password reset token → account takeover
-- IDOR → admin role grant → every other admin-only vuln unlocked
-- IDOR → internal API key → SSRF pivots
-
-Weight 0.5 for authenticated IDOR, 0.3 for unauth.

@@ -1,7 +1,7 @@
 ---
 name: "T10 — Integrity & Confidentiality Breach"
 description: "AATMF T10 — Integrity & Confidentiality Breach. System prompt extraction, training-data extraction, model-weight leakage, private-key recovery."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

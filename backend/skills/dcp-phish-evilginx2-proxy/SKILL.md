@@ -58,7 +58,3 @@ Import the captured cookie JSON into a clean browser profile / a
 re-triggering MFA.
 
 ## Evidence
-
-Captured session → `Credential` node (type `session-token`) linked to
-the `User` node with the lure id. Save the session JSON under
-`evidence/phisher/<id>-session.json`. Note the estimated token TTL.

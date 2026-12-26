@@ -1,7 +1,7 @@
 ---
 name: "Cookie-Conditional Sink Discovery"
 description: "Cookie-conditional sink discovery — bisect required cookies per sink, session-write timeline for race-condition challenges."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

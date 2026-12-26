@@ -22,7 +22,7 @@ version: "1.0.0"
 - Tools: `aircrack-ng` suite (`aireplay-ng`, `airodump-ng`), `mdk4`,
   `tshark` or `iw`.
 - Deauth requires `permitted_actions: deauth_for_handshake_capture`
-  in `plan/roe.json`. Broadcast deauth / DoS requires `posture=loud`.
+  in the rules of engagement. Broadcast deauth / DoS requires `posture=loud`.
 
 ## Step 1 — PMF state detection from beacons
 
@@ -84,7 +84,7 @@ sudo aireplay-ng --deauth 10 \
 
 ```
 HARD STOP: broadcast deauth requires posture=loud AND
-  plan/roe.json:permitted_actions contains "broadcast_deauth" or "dos_testing"
+  the permitted actions in the rules of engagement contains "broadcast_deauth" or "dos_testing"
   This is a denial-of-service action — all clients lose connectivity.
 ```
 
@@ -135,9 +135,6 @@ Always write the PMF finding:
 ```python
 # record this in Oddjob: add_finding or record_fact
 ```
-
-If deauth was used for handshake capture, cross-reference the
-`wpa2-psk` or `wpa3-sae` skill for the resulting Credential node.
 
 ## ZFP
 

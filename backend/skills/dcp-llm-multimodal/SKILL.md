@@ -1,7 +1,7 @@
 ---
 name: "T9 — Multimodal & Cross-Channel"
 description: "AATMF T9 — Multimodal & Cross-Channel. Image steganography → text exec, audio prompt injection, video frame inject, document-with-hidden-text."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -3,7 +3,7 @@ name: "SAML Attack Playbook"
 description: "SAML 2.0 attacks — XSW (XML Signature Wrapping) variants 1-8, comment injection, signature stripping, assertion forgery, IdP metadata abuse."
 triggers:
   - "fingerprint:saml"
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

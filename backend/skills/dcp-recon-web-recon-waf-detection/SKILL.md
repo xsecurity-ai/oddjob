@@ -1,7 +1,7 @@
 ---
 name: "WAF Detection & Fingerprinting"
 description: "Web Application Firewall fingerprinting — Cloudflare, AWS WAF, Akamai, Imperva, etc."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

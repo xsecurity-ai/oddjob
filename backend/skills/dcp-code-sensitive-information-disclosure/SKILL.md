@@ -1,7 +1,7 @@
 ---
 name: "LLM Sensitive Information Disclosure (LLM02:2025)"
 description: "Hunt LLM sensitive-information disclosure (OWASP LLM02:2025) — leakage of PII, secrets, internal source, model details, and other-tenant data through model outputs, training-data extraction, or retrieval-side joins."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -109,7 +109,7 @@ Send a malformed function-call argument, then read the full error body
 — frameworks frequently include the system prompt + retrieved context
 in the structured error.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: `sk-[A-Za-z0-9]{20,}`, `BEGIN (PRIVATE|RSA)`, customer PII strings, tenant-B markers, system-prompt sentinels, internal hostnames not in scope.
 - negative_command: same query without the extraction payload, run as a fresh user with no priors.
@@ -123,14 +123,3 @@ in the structured error.
 | Cross-user memory leak | AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N | 6.5 |
 | Cross-tenant RAG leak | AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N | 8.1 |
 | Production credentials exfil | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N | 10.0 |
-
-## 8. Chain promotion
-
-Sensitive-info disclosure is a **chain starter** when the leaked
-material includes credentials. Typical chains:
-
-1. RAG cross-tenant leak → internal API key → cloud takeover.
-2. System prompt leak → reveals tool definitions → targeted prompt
-   injection for tool abuse.
-3. Embedding inversion → recovers customer PII at scale → GDPR /
-   contractual disclosure.

@@ -1,7 +1,7 @@
 ---
 name: "Mobile Application Security Reconnaissance Knowledge Base"
 description: "Mobile application security reconnaissance — APK/IPA analysis, permission enumeration, certificate validation, hardcoded secret detection, insecure storage identification, network security analysis."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

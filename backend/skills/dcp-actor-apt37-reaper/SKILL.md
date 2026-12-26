@@ -58,16 +58,6 @@ APT37 (MITRE ATT&CK **G0067**) is a North Korean state-sponsored cyber-espionage
 - **T1548.002** — UAC bypass: initial dropper includes functionality to bypass Windows User Account Control for higher-privilege payload execution.
 - **T1055** — Process injection: injects malware (RoKRAT) into `cmd.exe` using VirtualAlloc/WriteProcessMemory/CreateRemoteThread for execution in a legitimate process context.
 
-### Defense Evasion
-- **T1027 / .003 / .013** — Obfuscation: string and payload obfuscation; **steganography** (shellcode embedded in images delivered to victims); encrypted/encoded files (BLUELIGHT, DOGCALL payloads).
-- **T1036.001** — Invalid code signature: malware signed with fraudulent certificates listed as "Tencent Technology (Shenzhen) Company Limited."
-- **T1070.004** — File deletion: BLUELIGHT and RoKRAT delete artifacts post-execution to remove forensic evidence.
-- **T1140** — Deobfuscate/decode files: RoKRAT and Final1stspy decode Base64 and decrypt payloads at runtime.
-- **T1480.001** — Execution guardrails / environmental keying: RoKRAT checks execution environment before running payloads.
-- **T1497.001** — Virtualization/sandbox evasion via system checks: BLUELIGHT and RoKRAT detect VM/sandbox environments.
-- **T1622** — Debugger evasion: RoKRAT employs anti-debugging techniques.
-- **T1112** — Registry modification: RoKRAT modifies registry values for configuration and evasion.
-
 ### Credential Access
 - **T1555.003 / .004** — Credentials from password stores: ZUMKONG harvests usernames and passwords from web browsers; RoKRAT steals browser credentials and Windows Credential Manager entries.
 - **T1056.001** — Keylogging: RoKRAT, NavRAT, and DOGCALL capture keystrokes.

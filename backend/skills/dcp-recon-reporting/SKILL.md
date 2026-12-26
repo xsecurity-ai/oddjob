@@ -1,7 +1,7 @@
 ---
 name: "Reconnaissance Reporting Knowledge Base"
 description: "Recon output formatting — report structure, CVSS v4.0 scoring (primary), MITRE ATT&CK mapping, finding prioritization, Markdown output, detection gap tracking, evidence coverage references."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

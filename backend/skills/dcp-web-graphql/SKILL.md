@@ -3,7 +3,7 @@ name: "GraphQL Exploitation"
 description: "GraphQL exploitation — introspection, injection, authorization bypass, and data exfiltration through GraphQL APIs."
 triggers:
   - "fingerprint:graphql"
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

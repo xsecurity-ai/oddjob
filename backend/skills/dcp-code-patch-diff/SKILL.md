@@ -1,7 +1,7 @@
 ---
 name: "Patch-Diff Research"
 description: "Authorized patch-diff workflow for deriving and validating vulnerability variants from a known vulnerable-to-fixed source change."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

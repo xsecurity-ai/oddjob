@@ -1,7 +1,7 @@
 ---
 name: "Subdomain Takeover (Dangling DNS / CNAME)"
 description: "Subdomain takeover via dangling DNS/CNAME — GitHub Pages, Heroku, Azure, Fastly, Shopify, Netlify, Surge, Tumblr, Beanstalk, Zendesk, etc."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
