@@ -35,6 +35,8 @@ result is replaced with a note before anything is written. See
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Iterable
@@ -46,7 +48,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, logbook
+from .. import dossier, jobs, llmroute, logbook
 from ..agent import (
     AgentError,
     Focus,
@@ -380,6 +382,12 @@ DEFAULT_MODEL = {"anthropic": "claude-sonnet-5-5", "openai": "gpt-4o",
 
 async def _resolve(session: AsyncSession,
                    pr: Project | None) -> tuple[str, str, str, str, str | None, dict]:
+    """The model work on `pr` runs on now: the head of its chain."""
+    return (await _resolve_with_failover(session, pr))[0]
+
+
+async def _configured(session: AsyncSession,
+                      pr: Project | None) -> tuple[str, str, str, str, str | None, dict]:
     """-> (provider, token, model, source, base_url, cfg).
 
     Project overrides site, per field. A local provider carries a base URL
@@ -437,12 +445,13 @@ async def _resolve_with_failover(
     """
     # Get the default resolution (what _resolve would return).
     default_provider, default_token, default_model, default_source, default_base_url, cfg = \
-        await _resolve(session, pr)
+        await _configured(session, pr)
 
-    # If no project, there are no profiles -- just the default.
-    if not pr:
-        return [(default_provider, default_token, default_model,
-                 default_source, default_base_url, cfg)]
+    # A pin outranks profiles.
+    if not pr or pr.llm_connection_id is not None:
+        return await llmroute.route(session, pr, (
+            default_provider, default_token, default_model,
+            default_source, default_base_url, cfg))
 
     # Load the project's profiles, ordered by priority.
     from ..models import LlmProfile
@@ -453,10 +462,11 @@ async def _resolve_with_failover(
     )
     profiles = result.scalars().all()
 
-    # If no profiles, just the default.
+    # If no profiles, the default, or the site's connections in turn.
     if not profiles:
-        return [(default_provider, default_token, default_model,
-                 default_source, default_base_url, cfg)]
+        return await llmroute.route(session, pr, (
+            default_provider, default_token, default_model,
+            default_source, default_base_url, cfg))
 
     # Build the failover chain from the profiles.
     chain = []
@@ -1293,6 +1303,18 @@ async def chat(body: ChatRequest, project: str = Query(...),
         log.info("agent: dropped %d old tool result(s) to fit %d tokens",
                  shed, budget)
 
+    # A slot in the queue (app/jobs.py). Somebody is waiting, so a chat has
+    # one kept for it; asking across every engagement is charged to none.
+    job_id = ghost_id = None
+    if pr is not None:
+        try:
+            job_id, ghost_id = await jobs.start_chat(
+                pr.id, user.id, body.message, bound.id if bound else None)
+        except jobs.NotYet as e:
+            raise HTTPException(429, f"The AI is busy: {e.reason}. Try again "
+                                     "shortly.") from e
+    answered = False
+
     started = datetime.now(UTC)
     # The approval gate rides a contextvar read at the tool chokepoint
     # (app/agent/gate.py). Scoped to this one call, carrying the thread
@@ -1349,9 +1371,12 @@ async def chat(body: ChatRequest, project: str = Query(...),
             await release(session, reload=_reload)
 
     await release(session, reload=_reload)
-    for prov, tok, mdl, _src, burl, _cfg in chain:
+    used = source
+    pulse = asyncio.create_task(jobs.heartbeat(job_id)) if job_id else None
+    for prov, tok, mdl, src, burl, _cfg in chain:
         try:
-            with gate.active(gate_ctx):
+            async with jobs.running(job_id, ghost_id) if job_id else contextlib.nullcontext():
+              with gate.active(gate_ctx):
                 if prov == "anthropic":
                     reply = await anthropic_chat(tok, mdl, system, messages,
                                                  tools, run_chat_tool, max_steps)
@@ -1361,7 +1386,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
                                               tools, run_chat_tool, max_steps,
                                               base_url=burl)
             # Success: update the provider/model for the usage row and response.
-            provider, token, model = prov, tok, mdl
+            provider, token, model, used = prov, tok, mdl, src
             break
         except AgentError as e:
             last_error = e
@@ -1374,6 +1399,11 @@ async def chat(body: ChatRequest, project: str = Query(...),
                         f"{prov}/{mdl}", type(e).__name__)
             continue
 
+    if pulse is not None:
+        pulse.cancel()
+    answered = reply is not None
+    if job_id is not None and not answered:
+        await jobs.end_chat(job_id, False)
     if reply is None:
         # All profiles failed.
         if intel_in_context:
@@ -1390,12 +1420,14 @@ async def chat(body: ChatRequest, project: str = Query(...),
     # same transaction as the turns below when there is a thread, so a
     # stored answer and its cost commit together; on its own in the
     # all-engagements mode, which has no thread to carry it.
-    await add_call(session, llm_call_from_reply(
+    call = llm_call_from_reply(
         reply, provider=provider, model=model,
         project_id=(pr.id if pr else None),
         session_id=(sess.id if sess else None),
         user_id=user.id, started_at=started, finished_at=datetime.now(UTC),
-        kind="chat"))
+        kind="chat")
+    call.job_id, call.connection = job_id, llmroute.name_of(used)
+    await add_call(session, call)
 
     if sess is not None:
         # Both turns, in one transaction, so a thread cannot end up
@@ -1424,6 +1456,8 @@ async def chat(body: ChatRequest, project: str = Query(...),
         # No thread to co-commit with, but the usage row still has to
         # land -- the all-engagements call spent real tokens.
         await session.commit()
+    if job_id is not None:
+        await jobs.end_chat(job_id, answered, llmroute.name_of(used), model)
 
     return ChatResponse(
         text=reply.text, provider=provider, model=model,

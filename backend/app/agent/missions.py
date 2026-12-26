@@ -25,16 +25,18 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
-from .. import tooldefs
+from .. import jobs, llmroute, tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
     ROLE_ORDER,
+    AgentJob,
     AgentMission,
     AgentSession,
     AgentTask,
     AgentTurn,
     Approval,
+    JobGoal,
     Project,
     Service,
     Target,
@@ -93,7 +95,7 @@ READ_TOOLS = frozenset({
 RECORDING = frozenset({
     "record_fact", "add_note", "add_finding", "add_logbook_entry",
     "add_exploration_step", "add_waf_observation", "read_facts",
-    "mission_complete",
+    "mission_complete", "list_goals", "set_goal", "goal_met",
 })
 LAST_TURN = """
 
@@ -114,6 +116,11 @@ RECHECK = timedelta(seconds=15)
 IDLE_SLEEP = 3
 ERROR_SLEEP = 30
 MAX_ERRORS = 3
+#: How long a task or session sleeps on one thing before it is woken and told
+#: nothing came. An approval nobody gave is denied, never granted.
+WAIT_LIMIT = timedelta(hours=24)
+#: The longest a task may ask to sleep.
+MAX_SLEEP_MINUTES = 24 * 60
 
 MISSION_ON = """
 
@@ -213,7 +220,7 @@ async def _news(session, m: AgentMission) -> str:
         decided = (await session.execute(
             select(Approval).where(Approval.session_id == m.session_id,
                                    Approval.decided_at > since,
-                                   Approval.decided_by == "human")
+                                   Approval.decided_by.in_(("human", "system")))
             .order_by(Approval.id))).scalars().all()
         lines += [f"Approval {a.id} {a.status}: {a.subject[:300]}. "
                   + ("It is run for you below."
@@ -225,6 +232,96 @@ async def _news(session, m: AgentMission) -> str:
     return "\n".join(lines)
 
 
+def _sleep(m: AgentMission, status: str, reason: str, again: timedelta) -> None:
+    """Set a task or session aside. It holds no slot and the time is not
+    charged to it."""
+    m.status, m.reason = status, reason
+    m.blocked_since = m.blocked_since or _now()
+    m.next_run_at = _now() + again
+
+
+async def _give_up_waiting(session, m: AgentMission) -> str | None:
+    """Past `WAIT_LIMIT` on one thing: stop waiting for it, and say so."""
+    if m.blocked_since is None or _now() - m.blocked_since < WAIT_LIMIT:
+        return None
+    denied = await session.execute(
+        update(Approval)
+        .where(Approval.session_id == m.session_id, Approval.status == "pending")
+        .values(status="denied", decided_by="system", decided_at=_now(),
+                note="nobody decided within the wait limit")
+        .execution_options(synchronize_session=False))
+    n = await session.execute(
+        update(AgentTask)
+        .where(AgentTask.mission_id == m.id, AgentTask.status == "queued")
+        .values(status="cancelled", finished_at=_now(),
+                error="the task stopped waiting for this")
+        .execution_options(synchronize_session=False))
+    if not (denied.rowcount or n.rowcount):
+        return None
+    return (f"The wait limit passed: {denied.rowcount} held call(s) were denied "
+            f"and {n.rowcount} queued Ghost task(s) cancelled.")
+
+
+async def _goals(session, job_id: int) -> str:
+    rows = (await session.execute(
+        select(JobGoal).where(JobGoal.job_id == job_id, JobGoal.status == "open")
+        .order_by(JobGoal.id).limit(30))).scalars().all()
+    if not rows:
+        return ""
+    return ("\n\nOpen goals of this job (close each with `goal_met` and what "
+            "shows it):\n" + "\n".join(f"- [{g.id}] {g.title}" for g in rows))
+
+
+def _goal_tools(job_id: int, project_id: int) -> list[Tool]:
+    async def list_goals() -> dict:
+        async with SessionLocal() as s:
+            rows = (await s.execute(select(JobGoal).where(JobGoal.job_id == job_id)
+                                    .order_by(JobGoal.id))).scalars().all()
+        return {"goals": [{"id": g.id, "title": g.title, "status": g.status,
+                           "evidence": g.evidence} for g in rows]}
+
+    async def set_goal(title: str = "") -> dict:
+        if not title.strip():
+            return {"error": "give the goal a `title`"}
+        async with SessionLocal() as s:
+            if await s.scalar(select(func.count(JobGoal.id))
+                              .where(JobGoal.job_id == job_id)) >= 30:
+                return {"error": "a job holds at most 30 goals"}
+            g = JobGoal(project_id=project_id, job_id=job_id,
+                        title=title.strip()[:500], set_by="agent")
+            s.add(g)
+            await s.commit()
+            return {"ok": True, "id": g.id}
+
+    async def goal_met(goal_id: int = 0, evidence: str = "") -> dict:
+        if not evidence.strip():
+            return {"error": "say what shows it in `evidence`"}
+        async with SessionLocal() as s:
+            g = await s.get(JobGoal, int(goal_id))
+            if g is None or g.job_id != job_id:
+                return {"error": "no such goal on this job"}
+            g.status, g.evidence = "met", evidence.strip()[:8000]
+            g.met_by, g.met_at = "agent", _now()
+            await s.commit()
+        return {"ok": True}
+
+    text = {"type": "string"}
+    return [
+        Tool("list_goals", "The goals of this job and their state.",
+             {"type": "object", "properties": {}}, list_goals, writes=False,
+             title="List goals", summary="Lists the goals of the job."),
+        Tool("set_goal", "Note a goal this job is to establish.",
+             {"type": "object", "properties": {"title": text},
+              "required": ["title"]}, set_goal, writes=False,
+             title="Set goal", summary="Adds a goal to the job."),
+        Tool("goal_met", "Close a goal, with what shows it was met.",
+             {"type": "object", "properties": {
+                 "goal_id": {"type": "integer"}, "evidence": text},
+              "required": ["goal_id", "evidence"]}, goal_met, writes=False,
+             title="Meet goal", summary="Closes a goal with evidence."),
+    ]
+
+
 async def _claim(token: str) -> int | None:
     async with SessionLocal() as s:
         now = _now()
@@ -234,7 +331,10 @@ async def _claim(token: str) -> int | None:
                 AgentMission.next_run_at <= now,
                 or_(AgentMission.lease_until.is_(None),
                     AgentMission.lease_until < now))
-            .order_by(AgentMission.next_run_at, AgentMission.id).limit(1)
+            .order_by(select(func.coalesce(func.max(AgentJob.priority), 0))
+                      .where(AgentJob.mission_id == AgentMission.id)
+                      .scalar_subquery().desc(),
+                      AgentMission.next_run_at, AgentMission.id).limit(1)
             .with_for_update(skip_locked=True))).scalars().first()
         if m is None:
             return None
@@ -254,6 +354,10 @@ async def _heartbeat(mission_id: int, token: str) -> None:
                            AgentMission.lease_owner == token)
                     .values(lease_until=_now() + LEASE))
                 await s.commit()
+                job_id = await s.scalar(select(AgentJob.id).where(
+                    AgentJob.mission_id == mission_id).limit(1))
+            if job_id is not None:
+                await jobs.beat(job_id)
         except Exception:                                   # noqa: BLE001
             log.warning("mission %s: heartbeat failed", mission_id,
                         exc_info=True)
@@ -292,12 +396,18 @@ async def _turn(mission_id: int, token: str) -> None:
         sess = await s.get(AgentSession, m.session_id)
         role = (await effective_role(s, user, pr.id)
                 if user is not None and user.is_active else None)
+        job = await jobs.job_of(s, m)
+        if job.paused_by:
+            _sleep(m, "paused", f"paused by {job.paused_by}", timedelta(hours=1))
+            await _put_down(s, m, job)
+            return
+        gave_up = await _give_up_waiting(s, m)
 
         if m.kind == "session":
             # Before the budgets: time spent blocked is not charged to it.
             from ..routers.settings import load_all
             if not await sessions.before_turn(s, m, pr, await load_all(s)):
-                await s.commit()
+                await _put_down(s, m, job)
                 return
 
         over = None
@@ -305,7 +415,10 @@ async def _turn(mission_id: int, token: str) -> None:
             over = ("stopped", "whoever started it no longer has the user role")
         elif sess.closed:
             over = ("stopped", "its chat was closed")
-        elif _now() >= m.deadline:
+        elif _now() - m.created_at > jobs.MAX_AGE:
+            over = ("exhausted", "it reached the age limit")
+        elif _now() >= m.deadline + (_now() - m.blocked_since
+                                     if m.blocked_since else timedelta()):
             over = ("exhausted", "the time budget ran out")
         elif m.turns_used >= m.max_turns:
             over = ("exhausted", "the turn budget ran out")
@@ -318,19 +431,17 @@ async def _turn(mission_id: int, token: str) -> None:
             finish(m, *over)
             await _ended(s, m)
             await cancel_queued(s, m.id)
-            await s.commit()
+            await _put_down(s, m, job)
             return
         if held := await missionctx.held(s, sess.id):
-            m.status, m.reason = "paused", held
-            m.next_run_at = _now() + RECHECK
-            await s.commit()
+            _sleep(m, "paused", held, RECHECK)
+            await _put_down(s, m, job)
             return
         last = last_turn(m)
         n = await outstanding(s, m.id)
         if n and not (last and "time" in last):
-            m.status, m.reason = "waiting", f"waiting for {n} Ghost task(s)"
-            m.next_run_at = _now() + RECHECK
-            await s.commit()
+            _sleep(m, "waiting", f"waiting for {n} Ghost task(s)", RECHECK)
+            await _put_down(s, m, job)
             return
 
         chain = await _resolve_with_failover(s, pr)
@@ -338,7 +449,7 @@ async def _turn(mission_id: int, token: str) -> None:
         if not (base_url if provider == "local" else ptoken):
             finish(m, "failed", "no model is configured for this project")
             await _ended(s, m)
-            await s.commit()
+            await _put_down(s, m, job)
             return
         steps = max(1, min(int(cfg.get("agent.max_steps") or 12), 50))
         budget = TaskBudget.from_config(cfg, hard_step_cap=steps)
@@ -348,7 +459,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 finish(m, "exhausted", verdict.reason)
                 await _ended(s, m)
                 await cancel_queued(s, m.id)
-                await s.commit()
+                await _put_down(s, m, job)
                 return
             steps = verdict.step_ceiling
         left = m.max_tokens - m.tokens_used
@@ -358,12 +469,31 @@ async def _turn(mission_id: int, token: str) -> None:
             left -= turnbudget.reserve(m.max_tokens)
         share = min(left, turnbudget.TURN_TOKENS)
 
+        # A slot, a Ghost and the target's lease, or not yet.
+        try:
+            await jobs.admit(s, job, cfg)
+        except jobs.NotYet as e:
+            _sleep(m, "waiting", e.reason, RECHECK)
+            await _put_down(s, m, job)
+            return
+        job.connection, job.model = llmroute.name_of(_src), model
+        if m.blocked_since is not None:
+            m.deadline += _now() - m.blocked_since
+            m.blocked_since = None
+
         allow = _agent_writes(bool(cfg.get("agent.allow_writes", False)), pr, role)
         secrets = await missionscrub.stored(s, pr.id)
         news = missionscrub.scrub(await _news(s, m), secrets)
         # The goal every time: an old turn can be trimmed to fit the context.
         is_session = m.kind == "session"
         prompt = f"Mission goal:\n{m.goal}"
+        if gave_up:
+            news = f"{gave_up}\n{news}".strip()
+        if job.steer:
+            news = (f"{news}\nA person on the engagement says (follow it within "
+                    f"your limits and rules):\n{job.steer}").strip()
+            job.steer = None
+        prompt += await _goals(s, job.id)
         if m.last_turn_at is not None:
             prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
         elif news:
@@ -397,14 +527,23 @@ async def _turn(mission_id: int, token: str) -> None:
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
         target_id, service_id = m.target_id, m.service_id
+        job_id, ghost_id, code = job.id, job.agent_id, pr.code
         turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
+    await jobs.announce(code)
 
     done: dict[str, str] = {}
     touched: set[int] = set()
     turn = missionctx.Turn(mission_id, token, thread)
     halted: str | None = None
     calls = 0
+
+    async def sleep(minutes: int = 0, reason: str = "") -> dict:
+        minutes = max(1, min(int(minutes), MAX_SLEEP_MINUTES))
+        done["sleep"] = minutes
+        done["why"] = (reason or "").strip()[:200] or "a set time"
+        return {"ok": True, "note": f"you are woken in {minutes} minutes; end "
+                                    "your turn"}
 
     async def mission_complete(summary: str = "") -> dict:
         done["report"] = (summary or "").strip()[:20000] or "No report given."
@@ -433,6 +572,14 @@ async def _turn(mission_id: int, token: str) -> None:
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
+        tools += _goal_tools(job_id, project_id)
+        tools.append(Tool(
+            "sleep", "Wait until a time has passed, holding nothing. You are "
+            "woken then, or earlier by a finished task.",
+            {"type": "object", "properties": {"minutes": {"type": "integer"},
+                                              "reason": {"type": "string"}},
+             "required": ["minutes"]}, sleep, writes=False,
+            title="Sleep", summary="Puts the AI job to sleep until a time."))
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else t for t in tools]
@@ -510,6 +657,7 @@ async def _turn(mission_id: int, token: str) -> None:
             by_name = {t.name: t for t in tools}
             ran = []
             with gate.active(gate_ctx), missionctx.active(turn):
+              async with jobs.running(job_id, ghost_id):
                 for approval_id, name, args in approved:
                     if name in by_name:
                         ran.append((f"Approved call {approval_id} ({name}) was "
@@ -526,12 +674,13 @@ async def _turn(mission_id: int, token: str) -> None:
             messages, int(cfg.get("agent.context_tokens") or 0), system,
             recall_tool="read_facts")
         ends = time.monotonic() + turnbudget.TURN_SECONDS
-        for provider, ptoken, model, _src, base_url, _cfg in chain:
+        for provider, ptoken, model, used, base_url, _cfg in chain:
             asked = _now()
             pacer = turnbudget.Pacer(share, ends - time.monotonic())
             try:
-                with (gate.active(gate_ctx), missionctx.active(turn),
-                      turnbudget.active(pacer)):
+                async with jobs.running(job_id, ghost_id):
+                  with (gate.active(gate_ctx), missionctx.active(turn),
+                        turnbudget.active(pacer)):
                     if provider == "anthropic":
                         reply = await anthropic_chat(ptoken, model, system,
                                                      messages, tools, runner, steps)
@@ -543,7 +692,7 @@ async def _turn(mission_id: int, token: str) -> None:
             except Exception as e:                          # noqa: BLE001
                 # Never its text: a provider error can quote what was sent.
                 error = explain(e, pacer.request_seconds)
-                failures.append((provider, model, asked, _now(), pacer))
+                failures.append((provider, model, used, asked, _now(), pacer))
                 log.warning("mission %s: %s", mission_id, error)
                 if calls or pacer.late:
                     break      # another model would repeat what ran
@@ -557,13 +706,14 @@ async def _turn(mission_id: int, token: str) -> None:
         await writeback.mission_touched(s, m, sorted(touched))
         # A request that failed is in the call log too, with what the ones
         # before it cost. Otherwise an unanswered model leaves only a gap.
-        for f_provider, f_model, f_from, f_to, pacer in failures:
+        for f_provider, f_model, f_src, f_from, f_to, pacer in failures:
             call = llm_call_from_reply(
                 Reply(text="", usage=pacer.usage, turns=pacer.turns,
                       stop_reason="error"),
                 provider=f_provider, model=f_model, project_id=project_id,
                 session_id=thread, user_id=owner_id, started_at=f_from,
                 finished_at=f_to, kind="mission")
+            call.job_id, call.connection = job_id, llmroute.name_of(f_src)
             call.__dict__.pop("_reply", None)       # there is no text to keep
             await add_call(s, call)
             m.tokens_used += turnbudget.charged(usage_breakdown(pacer.usage))
@@ -581,7 +731,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 await cancel_queued(s, m.id)
             if m.status not in missionctx.ACTIVE:
                 await _ended(s, m)
-            await s.commit()
+            await _turn_over(s, m, job_id)
             return
 
         sess = await s.get(AgentSession, thread)
@@ -590,6 +740,7 @@ async def _turn(mission_id: int, token: str) -> None:
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
             finished_at=_now(), kind="mission")
+        call.job_id, call.connection = job_id, llmroute.name_of(used)
         await add_call(s, call)
         seq = (await s.execute(
             select(func.coalesce(func.max(AgentTurn.seq), -1))
@@ -636,6 +787,11 @@ async def _turn(mission_id: int, token: str) -> None:
             elif n := await outstanding(s, m.id):
                 m.status, m.idle = "waiting", 0
                 m.reason = f"waiting for {n} Ghost task(s)"
+                m.blocked_since = _now()
+            elif "sleep" in done:
+                m.idle = 0
+                _sleep(m, "waiting", f"waiting for {done['why']}",
+                       timedelta(minutes=done["sleep"]))
             else:
                 m.idle = 0 if calls else m.idle + 1
                 if m.idle >= 2:
@@ -643,7 +799,32 @@ async def _turn(mission_id: int, token: str) -> None:
                                          "left nothing to wait for")
             if m.status not in missionctx.ACTIVE:
                 await _ended(s, m)
-        await s.commit()
+        await _turn_over(s, m, job_id)
+
+
+async def _put_down(session, m: AgentMission, job: AgentJob) -> None:
+    """No turn now: say so on the job too. Commits."""
+    if job.status == jobs.RUNNING:
+        job.status = "queued"
+    jobs.of_mission(m, job)
+    if job.status in jobs.ENDED:
+        await jobs.close(session, job, job.status, m.reason)
+    await session.commit()
+
+
+async def _turn_over(session, m: AgentMission, job_id: int) -> None:
+    """Give the slot back after a turn. Commits."""
+    job = await session.get(AgentJob, job_id, populate_existing=True)
+    if job is not None:
+        job.result = json.dumps({"status": m.status, "turns": m.turns_used,
+                                 "report": m.report})
+        if job.status == jobs.RUNNING:
+            job.status = "queued"
+        await _put_down(session, m, job)
+    else:
+        await session.commit()
+    pr = await session.get(Project, m.project_id)
+    await jobs.announce(pr.code)
 
 
 async def _ended(session, m: AgentMission) -> None:
@@ -684,6 +865,12 @@ async def run_one() -> bool:
             await cancel_ended(s)
             await s.commit()
         return False
+    await _run(mission_id, token)
+    return True
+
+
+async def _run(mission_id: int, token: str) -> None:
+    """One claimed task or session, from heartbeat to hand-back."""
     beat = asyncio.create_task(_heartbeat(mission_id, token))
     try:
         await _turn(mission_id, token)
@@ -712,7 +899,6 @@ async def run_one() -> bool:
                            AgentMission.lease_owner == token)
                     .values(lease_owner=None, lease_until=None))
                 await s.commit()
-    return True
 
 
 class Worker:
@@ -720,6 +906,25 @@ class Worker:
 
     def __init__(self) -> None:
         self.task: asyncio.Task | None = None
+        #: Turns running now.
+        self.turns: set[asyncio.Task] = set()
+
+    async def fill(self) -> None:
+        """Start a turn for each due task while the queue has room. Admission
+        (app/jobs.py) is what decides; this only bounds the attempts."""
+        async with SessionLocal() as s:
+            cap = await jobs.max_parallel(s)
+        while len(self.turns) < cap:
+            token = str(uuid.uuid4())
+            mission_id = await _claim(token)
+            if mission_id is None:
+                async with SessionLocal() as s:
+                    await cancel_ended(s)
+                    await s.commit()
+                return
+            t = asyncio.create_task(_run(mission_id, token))
+            self.turns.add(t)
+            t.add_done_callback(self.turns.discard)
 
     async def _loop(self) -> None:
         log.info("mission worker started")
@@ -731,7 +936,13 @@ class Worker:
                 except Exception:
                     # Starting sessions must not stop the ones that run.
                     log.exception("starting sessions failed")
-                await asyncio.sleep(1 if await run_one() else IDLE_SLEEP)
+                try:
+                    async with SessionLocal() as s:
+                        await jobs.reconcile(s)
+                except Exception:
+                    log.exception("bringing the queue up to date failed")
+                await self.fill()
+                await asyncio.sleep(1 if self.turns else IDLE_SLEEP)
             except asyncio.CancelledError:
                 raise
             except Exception:

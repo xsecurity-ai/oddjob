@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import cvss, redact, secretcrypto
+from .. import cvss, jobs, llmroute, redact, secretcrypto
 from ..db import SessionLocal
 from ..events import broker
 from ..models import (
@@ -94,6 +94,7 @@ class _Model:
     token: str
     model: str
     base_url: str | None
+    source: str = ""
 
 
 async def _model_for(session: AsyncSession, project: Project) -> _Model | str:
@@ -109,7 +110,7 @@ async def _model_for(session: AsyncSession, project: Project) -> _Model | str:
     found = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
     if found is None:
         return NO_MODEL
-    provider, token, model, _src, base_url, cfg = found
+    provider, token, model, src, base_url, cfg = found
     budget = Budget.from_config(cfg, hard_step_cap=1)
     if budget.active:
         verdict = budget.assess(
@@ -123,7 +124,7 @@ async def _model_for(session: AsyncSession, project: Project) -> _Model | str:
         # Cheap work, routed with the other drafting. A profile names its own
         # model, which the site-wide route must not replace.
         model = modelroute.route(cfg, modelroute.REMEDIATION, model)
-    return _Model(provider, token, model, base_url)
+    return _Model(provider, token, model, base_url, src)
 
 
 async def why_pending(session: AsyncSession, vuln: Vuln,
@@ -284,13 +285,17 @@ async def _ask(job: _Job):
     m = job.model
     args = (m.token, m.model, SYSTEM, [{"role": "user", "content": job.body}],
             [], _no_tools, 0)
-    started = datetime.now(UTC)
-    reply = (await anthropic_chat(*args) if m.provider == "anthropic"
-             else await openai_chat(*args, base_url=m.base_url))
+    async with jobs.slot(job.project_id, "triage", f"CVSS vector, finding {job.vuln_id}",
+                         vuln_id=job.vuln_id) as slot:
+        started = datetime.now(UTC)
+        reply = (await anthropic_chat(*args) if m.provider == "anthropic"
+                 else await openai_chat(*args, base_url=m.base_url))
     call = llm_call_from_reply(
         reply, provider=m.provider, model=m.model, project_id=job.project_id,
         kind="cvss", label=f"vuln:{job.vuln_id}",
         started_at=started, finished_at=datetime.now(UTC))
+    call.job_id = slot and slot.id
+    call.connection = llmroute.name_of(m.source) or None
     return (reply.text or "").strip(), call
 
 

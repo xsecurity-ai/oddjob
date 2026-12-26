@@ -31,7 +31,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import redact
+from .. import jobs, redact
 from ..models import (
     FindingSecret,
     LlmCall,
@@ -332,6 +332,7 @@ async def add_call(session: AsyncSession, call: LlmCall) -> None:
     A call with no project is in nobody's log, so nothing is kept for it.
     """
     reply = call.__dict__.pop("_reply", None)
+    await jobs.account(session, call)
     if reply is not None and call.project_id is not None:
         try:
             async with session.begin_nested():

@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, holding, pocapproval, pocscript, proofselect
+from .. import dossier, holding, jobs, llmroute, pocapproval, pocscript, proofselect
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import host_port, url_host
@@ -247,6 +247,7 @@ class _Brief:
     token: str = ""
     model: str = ""
     base_url: str | None = None
+    source: str = ""
 
     @property
     def auth(self) -> bool:
@@ -279,7 +280,7 @@ async def _with_model(session: AsyncSession, project: Project,
     from ..routers.agent import _resolve
     from . import modelroute
 
-    provider, token, model, _src, base_url, cfg = await _resolve(
+    provider, token, model, src, base_url, cfg = await _resolve(
         session, project)
     # Drafting a PoC script is cheap work; route it to the model an operator
     # configured for it, falling back to the resolved default (Phase 0.2).
@@ -287,7 +288,7 @@ async def _with_model(session: AsyncSession, project: Project,
     target = await session.get(Target, b.target_id)
     history = await dossier.framed(session, target, [project.id])
     return replace(b, history=history, provider=provider, token=token, model=model,
-                   base_url=base_url)
+                   base_url=base_url, source=src)
 
 
 async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
@@ -319,13 +320,16 @@ async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
 
     args = (b.token, b.model, system, [{"role": "user", "content": body}],
             [], _no_tools, 0)
-    started = datetime.now(UTC)
-    reply = (await anthropic_chat(*args) if b.provider == "anthropic"
-             else await openai_chat(*args, base_url=b.base_url))
+    async with jobs.slot(b.project_id, {"poc": "proof"}.get(kind, kind), b.title,
+                         vuln_id=b.vuln_id, severity=b.severity) as job:
+        started = datetime.now(UTC)
+        reply = (await anthropic_chat(*args) if b.provider == "anthropic"
+                 else await openai_chat(*args, base_url=b.base_url))
     call = llm_call_from_reply(
         reply, provider=b.provider, model=b.model, project_id=b.project_id,
         kind=kind, label=f"vuln:{b.vuln_id}",
         started_at=started, finished_at=datetime.now(UTC))
+    call.job_id, call.connection = job and job.id, llmroute.name_of(b.source) or None
     return (reply.text or "").strip(), call
 
 

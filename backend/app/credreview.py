@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from . import credsession, deriveflow, recordertrace
+from . import credsession, deriveflow, jobs, llmroute, recordertrace
 from .agent import providers
 
 _SYSTEM = """Select a repeatable sign-in sequence from the recorded event metadata.
@@ -254,33 +254,38 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
         await release(session)
     reply = None
     started = datetime.now(UTC)
-    for provider, token, model, _source, base_url, _cfg in chain:
-        args = (token, model, _SYSTEM, messages, [], _no_tools, 0)
-        try:
-            if provider == "anthropic":
-                reply = await providers.anthropic_chat(*args)
-            else:
-                reply = await providers.openai_chat(*args, base_url=base_url)
-            break
-        except Exception:
-            # Adapter errors can include a provider response body or endpoint.
-            continue
+    try:
+        async with jobs.slot(pr.id if pr else None, "triage",
+                             "Sign-in recording review") as slot:
+            for provider, token, model, used, base_url, _cfg in chain:  # noqa: B007
+                args = (token, model, _SYSTEM, messages, [], _no_tools, 0)
+                try:
+                    if provider == "anthropic":
+                        reply = await providers.anthropic_chat(*args)
+                    else:
+                        reply = await providers.openai_chat(*args, base_url=base_url)
+                    break
+                except Exception:
+                    # Adapter errors can include a provider response body or endpoint.
+                    continue
+    except jobs.NotYet as e:
+        raise HTTPException(429, f"The AI is busy: {e.reason}") from e
     if reply is None:
         raise HTTPException(503, "The agent provider could not complete recording review.")
     if pr is not None:
-        await add_call(
-            session,
-            llm_call_from_reply(
-                reply,
-                provider=provider,
-                model=model,
-                project_id=pr.id,
-                user_id=user_id,
-                started_at=started,
-                finished_at=datetime.now(UTC),
-                kind="signin_review",
-            )
+        call = llm_call_from_reply(
+            reply,
+            provider=provider,
+            model=model,
+            project_id=pr.id,
+            user_id=user_id,
+            started_at=started,
+            finished_at=datetime.now(UTC),
+            kind="signin_review",
         )
+        call.job_id = slot and slot.id
+        call.connection = llmroute.name_of(used) or None
+        await add_call(session, call)
         await session.commit()
 
     try:

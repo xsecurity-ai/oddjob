@@ -16,10 +16,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval, Target
+from .. import jobs
+from ..models import MISSION_ORIGIN, AgentJob, AgentMission, AgentTask, Approval, Target
 from ..scopegate import as_host, task_hosts
 from ..targetshare import in_project
 
@@ -165,6 +166,9 @@ async def halted(session: AsyncSession, turn: Turn, *, lock: bool = False) -> st
     now = datetime.now(UTC)
     if row is None or row.status not in ACTIVE:
         return "the mission was stopped"
+    if await session.scalar(select(AgentJob.paused_by).where(
+            AgentJob.mission_id == turn.mission_id).limit(1)):
+        return "a person paused this job"
     if row.lease_owner != turn.lease or row.lease_until is None or row.lease_until <= now:
         return "this worker no longer holds the mission"
     if now >= row.deadline:
@@ -211,7 +215,28 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
                         f"`ports` must be left out or exactly {turn.port}")
     if why := await halted(session, turn, lock=True):
         return f"not queued: {why}"
+    if why := await _leased(session, args or {}):
+        return f"not queued: {why}"
     return None
+
+
+async def _leased(session: AsyncSession, args: dict) -> str | None:
+    """Take the lease on each recorded target the task names, or say who has
+    it (app/jobs.py): two jobs do not test one target at once."""
+    cur = jobs.CURRENT.get()
+    if cur is None:
+        return None
+    named = args.get("targets", [])
+    if isinstance(named, str):
+        named = re.split(r"[\s,]+", named)
+    hosts = {(as_host(t) or t).strip("[]").lower() for t in named if t}
+    mission = await session.get(AgentMission, _TURN.get().mission_id)
+    if not hosts or mission is None:
+        return None
+    ids = list((await session.execute(
+        select(Target.id).where(func.lower(Target.host).in_(hosts),
+                                in_project(mission.project_id)))).scalars())
+    return await jobs.take_leases(session, cur.job_id, ids)
 
 
 def _is_one_of(target: str, names: frozenset[str]) -> bool:

@@ -76,7 +76,9 @@ OPEN = ("proposed", "queued", *missionctx.ACTIVE)
 OCCUPYING = ("running", "waiting")
 
 #: Pacing, per project.
-MAX_RUNNING = 2
+#: How many sessions of one project are started at once. Which of them take a
+#: turn is the queue's business (app/jobs.py).
+MAX_RUNNING = 10
 MAX_OPEN = 50
 #: With automatic approval, how many the standing order keeps started or in
 #: line; the next is opened as one finishes. Without it a person decides, and
@@ -815,11 +817,6 @@ async def before_turn(session: AsyncSession, m: AgentMission, pr: Project,
         return False
     if why := await ghost_refusal(session, pr.id):
         _block(m, "waiting", why, timedelta(seconds=30))
-        return False
-    if m.status == "paused" and await occupying(session, pr.id, m.id) >= MAX_RUNNING:
-        _block(m, "paused", f"decided; waiting for one of the {MAX_RUNNING} "
-                             "running sessions to pause or finish",
-               timedelta(seconds=30))
         return False
     if m.blocked_since is not None:
         m.deadline += _now() - m.blocked_since
