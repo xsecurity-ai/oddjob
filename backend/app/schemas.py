@@ -1195,6 +1195,8 @@ class VulnCreate(_VulnFields):
 class VulnIn(_VulnFields):
     host: str
     cvss_vector: str | None = None
+    #: As on `VulnCreate`: the model-facing bulk tools set it.
+    cvss_suggested: bool = False
 
     _vec = field_validator("cvss_vector")(norm_cvss)
 

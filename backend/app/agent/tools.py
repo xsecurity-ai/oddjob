@@ -1118,6 +1118,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                        "status": v.status, "port": v.port,
                        "external_id": v.external_id,
                        "cvss_vector": v.cvss_vector, "cvss_score": v.cvss_score,
+                       "cvss_source": v.cvss_source,
                        "description": (v.description or "")[:1500]}
                       for v, h in rows], MAX_ROWS, total)
 
@@ -3736,6 +3737,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         if not isinstance(payload, dict):
             return {"error": "rows must be a JSON object keyed by kind"}
         payload.setdefault("project", project.code)
+        # A model chose these, whatever the rows say.
+        for row in payload.get("vulns") or []:
+            if isinstance(row, dict):
+                row["cvss_suggested"] = True
         try:
             body = BulkPayload(**payload)
         except Exception as e:                           # noqa: BLE001

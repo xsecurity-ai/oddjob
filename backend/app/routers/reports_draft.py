@@ -125,7 +125,7 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     if ids:
         rows = (await session.execute(
             select(Vuln.id, Vuln.title, Vuln.severity, Vuln.triage, Vuln.status,
-                   Vuln.cvss_vector, Vuln.cvss_score)
+                   Vuln.cvss_vector, Vuln.cvss_score, Vuln.cvss_source)
             .join(Target, Target.id == Vuln.target_id)
             .where(Vuln.id.in_(ids), in_project(project_id)))).all()
         by_id = {row.id: row for row in rows}
@@ -145,8 +145,10 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
                     if (value := getattr(row, key)) in allowed:
                         fields[key] = value
                 if row.cvss_vector:
+                    note = (" - model-suggested, not confirmed"
+                            if row.cvss_source == "model" else "")
                     scored.append(f"- {label}: {row.cvss_score:.1f} "
-                                  f"({row.cvss_vector})")
+                                  f"({row.cvss_vector}){note}")
                 findings.append(fields)
                 used_ids.append(finding_id)
     if not findings and not notes:
