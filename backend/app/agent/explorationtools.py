@@ -98,5 +98,7 @@ def build_exploration_tools(session, project, user, allow_writes, role,
                             "description": "the link type to parent_id; "
                                            "defaults to spawns"}},
                   ["kind", "title"]),
-             add_exploration_step, writes=True),
+             add_exploration_step, writes=True,
+             title="Add exploration step",
+             summary="Records a goal or an idea to try next on the exploration graph."),
     ]

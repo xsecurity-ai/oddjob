@@ -9,7 +9,7 @@
 On the data volume and not in Postgres: a repository is thousands of files
 that are read by scanners as files. `<root>` is `ODDJOB_REPO_DIR`, or
 `data/repos` beside the application, which is the volume the deployment
-already mounts. **A database backup does not contain it** (docs/reference.md).
+already mounts. **A database backup does not contain it** (docs/repositories.md).
 
 A path from a caller is only ever used as a KEY into the manifest. What is
 opened is a path this server wrote.

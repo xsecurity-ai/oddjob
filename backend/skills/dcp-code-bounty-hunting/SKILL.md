@@ -1,13 +1,14 @@
 ---
-name: "Bug Bounty Hunting Methodology"
-description: "Bug bounty white-box hunting methodology. Load when the target is an open-source project with a security advisory program, bug bounty, or responsible disclosure policy."
+name: Bug bounty source review
+description: Covers mapping an open-source project, its trust boundaries and source-to-sink paths, then proving impact. Use when a project takes security reports.
+category: Source code review
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Bug Bounty Hunting Methodology
+# Bug bounty source review
 
 You are not scanning. You are reading code, mapping architecture, and proving
 exploitability. Volume is the enemy — signal is the metric. Every report must

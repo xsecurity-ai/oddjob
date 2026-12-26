@@ -1,13 +1,15 @@
 ---
-name: "/dev/mem, /dev/kmem, and MTD Runtime Patching"
-description: "Runtime memory access and manipulation on embedded Linux via /dev/mem, /dev/kmem, and MTD devices. Covers physical memory reads/writes, kernel symbol resolution via /proc/kallsyms, live firmware patching with mtd_debug and flashcp, and bypassing memory-access restrictions (CONFIG_STRICT_DEVMEM, kernel.perf_event_paranoid)."
+name: Embedded Linux memory and flash access
+description: Reads and changes physical memory, kernel memory and MTD flash on a running device. Use when you have a root shell on embedded Linux.
+category: IoT and hardware
+keywords: ["/dev/mem", "/dev/kmem", "/proc/kallsyms", "mtd_debug", flashcp, "CONFIG_STRICT_DEVMEM"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# /dev/mem, /dev/kmem, and MTD Runtime Patching
+# Embedded Linux memory and flash access
 
 > On embedded Linux, physical memory and raw flash are often accessible
 > as character devices. Combined with /proc/kallsyms for kernel symbol

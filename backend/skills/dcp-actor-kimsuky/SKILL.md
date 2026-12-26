@@ -1,13 +1,15 @@
 ---
-name: "Kimsuky (Velvet Chollima, Emerald Sleet, THALLIUM, Black Banshee, APT43) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for Kimsuky (G0094 / Velvet Chollima / Emerald Sleet / THALLIUM / Black Banshee / APT43 / TA427), North Korea's RGB 63rd Research Center cyber-espionage actor."
+name: Kimsuky profile
+description: "ATT&CK techniques, tools, campaigns and detections for a North Korean espionage group that phishes policy experts. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Velvet Chollima, Emerald Sleet, THALLIUM, Black Banshee, APT43, TA427, G0094, RGB, North Korea, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Kimsuky (Velvet Chollima, Emerald Sleet, THALLIUM, Black Banshee, APT43) — Adversary Emulation Profile
+# Kimsuky profile
 
 Kimsuky (MITRE ATT&CK **G0094**) is a DPRK-based cyber-espionage group attributed to North Korea's Reconnaissance General Bureau (RGB), specifically the **63rd Research Center**, operating since at least **2012**. Initially focused on South Korean government entities and think tanks, the group has expanded its aperture to the United States, Japan, Russia, and Europe — consistently targeting individuals and organizations with insight into **Korean Peninsula foreign policy, nuclear policy, sanctions, and defense issues**. Kimsuky is distinguished by its heavy investment in **social engineering and credential phishing** over zero-day exploitation: the group impersonates journalists, researchers, diplomats, and think-tank personnel in long-running correspondence campaigns to build trust before delivering malicious payloads or harvesting credentials. Its tooling ranges from commodity RATs (QuasarRAT, gh0st RAT) to a stable of bespoke malware families (BabyShark, AppleSeed, Gold Dragon, KONNI, Troll Stealer) and malicious browser extensions (TRANSLATEXT). Since 2023, Kimsuky has been observed leveraging commercial LLMs for target research and vulnerability analysis, and adopting ClickFix-style social engineering to trick victims into self-executing malicious PowerShell.
 

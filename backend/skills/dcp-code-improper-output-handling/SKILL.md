@@ -1,13 +1,15 @@
 ---
-name: "LLM Improper Output Handling (LLM05:2025)"
-description: "Hunt improper LLM output handling (OWASP LLM05:2025) — downstream code that trusts unstructured model output and renders / executes / shells it without sanitisation, producing XSS, SSRF, SQL injection, RCE, and SSTI via the model channel."
+name: LLM output handling (OWASP LLM05)
+description: Traces model output into HTML, SQL, shell commands, templates and URLs that trust it. Use when an app renders or runs what a model returns.
+category: AI and LLM
+keywords: ["LLM05:2025", XSS, SSRF, RCE, SSTI]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Improper Output Handling (LLM05:2025)
+# LLM output handling (OWASP LLM05)
 
 The LLM is an attacker-influenced source. Every byte it emits should
 be treated like raw HTTP input. Most products in 2026 still don't,

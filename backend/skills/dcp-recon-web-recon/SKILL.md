@@ -1,13 +1,15 @@
 ---
-name: "Web Application Reconnaissance — Hub"
-description: "Web application enumeration hub — directory/file fuzzing, vhost discovery, API enumeration, CMS scanning, WAF detection, auth surface mapping, cookie audit."
+name: Web reconnaissance skill index
+description: Points to the web discovery skills and shows how to avoid repeat requests. Use first when mapping an unfamiliar web application.
+category: Reconnaissance
+keywords: [directory fuzzing, vhost, CMS, WAF]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Web Application Reconnaissance — Hub
+# Web reconnaissance skill index
 
 Sub-skills under this directory:
 

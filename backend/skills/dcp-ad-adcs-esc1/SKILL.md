@@ -1,6 +1,8 @@
 ---
-name: "ADCS ESC1 Exploitation"
-description: "Exploit Active Directory Certificate Services ESC1 — vulnerable template allows arbitrary SAN, enabling user impersonation up to domain admin."
+name: AD CS ESC1 template abuse
+description: Requests a certificate for another user from a template that lets the requester choose the subject. Use when a template allows this and client authentication.
+category: Active Directory
+keywords: [ADCS, Active Directory Certificate Services, SAN, privilege escalation]
 triggers:
   - "fingerprint:certsrv"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ADCS ESC1 Exploitation
+# AD CS ESC1 template abuse
 
 ESC1 is the most common ADCS misconfig: a certificate template with
 **ENROLLEE_SUPPLIES_SUBJECT** set, allowing any enrollee to request a

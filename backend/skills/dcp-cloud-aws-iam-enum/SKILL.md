@@ -1,13 +1,15 @@
 ---
-name: "AWS IAM Enumeration + Privesc"
-description: "Enumerate AWS IAM policies, detect privilege escalation paths per Rhino Security Labs canonical 21 primitives."
+name: AWS IAM privilege enumeration
+description: Lists the policies on an AWS identity and checks them for known privilege escalation actions. Use when you hold AWS credentials.
+category: Cloud and containers
+keywords: [privesc, Rhino Security Labs]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# AWS IAM Enumeration + Privesc
+# AWS IAM privilege enumeration
 
 ## 1. Identity check
 ```bash

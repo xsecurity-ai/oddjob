@@ -1,5 +1,17 @@
 # Agent eval harness (Phase 4.3)
 
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../../README.md) · [Full setup](../../docs/setup.md) · [Configuration](../../docs/configuration.md) · [Environment variables](../../docs/environment.md) · [PostgreSQL setup](../../docs/postgresql.md) · [Upgrading and releases](../../docs/upgrading.md) · [Deployment files](../../deploy/README.md) · [Security](../../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../../ghost/README.md) · [Advanced Ghost configuration](../../docs/ghosts.md) · [Scanners and tools](../../docs/ghost-tools.md) · [Browse through a Ghost](../../docs/ghost-proxy.md) · [Ghost traffic](../../docs/ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](../../docs/cloud-permissions.md) · [Cloud Ghosts](../../docs/cloud-ghosts.md) |
+| **AI** | [Agentic usage](../../docs/agentic.md) · [MCP setup and usage](../../docs/mcp.md) |
+| **Develop** | [Local development](../../docs/development.md) · [Unit tests](../../docs/testing.md) · **Agent evals** · [Bugs and feature requests](../../docs/CONTRIBUTING.md) |
+| **Reference** | [Reference](../../docs/reference.md) · [Importing](../../docs/reference-importing.md) · [Software and CVEs](../../docs/reference-software.md) · [Repositories](../../docs/repositories.md) · [Agent and Slack](../../docs/reference-agent.md) · [Web UI](../../docs/reference-ui.md) · [Test accounts](../../docs/credentials-recorder.md) · [Recorder contract](../../docs/credentials-desktop-contract.md) · [Observability](../../docs/observability.md) · [Performance](../../docs/performance.md) |
+
+<!-- /toc -->
+
 The separate [target-intel interface trial](../../docs/spec/target-intel-experiment.md)
 uses synthetic filesystem state to compare search and curation interactions. Its
 `fixtures/target-intel-trial.json` receipt is replayed by `evals.intel_fs_checks`, not

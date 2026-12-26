@@ -1,0 +1,70 @@
+# Repositories
+
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
+| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · **Repositories** · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
+Source code in a project: under **Services > Repositories**, one record per
+repository, with a copy that can be browsed, searched and scanned. It comes
+from GitHub, GitLab, Bitbucket, Azure DevOps, any https or ssh git server, an
+exposed `.git` directory, or an uploaded zip or tar.
+
+**Being able to read a repository is not permission to.** A repository on a
+host in the project's scope counts as authorized. Hosts everybody shares, such
+as github.com, never do. For anything else a signed-in person must confirm that
+the engagement is authorized to read it, and their name and the time are kept.
+An API key or the assistant cannot confirm. An unconfirmed repository can be
+recorded but not pulled, and the question is asked again at each pull, scan and
+file read, so removing scope takes effect at once.
+
+**Pulling** takes the latest commit of the default branch unless a branch, tag,
+commit or full history is chosen. A Ghost does it when one is online, otherwise
+the server; the dialog names the address the provider will see. ssh addresses
+and exposed `.git` directories need a Ghost. The server connects over https
+only, never to a private or link-local address, and checks each redirect.
+Ghosts may reach private addresses, but not themselves or a metadata service.
+Pulling again compares with the last copy; every finding keeps the commit it
+was read at.
+
+**Credentials** are an access token, a deploy key, or one already stored in the
+project. They are sealed with the deployment's key, only ever used to read, and
+never put in an address, argument list, log or task. A Ghost asks for one over
+its own channel while its task runs. An ssh host key is remembered on the first
+pull and must match afterwards.
+
+**The content is hostile until shown otherwise.** Nothing in a repository is
+run: no git binary, hook, filter, submodule, large-file download, build or
+install step. Links and special files are left out, paths are checked, and
+sizes are capped while unpacking. What was left out is counted on the page.
+
+| Scan | Reads | Notes |
+|---|---|---|
+| Code patterns (semgrep rules, with opengrep) | the copy | |
+| Secrets (trufflehog) | the copy, and earlier commits after a full pull | go to the usual secret handling and verification |
+| Vulnerable dependencies (OSV) | lock files and manifests | sends package names and versions to osv.dev; `repos.osv_lookup` turns it off |
+
+Findings carry file, line and commit, and go through normal triage. When a
+later pull changes the code under a finding that has a verdict, the verdict is
+kept and the finding is marked "code changed, check again". Routes, hosts and
+API descriptions found in the code are listed as **suggestions**. They can be
+linked to a target or queued, and never become targets by themselves.
+
+**Storage.** Copies are files in `backend/data/repos` (`ODDJOB_REPO_DIR` moves
+them), which is on the same volume as the signing key in the compose file.
+Limits are under Site Config, Repositories: size of one repository, total size,
+files, and size of one file. **A database backup does not contain them.** After
+restoring one, pull each repository again; uploaded archives have to be uploaded
+again. Copies are a client's source and often hold secrets, so treat that
+volume as you treat the database. Deleting a repository or its project deletes
+the copy. Findings are kept when only the repository is deleted.
+
+Reading files needs write access to the project, because source code contains
+credentials and a reader's view of a finding is redacted for that reason.

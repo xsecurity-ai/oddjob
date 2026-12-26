@@ -1,13 +1,15 @@
 ---
-name: "KRACK + FragAttacks"
-description: "KRACK key-reinstallation (CVE-2017-13077..13082) and FragAttacks fragmentation/aggregation flaws (CVE-2020-24586..24588, CVE-2020-26139..26147) against legacy or embedded 802.11 supplicants with poor patch cadence."
+name: KRACK and FragAttacks testing
+description: Tests old or embedded Wi-Fi clients for key reinstallation and frame fragmentation flaws. Use when devices are rarely patched.
+category: Wireless
+keywords: [CVE-2017-13077, CVE-2020-24586, CVE-2020-24588, CVE-2020-26139, CVE-2020-26147, "802.11"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# KRACK + FragAttacks
+# KRACK and FragAttacks testing
 
 > **Viability gate:** Both vulnerability families are largely
 > mitigated on patched stacks. Modern Linux kernel ≥ 5.7, Android

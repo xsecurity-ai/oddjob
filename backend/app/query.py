@@ -6,6 +6,7 @@ and returns the same Page envelope, so the UI has one code path for all grids.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -13,6 +14,22 @@ from sqlalchemy import Select, asc, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_LIMIT = 100_000
+
+
+def parse_when(name: str, value: str | None) -> datetime | None:
+    """An ISO 8601 instant with a timezone, or a 422. A naive time is refused
+    rather than guessed: a report window off by an offset looks correct."""
+    if value is None or not value.strip():
+        return None
+    try:
+        out = datetime.fromisoformat(value.strip())
+    except ValueError:
+        out = None
+    if out is None or out.tzinfo is None:
+        raise HTTPException(
+            422, f"{name} must be ISO 8601 with a timezone, such as "
+                 f"2026-01-02T15:04:05Z (encode a '+' offset as %2B in a URL)")
+    return out
 
 
 def apply_search(stmt: Select, q: str | None, columns: Sequence[Any],

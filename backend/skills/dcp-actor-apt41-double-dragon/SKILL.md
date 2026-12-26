@@ -1,13 +1,15 @@
 ---
-name: "APT41 (Double Dragon, Wicked Panda, BARIUM) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT41 (Double Dragon / Wicked Panda / BARIUM / Brass Typhoon, ATT&CK G0096), a Chinese dual-mandate espionage-and-cybercrime actor."
+name: APT41 (Double Dragon) profile
+description: "ATT&CK techniques, tools and detections for a Chinese actor that mixes state espionage with crime for profit. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Wicked Panda, BARIUM, Brass Typhoon, Winnti, G0096, China, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT41 (Double Dragon, Wicked Panda, BARIUM) — Adversary Emulation Profile
+# APT41 (Double Dragon) profile
 
 APT41 (MITRE ATT&CK **G0096**; also tracked as Double Dragon, Wicked Panda, Winnti, BARIUM, and Microsoft's **Brass Typhoon**) is a prolific Chinese threat actor unique for running **state-sponsored cyber-espionage in parallel with financially motivated cybercrime** — often reusing the same non-public malware for both missions. First publicly profiled by FireEye/Mandiant in August 2019, the group has been active since at least 2012, beginning in the video-game economy (virtual-currency theft, ransomware, code-signing certificate theft) and expanding into wide-ranging espionage. APT41 is best known for **software supply-chain compromises** (poisoning legitimately signed installers), rapid weaponization of newly disclosed vulnerabilities, abuse of **stolen code-signing certificates**, and a deep, modular toolset spanning Windows and Linux. This profile maps APT41's documented TTPs to ATT&CK so the operator can emulate them under authorized scope and the blue cell can anticipate detection.
 

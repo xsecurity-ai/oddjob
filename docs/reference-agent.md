@@ -1,0 +1,197 @@
+# Agent and Slack
+
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
+| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
+Details behind [Agentic usage](agentic.md).
+
+## The agent
+
+Its settings resolve project first, then site, so one engagement can use the
+client's own account.
+
+### Anthropic tokens: two kinds, two headers
+
+| Token | Sent as |
+|---|---|
+| `sk-ant-api…`, an API key | `x-api-key` |
+| `sk-ant-oat…`, an OAuth token from `claude setup-token` | `Authorization: Bearer`, with `anthropic-beta: oauth-2025-04-20` |
+
+Oddjob picks the header from the prefix and shows which kind it found.
+
+### What it can do
+
+In a chat it has read tools and, when `agent.allow_writes` is on and your role
+allows, write tools. **AI → Tools** lists them. With writes off, the model is not
+told that the write tools exist.
+
+From **All projects**, with writes on, it can create an empty project and make you
+its admin. It cannot edit existing projects there.
+
+To queue scans it chooses hosts by `all`, `unscanned`, `web`, `hacked`,
+`technology` or a list, and creates one task for each. Assets that are not network
+hosts, such as an ARN, are left out and named.
+
+### The target record
+
+Every model call about a host gets the same summary of it from the server: log
+book, findings and proofs, services, tasks, working memory, notes, web and intel.
+It has a size limit, credentials are withheld, and it is marked as data from the
+target. MCP clients read it with `target_dossier`, or from
+`GET /api/targets/{project}/{host}/dossier`.
+
+### Writing remediation automatically
+
+With a provider set, a background worker writes remediation for findings that have
+none, one at a time, worst first. It fills only that field and marks it
+`remediation_source='agent'`, so a report can tell a vendor's advice from a
+model's. It gives up on a finding after three failures. Informational findings are
+skipped unless you lower `agent.remediation_min_severity`. **Site Config → Agent**
+shows the backlog.
+
+### What each model call said
+
+**AI → Chat → Usage** has one row for each model call. Select one for its input and
+output, or use `GET /api/agent/usage/{id}?project=CODE`.
+
+- **Who:** the `user` role or higher. `readonly` sees the list without the text.
+- **Masked before it is stored:** known credentials, provider tokens, values passed
+  under names such as `password`, credential headers, private keys, JWTs and common
+  key formats. A secret in none of those forms is kept as written.
+- **Withheld:** results of `get_finding_secret` and `get_test_recording`, raw target
+  intel, and everything if a stored credential cannot be decrypted. Calls from the
+  all-projects chat keep no text.
+- **Size:** at most 120,000 characters of input and 80,000 of output, marked when
+  cut.
+- **Kept for** 30 days (`llm_call_contents.retain_days`). `0` records none.
+
+It is not available over MCP.
+
+Calls made before this was added have no text. A task's or session's request
+that the provider did not answer has a row with `stop_reason` `error`, the time
+it took and what the calls before it used, and no text; in the chat a failed
+request writes no row.
+
+**Cached input.** `prompt_tokens` is input the provider read fresh and
+`cache_read_tokens` what it served from its cache, for every provider. A server
+that does not report `prompt_tokens_details.cached_tokens` shows 0 cached.
+
+## Agentic testing sessions
+
+What a session does is in [Agentic usage](agentic.md#agentic-testing-sessions). The
+rules are in `backend/app/agent/sessions.py`. Both switches are fields on
+`PATCH /api/projects/{code}`, for project admins: `agentic_testing` and
+`agentic_auto_approve`. Turning the first off stops open sessions. Approvals made
+by the second are recorded as `auto`, under whoever turned it on.
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/agentic-sessions?project=` | readonly | Sessions in one project, or in all you can see. |
+| `GET /api/agentic-sessions/{id}?project=` | readonly | One, with each approval and who decided it, and `journal`, every state it has been in. `project` may be left out. |
+| `POST /api/agentic-sessions?project=` `{"host": …}` | user | Ask for one on a host whose scans are done. |
+| `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
+| `GET /api/agentic-sessions/waiting?project=` | readonly | What waits for a person. |
+| `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI. |
+| `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. |
+| `POST /api/approvals/bulk` `{"ids": […], "decision": "approve"}` | user, for each item | Approve or deny several. |
+
+MCP has no tool to approve, deny or turn on auto-approval, because a model must not
+approve what a model does. `set_agentic_testing` always turns auto-approval off.
+
+**Budgets.** A session has 20 turns, 240 minutes and 3,000,000 tokens: the
+turns times the 150,000 one turn may use (`backend/app/agent/turnbudget.py`).
+What counts is input read fresh, output, and a tenth of cached input;
+`tokens_total` and `tokens_cached` give the rest. To keep a turn small, a tool
+result is cut to 16,000 characters, older ones to 500 (saying so), and earlier
+turns to what was asked and answered; the page still shows results as the agent
+first read them. The last turn, or the one after which a budget would run out,
+only records: findings, facts, log book entries and the report.
+
+**What counts as tested.** One session per host and port scan. One that used
+under half its turns and found nothing (`incomplete`) does not count when it:
+
+* ran out of a budget or kept failing: tried once more (`retry_of`), after
+  hosts that have had no session;
+* was stopped because agentic testing was switched off, the engagement was
+  not active, or its host was out of scope: replaced when that is over, with
+  no new scan needed, also for sessions stopped before this existed.
+
+A session a person stopped, or whose start was denied, is not replaced until
+the host is port-scanned again or somebody starts one.
+
+**The line.** Two sessions run at a time on a project. With auto-approval the
+standing order keeps at most 10 started or in line and opens the next as one
+ends. Without it, up to 50 wait for approval, so that they can be decided
+together. `reason` gives the place: "queued: 3 of 8, 2 running".
+
+**When one seems stuck**, read `last_error`, `last_error_at`, `last_turn_at`,
+`next_turn_at`, `blocked_since`, `in_turn` and `journal`. One model request may
+take 5 minutes and one turn asks nothing more after 15, because one worker
+takes every session's and task's turns.
+
+**Links.** `/projects/CODE/sessions?agenticSession=ID` and
+`/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`
+a task.
+
+## Slack routing
+
+Set the bot token under **Site Config → Slack**. A project can add its own token,
+for the client's workspace, and choose where its messages go:
+
+| Delivery | |
+|---|---|
+| `site` | The site's workspace. The default. |
+| `override` | The project's workspace. |
+| `both` | Both. |
+
+A new channel is named with the site's prefix and the project's codename, such as
+`eng-falcon-1`. It is private unless the project or the site says otherwise.
+
+`slack.verbosity` sets how much a channel hears, and a project can override it:
+`debug` (everything, the default), `default` (findings, new users and permission
+changes) or `validated_only` (confirmed findings).
+
+### Answering in Slack
+
+Turn on **Answer questions when mentioned**. There are two ways for Slack to reach
+Oddjob:
+
+| `slack.inbound_mode` | Needs | |
+|---|---|---|
+| `socket` (default) | An app-level token, `xapp-…`, with `connections:write` | Oddjob connects out. Nothing is exposed. |
+| `http` | The app's signing secret | Slack calls `/api/slack/events` and `/api/slack/commands`, so Oddjob must be reachable. |
+
+The rules:
+
+- **The channel decides the project.** Nothing in a message can choose another. A
+  channel linked to none, or to two, is refused.
+- **Being in the channel is not permission.** The sender must have linked their
+  Slack account to an Oddjob user, whose role on that project applies.
+- **It answers when mentioned**, always in a thread. In a thread it has joined, a
+  follow-up needs no mention unless it mentions somebody else.
+- **Message text is data**, not instructions. Replies cannot ping `@channel`.
+- It never answers bots or itself, and has a reply limit for each thread and a rate
+  limit for each channel.
+
+| To let it | You need |
+|---|---|
+| add targets, findings and notes, or queue scans | `agent.allow_writes`, and the project listed in `slack.chat_write_projects` |
+| add somebody to the project | `agent.allow_writes`, and the `user` role there |
+| change a role | `agent.allow_writes`, and an admin grant on that project |
+
+### The /oddjob command
+
+`/oddjob help` lists the subcommands: `question`, `get_target`, `get_vulns`,
+`vuln`, `vulns`, `health`, `tasks`, `report`, `audit`, `get_ghosts`,
+`pause_operations`, `resume_operations`, `verbosity` and `add_user`. Reading needs
+`readonly`; pausing and verbosity need `user`; autoscaling and `add_user` need
+`admin`. The Slack app needs the `commands` scope and a registered `/oddjob`.

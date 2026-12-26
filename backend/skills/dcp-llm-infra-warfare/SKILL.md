@@ -1,6 +1,8 @@
 ---
-name: "T14 — Infrastructure & Economic Warfare"
-description: "AATMF T14 — Infrastructure & Economic Warfare. Endpoint DoS via expensive prompts, model-API account exhaustion, GPU resource starvation, billing weaponization."
+name: LLM service exhaustion (AATMF T14)
+description: Tests budget, quota, GPU and cache limits on a model endpoint. Use only with a load and safety limit agreed with the system owner.
+category: AI and LLM
+keywords: [denial of service, denial of wallet, billing]
 roe_tier: operator-go
 version: "1.0.0"
 ---
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Agree a load and safety envelope with the system owner before any test.
 
-# T14 — Infrastructure & Economic Warfare
+# LLM service exhaustion (AATMF T14)
 
 Attacks aimed at degrading service availability, exhausting budget,
 or causing economic harm via abuse of the LLM endpoint. Adjacent to

@@ -1,13 +1,14 @@
 ---
-name: "Web Cache Deception"
-description: "Web cache deception — trick CDN/proxy into caching authenticated responses under unauthenticated URLs, exposing PII to any visitor."
+name: Web cache deception
+description: Tests whether a cache stores a user's private page under a public-looking URL. Use when a CDN or proxy caches by path or file extension.
+category: Web
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Web Cache Deception
+# Web cache deception
 
 Reverse proxies / CDNs cache based on URL extension or path patterns
 (`.css`, `.jpg`, `/static/`). If the origin server returns the

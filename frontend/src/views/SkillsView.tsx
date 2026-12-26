@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react'
 import {
   Alert, Box, Button, Checkbox, Chip, Dialog,
   DialogActions, DialogContent, DialogTitle, FormControlLabel, List, ListItemButton,
-  Link, ListItemText, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography,
+  ListItemText, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { NameCell, WrapCell } from '../components/NameCell'
 import type { ColumnDef } from '../lib/columns'
 import { req, ApiError, type SkillRow, type SkillDetail, type SkillStats } from '../lib/api'
 import { neon, TAB_SX } from '../theme'
@@ -32,31 +33,37 @@ export function SkillsView({ siteAdmin, project }: {
     queryFn: () => req<SkillStats>('/api/skills/stats') })
   const refresh = () => Promise.all(['skills', 'skill-stats', 'skill'].map(
     (key) => qc.invalidateQueries({ queryKey: [key] })))
-  const term = q.trim().toLowerCase()
+  const words = useMemo(() => q.toLowerCase().split(/\s+/).filter(Boolean), [q])
+  const names = useMemo(() => new Map(list.data?.items.map((s) => [s.slug, s.name])),
+    [list.data])
   const rows = useMemo(() => {
     const counts = new Map(stats.data?.ranking.map((r) => [r.slug, r.calls]))
     return (list.data?.items ?? [])
-      .filter((s) => `${s.slug} ${s.name} ${s.description} ${s.triggers.join(' ')}`
-        .toLowerCase().includes(term))
-      .map((s) => ({ ...s, id: s.slug, tier: s.roe_tier ?? '',
+      // Every word, anywhere: what the server and the agent's search do.
+      .filter((s) => {
+        const text = [s.slug, s.name, s.category, s.description, ...s.triggers,
+          ...s.keywords].join(' ').toLowerCase()
+        return words.every((w) => text.includes(w))
+      })
+      .map((s) => ({ ...s, id: s.slug, category: s.category || 'Custom', tier: s.roe_tier ?? '',
         tasks: s.ghost_tasks.join(', '), matches: s.triggers.join(', '),
         source: s.custom ? 'custom' : 'built-in',
         loads: s.for_agent && s.for_mcp ? 'agent, MCP'
           : s.for_agent ? 'agent' : s.for_mcp ? 'MCP' : 'neither',
         calls: counts.get(s.slug) ?? 0 }))
-  }, [list.data, stats.data, term])
+  }, [list.data, stats.data, words])
+  const categories = useMemo(() => [...new Set(list.data?.items.map(
+    (s) => s.category || 'Custom'))].sort(), [list.data])
   const columns = useMemo<ColumnDef[]>(() => [
-    { field: 'name', headerName: 'Skill', flex: 1, minWidth: 220,
-      // A button, so a keyboard reaches what the row click does.
+    { field: 'name', headerName: 'Skill', flex: 1, minWidth: 240,
+      filterValue: (s) => [s.name, s.slug],
       renderCell: ({ row: s }) => (
-        <Link component="button" underline="hover" onClick={(e) => {
-          e.stopPropagation(); setOpen(s.slug)
-        }} sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
-                 whiteSpace: 'nowrap', textAlign: 'left', color: neon.cyan, font: 'inherit' }}>
-          {s.name}
-        </Link>
+        <NameCell name={s.name} id={s.slug} onOpen={() => setOpen(s.slug)} />
       ) },
-    { field: 'description', headerName: 'Description', flex: 3, minWidth: 320 },
+    { field: 'category', headerName: 'Category', width: 170, type: 'singleSelect',
+      valueOptions: categories, renderCell: ({ value }) => <WrapCell text={value} /> },
+    { field: 'description', headerName: 'Description', flex: 3, minWidth: 340,
+      renderCell: ({ value }) => <WrapCell text={value} /> },
     { field: 'tier', headerName: 'Tier', width: 120 },
     { field: 'tasks', headerName: 'Ghost tasks', width: 170 },
     { field: 'matches', headerName: 'Triggers', width: 200 },
@@ -64,7 +71,7 @@ export function SkillsView({ siteAdmin, project }: {
     { field: 'loads', headerName: 'Loadable by', width: 120 },
     ...(siteAdmin ? [{ field: 'calls', headerName: 'Calls', width: 90,
                        type: 'number' as const }] : []),
-  ], [siteAdmin])
+  ], [siteAdmin, categories])
 
   return (
     <Stack sx={{ flex: 1, minHeight: 0 }}>
@@ -107,7 +114,7 @@ export function SkillsView({ siteAdmin, project }: {
       ) : (
         <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
           {list.error && <Alert severity="error">{why(list.error)}</Alert>}
-          {stats.data && <Calls data={stats.data} onOpen={setOpen} />}
+          {stats.data && <Calls data={stats.data} names={names} onOpen={setOpen} />}
         </Box>
       )}
       {open && <SkillDialog slug={open} row={list.data?.items.find((s) => s.slug === open)}
@@ -121,7 +128,10 @@ export function SkillsView({ siteAdmin, project }: {
   )
 }
 
-function Calls({ data, onOpen }: { data: SkillStats; onOpen: (slug: string) => void }) {
+function Calls({ data, names, onOpen }: {
+  data: SkillStats; names: Map<string, string>; onOpen: (slug: string) => void
+}) {
+  const label = (slug: string) => names.get(slug) ?? slug
   const section = (title: string, rows: { key: string; main: string; sub?: string;
     slug?: string }[], empty: string) => (
     <Box>
@@ -141,15 +151,15 @@ function Calls({ data, onOpen }: { data: SkillStats; onOpen: (slug: string) => v
     <Box sx={{ display: 'grid', gap: 2,
                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
       {section('Call ranking', data.ranking.map((r) => ({ key: r.slug, slug: r.slug,
-        main: `${r.slug} — ${r.calls}`, sub: `last ${new Date(r.last).toLocaleString()}` })),
+        main: `${label(r.slug)}: ${r.calls}`, sub: `last ${new Date(r.last).toLocaleString()}` })),
         'No calls recorded yet.')}
       {section('Recent calls', data.recent.map((r, i) => ({ key: `${i}`,
-        slug: r.found ? r.slug : undefined, main: r.slug,
+        slug: r.found ? r.slug : undefined, main: label(r.slug),
         sub: [new Date(r.at).toLocaleString(), r.via, r.project, r.found ? '' : 'missing']
           .filter(Boolean).join(' · ') })), 'No records yet.')}
       {section('Missing skills asked for', data.missed.map((m) => ({ key: m.slug,
-        main: `${m.slug} — ${m.calls}` })), 'None.')}
-      {section('Never used', data.unused.map((s) => ({ key: s, slug: s, main: s })),
+        main: `${m.slug}: ${m.calls}` })), 'None.')}
+      {section('Never used', data.unused.map((s) => ({ key: s, slug: s, main: label(s) })),
         'All skills have been called.')}
     </Box>
   )
@@ -191,7 +201,13 @@ function SkillDialog({ slug, row, siteAdmin, project, onClose, onChanged }: {
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="lg">
-      <DialogTitle>{s?.name ?? slug}</DialogTitle>
+      <DialogTitle>
+        {s?.name ?? slug}
+        <Typography variant="caption" component="div" sx={{ color: neon.muted }}>
+          {s?.category || 'Custom'} · <Box component="span"
+            sx={{ fontFamily: `'Share Tech Mono', monospace` }}>{slug}</Box>
+        </Typography>
+      </DialogTitle>
       <DialogContent dividers>
         {failed && <Alert severity="error" sx={{ mb: 1 }}>{why(failed)}</Alert>}
         <Typography variant="body2" sx={{ mb: 1 }}>{s?.description}</Typography>
@@ -284,17 +300,18 @@ const lines = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolea
 function CreateDialog({ onClose, onDone }: {
   onClose: () => void; onDone: (slug: string) => void
 }) {
-  const [v, set] = useState({ slug: '', description: '', tier: '', tasks: '',
+  const [v, set] = useState({ slug: '', name: '', category: '', description: '', tier: '', tasks: '',
                               triggers: '', body: '' })
   const create = useMutation({
     mutationFn: () => {
       // JSON strings and arrays are valid YAML, so nothing typed can break the header.
-      const head = [`name: ${JSON.stringify(v.slug)}`,
+      const head = [`name: ${JSON.stringify(v.name)}`,
         `description: ${JSON.stringify(v.description)}`,
+        v.category.trim() && `category: ${JSON.stringify(v.category.trim())}`,
         v.tier && `roe_tier: ${v.tier}`,
         `ghost_tasks: ${JSON.stringify(lines(v.tasks))}`,
         `triggers: ${JSON.stringify(lines(v.triggers))}`].filter(Boolean).join('\n')
-      const body = v.body.trim() || `# ${v.slug}\n\n## Identify\n\n## Verify\n\n## Report`
+      const body = v.body.trim() || `# ${v.name}\n\n## Identify\n\n## Verify\n\n## Report`
       return put(`${at(v.slug)}?create=true`, { files: { 'SKILL.md': `---\n${head}\n---\n\n${body}\n` } })
     },
     onSuccess: () => onDone(v.slug) })
@@ -308,7 +325,9 @@ function CreateDialog({ onClose, onDone }: {
       <DialogContent dividers>
         <Stack spacing={1.5}>
           {create.error && <Alert severity="error">{why(create.error)}</Alert>}
-          {field('slug', 'Name', 'Lowercase letters, digits and hyphens, 1–64 characters')}
+          {field('name', 'Name', 'Plain words, e.g. Exposed admin panels')}
+          {field('slug', 'ID', 'Lowercase letters, digits and hyphens, 1–64 characters. It cannot change later')}
+          {field('category', 'Category', 'Optional, e.g. Web')}
           {field('description', 'Description', 'What this skill does and when to use it', 2)}
           <TextField select size="small" label="Tier" value={v.tier}
             onChange={(e) => set({ ...v, tier: e.target.value })}>
@@ -325,7 +344,7 @@ function CreateDialog({ onClose, onDone }: {
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="contained" onClick={() => create.mutate()}
-          disabled={!SLUG.test(v.slug) || !v.description.trim() || create.isPending}>
+          disabled={!SLUG.test(v.slug) || !v.name.trim() || !v.description.trim() || create.isPending}>
           Create
         </Button>
       </DialogActions>
@@ -359,9 +378,9 @@ function UploadDialog({ file, onClose, onDone }: {
       <DialogContent dividers>
         <Stack spacing={1.5}>
           {send.error && <Alert severity="error">{why(send.error)}</Alert>}
-          <TextField size="small" label="Name" value={slug}
+          <TextField size="small" label="ID" value={slug}
             onChange={(e) => setSlug(e.target.value)} />
-          <FormControlLabel label="Overwrite a custom skill of the same name"
+          <FormControlLabel label="Overwrite a custom skill with the same ID"
             control={<Checkbox checked={overwrite}
               onChange={(e) => setOverwrite(e.target.checked)} />} />
         </Stack>

@@ -75,8 +75,8 @@ function Unrecorded({ why }: { why: string }) {
 /** One row of the single table: a host, a file, or a secret.
  *
  *  Three shapes in one list rather than three tables or a grid with
- *  master-detail. The MIT DataGrid cannot do master-detail at all
- *  (see CLAUDE.md), so expansion is done here and the grid is handed
+ *  master-detail. The MIT DataGrid cannot do master-detail
+ *  at all, so expansion is done here and the grid is handed
  *  one finished page of rows — which is the same arrangement paging,
  *  sorting and filtering already use in this codebase.
  */

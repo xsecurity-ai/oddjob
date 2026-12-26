@@ -1,6 +1,8 @@
 ---
-name: "NTLM Relay Deep Dive"
-description: "NTLM relay deep-dive — `ntlmrelayx` configuration matrix (SMB, LDAP, LDAPS, HTTP, RPC, IMAP, MSSQL), SMB-signing bypass, target selection (DC for DCSync, ADCS for cert, LAPS reader for cleartext), session relay vs cracking trade-off, multi-relay (forward auth from one victim to many)."
+name: NTLM relay attacks
+description: Relays captured NTLM authentication to LDAP, AD CS, SMB or MSSQL with ntlmrelayx. Use when signing is off on a target and relaying is approved.
+category: Active Directory
+keywords: [SMB signing, LDAPS, RPC, IMAP, DCSync, ADCS, LAPS, Active Directory]
 triggers:
   - "port:445"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# NTLM Relay Deep Dive
+# NTLM relay attacks
 
 You've got NTLM authentication arriving at attacker (via Responder, ARP poison, coercion, mDNS, WPAD). Relay it to a target that grants you something useful.
 
