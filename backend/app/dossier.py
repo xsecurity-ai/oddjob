@@ -44,12 +44,14 @@ from .models import (
     Poc,
     Service,
     Target,
+    TargetAddress,
     TargetCredential,
     TargetWafObservation,
     TestAccount,
     TestAccountSecret,
     Vuln,
     WebAddress,
+    target_address_links,
 )
 from .scopegate import as_host, task_hosts
 from .targetshare import in_projects, projects_of
@@ -90,8 +92,9 @@ class _Cleaner:
         return self(value, n)
 
 
-async def _cleaner(session: AsyncSession, target: Target,
-                   vuln_ids: list[int]) -> _Cleaner:
+async def cleaner(session: AsyncSession, target: Target) -> _Cleaner:
+    """What may be said about `target`: every secret any project holding it
+    has stored is replaced, whichever host that secret was found on."""
     from . import credseal, secretcrypto
     from .agent import missionscrub
 
@@ -100,14 +103,16 @@ async def _cleaner(session: AsyncSession, target: Target,
     withhold = False
     for pid in pids:
         found.update(await missionscrub.stored(session, pid))
-    if vuln_ids:
-        rows = (await session.execute(select(FindingSecret).where(
-            FindingSecret.vuln_id.in_(vuln_ids)))).scalars().all()
-        for row in rows:
-            try:
-                found |= redact.forms(secretcrypto.reveal(row), "", "token")
-            except Exception:                            # noqa: BLE001
-                withhold = True
+    rows = (await session.execute(
+        select(FindingSecret)
+        .join(Vuln, Vuln.id == FindingSecret.vuln_id)
+        .join(Target, Target.id == Vuln.target_id)
+        .where(in_projects(pids)))).scalars().all()
+    for row in rows:
+        try:
+            found |= redact.forms(secretcrypto.reveal(row), "", "token")
+        except Exception:                                # noqa: BLE001
+            withhold = True
     rows = (await session.execute(
         select(TestAccountSecret)
         .join(TestAccount, TestAccount.id == TestAccountSecret.account_id)
@@ -373,9 +378,7 @@ async def build(session: AsyncSession, target: Target,
     if not pids:
         return ""
     max_chars = max(500, min(int(max_chars), MAX_CHARS))
-    ids = list((await session.execute(select(Vuln.id).where(
-        Vuln.target_id == target.id))).scalars().all())
-    c = await _cleaner(session, target, ids)
+    c = await cleaner(session, target)
     text = INTRO
     for name, heading, builder, share in SECTIONS:
         if name in set(skip):
@@ -420,7 +423,12 @@ def _words(text: str) -> list[str]:
     """The names and addresses that could be in `text`, lowercased, in order."""
     out: dict[str, None] = {}
     for token in _TOKEN.findall(text or ""):
-        word = token.strip(".:-").lower() if not token.startswith("::") else token.lower()
+        word = token.strip(".-").lower()
+        # A single colon at either end is punctuation; "::" is an address.
+        if word.endswith(":") and not word.endswith("::"):
+            word = word[:-1].rstrip(".-")
+        if word.startswith(":") and not word.startswith("::"):
+            word = word[1:].lstrip(".-")
         if word.count(":") == 1:                # name:port, or a "label:" prefix
             word = word.split(":", 1)[0]
         if word:
@@ -428,17 +436,42 @@ def _words(text: str) -> list[str]:
     return list(out)
 
 
+async def resolve(session: AsyncSession, words: Iterable[str], where=None,
+                  limit: int = 3) -> list[Target]:
+    """Targets known by any of `words` -- primary name, recorded address or
+    alias -- in the order of the words. `where` is the caller's scope. A word
+    that is some target's primary name means that target only."""
+    words = list(dict.fromkeys(w.lower() for w in words if w))[:200]
+    if not words:
+        return []
+    held = (select(target_address_links.c.target_id)
+            .join(TargetAddress,
+                  TargetAddress.id == target_address_links.c.address_id)
+            .where(func.lower(TargetAddress.address).in_(words)))
+    aliased = [func.strpos(func.lower(Target.hostnames), json.dumps(w)) > 0
+               for w in [w for w in words if "." in w][:50]]
+    stmt = select(Target).where(or_(func.lower(Target.host).in_(words),
+                                    Target.id.in_(held), *aliased))
+    if where is not None:
+        stmt = stmt.where(where)
+    rows = (await session.execute(
+        stmt.order_by(Target.id).limit(500))).scalars().all()
+    out: dict[int, Target] = {}
+    for w in words:
+        hits = ([t for t in rows if t.host.lower() == w]
+                or [t for t in rows if w in _names(t)])
+        out.update((t.id, t) for t in hits)
+    return list(out.values())[:limit]
+
+
 async def mentioned(session: AsyncSession, text: str, project_ids: Iterable[int] | None,
                     limit: int = 3) -> list[Target]:
     """Targets named in a message or goal, in the order they appear."""
-    words = [w for w in _words(text) if "." in w or ":" in w][:200]
-    if not words or (project_ids is not None and not list(project_ids)):
-        return []
-    stmt = select(Target).where(Target.host.in_(words))
-    if project_ids is not None:
-        stmt = stmt.where(in_projects(list(project_ids)))
-    rows = (await session.execute(stmt)).scalars().all()
-    return sorted(rows, key=lambda t: words.index(t.host.lower()))[:limit]
+    words = [w for w in _words(text) if "." in w or ":" in w]
+    if project_ids is None:
+        return await resolve(session, words, limit=limit)
+    pids = list(project_ids)
+    return await resolve(session, words, in_projects(pids), limit) if pids else []
 
 
 async def preload(session: AsyncSession, text: str, project_ids: Iterable[int] | None,

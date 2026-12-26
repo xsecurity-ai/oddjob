@@ -262,6 +262,7 @@ async def _turn(mission_id: int, token: str) -> None:
         provider, ptoken, model, _src, base_url, cfg = chain[0]
         if not (base_url if provider == "local" else ptoken):
             finish(m, "failed", "no model is configured for this project")
+            await writeback.mission_ended(s, m)
             await s.commit()
             return
         steps = max(1, min(int(cfg.get("agent.max_steps") or 12), 50))
@@ -270,6 +271,7 @@ async def _turn(mission_id: int, token: str) -> None:
             verdict = budget.assess(await usage_totals(s, project_id=pr.id))
             if not verdict.may_start:
                 finish(m, "exhausted", verdict.reason)
+                await writeback.mission_ended(s, m)
                 await cancel_queued(s, m.id)
                 await s.commit()
                 return
@@ -391,7 +393,7 @@ async def _turn(mission_id: int, token: str) -> None:
             return
         live = m.status in missionctx.ACTIVE
         # Kept on the hosts themselves, so a later turn's end can find them.
-        await writeback.mission_touched(s, m, sorted(touched), secrets)
+        await writeback.mission_touched(s, m, sorted(touched))
         if reply is None:
             m.errors += 1
             if live:
@@ -403,7 +405,7 @@ async def _turn(mission_id: int, token: str) -> None:
             else:
                 await cancel_queued(s, m.id)
             if m.status not in missionctx.ACTIVE:
-                await writeback.mission_ended(s, m, secrets)
+                await writeback.mission_ended(s, m)
             await s.commit()
             return
 
@@ -432,10 +434,11 @@ async def _turn(mission_id: int, token: str) -> None:
         m.errors, m.in_turn, m.last_turn_at = 0, False, started
         if not live:
             await cancel_queued(s, m.id)      # stopped while the turn ran
+            await writeback.mission_ended(s, m)
         elif "report" in done:
             m.report = done["report"]
             finish(m, "done", "the agent reported the goal complete")
-            await writeback.mission_ended(s, m, secrets)
+            await writeback.mission_ended(s, m)
             await cancel_queued(s, m.id)
         else:
             m.next_run_at = _now()
@@ -450,7 +453,7 @@ async def _turn(mission_id: int, token: str) -> None:
                     finish(m, "stopped", "two turns in a row did nothing and "
                                          "left nothing to wait for")
             if m.status not in missionctx.ACTIVE:
-                await writeback.mission_ended(s, m, secrets)
+                await writeback.mission_ended(s, m)
         await s.commit()
 
 
@@ -476,6 +479,7 @@ async def run_one() -> bool:
                 m.next_run_at = _now() + timedelta(seconds=ERROR_SLEEP * m.errors)
                 if m.errors >= MAX_ERRORS:
                     finish(m, "failed", "the mission kept failing; see the server log")
+                    await writeback.mission_ended(s, m)
                     await cancel_queued(s, m.id)
                 await s.commit()
     finally:

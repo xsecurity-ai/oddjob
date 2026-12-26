@@ -285,16 +285,19 @@ def _with_record(tool: Tool, session, visible, tscoped, user, supplied,
     async def call(**args):
         with writeback.acting(f"assistant({user.username})"):
             out = await inner(**args)
-        if not isinstance(out, dict) or tool.name == "target_dossier":
+        if not isinstance(out, dict):
             return out
         room = min(RECORDS_PER_CALL, RECORDS_PER_TURN - len(supplied))
         try:
             names, ids = await _touched(session, visible, args)
             if not names and not ids:
                 return out
-            found = (await session.execute(select(Target).where(
-                tscoped(), or_(Target.host.in_(names), Target.id.in_(ids)))
-                .order_by(Target.id).limit(50))).scalars().all()
+            found = await dossier.resolve(session, names, tscoped(), limit=50)
+            if ids:
+                found += (await session.execute(select(Target).where(
+                    tscoped(), Target.id.in_(ids),
+                    Target.id.not_in([t.id for t in found]))
+                    .order_by(Target.id).limit(50))).scalars().all()
             if touched is not None:
                 touched.update(t.id for t in found)
             rows = [t for t in found if t.id not in supplied][:max(room, 0)]
@@ -712,7 +715,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         }
 
     async def target_dossier(host: str, max_chars: int = dossier.MAX_CHARS) -> dict:
-        t = await _target(host)
+        t = await _target(host) or next(iter(await dossier.resolve(
+            session, [as_host(host) or host.strip()], tscoped(), limit=1)), None)
         if t is None:
             return {"error": f"no target {host!r} in scope"}
         supplied.add(t.id)
