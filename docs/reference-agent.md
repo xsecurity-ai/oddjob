@@ -49,6 +49,54 @@ It has a size limit, credentials are withheld, and it is marked as data from the
 target. MCP clients read it with `target_dossier`, or from
 `GET /api/targets/{project}/{host}/dossier`.
 
+### Tools and agents at a glance
+
+**AI → Tools** has three tabs.
+
+- **Tools**: every tool, who can use it, and a switch to turn it off for the whole
+  site. A tool that is off is offered to no agent and refused to MCP clients. The
+  page and the HTTP API keep working. Site admins also see how often each was called
+  in the last 30 days, and by which agent. Only daily counts are kept: no arguments,
+  projects or people. Errors are counted for the built-in agents, not for MCP.
+- **Agents**: the assistant, the unattended runs and the background writers, with
+  what each is for, its model and limits, whether it is on and where that is set.
+  Site admins see its model calls and tokens too.
+
+- **MCP servers**: tools of servers outside Oddjob. See
+  [External MCP servers](#external-mcp-servers).
+
+A tool cannot be written in the page: that would run code on the server. Add a
+[skill](reference.md) for a way of working, or a script PoC for something to run
+from a Ghost.
+
+### External MCP servers
+
+An agent can be given the tools of somebody else's MCP server. What it passes to
+them leaves Oddjob, so several people's decisions stand in between:
+
+1. A site admin adds the server under **AI → Tools → MCP servers**: a name, an
+   `https://` address and, if it needs one, a key. It starts off. Oddjob never starts
+   a server from a command.
+2. **Read tools** connects and lists what it offers. Oddjob keeps that list. A tool
+   that is new or changed at a later read waits for approval again.
+3. The site admin switches the server on, and chooses who may use it: the assistant,
+   the Slack assistant or AI Tasks. Agentic testing sessions never can.
+4. An admin of each project allows it for that project. Until then none of the
+   project's data goes there.
+
+Every call waits for a person unless a site admin turns **Require Approval** off for
+that tool, or auto-approve is on for the chat. A call that names a host outside the
+project's scope is refused. Each call is audited by tool and server, without its
+arguments. What a server answers is marked as untrusted, and only its text is kept.
+
+The key is stored like the other secrets, encrypted when `ODDJOB_SECRET_ENC_KEY` is
+set, and is never shown again. Moving a server to another host removes its key, its
+tools and every project's permission.
+
+A server on an internal address is refused. To allow one, set its network in the
+environment, for example `ODDJOB_MCP_NETWORKS=192.0.2.0/28`. A server given by an
+address in such a network may also use `http://`.
+
 ### Writing remediation automatically
 
 With a provider set, a background worker writes remediation for findings that have
@@ -203,3 +251,28 @@ The rules:
 `pause_operations`, `resume_operations`, `verbosity` and `add_user`. Reading needs
 `readonly`; pausing and verbosity need `user`; autoscaling and `add_user` need
 `admin`. The Slack app needs the `commands` scope and a registered `/oddjob`.
+
+### Reports from Slack
+
+`/oddjob report` lists the report types. `/oddjob report <type> tp` drafts one from
+the confirmed findings; `all`, `severity>=high` or a list of ids picks others. The
+draft and its PDF arrive in a thread, where a reply in plain words saves a new
+revision and posts its PDF. Reply `file` for the PDF again, or `final` to mark the
+report for review. A person approves it in Oddjob: Slack cannot.
+`/oddjob report file <number>` posts a report that already exists.
+
+A report is only posted in the project's own channel, by the bot of the project's
+own workspace. A project with Slack off sends nothing. A revision with lint errors
+is not sent, as it cannot be downloaded.
+
+The PDF needs the `files:write` scope. Until the app has it, the draft still arrives
+and the thread says what is missing. A Slack workspace admin adds it once:
+
+1. Open the app at `api.slack.com/apps`, then **OAuth & Permissions**.
+2. Under **Bot Token Scopes**, add `files:write`.
+3. Select **Reinstall to Workspace** and allow it.
+4. If the **Bot User OAuth Token** changed, save the new one under **Site Config →
+   Slack**. People then confirm their Slack handle again.
+5. In a project's channel, run `/oddjob report file <number>`.
+
+Do the same for the app of each project that has its own Slack token.

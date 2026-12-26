@@ -92,6 +92,8 @@ LOOPS: tuple[Loop, ...] = (
          "Terminals left idle are closed"),
     Loop("nse_backlog", "Script output backlog", "background",
          "Stored nmap script output is read once at startup", once=True),
+    Loop("tool_stats", "Tool call counts", "background",
+         "Counts of tool calls are written for the Tools page"),
     Loop("stallwatch", "Event loop watchdog", "background",
          "Stalls of the server process are logged", "stallwatch:watchdog"),
 )

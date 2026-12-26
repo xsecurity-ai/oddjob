@@ -25,6 +25,7 @@ A Ghost's variables are in
 | `ODDJOB_SECRET` | generated | Signs sessions and seals cloud credentials. |
 | `ODDJOB_SECRET_FILE` | `backend/.secret` | Where a generated secret is kept. In the image, `/app/backend/data/.secret`. |
 | `ODDJOB_REPORT_KEY` | none | [Encryption key](configuration.md#encryption-keys). `ODDJOB_REPORT_KEY_VERSION` (`1`) numbers it. |
+| `ODDJOB_MCP_NETWORKS` | none | Internal networks, as CIDRs separated by commas, where an [external MCP server](reference-agent.md#external-mcp-servers) may be. |
 | `ODDJOB_SECRET_ENC_KEY` | none | [Encryption key](configuration.md#encryption-keys). |
 | `ODDJOB_TOKEN_TTL_HOURS` | `12` | How long a sign-in lasts. |
 | `ODDJOB_CORS` | the Vite dev server | Allowed browser origins, comma-separated. |

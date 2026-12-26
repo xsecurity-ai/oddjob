@@ -1,7 +1,8 @@
 """What a model can call here: the built-in agent's tools and the MCP server's.
 
     GET    /api/tools                 every tool, and whether it waits for a person
-    PATCH  /api/tools/{name}          change that (site admin, signed in)
+    GET    /api/tools/agents          the AI workers: role, model, limits, use
+    PATCH  /api/tools/{name}          change a tool's switches (site admin, signed in)
     POST   /api/tools/run             run a tool of app/tooldefs.py (the MCP server)
     POST   /api/tools/gate            may this call of another MCP tool run now?
     GET    /api/tools/approvals/{id}  what became of a call that had to wait
@@ -11,18 +12,29 @@ behind them.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, tooldefs, toolrun
-from ..agent import gate
+from .. import audit, tooldefs, toolrun, toolstats
+from ..agent import gate, roster
 from ..agent.tools import build
 from ..db import get_session, release
-from ..models import ROLE_ORDER, Approval, Project, Target, ToolPolicy, User, Vuln
+from ..models import (
+    ROLE_ORDER,
+    Approval,
+    Project,
+    Target,
+    ToolCallDay,
+    ToolPolicy,
+    User,
+    Vuln,
+    utcnow,
+)
 from ..security import (
     effective_role,
     get_current_user,
@@ -64,8 +76,9 @@ def catalog() -> list[dict]:
     # Building only declares the tools, so a placeholder project will do. Both
     # ways round: project writes exist only with a project in view, and
     # `create_project` only without one.
-    anywhere = build(None, None, None, True)
-    inside = build(None, SimpleNamespace(id=0, code=""), None, True, role="admin")
+    anywhere = build(None, None, None, True, every=True)
+    inside = build(None, SimpleNamespace(id=0, code=""), None, True, role="admin",
+                   every=True)
     rows = {t.name: {"name": t.name, "title": t.title, "summary": t.summary,
                      "agent": True, "mcp": [], "writes": t.writes,
                      "description": t.description, "args": _agent_args(t.schema)}
@@ -92,45 +105,98 @@ async def tools(user: User = Depends(get_current_user),
                 session: AsyncSession = Depends(get_session)):
     changed = await toolrun.policies(session)
     items = catalog()
+    admin = await is_site_admin_member(session, user.id)
+    sets = roster.tool_sets({r["name"] for r in items if r["agent"]})
+    calls = await _calls(session) if admin else {}
     for row in items:
         name = row["name"]
         row["approval_default"] = tooldefs.default_approval(name)
         row["require_approval"] = row["writes"] and changed.get(
             name, row["approval_default"])
-    return {"items": items,
-            "can_edit": await is_site_admin_member(session, user.id)}
+        row["enabled"] = not toolstats.is_off(name)
+        row["agents"] = [a.key for a in roster.AGENTS if name in sets.get(a.key, ())]
+        # Null for somebody who may not see them: not the same as none.
+        row["calls"] = calls.get(name, NO_CALLS) if admin else None
+    return {"items": items, "can_edit": admin, "days": roster.DAYS}
+
+
+NO_CALLS = {"total": 0, "failed": 0, "by": {}, "last": None}
+
+
+async def _calls(session: AsyncSession) -> dict[str, dict]:
+    """tool -> its calls in the last `roster.DAYS` days, by agent."""
+    await toolstats.flush(session)
+    out: dict[str, dict] = {}
+    for tool, agent, n, failed, last in (await session.execute(
+            select(ToolCallDay.tool, ToolCallDay.agent, func.sum(ToolCallDay.calls),
+                   func.sum(ToolCallDay.failed), func.max(ToolCallDay.day))
+            .where(ToolCallDay.day > utcnow().date() - timedelta(days=roster.DAYS))
+            .group_by(ToolCallDay.tool, ToolCallDay.agent))).all():
+        row = out.setdefault(tool, {"total": 0, "failed": 0, "by": {}, "last": last})
+        row["total"] += n
+        row["failed"] += failed
+        row["by"][agent] = n
+        row["last"] = max(row["last"], last)
+    return out
+
+
+@router.get("/agents")
+async def agents(user: User = Depends(get_current_user),
+                 session: AsyncSession = Depends(get_session)):
+    """Every AI worker: its job, model, limits and, for a site admin, its use."""
+    admin = await is_site_admin_member(session, user.id)
+    names = {r["name"] for r in catalog() if r["agent"]}
+    return {"items": await roster.roster(session, names, usage=admin),
+            "days": roster.DAYS}
 
 
 class PolicyIn(BaseModel):
-    require_approval: bool
+    require_approval: bool | None = None
+    enabled: bool | None = None
 
 
 @router.patch("/{name}")
 async def set_policy(name: str, body: PolicyIn,
                      user: User = Depends(require_person),
                      session: AsyncSession = Depends(get_session)):
-    """Whether calls of this tool wait for a person, on the whole site."""
+    """Whether this tool may be called at all, and whether its calls wait for a
+    person, on the whole site."""
     if not await is_site_admin_member(session, user.id):
-        raise HTTPException(403, "only a site admin can change Require Approval")
+        raise HTTPException(403, "only a site admin can change a tool")
     row = next((t for t in catalog() if t["name"] == name), None)
-    if row is None or not row["writes"]:
+    if row is None:
+        raise HTTPException(404, f"no tool {name!r}")
+    if body.require_approval is not None and not row["writes"]:
         raise HTTPException(404, f"no tool {name!r} that changes anything")
+    return await store_policy(session, user, name, body)
+
+
+async def store_policy(session: AsyncSession, user: User, name: str, body: PolicyIn) -> dict:
+    """Keep a site admin's answer about one tool. The caller checked both."""
     default = tooldefs.default_approval(name)
     policy = await session.get(ToolPolicy, name)
-    if body.require_approval == default:
+    approval = policy.require_approval if policy else default
+    enabled = policy.enabled if policy else True
+    for new, action, what in (
+            (body.require_approval, "tool.require_approval", "Require Approval switched"),
+            (body.enabled, "tool.enabled", "Switched")):
+        if new is not None:
+            await audit.record(session, "ui", action, user=user,
+                               detail=f"{what} {'on' if new else 'off'} for {name}")
+    approval = approval if body.require_approval is None else body.require_approval
+    enabled = enabled if body.enabled is None else body.enabled
+    if approval == default and enabled:
         if policy is not None:
             await session.delete(policy)
     elif policy is None:
-        session.add(ToolPolicy(name=name, require_approval=body.require_approval,
+        session.add(ToolPolicy(name=name, require_approval=approval, enabled=enabled,
                                updated_by_id=user.id))
     else:
-        policy.require_approval, policy.updated_by_id = body.require_approval, user.id
-    await audit.record(
-        session, "ui", "tool.require_approval", user=user,
-        detail=f"Require Approval switched "
-               f"{'on' if body.require_approval else 'off'} for {name}")
+        policy.require_approval, policy.enabled = approval, enabled
+        policy.updated_by_id = user.id
     await session.commit()
-    return {"name": name, "require_approval": body.require_approval,
+    await toolstats.refresh(session)
+    return {"name": name, "require_approval": approval, "enabled": enabled,
             "approval_default": default}
 
 
@@ -171,6 +237,8 @@ async def run_tool(body: CallIn, request: Request,
     op = tooldefs.BY_NAME.get(body.tool)
     if op is None or not op.mcp:
         raise HTTPException(404, f"no tool {body.tool!r}")
+    if toolstats.is_off(op.name):
+        return {"error": toolstats.OFF.format(name=op.name)}
     pr = await _project(session, user, body.project)
     if pr is None and (op.project_bound or body.project):
         raise HTTPException(404, f"no project {body.project!r}" if body.project
@@ -196,6 +264,8 @@ async def may_run(body: CallIn, request: Request,
     The route still applies the caller's role. Rules written for the built-in
     agent are not applied: they name that agent's arguments.
     """
+    if toolstats.is_off(body.tool):
+        return {"allow": False, "error": toolstats.OFF.format(name=body.tool)}
     pr = await _project(session, user, body.project)
     if pr is None and body.tool == "triage_findings":
         ids = body.args.get("ids") or []

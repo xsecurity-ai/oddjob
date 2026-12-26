@@ -93,6 +93,7 @@ COVERED = {
     "POST /api/ghosts/{agent_id}/proxy/grants": "create_proxy_grant",
     "DELETE /api/ghosts/{agent_id}/proxy/grants/{grant_id}": "revoke_proxy_grant",
     "POST /api/agentic-sessions": "start_agentic_session",
+    "POST /api/exploration/steps": "add_exploration_step",
     "POST /api/reports/draft": "report_create",
     "POST /api/reports": "report_push",
     "POST /api/reports/bulk/preview": "report_bulk_preview",
@@ -123,6 +124,11 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "PATCH /api/tools/{name}", "PATCH /api/auth/keys/{key_id}"),
     "Skips the wait between launches that failed, so a model could launch in a loop": (
         "POST /api/ghosts/cloud/autoscale-try",),
+    "Decides which outside servers a model may use, and what may be sent there": (
+        "POST /api/mcp-servers", "PATCH /api/mcp-servers/{server_id}",
+        "DELETE /api/mcp-servers/{server_id}", "POST /api/mcp-servers/{server_id}/check",
+        "PATCH /api/mcp-servers/{server_id}/tools/{name}",
+        "PUT /api/mcp-servers/{server_id}/allow"),
     "How the MCP server runs tools": ("POST /api/tools/run", "POST /api/tools/gate"),
     "A person's own sign-in and profile": (
         "POST /api/auth/setup", "POST /api/auth/login", "POST /api/auth/logout",
@@ -292,6 +298,10 @@ MATRIX = (
     ("Browser sessions", "list_browser_sessions", "", "", "", "close_browser_sessions"),
     ("Listeners and shells", "list_listeners list_shell_sessions", "", "",
      "edit_listener label_shell_session close_shell_session", "delete_listeners"),
+    ("Exploration graph", "list_untested_targets get_exploration_graph",
+     "get_exploration_step", "add_exploration_step link_exploration_steps", "", ""),
+    ("External MCP servers", "list_mcp_servers", "", "", "", ""),
+    ("AI threads", "list_ai_threads", "read_ai_threads", "", "", ""),
     ("Missions, agentic sessions", "list_missions list_agentic_sessions",
      "get_mission get_agentic_session", "start_agentic_session",
      "stop_mission stop_agentic_session", ""),

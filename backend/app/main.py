@@ -50,6 +50,7 @@ from .routers import (
     intel,
     logbook,
     magic,
+    mcpservers,
     meta,
     missions,
     overview,
@@ -657,6 +658,10 @@ async def lifespan(app: FastAPI):
     # to a client's host is never left open and unattended.
     from .shellwork import reap_idle_loop
     shell_reaper_task = workers.spawn("shell_reaper", reap_idle_loop())
+    from . import toolstats
+    async with _Sess() as s:
+        await toolstats.refresh(s)
+    tool_stats_task = workers.spawn("tool_stats", toolstats.loop())
 
     # A restart is the explanation for a lot of things an operator will
     # otherwise spend an hour on — a gap in the log, an agent that went
@@ -757,6 +762,7 @@ async def lifespan(app: FastAPI):
     nse_task.cancel()
     cloud_rotate_task.cancel()
     shell_reaper_task.cancel()
+    await toolstats.stop(tool_stats_task)
     await software_refresh.stop()
     await vendors.stop()
     await version_match.stop()
@@ -935,7 +941,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           services.router, findings.router, credentials.router, software.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, trash.router, skills.router, facts.router, overview.router,
-              toolcatalog.router,
+              toolcatalog.router, mcpservers.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router,

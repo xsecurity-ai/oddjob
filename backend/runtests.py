@@ -216,6 +216,7 @@ SUITES = [
     # Server + DB: the create/edit/delete tools on both surfaces, delete
     # confirmation, Require Approval and every switch that skips it.
     "tests/toolcrudtest.py",
+    "tests/toolstatstest.py",
     "tests/listpagingtest.py",
     # Server + DB: unattended missions, with the model faked in-process and
     # the server's own mission worker off so the suite drives it.

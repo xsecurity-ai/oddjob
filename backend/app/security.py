@@ -30,7 +30,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import holding
+from . import holding, toolstats
 from .db import get_session
 from .models import (
     ROLE_ORDER,
@@ -189,6 +189,8 @@ async def get_current_user(request: Request,
                 # than only the person who minted the key.
                 request.state.api_key_name = k.name
                 request.state.api_key_bypass = k.bypass_approvals
+                if why := toolstats.from_mcp(request.headers):
+                    raise HTTPException(403, why)
                 return u
             break
         raise HTTPException(401, "invalid or revoked api key")

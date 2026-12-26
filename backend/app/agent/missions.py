@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
-from .. import tooldefs
+from .. import mcpclient, tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
@@ -433,6 +433,8 @@ async def _turn(mission_id: int, token: str) -> None:
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
+        if not is_session:
+            tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else t for t in tools]
@@ -486,7 +488,7 @@ async def _turn(mission_id: int, token: str) -> None:
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=turbo, turbo_by_id=turbo_by,
-                                    user_id=owner_id)
+                                    user_id=owner_id, agent="mission")
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
@@ -500,7 +502,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 project_id=project_id, session_id=thread, hold=sessions.holds,
                 turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
                 auto_edit=_auto_edit,
-                sticky_denials=True, user_id=owner_id)
+                sticky_denials=True, user_id=owner_id, agent="session")
             # What was approved while it waited is run now, as it was asked.
             approved = []
             if not last:

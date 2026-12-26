@@ -209,6 +209,21 @@ class McpTool:
         return [n for n, p in self.params.items() if p["required"]]
 
 
+#: The tool a model called, and whether it has yet to make a request.
+_running: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "oddjob_mcp_tool", default=None)
+
+
+def _which() -> dict[str, str]:
+    """Tell the server which tool this request is for. The names of these
+    headers are in app/toolstats.py; the call is counted once."""
+    now = _running.get()
+    if now is None:
+        return {}
+    first, now[1] = now[1], False
+    return {"X-Oddjob-Tool": now[0]} | ({"X-Oddjob-Tool-Call": "1"} if first else {})
+
+
 #: Every tool this server exposes, keyed by name, in declaration order.
 #: This is the single list the table in docs/mcp.md and the drift test both read.
 MANIFEST: dict[str, McpTool] = {}
@@ -263,6 +278,7 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         # framed text would be a hole exactly the size of this feature.
         @functools.wraps(fn)
         async def framed(*args: Any, **kwargs: Any) -> str:
+            _running.set([rec.name, True])
             if writes and gated and (wait := await _waiting(rec, args, kwargs)):
                 return frame(_as_text(wait))
             return frame(_as_text(await fn(*args, **kwargs)))
@@ -307,17 +323,6 @@ def _as_text(result: Any) -> str:
 #: the reason when it reports coverage, so the reason has to be one you
 #: would still defend when it is read back to you.
 AGENT_ONLY: dict[str, str] = {
-    "add_exploration_step":
-        "Deliberately NOT here. The exploration graph's goal/intent layer "
-        "has no HTTP write door in this slice -- `routers/exploration.py` is "
-        "read-only, and the tool writes through `app/lineage.emit` in the "
-        "in-product agent's own transaction, not over the API every MCP tool "
-        "calls. `fact`/`finding` nodes, which an MCP client DOES create, are "
-        "born at the logbook and finding seams it already reaches "
-        "(add_logbook_entry, add_finding), so the graph fills from MCP too; "
-        "only the operator-objective layer is in-product for now. A public "
-        "create route and an MCP equivalent are a deliberate follow-up, not "
-        "an oversight.",
     "get_finding_secret":
         "Deliberately NOT here, for the reason `list_credentials` gives "
         "above and in the same words: this server serves a model whose "
@@ -1108,7 +1113,7 @@ async def _req(method: str, path: str, *, params: dict | None = None,
                                      verify=_tls_verify()) as c:
             r = await c.request(method, path, params=clean or None, json=json,
                                 headers={"Authorization": f"Bearer {_key()}",
-                                      "X-Oddjob-Origin": "agent"})
+                                         "X-Oddjob-Origin": "agent", **_which()})
     except httpx.TransportError as e:
         # Returned, not raised. An exception out of a tool handler took
         # the whole server process down with it, and the client saw only
@@ -2673,6 +2678,20 @@ async def bulk_import(project: str,
         "vulns": [{**v, "cvss_suggested": True} for v in vulns or []],
         "pocs": pocs or [],
     })
+
+
+@tool(title="Add exploration step", agent_equivalent="add_exploration_step", writes=True)
+async def add_exploration_step(project: str, kind: Literal["goal", "intent"], title: str,
+                               detail: str = "", host: str = "",
+                               parent_id: int | None = None) -> Any:
+    """Record a goal of the engagement, or an intent: one concrete thing worth
+    trying next. `host` ties an intent to a target; `parent_id` is the goal it
+    follows from. Facts and findings are not recorded here: they come from
+    add_logbook_entry and add_finding.
+    """
+    return await _req("POST", "/api/exploration/steps", params={"project": project}, json={
+        "kind": kind, "title": title, "detail": detail, "host": host,
+        "parent_id": parent_id})
 
 
 @tool(title="List import formats", agent_equivalent="import_formats")
