@@ -206,7 +206,7 @@ class McpTool:
 
 
 #: Every tool this server exposes, keyed by name, in declaration order.
-#: This is the single list the README table and the drift test both read.
+#: This is the single list the table in docs/mcp.md and the drift test both read.
 MANIFEST: dict[str, McpTool] = {}
 
 
@@ -3365,7 +3365,7 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
             "items": [{k: r.get(k) for k in fields} for r in keep]}
 
 
-@tool(agent_equivalent="ghost_task_summary")
+@tool(title="Count Ghost tasks", agent_equivalent="ghost_task_summary")
 async def ghost_task_summary(project: str, since: str | None = None,
                              until: str | None = None, time_field: str = "created",
                              kind: str | None = None,
@@ -3824,7 +3824,7 @@ async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
                               "direction": (direction or "").strip().lower()})
 
 
-@tool(title="Retry Ghost task", writes=True, agent_equivalent="retry_ghost_task")
+@tool(title="Release pinned Ghost task", writes=True, agent_equivalent="unpin_ghost_task")
 async def unpin_ghost_task(project: str, task_id: int) -> Any:
     """Return a QUEUED Ghost task to the project pool, so any Ghost can take it.
 
@@ -3837,7 +3837,7 @@ async def unpin_ghost_task(project: str, task_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True, agent_equivalent="retry_ghost_task")
+@tool(title="Retry Ghost task", writes=True, agent_equivalent="retry_ghost_task")
 async def retry_ghost_task(project: str, task_id: int) -> Any:
     """Put a FAILED Ghost task back in the queue.
 
@@ -4157,7 +4157,11 @@ async def _proxy_listener() -> dict[str, Any]:
     except Exception:
         detail = text[:300]
     if r.status_code == 200:
-        m = re.search(r"HTTPS\s+[^:\s\"]+:(\d+)", text)
+        # The HTTPS port is the TLS listener. What this reports is the
+        # SOCKS port, because the answers it feeds are socks5h ones. An
+        # older server has no such line and named the SOCKS port there.
+        m = (re.search(r"SOCKS5, through an SSH tunnel, is port (\d+)", text)
+             or re.search(r"HTTPS\s+[^:\s\"]+:(\d+)", text))
         return {"state": "on", "tls_connect": True,
                 "port": int(m.group(1)) if m else None}
     if r.status_code == 404 and "not enabled" in detail:

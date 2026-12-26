@@ -369,16 +369,22 @@ def build_report_tools(session, project, user, allow_writes, role):
              "creating any. Every selector is optional; an empty one means no restriction "
              "(all findings, any severity, all targets). False positive and verified benign "
              "findings never match. group_by: finding (one report each), target, or all.",
-             _obj(bulk_schema), report_bulk_preview, writes=True),
+             _obj(bulk_schema), report_bulk_preview, writes=True,
+             title="Preview bulk reports",
+             summary="Counts the reports a selection would make, without creating any."),
         Tool("report_bulk_create", "Create a report for everything a selection matches. "
              "Preview first. More than 10 reports needs confirm_count equal to the previewed "
              "count: tell the user the number and get their agreement before sending it. "
              "draft=true has the model write each one. A large batch runs in the "
              "background; follow it with report_bulk_status.",
              _obj({**bulk_schema, "confirm_count": {"type": "integer"}}),
-             report_bulk_create, writes=True),
+             report_bulk_create, writes=True,
+             title="Create bulk reports",
+             summary="Creates a report for everything the selected findings and targets."),
         Tool("report_bulk_status", "Progress of a background batch of reports.",
-             _obj({"job_id": {"type": "string"}}, ["job_id"]), report_bulk_status),
+             _obj({"job_id": {"type": "string"}}, ["job_id"]), report_bulk_status,
+             title="Check bulk report progress",
+             summary="Shows how far a background batch of reports has got."),
         Tool("report_push", "Push authored Markdown directly as an unapproved report. Read the "
              "pinned type context first. Link one or more targets in this project.",
              _obj({"pack_revision_id": {"type": "integer"}, "title": {"type": "string"},

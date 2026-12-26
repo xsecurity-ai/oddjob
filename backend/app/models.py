@@ -2244,7 +2244,7 @@ class WebAddress(Base, TimestampMixin):
     #:
     #: server_default again: a Python-side default emits `ADD COLUMN ...
     #: NOT NULL` with no DDL default, which no database accepts against a
-    #: populated table. Second time this has bitten; it is in the README.
+    #: populated table. Second time this has bitten; it is in CLAUDE.md.
     truncated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
     #: When the asset scanners last read this response body. NULL
