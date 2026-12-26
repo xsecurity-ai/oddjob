@@ -7,13 +7,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import targetshare
 from ..agent import missions
-from ..agent.missionctx import ACTIVE, _bare_target, writing
+from ..agent.missionctx import ACTIVE, _bare_target, writing_many
 from ..db import get_session
 from ..models import (
     AgentMission,
@@ -104,11 +104,11 @@ AUTOMATION = (
 DETAIL_ROWS = 200
 
 
-def _targets(task: AgentTask) -> list[str]:
+def _targets(args: str | None) -> list[str]:
     """The hosts a task names. Only bare ones: a retried or hand-edited task
     can carry a URL with a login in it, and this page is for every member."""
     try:
-        named = json.loads(task.args or "{}").get("targets") or []
+        named = json.loads(args or "{}").get("targets") or []
     except (ValueError, AttributeError):
         return []
     if isinstance(named, str):
@@ -116,30 +116,51 @@ def _targets(task: AgentTask) -> list[str]:
     return [t for t in named if t and _bare_target(t)]
 
 
-def _findings_of(pr: Project, mission_id: int):
-    return (select(Vuln.id, Vuln.title, Vuln.severity, Target.host)
-            .join(Target, Target.id == Vuln.target_id)
-            .where(Vuln.mission_id == mission_id, targetshare.in_project(pr.id)))
+#: A task a Ghost picked up, as against one still waiting or cancelled first.
+RAN = or_(AgentTask.started_at.is_not(None),
+          AgentTask.status.in_(("running", "done")))
+
+
+def _findings_of(pr: Project, *columns):
+    return (select(*columns).join(Target, Target.id == Vuln.target_id)
+            .where(targetshare.in_project(pr.id)))
+
+
+async def _out_many(session: AsyncSession, pr: Project,
+                    rows: list[AgentMission]) -> list[MissionOut]:
+    """Serialize a page of missions with a fixed number of queries."""
+    if not rows:
+        return []
+    ids = [m.id for m in rows]
+    scanned: dict[int, set[str]] = {}
+    # `args` alone: a task row also holds its whole output.
+    for mission_id, args in (await session.execute(
+            select(AgentTask.mission_id, AgentTask.args).where(
+                AgentTask.mission_id.in_(ids), AgentTask.project_id == pr.id,
+                RAN))).all():
+        scanned.setdefault(mission_id, set()).update(_targets(args))
+    found = dict((await session.execute(
+        _findings_of(pr, Vuln.mission_id, func.count(Vuln.id))
+        .where(Vuln.mission_id.in_(ids)).group_by(Vuln.mission_id))).all())
+    owners = dict((await session.execute(
+        select(User.id, User.username).where(
+            User.id.in_({m.owner_id for m in rows if m.owner_id})))).all())
+    held = await writing_many(session, [m.session_id for m in rows])
+    waiting = await missions.outstanding_many(session, ids)
+    return [MissionOut(
+        thread=m.session_id, active=m.status in ACTIVE,
+        writing=m.session_id in held, owner=owners.get(m.owner_id),
+        waiting_on=waiting.get(m.id, 0),
+        scanned=len(scanned.get(m.id, ())), findings=found.get(m.id, 0),
+        **{k: getattr(m, k) for k in (
+            "id", "goal", "status", "reason", "report", "turns_used",
+            "max_turns", "tokens_used", "max_tokens", "deadline",
+            "created_at", "last_turn_at", "finished_at")}) for m in rows]
 
 
 async def _out(session: AsyncSession, pr: Project,
                m: AgentMission) -> MissionOut:
-    named = (await session.execute(
-        select(AgentTask).where(AgentTask.mission_id == m.id,
-                                AgentTask.project_id == pr.id))).scalars().all()
-    filed = (await session.execute(select(func.count()).select_from(
-        _findings_of(pr, m.id).subquery()))).scalar_one()
-    owner = await session.get(User, m.owner_id) if m.owner_id else None
-    return MissionOut(
-        thread=m.session_id, active=m.status in ACTIVE,
-        writing=await writing(session, m.session_id),
-        owner=owner.username if owner else None,
-        waiting_on=await missions.outstanding(session, m.id),
-        scanned=len({h for t in named for h in _targets(t)}), findings=filed,
-        **{k: getattr(m, k) for k in (
-            "id", "goal", "status", "reason", "report", "turns_used",
-            "max_turns", "tokens_used", "max_tokens", "deadline",
-            "created_at", "last_turn_at", "finished_at")})
+    return (await _out_many(session, pr, [m]))[0]
 
 
 @router.get("", response_model=list[MissionOut])
@@ -150,7 +171,7 @@ async def list_missions(limit: int = Query(20, ge=1, le=100),
     rows = (await session.execute(
         select(AgentMission).where(AgentMission.project_id == pr.id)
         .order_by(AgentMission.id.desc()).limit(limit))).scalars().all()
-    return [await _out(session, pr, m) for m in rows]
+    return await _out_many(session, pr, list(rows))
 
 
 @router.get("/warnings", response_model=MissionWarnings)
@@ -176,11 +197,14 @@ async def get_mission(mission_id: int,
     if m is None:
         raise HTTPException(404, f"no mission {mission_id} on {pr.code}")
     tasks = (await session.execute(
-        select(AgentTask).where(AgentTask.mission_id == m.id,
-                                AgentTask.project_id == pr.id)
-        .order_by(AgentTask.id.desc()).limit(DETAIL_ROWS))).scalars().all()
+        select(AgentTask.id, AgentTask.kind, AgentTask.status, AgentTask.args,
+               AgentTask.created_at, AgentTask.finished_at)
+        .where(AgentTask.mission_id == m.id, AgentTask.project_id == pr.id)
+        .order_by(AgentTask.id.desc()).limit(DETAIL_ROWS))).all()
     findings = (await session.execute(
-        _findings_of(pr, m.id).order_by(Vuln.id.desc()).limit(DETAIL_ROWS))).all()
+        _findings_of(pr, Vuln.id, Vuln.title, Vuln.severity, Target.host)
+        .where(Vuln.mission_id == m.id)
+        .order_by(Vuln.id.desc()).limit(DETAIL_ROWS))).all()
     hosts = (await session.execute(
         select(Target.host).where(Target.mission_id == m.id,
                                   targetshare.in_project(pr.id))
@@ -188,7 +212,7 @@ async def get_mission(mission_id: int,
     return MissionDetail(
         **(await _out(session, pr, m)).model_dump(),
         tasks=[MissionTask(id=t.id, kind=t.kind, status=t.status,
-                           targets=_targets(t), created_at=t.created_at,
+                           targets=_targets(t.args), created_at=t.created_at,
                            finished_at=t.finished_at) for t in tasks],
         finding_list=[MissionFinding(id=i, title=title, severity=sev, host=host)
                       for i, title, sev, host in findings],

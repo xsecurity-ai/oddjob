@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Alert, Box, Button, Chip, Stack, Typography, alpha } from '@mui/material'
+import { Alert, Box, Button, Chip, Link, Stack, Typography, alpha } from '@mui/material'
 import BackIcon from '@mui/icons-material/ArrowBack'
 import RocketIcon from '@mui/icons-material/RocketLaunch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -14,9 +14,10 @@ import { neon } from '../theme'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—')
 
-/** How long it has run, or ran. */
-function runtime(m: Mission): number {
-  const end = m.finished_at ? Date.parse(m.finished_at) : Date.now()
+/** How long it has run, or ran. `now` is when the data was last fetched, so a
+ *  poll that brings nothing new still moves the clock. */
+function runtime(m: Mission, now: number): number {
+  const end = m.finished_at ? Date.parse(m.finished_at) : now
   return Math.max(0, Math.round((end - Date.parse(m.created_at)) / 1000))
 }
 
@@ -43,13 +44,23 @@ export function TasksView({ project }: { project: string | null }) {
     enabled: !!project,
     refetchInterval: (q) => (q.state.data?.some((m) => m.active) ? 5000 : 30000),
   })
-  const rows = useMemo(() => (missions.data ?? []).map((m) => ({
-    ...m, runtime: runtime(m),
-  })), [missions.data])
+  const { data, dataUpdatedAt } = missions
+  const rows = useMemo(() => (data ?? []).map((m) => ({
+    ...m, runtime: runtime(m, dataUpdatedAt),
+  })), [data, dataUpdatedAt])
   const columns = useMemo<ColumnDef<Mission & { runtime: number }>[]>(() => [
     { field: 'status', headerName: 'Status', width: 120,
       renderCell: ({ row: m }) => <Status status={m.status} /> },
-    { field: 'goal', headerName: 'Goal', flex: 2, minWidth: 260 },
+    { field: 'goal', headerName: 'Goal', flex: 2, minWidth: 260,
+      // A button, so a keyboard reaches what the row click does.
+      renderCell: ({ row: m }) => (
+        <Link component="button" underline="hover" onClick={() => setOpen(m.id)}
+          sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap', textAlign: 'left', color: 'inherit',
+                font: 'inherit' }}>
+          {m.goal}
+        </Link>
+      ) },
     { field: 'scanned', headerName: 'Targets scanned', width: 140, type: 'number' },
     { field: 'findings', headerName: 'Findings', width: 100, type: 'number' },
     { field: 'runtime', headerName: 'Runtime', width: 110, type: 'number',
@@ -131,8 +142,11 @@ function Detail({ project, id, canWrite, onBack }: {
     refetchInterval: (q) => (q.state.data?.active || q.state.data?.writing ? 5000 : 30000),
   })
   const m = mission.data
+  const fetched = mission.dataUpdatedAt
   const thread = useQuery({
-    queryKey: ['agent-mission-thread', project, m?.thread, m?.last_turn_at],
+    // Under the chat's own prefix, so a message sent there refreshes this.
+    queryKey: ['agent-session', project, m?.thread, 'task', m?.last_turn_at],
+    refetchInterval: 30000,
     queryFn: () => api.agentSession(project, m?.thread),
     enabled: !!m,
     placeholderData: (before) => before,
@@ -159,7 +173,7 @@ function Detail({ project, id, canWrite, onBack }: {
         {m && <>
           <Typography sx={{ whiteSpace: 'pre-wrap' }}>{m.goal}</Typography>
           <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            <Stat label="Runtime" value={duration(runtime(m))} />
+            <Stat label="Runtime" value={duration(runtime(m, fetched))} />
             <Stat label="Turns" value={`${m.turns_used}/${m.max_turns}`} />
             <Stat label="Tokens" value={`${m.tokens_used.toLocaleString()} of ${m.max_tokens.toLocaleString()}`} />
             <Stat label="Targets scanned" value={m.scanned} />

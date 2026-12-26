@@ -573,6 +573,17 @@ async def the_tasks_page():
           [f["title"] for f in d["finding_list"]] == ["seen on the page"]
           and d["found_hosts"] == ["198.51.100.90"], d)
     check("and counted", (d["scanned"], d["findings"]) == (1, 1), d)
+    async with SessionLocal() as s:
+        s.add_all([AgentTask(project_id=pid, kind="httpx", status=state,
+                             mission_id=mid,
+                             args=json.dumps({"targets": [host_]}))
+                   for state, host_ in (("queued", "198.51.100.92"),
+                                        ("cancelled", "198.51.100.93"))])
+        await s.commit()
+    listed = get(mid)
+    check("work no ghost picked up is not counted as scanned",
+          (listed["scanned"], listed["findings"], listed["waiting_on"]) == (1, 1, 1),
+          listed)
     st, _ = call(f"/api/agent/missions/{mid}?project=OTHER", token=ADMIN)
     check("not reachable from another project", st == 404, st)
     st, _ = call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=reader)
