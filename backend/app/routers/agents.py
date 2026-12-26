@@ -3847,7 +3847,8 @@ async def create_task(agent_id: int, body: TaskIn,
         raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
-    task_args = _prepare_args(body.kind, body.args, pr)
+    task_args = missionctx.session_args(
+        body.kind, _prepare_args(body.kind, body.args, pr))
     # Credentials for the target this task names, when there are any.
     # Merged last so an argument the operator sent still wins over the
     # store; only web kinds read them — see CRED_TASK_KINDS.
@@ -4306,7 +4307,8 @@ async def create_pooled_task(body: TaskIn,
         raise HTTPException(403, why)
     await _assert_task_in_scope(session, pr, body.kind, body.args)
 
-    task_args = _prepare_args(body.kind, body.args, pr)
+    task_args = missionctx.session_args(
+        body.kind, _prepare_args(body.kind, body.args, pr))
     # Same merge as the agent-addressed path: a credential on file for
     # the target this task names goes with it.
     # Never for a mission: nobody is there to decide to sign in.
@@ -6697,6 +6699,31 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 "browsers": browsers,
                 "cancel": cancel_ids}
 
+    # One slot is always left for AI work (a mission's or an agentic
+    # session's), so a backlog of scans can never fill a Ghost and leave a
+    # session unable to start. A Ghost with one slot has nothing to leave:
+    # reserving it would stop all scanning, and going over it would break a
+    # limit somebody set for the client's sake. There, AI work is simply next
+    # in line when the slot frees. (A session's replay is express, above.)
+    scan_slots = max(1, allowed - 1)
+
+    def scans_full() -> bool:
+        running = sum(1 for h in held if h.mission_id is None
+                      and h.status in ("claimed", "running")
+                      and not _express(h))
+        running += sum(1 for c in chosen if c.mission_id is None
+                       and c.id not in express_ids)
+        return running >= scan_slots
+
+    async def ai_first(*where) -> list[AgentTask]:
+        """The dispatch window, with AI work at its head. Asked separately
+        because a window full of scans would not otherwise show it."""
+        ai = (await session.execute(_next_up(
+            *where, AgentTask.mission_id.is_not(None)))).scalars().all()
+        rest = (await session.execute(_next_up(*where))).scalars().all()
+        seen = {t.id for t in ai}
+        return [*ai, *(t for t in rest if t.id not in seen)]
+
     # Up to `free`, not one. Work addressed to this agent by name
     # comes first: the operator chose it, and a routing policy should
     # not second-guess that.
@@ -6748,9 +6775,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # One timestamp for every claim this beat makes. See `_claim`.
     claim_at = datetime.now(UTC)
 
-    for cand in (await session.execute(
-            _next_up(AgentTask.agent_id == a.id,
-                     AgentTask.status == "queued"))).scalars():
+    for cand in await ai_first(AgentTask.agent_id == a.id,
+                               AgentTask.status == "queued"):
         exp = not pressured and _express(cand)
         if exp:
             if len(express_ids) >= EXPRESS_PER_BEAT:
@@ -6773,6 +6799,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        f"could not install it. Queue this against an agent "
                        f"that has it, or to the project pool.")
             passed_over("refused")
+            continue
+        if not exp and cand.mission_id is None and scans_full():
+            # After the two refusals above: a task that can never run here
+            # fails now rather than waiting for a slot to say so.
+            passed_over("reserved_for_ai")
             continue
         if not _has_runner(a, cand.kind):
             # Left queued, not dropped, unlike the missing tool: the
@@ -6830,14 +6861,16 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         # agent the primary right now" is a question about live
         # heartbeats, not a column.
         project = await session.get(Project, a.project_id)
-        pool = (await session.execute(
-            _next_up(AgentTask.project_id == a.project_id,
-                     AgentTask.agent_id.is_(None),
-                     AgentTask.status == "queued"))).scalars().all()
+        pool = await ai_first(AgentTask.project_id == a.project_id,
+                              AgentTask.agent_id.is_(None),
+                              AgentTask.status == "queued")
         examined = len(pool)
         for cand in pool:
             if slots_used() >= free:
                 break
+            if cand.mission_id is None and scans_full():
+                passed_over("reserved_for_ai")
+                continue
             why = (await scope_refusal(cand)
                    or await _script_refusal(session, cand))
             if why is not None:

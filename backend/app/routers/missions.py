@@ -173,7 +173,8 @@ async def list_missions(limit: int = Query(20, ge=1, le=100),
                         session: AsyncSession = Depends(get_session)):
     """This project's recent missions, newest first."""
     rows = (await session.execute(
-        select(AgentMission).where(AgentMission.project_id == pr.id)
+        select(AgentMission).where(AgentMission.project_id == pr.id,
+                                   AgentMission.kind == "mission")
         .order_by(AgentMission.id.desc()).limit(limit))).scalars().all()
     return await _out_many(session, pr, list(rows))
 
@@ -199,7 +200,8 @@ async def get_mission(mission_id: int,
     """One mission with the tasks it queued and what came of them."""
     m = (await session.execute(
         select(AgentMission).where(AgentMission.id == mission_id,
-                                   AgentMission.project_id == pr.id))
+                                   AgentMission.project_id == pr.id,
+                                   AgentMission.kind == "mission"))
          ).scalars().first()
     if m is None:
         raise HTTPException(404, f"no mission {mission_id} on {pr.code}")
@@ -268,7 +270,8 @@ async def stop_mission(mission_id: int,
     tasks are cancelled; tasks a Ghost already holds run to the end."""
     m = (await session.execute(
         select(AgentMission).where(AgentMission.id == mission_id,
-                                   AgentMission.project_id == pr.id)
+                                   AgentMission.project_id == pr.id,
+                                   AgentMission.kind == "mission")
         .with_for_update())).scalars().first()
     if m is None:
         raise HTTPException(404, f"no mission {mission_id} on {pr.code}")

@@ -37,6 +37,22 @@ TASK_KINDS = frozenset({
 })
 TASK_ARGS = frozenset({"targets", "ports"})
 
+#: What an agentic session may queue on top of that: the testing itself.
+#: Still no plain `nmap` (its curated scripts try empty passwords), nothing
+#: that installs or opens a shell, and `replay` only through its own route.
+SESSION_KINDS = TASK_KINDS | frozenset({
+    "nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast", "katana",
+    "screenshot",
+})
+#: What a session holds for a person (or its project's auto-approval) before
+#: sending: the requests that push on the target rather than look at it.
+SESSION_HELD = frozenset({
+    "nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast",
+})
+#: Added by the server to every nuclei task a session queues. The templates
+#: left out try logins or take the target down.
+SESSION_NUCLEI_EXTRA = "-etags default-login,bruteforce,dos"
+
 #: A name or address with an optional port. It starts with a letter, digit or
 #: bracket, so it cannot be read as a scanner's option.
 _HOSTPORT = re.compile(
@@ -79,6 +95,9 @@ class Turn:
     #: The lease the worker took; a different one means it was replaced.
     lease: str
     thread: int
+    #: Set for an agentic session: every name its one target answers to.
+    #: None for a mission, which is not about one host.
+    names: frozenset[str] | None = None
 
 
 _TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
@@ -151,14 +170,51 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
     turn = _TURN.get()
     if turn is None:
         return None
-    if kind not in TASK_KINDS:
-        return (f"a mission may not queue {kind!r}. It may queue: "
-                f"{', '.join(sorted(TASK_KINDS))}. Note it for a person.")
+    what = "a mission" if turn.names is None else "an agentic session"
+    allowed = TASK_KINDS if turn.names is None else SESSION_KINDS
+    if kind not in allowed:
+        return (f"{what} may not queue {kind!r}. It may queue: "
+                f"{', '.join(sorted(allowed))}. Note it for a person.")
     if extra := set(args or {}) - TASK_ARGS:
-        return (f"a mission may only give `targets` and `ports`, not "
+        return (f"{what} may only give `targets` and `ports`, not "
                 f"{', '.join(sorted(extra))}.")
     if why := _bad_args(args or {}):
         return why
+    if turn.names is not None:
+        named = (args or {}).get("targets", [])
+        if isinstance(named, str):
+            named = [t for t in re.split(r"[\s,]+", named) if t]
+        if not named:
+            return "an agentic session must name its target"
+        if off := [t for t in named if not _is_one_of(t, turn.names)]:
+            return (f"this session is about one host; {', '.join(off)} is "
+                    f"not it")
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    return None
+
+
+def _is_one_of(target: str, names: frozenset[str]) -> bool:
+    return (as_host(target) or target).strip("[]").lower() in names
+
+
+def session_args(kind: str, args: dict) -> dict:
+    """A task's arguments as an agentic session is allowed to send them."""
+    turn = _TURN.get()
+    if turn is None or turn.names is None or not kind.startswith("nuclei"):
+        return args
+    return {**args, "extra": SESSION_NUCLEI_EXTRA}
+
+
+async def replay_refusal(session: AsyncSession, host: str) -> str | None:
+    """Why this turn may not send a hand-written request to `host`."""
+    turn = _TURN.get()
+    if turn is None:
+        return None
+    if turn.names is None:
+        return "a mission may not replay requests"
+    if host.strip("[]").lower() not in turn.names:
+        return f"this session is about one host; {host} is not it"
     if why := await halted(session, turn, lock=True):
         return f"not queued: {why}"
     return None
@@ -170,7 +226,8 @@ def not_orphaned():
     return or_(AgentTask.mission_id.is_(None),
                exists().where(AgentMission.id == AgentTask.mission_id,
                               AgentMission.status.in_(ACTIVE),
-                              AgentMission.deadline > datetime.now(UTC)))
+                              or_(AgentMission.deadline > datetime.now(UTC),
+                                  AgentMission.blocked_since.is_not(None))))
 
 
 #: Automatic work that pushes on something rather than looking at it.

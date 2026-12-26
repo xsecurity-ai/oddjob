@@ -147,7 +147,11 @@ export interface Route {
  * errored, so nothing said so.
  */
 export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
-                             'health'] as const
+                             'health',
+                             // Everything waiting for a person, across every
+                             // project, so the sidebar's count and the page
+                             // agree.
+                             'approvals'] as const
 
 /** Views that live under a project.
  *
@@ -168,6 +172,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'lineage',
                              // The agent's missions on this project.
                              'aitasks',
+                             // Agentic testing sessions.
+                             'sessions',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,

@@ -180,6 +180,10 @@ class ProjectUpdate(BaseModel):
     auto_httpx: bool | None = None
     auto_poc: str | None = None
     kitchen_sink: bool | None = None
+    #: Agentic testing after deterministic testing, and whether what it
+    #: would hold for a person is approved automatically. See app/agentic.py.
+    agentic_testing: bool | None = None
+    agentic_auto_approve: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -437,6 +441,8 @@ class ProjectOut(ProjectBase):
     #: Deliberately does not imply the two lookups that send a
     #: client's domain to a third party.
     kitchen_sink: bool = False
+    agentic_testing: bool = False
+    agentic_auto_approve: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
     #: Reported so the checkbox shows the state the server holds. When

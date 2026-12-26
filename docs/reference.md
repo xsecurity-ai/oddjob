@@ -1170,6 +1170,42 @@ writes no usage row), have no text.
 data; handing it to an outside model's context gains nothing the engagement
 tools do not already give it.
 
+## Agentic testing sessions
+
+The agent testing one host further once its scans are over. See the README for
+what a session may do; the rules are in `backend/app/agent/sessions.py`.
+
+**Standing orders**, on `PATCH /api/projects/{code}` (project admin), both off
+by default and neither set by `kitchen_sink`:
+
+| Field | Meaning |
+|---|---|
+| `agentic_testing` | Open a session for each host whose deterministic testing has finished. Off stops the open sessions. |
+| `agentic_auto_approve` | Approve what those sessions would wait for, recorded as `auto` under whoever switched it on. Never passes a deny rule, scope, rules of engagement or a budget, and never covers a host shared with another project. |
+
+**REST**
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/agentic-sessions?project=` | readonly | Sessions on one project, or all you can see. |
+| `GET /api/agentic-sessions/{id}?project=` | readonly | One session with every approval and who decided it. |
+| `POST /api/agentic-sessions?project=` `{"host": ...}` | user | Ask for a session on a host whose scans have finished. It waits for approval like any other. |
+| `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
+| `GET /api/agentic-sessions/waiting?project=` | readonly | Everything waiting for a person, to read. |
+| `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI and its badge. |
+| `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. |
+| `POST /api/approvals/bulk` `{"ids": [...], "decision": "approve" or "deny"}` | user, per item | Each row is checked against its own project; the answer says which were decided. |
+
+**MCP:** `list_agentic_sessions`, `get_agentic_session`,
+`list_waiting_approvals`, `start_agentic_session`, `stop_agentic_session` and
+`set_agentic_testing`. There is deliberately **no MCP tool to approve or deny,
+or to switch auto-approval on**: an MCP client is a model, and a model must not
+approve what a model does. `set_agentic_testing` switches auto-approval off
+whenever it is used.
+
+**Ghost slots.** A Ghost allowed two or more tasks always keeps one that
+scans may not fill, for AI work. A one-slot Ghost reserves nothing.
+
 ## Importing from Faraday
 
 ```bash

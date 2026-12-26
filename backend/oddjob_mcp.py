@@ -1041,6 +1041,14 @@ MCP_ONLY: dict[str, str] = {
         "what grants were used for answers a question it cannot act on. "
         "An operator reads it in the Ghosts page proxy dialog, "
         "Connections tab, which is where the follow-up (revoke) lives.",
+    **dict.fromkeys(
+        ("list_agentic_sessions", "get_agentic_session",
+         "list_waiting_approvals", "start_agentic_session",
+         "stop_agentic_session", "set_agentic_testing"),
+        "The in-product assistant is the same agent that runs inside an agentic "
+        "session. Letting it open, stop or switch on its own testing, or watch "
+        "the queue that holds it, is the model steering its own oversight; a "
+        "person does these in the UI."),
     **dict.fromkeys(("traffic_search", "traffic_get", "traffic_targets"),
                     "Admin-only proxy audit metadata, not available to the in-product agent."),
 }
@@ -1212,6 +1220,67 @@ def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
         "items": [({k: r.get(k) for k in fields} if fields and isinstance(r, dict)
                    else r) for r in keep],
     }
+
+
+# ----------------------------------------------------------- agentic testing
+# No tool here approves or denies anything, and none switches auto-approval on:
+# an MCP client is a model, and a model must not approve what a model does.
+@tool()
+async def list_agentic_sessions(project: str | None = None, limit: int = 200) -> Any:
+    """Agentic testing sessions: Oddjob's own agent testing one host through a
+    Ghost. Status `proposed` is waiting for a person to approve its start;
+    `waiting` and `paused` say why in `reason`."""
+    return await _req("GET", "/api/agentic-sessions",
+                      params={"project": project, "limit": limit})
+
+
+@tool()
+async def get_agentic_session(project: str, session_id: int) -> Any:
+    """One agentic session: its report, and every approval it asked for with
+    who or what decided each."""
+    return await _req("GET", f"/api/agentic-sessions/{session_id}",
+                      params={"project": project})
+
+
+@tool()
+async def list_waiting_approvals(project: str | None = None, limit: int = 200) -> Any:
+    """What is waiting for a person to approve or deny, oldest first. Read
+    only: a person decides in the UI (AI, Waiting Approvals) or with their own
+    REST call. Do not try to get round an approval you are waiting on."""
+    return await _req("GET", "/api/agentic-sessions/waiting",
+                      params={"project": project, "limit": limit})
+
+
+@tool(writes=True)
+async def start_agentic_session(project: str, host: str) -> Any:
+    """Ask for an agentic testing session on one host whose scans have
+    finished. Agentic testing must be on for the project. It waits for
+    approval as an automatic one would."""
+    return await _req("POST", "/api/agentic-sessions",
+                      params={"project": project}, json={"host": host})
+
+
+@tool(writes=True, destructive=True)
+async def stop_agentic_session(project: str, session_id: int) -> Any:
+    """Stop a session: it runs no further tools and its queued tasks are
+    cancelled."""
+    return await _req("POST", f"/api/agentic-sessions/{session_id}/stop",
+                      params={"project": project})
+
+
+@tool(writes=True)
+async def set_agentic_testing(project: str, enabled: bool) -> Any:
+    """Turn the agentic testing standing order on or off (project admin).
+    Turning it on here also turns auto-approval OFF, so every session waits
+    for a person; only a person can switch auto-approval on. Turning it off
+    stops the sessions that are running."""
+    out = await _req("PATCH", f"/api/projects/{project}",
+                     json={"agentic_testing": enabled,
+                           "agentic_auto_approve": False})
+    if "error" in out:
+        return out
+    return {k: out.get(k) for k in
+            ("code", "agentic_testing", "agentic_auto_approve")}
 
 
 # ------------------------------------------------------------------- projects

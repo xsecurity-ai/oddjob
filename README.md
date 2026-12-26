@@ -215,6 +215,27 @@ hours). Manual nmap tasks are unchanged unless they pass `aggressive`.
 Per project, *Standing orders → OS detection* (`nmap_aggressive`, on by
 default) turns it off.
 
+### Agentic testing sessions
+
+*Standing orders → Agentic testing* (`agentic_testing`, off by default, not
+part of the kitchen sink). Once a host's scans are over — a port scan, and for
+a web host a web scan and nuclei, with nothing still queued or owed — Oddjob
+opens a session in which its own agent tests that one host further. Sessions
+are listed under **AI → Sessions**; anything they wait for is under
+**AI → Waiting Approvals**, where it can be approved or denied one at a time
+or in bulk.
+
+* Everything a session sends goes through a Ghost. With none online it waits
+  and says so.
+* Starting a session, hand-written requests, nuclei and fuzzing runs wait for
+  a person, unless *Auto-approve agentic testing* (`agentic_auto_approve`,
+  off by default) is on. Auto-approval does not widen scope, rules of
+  engagement, deny rules or budgets, and a host shared with another project
+  still asks.
+* One session per host for each port scan, two running at a time per project.
+* A Ghost with two or more slots always keeps one that scans may not fill, for
+  AI work. A one-slot Ghost cannot: AI work goes first when the slot frees.
+
 ### Which NSE scripts a version scan runs
 
 Every nmap task with `-sV` carries an NSE script set, chosen by the
@@ -935,6 +956,7 @@ project" may mean "not yours".
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
+| **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` (no tool approves, denies or switches auto-approval on) |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
 | **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |

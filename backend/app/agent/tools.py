@@ -2772,6 +2772,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         # anything of the same name passed in `args`, because they are the
         # named parameters and the caller reached for them on purpose.
         task_args = dict(_as_args(args))
+        if isinstance(targets, list):
+            targets = " ".join(str(x) for x in targets)
         hosts = [t for t in re.split(r"[\s,]+", targets or "") if t]
         if hosts:
             task_args["targets"] = hosts

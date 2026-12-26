@@ -83,6 +83,7 @@ const KIND_KEYS: Record<string, string[]> = {
   projects: [...DATA, 'exploration-coverage', 'intel', 'project', 'scope', 'standing-order', 'enumerate-ranges', 'domain-roots', 'slack-me', 'project-slack'],
   intel: ['intel', 'target-detail', 'exploration-coverage'],
   reports: ['report', 'pack-history', 'pack-usage'],
+  approvals: ['approvals', 'agentic-sessions', 'agent-missions'],
   // A log book write also lands on the target's timeline (DATA).
   logbook: [...DATA, 'exploration-coverage', 'logbook'],
   actions: ['actions', 'audit'],

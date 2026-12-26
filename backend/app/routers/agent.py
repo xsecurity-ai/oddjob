@@ -843,6 +843,9 @@ async def list_sessions(project: str = Query(...),
                    AgentSession.id.desc()))
     if not closed:
         q = q.where(AgentSession.closed.is_(False))
+    # Agentic sessions are not chats: they have their own page.
+    q = q.where(~exists().where(AgentMission.session_id == AgentSession.id,
+                                AgentMission.kind == "session"))
     if not targets:
         # A host's session lives on the host's window. Listing every
         # one of them in the engagement's tab strip would bury the
@@ -1205,6 +1208,12 @@ async def chat(body: ChatRequest, project: str = Query(...),
             # once. Say which it was instead; the caller can start one.
             raise HTTPException(
                 409, f"thread {sess.id} is closed. Start a new one.")
+        if (await session.execute(select(AgentMission.id).where(
+                AgentMission.session_id == sess.id,
+                AgentMission.kind == "session").limit(1))).first():
+            raise HTTPException(
+                409, f"thread {sess.id} is an agentic testing session, not a "
+                     "chat.")
         if await missionctx.writing(session, sess.id):
             # One writer per thread: the mission numbers its own turns.
             raise HTTPException(

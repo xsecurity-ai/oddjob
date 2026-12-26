@@ -16,6 +16,10 @@ now do the next thing" that an operator otherwise has to remember:
     auto_poc          prove every finding at or above a severity floor
                       ("off" | "critical" | "high" | "medium" | "low"
                       | "info")
+    agentic_testing   once a target's deterministic testing is done, open
+                      an agentic session on it (app/agent/sessions.py);
+                      `agentic_auto_approve` approves what it would hold.
+                      Not part of `kitchen_sink`.
 
 All of them are off by default and each one puts packets on a
 client's estate, so three things are true of everything in this file.
@@ -1493,6 +1497,7 @@ class Worker:
                     # did nothing and said nothing for a month.
                     | (Project.auto_vhost.is_(True))
                     | (Project.auto_httpx.is_(True))
+                    | (Project.agentic_testing.is_(True))
                     | (Project.kitchen_sink.is_(True))))).scalars().all()
             if not rows:
                 self.last = "no project has a standing order"
@@ -1504,6 +1509,14 @@ class Worker:
                 queued = await run_once(session, pr, keep)
                 for policy, n in queued.items():
                     total[policy] = total.get(policy, 0) + n
+                if pr.agentic_testing:
+                    # After the scans: a target is ready only when nothing
+                    # above still owes it one. No fleet needed to propose.
+                    from .agent import sessions
+                    if made := await sessions.propose(session, pr,
+                                                      keep.get("snapshot")):
+                        total["agentic_testing"] = (
+                            total.get("agentic_testing", 0) + made)
                 # The point of a switch that says "everything" is
                 # that somebody stops checking, so it has to be able
                 # to answer "is it actually done". Derived from the
