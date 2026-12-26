@@ -30,12 +30,13 @@ from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import String, case, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import redact
+from .. import audit, redact
 from ..db import get_session
+from ..events import broker
 from ..filtering import apply_filters
 from ..models import (
     ROLE_ORDER,
@@ -51,7 +52,7 @@ from ..models import (
     Vuln,
 )
 from ..query import apply_search, parse_when
-from ..schemas import Page
+from ..schemas import EventOut, Page
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
 
@@ -306,3 +307,79 @@ async def timeline(
                                   detail=detail, host=host, status=r.status,
                                   output_sensitive=withheld))
     return Page(items=items, total=total, limit=limit, offset=offset)
+
+
+# ------------------------------------------------------- entries by hand
+class EntryPatch(BaseModel):
+    summary: str | None = Field(default=None, min_length=1, max_length=2000)
+    detail: str | None = None
+
+
+def why_not_editable(e: Event, user: User, role: str | None) -> str | None:
+    """Why this person may not change this entry, or None.
+
+    The timeline is evidence of what happened, so only what somebody wrote by
+    hand can be changed; the rest follows the record it describes.
+    """
+    by_hand = (e.kind == "note" and e.source != "c2") or (
+        e.kind == "scan" and e.user_id is not None)
+    if not by_hand:
+        return ("Oddjob recorded this entry itself; change the record it "
+                "describes instead")
+    rank = ROLE_ORDER.get(role or "", -1)
+    if rank >= ROLE_ORDER["admin"]:
+        return None
+    # The built-in agent signs a note with the name of whoever it acts for.
+    mine = e.user_id == user.id or (
+        e.user_id is None and e.actor == f"agent({user.username})")
+    if rank < ROLE_ORDER["user"] or not mine:
+        return "only its author or a project admin may change it"
+    return None
+
+
+async def _entry(session: AsyncSession, pr: Project, entry_id: int,
+                 user: User) -> tuple[Event, str]:
+    row = (await session.execute(
+        select(Event, Target.host).join(Target, Target.id == Event.target_id)
+        .where(Event.id == entry_id, in_project(pr.id)))).first()
+    if row is None:
+        raise HTTPException(404, f"no timeline entry {entry_id} on {pr.code}")
+    role = await effective_role(session, user, pr.id)
+    if why := why_not_editable(row.Event, user, role):
+        raise HTTPException(403, why)
+    return row.Event, row.host
+
+
+@router.patch("/entries/{entry_id}", response_model=EventOut)
+async def edit_entry(entry_id: int, body: EntryPatch,
+                     pr: Project = Depends(require_project("user")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Correct a note. What it said before is in the audit log."""
+    e, host = await _entry(session, pr, entry_id, user)
+    was = e.summary
+    patch = body.model_dump(exclude_unset=True)
+    if patch.get("summary") is not None:
+        e.summary = patch["summary"]
+    if "detail" in patch:
+        e.detail = patch["detail"] or None
+    await audit.record(session, audit.current_actor(), "timeline.edit", user=user,
+                       project_code=pr.code,
+                       detail=f"entry {e.id} on {host}; it said: {was}")
+    await session.commit()
+    await broker.publish("targets", action="timeline", host=host, project=pr.code)
+    return EventOut.model_validate(e)
+
+
+@router.delete("/entries/{entry_id}", status_code=204)
+async def delete_entry(entry_id: int,
+                       pr: Project = Depends(require_project("user")),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    e, host = await _entry(session, pr, entry_id, user)
+    await audit.record(session, audit.current_actor(), "timeline.delete", user=user,
+                       project_code=pr.code,
+                       detail=f"entry {e.id} on {host}; it said: {e.summary}")
+    await session.delete(e)
+    await session.commit()
+    await broker.publish("targets", action="timeline", host=host, project=pr.code)

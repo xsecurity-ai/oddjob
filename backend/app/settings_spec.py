@@ -636,5 +636,9 @@ for _s in SPEC:
         _s.setdefault("gate", "google")
 
 BY_KEY = {s["key"]: s for s in SPEC}
+#: What limits the models, or keeps the record of what they did: only a person
+#: signed in to the UI changes these.
+PERSON_ONLY = {"agent.allow_writes", "agent.egress_enforce",
+               "slack.chat_write_projects", "audit.retain_days"}
 SECRET_KEYS = {s["key"] for s in SPEC if s["type"] == "secret"}
 GROUPS = list(dict.fromkeys(s["group"] for s in SPEC))

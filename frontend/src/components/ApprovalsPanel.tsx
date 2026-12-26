@@ -93,11 +93,14 @@ export function ApprovalsPanel({ project, thread, turbo }: {
                 you{open ? '' : ' (click to review)'}</>
             : <>Approval gate — nothing held</>}
         </Box>
-        <Tooltip title="Turbo auto-approves this thread's holds as they come.
-                        It never overrides a deny rule. Scoped to this thread
-                        only.">
+        <Tooltip title="Approves everything the agent asks to do in this thread,
+                        deletes and admin changes included, for whoever is
+                        asking and within their role. It never overrides a deny
+                        rule, and covers this thread only.">
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <Typography sx={{ fontSize: 11, color: neon.muted }}>Turbo</Typography>
+            <Typography sx={{ fontSize: 11, color: neon.muted }}>
+              Turbo{shownTurbo ? ': deletes and admin changes run without asking' : ''}
+            </Typography>
             <Switch
               size="small" checked={shownTurbo} disabled={thread == null}
               onChange={(e) => setTurbo(e.target.checked)} />
@@ -135,7 +138,7 @@ export function ApprovalsPanel({ project, thread, turbo }: {
               <Typography component="pre"
                 sx={{ fontSize: 10, color: neon.muted, mt: 0.5, mb: 0,
                       whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                {r.command || r.subject}
+                {r.preview ? `${r.preview}\n\n${r.subject}` : r.command || r.subject}
               </Typography>
             </Box>
           ))}

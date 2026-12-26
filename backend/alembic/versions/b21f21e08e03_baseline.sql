@@ -82,7 +82,8 @@ CREATE TABLE public.agent_missions (
     last_error text,
     last_error_at timestamp with time zone,
     retry_of_id integer,
-    journal text
+    journal text,
+    service_id integer
 );
 
 CREATE SEQUENCE public.agent_missions_id_seq
@@ -105,7 +106,8 @@ CREATE TABLE public.agent_sessions (
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     target_id integer,
-    turbo boolean DEFAULT false NOT NULL
+    turbo boolean DEFAULT false NOT NULL,
+    turbo_by_id integer
 );
 
 CREATE SEQUENCE public.agent_sessions_id_seq
@@ -292,7 +294,8 @@ CREATE TABLE public.api_keys (
     last_used_at timestamp with time zone,
     revoked boolean NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    bypass_approvals boolean DEFAULT false NOT NULL
 );
 
 CREATE SEQUENCE public.api_keys_id_seq
@@ -344,7 +347,10 @@ CREATE TABLE public.approvals (
     note text,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
-    ran_at timestamp with time zone
+    ran_at timestamp with time zone,
+    preview text,
+    requested_by_id integer,
+    min_role character varying(16) DEFAULT 'user'::character varying NOT NULL
 );
 
 CREATE SEQUENCE public.approvals_id_seq
@@ -382,6 +388,66 @@ CREATE SEQUENCE public.audit_events_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.audit_events_id_seq OWNED BY public.audit_events.id;
+
+CREATE TABLE public.autoscale_clouds (
+    id integer NOT NULL,
+    policy_id integer NOT NULL,
+    provider character varying(16) NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    account_id integer,
+    share integer DEFAULT 0 NOT NULL,
+    cap integer,
+    regions character varying(600),
+    instance_type character varying(64)
+);
+
+CREATE SEQUENCE public.autoscale_clouds_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.autoscale_clouds_id_seq OWNED BY public.autoscale_clouds.id;
+
+CREATE TABLE public.autoscale_leases (
+    key character varying(80) NOT NULL,
+    token character varying(32) NOT NULL,
+    taken_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE public.autoscale_policies (
+    id integer NOT NULL,
+    project_id integer,
+    inherit boolean DEFAULT false NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    mode character varying(8) DEFAULT 'auto'::character varying NOT NULL,
+    min_ghosts integer DEFAULT 1 NOT NULL,
+    max_ghosts integer,
+    hours double precision DEFAULT '0.25'::double precision NOT NULL,
+    recycle_stale boolean DEFAULT true NOT NULL,
+    server_url character varying(300),
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+CREATE SEQUENCE public.autoscale_policies_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.autoscale_policies_id_seq OWNED BY public.autoscale_policies.id;
+
+CREATE TABLE public.autoscale_states (
+    project_id integer NOT NULL,
+    clouds text,
+    decisions text
+);
 
 CREATE TABLE public.browser_jobs (
     id integer NOT NULL,
@@ -1484,7 +1550,8 @@ CREATE TABLE public.projects (
     agentic_testing boolean DEFAULT false NOT NULL,
     agentic_auto_approve boolean DEFAULT false NOT NULL,
     agentic_by_id integer,
-    agentic_auto_by_id integer
+    agentic_auto_by_id integer,
+    agentic_auto_edit boolean DEFAULT false NOT NULL
 );
 
 CREATE SEQUENCE public.projects_id_seq
@@ -2304,6 +2371,36 @@ CREATE SEQUENCE public.test_sessions_id_seq
 
 ALTER SEQUENCE public.test_sessions_id_seq OWNED BY public.test_sessions.id;
 
+CREATE TABLE public.tool_confirmations (
+    id integer NOT NULL,
+    token_hash character varying(64) NOT NULL,
+    user_id integer NOT NULL,
+    project_id integer,
+    call_hash character varying(64) NOT NULL,
+    fingerprint character varying(64) NOT NULL,
+    preview text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone
+);
+
+CREATE SEQUENCE public.tool_confirmations_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.tool_confirmations_id_seq OWNED BY public.tool_confirmations.id;
+
+CREATE TABLE public.tool_policies (
+    name character varying(128) NOT NULL,
+    require_approval boolean NOT NULL,
+    updated_by_id integer,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
 CREATE TABLE public.user_groups (
     user_id integer NOT NULL,
     group_id integer NOT NULL
@@ -2647,6 +2744,10 @@ ALTER TABLE ONLY public.approvals ALTER COLUMN id SET DEFAULT nextval('public.ap
 
 ALTER TABLE ONLY public.audit_events ALTER COLUMN id SET DEFAULT nextval('public.audit_events_id_seq'::regclass);
 
+ALTER TABLE ONLY public.autoscale_clouds ALTER COLUMN id SET DEFAULT nextval('public.autoscale_clouds_id_seq'::regclass);
+
+ALTER TABLE ONLY public.autoscale_policies ALTER COLUMN id SET DEFAULT nextval('public.autoscale_policies_id_seq'::regclass);
+
 ALTER TABLE ONLY public.browser_jobs ALTER COLUMN id SET DEFAULT nextval('public.browser_jobs_id_seq'::regclass);
 
 ALTER TABLE ONLY public.browser_sessions ALTER COLUMN id SET DEFAULT nextval('public.browser_sessions_id_seq'::regclass);
@@ -2793,6 +2894,8 @@ ALTER TABLE ONLY public.test_session_handles ALTER COLUMN id SET DEFAULT nextval
 
 ALTER TABLE ONLY public.test_sessions ALTER COLUMN id SET DEFAULT nextval('public.test_sessions_id_seq'::regclass);
 
+ALTER TABLE ONLY public.tool_confirmations ALTER COLUMN id SET DEFAULT nextval('public.tool_confirmations_id_seq'::regclass);
+
 ALTER TABLE ONLY public.user_slack_identities ALTER COLUMN id SET DEFAULT nextval('public.user_slack_identities_id_seq'::regclass);
 
 ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
@@ -2845,6 +2948,18 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_events
     ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.autoscale_clouds
+    ADD CONSTRAINT autoscale_clouds_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.autoscale_leases
+    ADD CONSTRAINT autoscale_leases_pkey PRIMARY KEY (key);
+
+ALTER TABLE ONLY public.autoscale_policies
+    ADD CONSTRAINT autoscale_policies_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.autoscale_states
+    ADD CONSTRAINT autoscale_states_pkey PRIMARY KEY (project_id);
 
 ALTER TABLE ONLY public.browser_jobs
     ADD CONSTRAINT browser_jobs_pkey PRIMARY KEY (id);
@@ -3116,6 +3231,15 @@ ALTER TABLE ONLY public.test_session_handles
 ALTER TABLE ONLY public.test_sessions
     ADD CONSTRAINT test_sessions_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.tool_confirmations
+    ADD CONSTRAINT tool_confirmations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.tool_confirmations
+    ADD CONSTRAINT tool_confirmations_token_hash_key UNIQUE (token_hash);
+
+ALTER TABLE ONLY public.tool_policies
+    ADD CONSTRAINT tool_policies_pkey PRIMARY KEY (name);
+
 ALTER TABLE ONLY public.project_acls
     ADD CONSTRAINT uq_acl_project_group UNIQUE (project_id, group_id);
 
@@ -3133,6 +3257,9 @@ ALTER TABLE ONLY public.web_asset_files
 
 ALTER TABLE ONLY public.web_asset_refs
     ADD CONSTRAINT uq_asset_ref_page UNIQUE (asset_id, page_url_hash);
+
+ALTER TABLE ONLY public.autoscale_clouds
+    ADD CONSTRAINT uq_autoscale_cloud_policy_provider UNIQUE (policy_id, provider);
 
 ALTER TABLE ONLY public.cloud_accounts
     ADD CONSTRAINT uq_cloud_account_project_provider UNIQUE (project_id, provider);
@@ -3311,6 +3438,8 @@ CREATE INDEX ix_agent_missions_project_id ON public.agent_missions USING btree (
 
 CREATE INDEX ix_agent_missions_retry_of_id ON public.agent_missions USING btree (retry_of_id);
 
+CREATE INDEX ix_agent_missions_service_id ON public.agent_missions USING btree (service_id);
+
 CREATE INDEX ix_agent_missions_session_id ON public.agent_missions USING btree (session_id);
 
 CREATE INDEX ix_agent_missions_target_id ON public.agent_missions USING btree (target_id);
@@ -3320,6 +3449,8 @@ CREATE INDEX ix_agent_sessions_project_id ON public.agent_sessions USING btree (
 CREATE INDEX ix_agent_sessions_project_seen ON public.agent_sessions USING btree (project_id, last_at);
 
 CREATE INDEX ix_agent_sessions_target_id ON public.agent_sessions USING btree (target_id);
+
+CREATE INDEX ix_agent_sessions_turbo_by_id ON public.agent_sessions USING btree (turbo_by_id);
 
 CREATE INDEX ix_agent_tasks_agent_id ON public.agent_tasks USING btree (agent_id);
 
@@ -3379,6 +3510,8 @@ CREATE INDEX ix_approvals_project_id ON public.approvals USING btree (project_id
 
 CREATE INDEX ix_approvals_project_status ON public.approvals USING btree (project_id, status);
 
+CREATE INDEX ix_approvals_requested_by_id ON public.approvals USING btree (requested_by_id);
+
 CREATE INDEX ix_approvals_rule_id ON public.approvals USING btree (rule_id);
 
 CREATE INDEX ix_approvals_session_id ON public.approvals USING btree (session_id);
@@ -3400,6 +3533,8 @@ CREATE INDEX ix_audit_events_user_id ON public.audit_events USING btree (user_id
 CREATE INDEX ix_audit_events_username ON public.audit_events USING btree (username);
 
 CREATE INDEX ix_audit_source_at ON public.audit_events USING btree (source, at);
+
+CREATE INDEX ix_autoscale_clouds_account_id ON public.autoscale_clouds USING btree (account_id);
 
 CREATE INDEX ix_browser_jobs_account_id ON public.browser_jobs USING btree (account_id);
 
@@ -3867,6 +4002,14 @@ CREATE INDEX ix_test_sessions_project_id ON public.test_sessions USING btree (pr
 
 CREATE INDEX ix_test_sessions_state ON public.test_sessions USING btree (state);
 
+CREATE INDEX ix_tool_confirmations_expires_at ON public.tool_confirmations USING btree (expires_at);
+
+CREATE INDEX ix_tool_confirmations_project_id ON public.tool_confirmations USING btree (project_id);
+
+CREATE INDEX ix_tool_confirmations_user_id ON public.tool_confirmations USING btree (user_id);
+
+CREATE INDEX ix_tool_policies_updated_by_id ON public.tool_policies USING btree (updated_by_id);
+
 CREATE INDEX ix_user_slack_identities_user_id ON public.user_slack_identities USING btree (user_id);
 
 CREATE INDEX ix_user_slack_identities_workspace_key ON public.user_slack_identities USING btree (workspace_key);
@@ -3989,9 +4132,13 @@ CREATE INDEX ix_weburl_target_status ON public.web_addresses USING btree (target
 
 CREATE UNIQUE INDEX uq_agent_missions_active ON public.agent_missions USING btree (project_id) WHERE ((status IN ('running', 'waiting', 'paused')) AND ((kind)::text = 'mission'::text));
 
-CREATE UNIQUE INDEX uq_agent_sessions_generation ON public.agent_missions USING btree (project_id, target_id, scan_gen) WHERE ((kind)::text = 'session'::text);
+CREATE UNIQUE INDEX uq_agent_sessions_generation ON public.agent_missions USING btree (project_id, target_id, scan_gen, COALESCE(service_id, '-1'::integer)) WHERE ((kind)::text = 'session'::text);
 
-CREATE UNIQUE INDEX uq_agent_sessions_open ON public.agent_missions USING btree (project_id, target_id) WHERE (((kind)::text = 'session'::text) AND (status IN ('proposed', 'queued', 'running', 'waiting', 'paused')));
+CREATE UNIQUE INDEX uq_agent_sessions_open ON public.agent_missions USING btree (project_id, target_id, COALESCE(service_id, '-1'::integer)) WHERE (((kind)::text = 'session'::text) AND (status IN ('proposed', 'queued', 'running', 'waiting', 'paused')));
+
+CREATE UNIQUE INDEX uq_autoscale_policy_project ON public.autoscale_policies USING btree (project_id);
+
+CREATE UNIQUE INDEX uq_autoscale_policy_site ON public.autoscale_policies USING btree (((project_id IS NULL))) WHERE (project_id IS NULL);
 
 CREATE UNIQUE INDEX uq_cloud_account_site ON public.cloud_accounts USING btree (provider) WHERE (project_id IS NULL);
 
@@ -4074,6 +4221,18 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_events
     ADD CONSTRAINT audit_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.autoscale_clouds
+    ADD CONSTRAINT autoscale_clouds_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.cloud_accounts(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.autoscale_clouds
+    ADD CONSTRAINT autoscale_clouds_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES public.autoscale_policies(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.autoscale_policies
+    ADD CONSTRAINT autoscale_policies_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.autoscale_states
+    ADD CONSTRAINT autoscale_states_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.browser_jobs
     ADD CONSTRAINT browser_jobs_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.test_accounts(id) ON DELETE SET NULL;
@@ -4196,13 +4355,22 @@ ALTER TABLE ONLY public.agent_missions
     ADD CONSTRAINT fk_agent_missions_retry_of_id FOREIGN KEY (retry_of_id) REFERENCES public.agent_missions(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.agent_missions
+    ADD CONSTRAINT fk_agent_missions_service_id FOREIGN KEY (service_id) REFERENCES public.services(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.agent_missions
     ADD CONSTRAINT fk_agent_missions_target_id FOREIGN KEY (target_id) REFERENCES public.targets(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.agent_sessions
     ADD CONSTRAINT fk_agent_sessions_target_id_targets FOREIGN KEY (target_id) REFERENCES public.targets(id) ON DELETE CASCADE;
 
+ALTER TABLE ONLY public.agent_sessions
+    ADD CONSTRAINT fk_agent_sessions_turbo_by_id FOREIGN KEY (turbo_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
 ALTER TABLE ONLY public.agent_tasks
     ADD CONSTRAINT fk_agent_tasks_mission_id FOREIGN KEY (mission_id) REFERENCES public.agent_missions(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.approvals
+    ADD CONSTRAINT fk_approvals_requested_by_id FOREIGN KEY (requested_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.pocs
     ADD CONSTRAINT fk_pocs_approved_by_id_users FOREIGN KEY (approved_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
@@ -4533,6 +4701,15 @@ ALTER TABLE ONLY public.test_sessions
 
 ALTER TABLE ONLY public.test_sessions
     ADD CONSTRAINT test_sessions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tool_confirmations
+    ADD CONSTRAINT tool_confirmations_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tool_confirmations
+    ADD CONSTRAINT tool_confirmations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tool_policies
+    ADD CONSTRAINT tool_policies_updated_by_id_fkey FOREIGN KEY (updated_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.user_groups
     ADD CONSTRAINT user_groups_group_id_fkey FOREIGN KEY (group_id) REFERENCES public.groups(id) ON DELETE CASCADE;
