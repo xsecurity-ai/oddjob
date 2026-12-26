@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, holding, slack
+from .. import audit, holding, pocapproval, slack
 from ..agent import triage as ai_triage
 from ..agent import validator
 from ..db import get_session
@@ -42,6 +42,10 @@ class ValidationOut(BaseModel):
     #: validation_state -> count, held and published.
     counts: dict[str, int]
     #: Both halves, so "nothing is moving" says which one is missing.
+    #: "read_only" (read-only scripts run by themselves) or "all" (every
+    #: script waits for a person).
+    approval_mode: str
+    approval_days: int
     model_configured: bool
     ghost_online: bool
     worker: str | None
@@ -67,8 +71,8 @@ async def status(project: str = Query(...),
         .where(Vuln.id.in_(scope), Vuln.validation_state.is_not(None))
         .group_by(Vuln.validation_state)
         .execution_options(**holding.SEE))).all())
-    states = ((holding.CANDIDATE, holding.VALIDATING) if state == "candidate"
-              else (holding.FALSE_POSITIVE,))
+    states = ((holding.CANDIDATE, holding.VALIDATING, holding.AWAITING)
+              if state == "candidate" else (holding.FALSE_POSITIVE,))
     rows = (await session.execute(
         select(Vuln, Target.host).join(Target, Target.id == Vuln.target_id)
         .where(in_project(pr.id), Vuln.validation_state.in_(states))
@@ -80,6 +84,8 @@ async def status(project: str = Query(...),
             Vuln.id.in_(scope), Vuln.ai_triage_queued_at.is_not(None)))).scalar_one()
     return ValidationOut(
         counts={k: int(n) for k, n in counts.items()},
+        approval_mode=await pocapproval.mode(session),
+        approval_days=await pocapproval.days(session),
         model_configured=await session.run_sync(holding.model_ready, pr),
         ghost_online=(await session.execute(
             holding.ghost_query(pr.id))).first() is not None,

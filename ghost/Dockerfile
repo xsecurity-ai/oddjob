@@ -264,9 +264,9 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:05d24163df148be377275af8374c165
 # cage (hence iptables and NET_ADMIN) -- see internal/tasks/
 # pocsandbox_unix.go and app/pocscript.py.
 RUN apk add --no-cache nmap gobuster bind-tools ca-certificates libpcap \
-      chromium python-3.13 py3.13-requests bash iptables \
+      chromium python-3.13 py3.13-requests bash curl iptables \
  && ln -sf libpcap.so.1 /usr/lib/libpcap.so \
- && python3 -c "import requests" && bash -c true \
+ && python3 -c "import requests" && bash -c true && curl --version \
  && iptables --version && ip6tables --version
 
 COPY --from=masscan /src/bin/masscan /usr/local/bin/masscan

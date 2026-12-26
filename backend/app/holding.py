@@ -41,7 +41,10 @@ VALIDATING = "validating"
 #: Positively disproved. Kept, hidden, so a re-scan neither recreates it
 #: nor spends another validation on it. This is the suppression record.
 FALSE_POSITIVE = "false_positive"
-HIDDEN = (CANDIDATE, VALIDATING, FALSE_POSITIVE)
+#: A proof is written and a person has to approve it before it runs
+#: (app/pocapproval.py).
+AWAITING = "awaiting_approval"
+HIDDEN = (CANDIDATE, VALIDATING, AWAITING, FALSE_POSITIVE)
 
 #: Published states. NULL is a finding a person entered, or one that
 #: predates validation.

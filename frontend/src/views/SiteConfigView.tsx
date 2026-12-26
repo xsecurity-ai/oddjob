@@ -245,7 +245,9 @@ export function SiteConfigView() {
           value={(v as string | number) ?? ''}
           onChange={(e) => set(f.key, f.type === 'number' ? Number(e.target.value) : e.target.value)}>
           {maybeSorted(f.options ?? []).map((o) => (
-            <MenuItem key={o} value={o} sx={{ fontSize: 13 }}>{o}</MenuItem>
+            <MenuItem key={o} value={o} sx={{ fontSize: 13 }}>
+              {f.option_labels?.[o] ?? o}
+            </MenuItem>
           ))}
         </TextField>
         {f.help && <Help text={f.help} />}

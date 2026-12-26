@@ -364,6 +364,25 @@ SPEC = [
      "help": "Free text — whose database this is, who to ask, ticket number."},
 
     # ---------------------------------------------------------------- agent
+    {"key": "agent.poc_approval", "group": "Agent",
+     "label": "Proof scripts: what runs without approval", "type": "select",
+     "options": ["read_only", "all"],
+     "option_labels": {
+         "read_only": "Read-only runs automatically, anything else needs approval",
+         "all": "Every script needs approval"},
+     "default": "read_only",
+     "help": "Scripts the model writes to validate findings. 'Read-only' means "
+             "the server can see the script only reads (GET, HEAD, OPTIONS, "
+             "TLS handshakes); anything else, and anything it cannot follow, "
+             "waits in Waiting Approvals. This check is a safety net, not a "
+             "guarantee. Scripts carrying a credential and scripts sent over "
+             "the API or MCP always need approval."},
+    {"key": "agent.poc_approval_days", "group": "Agent",
+     "label": "Proof scripts: days to wait for an approval", "type": "number",
+     "default": 7,
+     "help": "After this long the finding is published as 'could not "
+             "validate: needs approval'."},
+
     {"key": "agent.provider", "group": "Agent", "label": "Provider",
      "type": "select", "options": ["anthropic", "openai", "local"],
      "default": "anthropic",
@@ -485,15 +504,6 @@ SPEC = [
              "message’ above, expressed as a budget so it reads with the "
              "others. The run's actual ceiling is the lowest of this, that "
              "setting, and whatever the task budget has left."},
-    {"key": "agent.poc_require_approval", "group": "Agent",
-     "label": "A person approves every proof script before it runs",
-     "type": "bool", "default": False,
-     "help": "Off: the validator's own credential-free proof scripts run "
-             "unattended in the Ghost sandbox, which allows no network but "
-             "the target and DNS. On: they are written and wait; a finding "
-             "is meanwhile published as 'could not validate'. Scripts that "
-             "carry a credential, and scripts sent over the API or MCP, "
-             "always need approval."},
     {"key": "agent.auto_remediation", "group": "Agent",
      "label": "Write remediation for findings that have none", "type": "bool",
      "default": True,

@@ -1180,10 +1180,32 @@ could not test. The target is in `POC_URL` / `POC_TARGET`, `POC_HOST` and
 written as proofs before this are kept, marked legacy, and never run; asking
 for a proof again writes a script. nuclei *scanning* is unchanged.
 
-A script runs only while its text is approved, either by a person or by the
-validator for a script the server's own model wrote that carries no
-credential. Site Config → Agent → *A person approves every proof script before
-it runs* turns the second off.
+A script runs only while its text is approved. Site Config → Agent → *Proof
+scripts: what runs without approval* (`agent.poc_approval`):
+
+- **Read-only runs automatically, anything else needs approval** (default,
+  `read_only`). The server reads the script before queueing it
+  (`app/pocsafety.py`) and runs it unattended only when everything it does is
+  recognised as reading: `GET`/`HEAD`/`OPTIONS`, TLS handshakes, banner reads.
+  Any `POST` (whatever the body), other methods, request bodies, raw sockets
+  with an unclear payload, anything that writes to a share, database or queue,
+  `eval`, `subprocess`, values it cannot follow and code it cannot parse are
+  held.
+- **Every script needs approval** (`all`).
+
+There is no "everything automatically". Scripts that carry a credential, and
+scripts written over the API or MCP, always need a person.
+
+The static check is a safety net, not a guarantee: a script can be written to
+look like a read and not be one, and a `GET` can change data on a badly built
+service.
+
+A held script appears in **Waiting Approvals** with its text and the reason.
+Only a signed-in person with the `user` role can approve it; API keys and
+agents cannot, and *agentic auto approve* and turbo do not cover it. Approving
+runs it on a Ghost as a person's script. Declining, or no answer within
+`agent.poc_approval_days` (7), publishes the finding as `could_not_validate`
+("needs approval").
 
 ### Validated before publishing
 
@@ -1194,6 +1216,7 @@ export or Slack message. A finding a person files or imports is not held.
 
 | what happened | outcome |
 |---|---|
+| the proof needs a person's approval | held, shown as *waiting for approval* |
 | the proof reproduced it | published, `validated`, with the proof and output |
 | the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence |
 | anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
@@ -1232,17 +1255,26 @@ validators. `ODDJOB_AI_TRIAGE=0` stops the worker.
 In the Ghost image a script runs as a uid of its own (61000-61063) with a
 clean environment, a fresh directory, limits on time, output, processes, file
 size, open files and memory; everything it started and every file it left in
-`/tmp`, `/var/tmp` and `/dev/shm` is removed. An unattended script also has an
-iptables cage: the target's addresses and DNS only, with link-local and
-loopback targets refused. It needs `NET_ADMIN`, `SETUID` and `SETGID`; a Ghost
+`/tmp`, `/var/tmp` and `/dev/shm` is removed. An unattended script also has:
+
+- an iptables cage: the finding's own host and port only; 5 new connections a
+  second (burst 10), 40 in all, 128 KiB sent; link-local and loopback targets
+  refused
+- no DNS: the Ghost resolves the name first and pins it in `/etc/hosts`
+- a 60 second deadline
+- guards in `curl` and Python's `http.client` that stop it at the first method
+  other than `GET`/`HEAD`/`OPTIONS`, or after 30 requests, and record the run
+  as "could not test"
+
+It needs `NET_ADMIN`, `SETUID`, `SETGID` and a writable `/etc/hosts`; a Ghost
 without them does not report `script_sandbox` and gets no unattended script.
 
 It does **not** give the script its own filesystem or process namespace (it
-can read world-readable files and other processes' command lines), has no
-seccomp filter, cannot stop data leaving inside DNS queries, and cannot stop a
-script sending a destructive request *to the target* (the model is only told
-not to). A person-approved script is not caged. Windows Ghosts run approved
-scripts only, unconfined.
+can read world-readable files and other processes' command lines) and has no
+seccomp filter. The method guards live in the client libraries: a program
+that builds a request on its own socket is held by the caps and by the
+server's reading of it, not by the guards. A person-approved script is not
+caged. Windows Ghosts run approved scripts only, unconfined.
 
 ## Agentic testing sessions
 

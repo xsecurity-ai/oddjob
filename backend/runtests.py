@@ -256,6 +256,8 @@ SUITES = [
     "tests/pocrequesttest.py",
     # Server + DB: findings held until validated, and AI triage.
     "tests/validationtest.py",
+    # The read-only classifier for proof scripts; no server, no database.
+    "tests/pocsafetytest.py",
     # Server + DB: the remediation and PoC workers hold no transaction
     # across a model call (#522) -- pg_stat_activity during a slow fake model.
     "tests/workertxtest.py",

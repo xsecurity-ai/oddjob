@@ -24,6 +24,7 @@ depends_on: str | Sequence[str] | None = None
 def _columns():
     false = sa.text("false")
     return [
+        ("approvals", sa.Column("poc_id", sa.Integer(), nullable=True)),
         ("import_jobs", sa.Column("origin", sa.String(length=8), nullable=True)),
         ("pocs", sa.Column("held", sa.Boolean(), server_default=false,
                            nullable=False)),
@@ -72,6 +73,14 @@ def upgrade() -> None:
     for name, column in INDEXES:
         if not _has_index(name):
             op.create_index(name, "vulns", [column], unique=False)
+    insp = sa.inspect(op.get_bind())
+    if not any(k["constrained_columns"] == ["poc_id"]
+               for k in insp.get_foreign_keys("approvals")):
+        op.create_foreign_key("fk_approvals_poc_id_pocs", "approvals", "pocs",
+                              ["poc_id"], ["id"], ondelete="CASCADE")
+    if not any(i["name"] == "ix_approvals_poc_id"
+               for i in insp.get_indexes("approvals")):
+        op.create_index("ix_approvals_poc_id", "approvals", ["poc_id"])
 
 
 def downgrade() -> None:

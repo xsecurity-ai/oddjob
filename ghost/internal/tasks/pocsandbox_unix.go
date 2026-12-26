@@ -19,7 +19,7 @@ import (
 )
 
 // sandboxVersion changes when what the cage guarantees changes.
-const sandboxVersion = "1"
+const sandboxVersion = "2"
 
 // What a proof script is confined by, when the Ghost is root (as it is in
 // its image):
@@ -32,14 +32,18 @@ const sandboxVersion = "1"
 //   - its own process group, killed at the deadline, and afterwards every
 //     process still running as that uid, and every file it left in the
 //     shared temporary directories;
-//   - for an `unattended` script, an iptables cage: the target's
-//     addresses and the resolvers, nothing else.
+//   - for an `unattended` script, an iptables cage: the finding's own host
+//     and port, a capped number and rate of connections and of bytes sent,
+//     no DNS (the name is resolved first and pinned in /etc/hosts), and a
+//     shorter deadline. curl and Python's http.client are also held to
+//     GET, HEAD and OPTIONS (pocguard.go).
 //
 // What it does NOT do, so nobody believes otherwise: no filesystem or PID
 // namespace (the script reads anything world-readable, including other
-// processes' command lines); no seccomp; DNS queries leave through the
-// resolver, so data can be smuggled out in names; it can send any request
-// it likes TO the target; and a script a person approved is not caged.
+// processes' command lines); no seccomp; the method checks are inside the
+// client libraries, so a program that writes its own bytes to a socket is
+// held only by the caps and by the server's reading of the script; and a
+// script a person approved is not caged.
 // A Ghost that is not root (a developer's laptop) runs an approved script
 // as itself and refuses unattended ones.
 //
@@ -91,7 +95,7 @@ func sandboxUnavailable(ctx context.Context) string {
 	if !asRoot() {
 		return "the Ghost is not root"
 	}
-	for _, p := range []string{"bash", "python3"} {
+	for _, p := range []string{"bash", "python3", "curl"} {
 		if _, err := lookInterpreter(p); err != nil {
 			return "no " + p
 		}
@@ -107,7 +111,62 @@ func sandboxUnavailable(ctx context.Context) string {
 			return "ip6tables does not work here"
 		}
 	}
+	if err := probeCage(ctx); err != nil {
+		return "iptables cannot limit a script here (owner, limit and quota matches are needed)"
+	}
+	f, err := os.OpenFile(hostsFile, os.O_WRONLY|os.O_APPEND, 0o644) // #nosec G302 -- the system's own mode
+	if err != nil {
+		return "the hosts file cannot be written, so DNS cannot be closed"
+	}
+	_ = f.Close()
 	return ""
+}
+
+var (
+	hostsFile = "/etc/hosts"
+	hostsMu   sync.Mutex
+	probeMu   sync.Mutex
+)
+
+// probeCage installs the whole rule set for a uid no run uses, unhooked
+// from OUTPUT, and removes it: a missing match module shows here, not as a
+// script that could not be caged.
+func probeCage(ctx context.Context) error {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	install, remove := cageRules("iptables", pocUIDMax+1, []string{"192.0.2.1"}, "9")
+	undo := func() {
+		for _, argv := range remove[1:] {
+			_ = ipt(context.Background(), argv)
+		}
+	}
+	undo()
+	defer undo()
+	for _, argv := range install[:len(install)-1] {
+		if err := ipt(ctx, argv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pinHosts makes `host` resolve to `ips` with DNS closed, or undoes it when
+// ips is nil. Written in place: in a container the file is a mount.
+func pinHosts(uid int, host string, ips []string) error {
+	hostsMu.Lock()
+	defer hostsMu.Unlock()
+	old, err := os.ReadFile(hostsFile) // #nosec G304 -- fixed path
+	if err != nil {
+		return err
+	}
+	next := hostsWithout(string(old), uid)
+	if ips != nil {
+		next = hostsWith(string(old), uid, host, ips)
+	}
+	if next == string(old) {
+		return nil
+	}
+	return os.WriteFile(hostsFile, []byte(next), 0o644) // #nosec G306 -- the system's own mode
 }
 
 // Sandbox -> (version, true) when this Ghost can cage an unattended script.
@@ -121,6 +180,8 @@ func Sandbox(ctx context.Context) (string, bool) {
 type sandbox struct {
 	uid    int // 0: no separate user (not root)
 	remove [][]string
+	pinned bool
+	guard  string // directory of the run's guards, "" when not caged
 }
 
 func allocUID() (int, error) {
@@ -135,7 +196,7 @@ func allocUID() (int, error) {
 	return 0, errors.New("no free sandbox uid")
 }
 
-func newSandbox(ctx context.Context, host string, caged bool) (*sandbox, error) {
+func newSandbox(ctx context.Context, host, port string, caged bool) (*sandbox, error) {
 	if !asRoot() {
 		if caged {
 			return nil, errors.New("the Ghost is not root")
@@ -152,6 +213,10 @@ func newSandbox(ctx context.Context, host string, caged bool) (*sandbox, error) 
 	if !caged {
 		return box, nil
 	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		box.close()
+		return nil, errors.New("the finding names no port to confine the script to")
+	}
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
 		box.close()
@@ -162,20 +227,25 @@ func newSandbox(ctx context.Context, host string, caged bool) (*sandbox, error) 
 		box.close()
 		return nil, fmt.Errorf("the target %q has no address a script may be pointed at", host)
 	}
-	conf, _ := os.ReadFile("/etc/resolv.conf")
-	r4, r6 := nameservers(string(conf))
+	if net.ParseIP(host) == nil {
+		box.pinned = true
+		if err := pinHosts(uid, host, append(append([]string{}, t4...), t6...)); err != nil {
+			box.close()
+			return nil, fmt.Errorf("the target's name could not be pinned: %w", err)
+		}
+	}
 	families := []struct {
-		cmd              string
-		targets, resolve []string
-	}{{"iptables", t4, r4}}
+		cmd     string
+		targets []string
+	}{{"iptables", t4}}
 	if haveIPv6() {
 		families = append(families, struct {
-			cmd              string
-			targets, resolve []string
-		}{"ip6tables", t6, r6})
+			cmd     string
+			targets []string
+		}{"ip6tables", t6})
 	}
 	for _, f := range families {
-		install, remove := cageRules(f.cmd, uid, f.targets, f.resolve)
+		install, remove := cageRules(f.cmd, uid, f.targets, port)
 		for _, argv := range remove { // stale rules; failure is expected
 			_ = ipt(ctx, argv)
 		}
@@ -188,6 +258,31 @@ func newSandbox(ctx context.Context, host string, caged bool) (*sandbox, error) 
 		}
 	}
 	return box, nil
+}
+
+// guardScript writes the run's curl guard, as the uid -> the directory to
+// put first on PATH.
+func (b *sandbox) guardScript(ctx context.Context, dir string) (string, error) {
+	_, err := asUID(ctx, b.uid, `mkdir "$1/bin" && cat > "$1/bin/curl" && chmod 700 "$1/bin/curl"`,
+		curlGuard, dir)
+	if err != nil {
+		return "", err
+	}
+	b.guard = dir
+	return filepath.Join(dir, "bin"), nil
+}
+
+// blocked is what a guard stopped the script doing, or "".
+func (b *sandbox) blocked() string {
+	if b.guard == "" {
+		return ""
+	}
+	out, _ := asUID(context.Background(), b.uid, `cat "$1/blocked" 2>/dev/null; :`, "", b.guard)
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if len(line) > 200 {
+		line = line[:200]
+	}
+	return line
 }
 
 func credential(uid int) *syscall.Credential {
@@ -309,6 +404,9 @@ func (b *sandbox) close() {
 		return
 	}
 	b.sweep()
+	if b.pinned {
+		_ = pinHosts(b.uid, "", nil)
+	}
 	// A fresh context: the run's may have expired, and the cage must go.
 	for _, argv := range b.remove {
 		_ = ipt(context.Background(), argv)

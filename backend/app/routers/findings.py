@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -26,6 +26,7 @@ from .. import (
     lifecycle,
     lineage,
     manifest,
+    pocapproval,
     pocscript,
     pocwork,
     redact,
@@ -3330,7 +3331,7 @@ class PocApproveIn(BaseModel):
 
 
 @router.post("/pocs/{poc_id}/approve", response_model=PocDetail)
-async def approve_poc(poc_id: int, body: PocApproveIn,
+async def approve_poc(poc_id: int, body: PocApproveIn, request: Request,
                       project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
                       user: User = Depends(get_current_user),
@@ -3342,6 +3343,9 @@ async def approve_poc(poc_id: int, body: PocApproveIn,
     it. No agent or MCP tool calls this -- a model may write a script,
     and a person decides whether it runs. See app/pocscript.py.
     """
+    if getattr(request.state, "api_key_name", None) or holding.ORIGIN.get() == "agent":
+        raise HTTPException(403, "a script can only be approved by a person "
+                                 "signed in; an API key or an agent cannot")
     poc, target = await _poc_for(session, poc_id, pr)
     if not pocscript.is_script(poc.language):
         raise HTTPException(422, "a legacy nuclei template is never run, so "
@@ -3357,6 +3361,13 @@ async def approve_poc(poc_id: int, body: PocApproveIn,
     poc.approved_by_id = user.id
     poc.approved_at = datetime.now(UTC)
     poc.auto_approved = False      # a person has read this one
+    # It was waiting in Waiting Approvals: this answers that, and runs it.
+    waiting = await pocapproval.pending(session, poc.id)
+    for a in waiting:
+        a.status, a.decided_by = "approved", "human"
+        a.decided_by_user_id, a.decided_at = user.id, datetime.now(UTC)
+    if waiting:
+        await pocapproval.release(session, poc)
     await session.commit()
     await audit.record(session, "ui", "poc.approve", user=user, commit=True,
                        project_code=pr.code,

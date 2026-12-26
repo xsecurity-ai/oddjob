@@ -17,33 +17,51 @@ func joined(rules [][]string) []string {
 	return out
 }
 
-func TestCageAllowsOnlyTargetAndResolver(t *testing.T) {
-	install, remove := cageRules("iptables", 61000, []string{"192.0.2.10"},
-		[]string{"192.0.2.53", dockerResolver})
-	want := []string{
-		"iptables -N GHOSTPOC61000",
-		"iptables -A GHOSTPOC61000 -d 192.0.2.10 -j ACCEPT",
-		"iptables -A GHOSTPOC61000 -d 192.0.2.53 -p udp --dport 53 -j ACCEPT",
-		"iptables -A GHOSTPOC61000 -d 192.0.2.53 -p tcp --dport 53 -j ACCEPT",
-		"iptables -A GHOSTPOC61000 -d 127.0.0.11 -j ACCEPT",
-		"iptables -A GHOSTPOC61000 -j REJECT",
-		"iptables -I OUTPUT -m owner --uid-owner 61000 -j GHOSTPOC61000",
+func TestCageAllowsOnlyTheFindingsHostAndPort(t *testing.T) {
+	install, remove := cageRules("iptables", 61000, []string{"192.0.2.10"}, "8443")
+	got := strings.Join(joined(install), "\n")
+	for _, r := range joined(install) {
+		if strings.Contains(r, "-j ACCEPT") && !strings.Contains(r, "GHOSTPOC61000T") &&
+			!(strings.Contains(r, "-d 192.0.2.10") && strings.Contains(r, "--dport 8443") &&
+				strings.Contains(r, "quota")) {
+			t.Errorf("accepts more than the host and port: %s", r)
+		}
 	}
-	if got := joined(install); !slices.Equal(got, want) {
-		t.Fatalf("install:\n%s", strings.Join(got, "\n"))
+	for _, want := range []string{
+		"--syn -j GHOSTPOC61000N", "--limit 5/second", "--limit-burst 40",
+		"--quota 131072", "-A GHOSTPOC61000 -j REJECT",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
 	}
-	if got := joined(remove); got[0] != "iptables -D OUTPUT -m owner --uid-owner 61000 -j GHOSTPOC61000" ||
-		len(got) != 3 {
-		t.Fatalf("remove: %v", got)
+	if strings.Contains(got, "--dport 53") {
+		t.Errorf("DNS is open:\n%s", got)
+	}
+	if len(remove) != 7 {
+		t.Errorf("remove: %v", joined(remove))
 	}
 }
 
 func TestCageWithNoAddressBlocksEverything(t *testing.T) {
-	install, _ := cageRules("ip6tables", 61001, nil, nil)
+	install, _ := cageRules("ip6tables", 61001, nil, "443")
 	for _, r := range joined(install) {
-		if strings.Contains(r, "ACCEPT") {
-			t.Fatalf("an empty allow-list accepts: %s", r)
+		if strings.Contains(r, "-A GHOSTPOC61001 ") && !strings.HasSuffix(r, "-j REJECT") {
+			t.Fatalf("an empty allow-list lets something through: %s", r)
 		}
+	}
+}
+
+func TestHostsPinIsAddedAndRemoved(t *testing.T) {
+	before := "127.0.0.1 localhost\n"
+	pinned := hostsWith(before, 61000, "app.acme.example", []string{"192.0.2.10", "2001:db8::10"})
+	if !strings.Contains(pinned, "192.0.2.10 app.acme.example # ghost-poc-61000\n") ||
+		!strings.Contains(pinned, "2001:db8::10 app.acme.example") {
+		t.Fatal(pinned)
+	}
+	two := hostsWith(pinned, 61001, "b.acme.example", []string{"192.0.2.11"})
+	if got := hostsWithout(hostsWithout(two, 61000), 61001); got != before {
+		t.Fatalf("%q", got)
 	}
 }
 
@@ -53,13 +71,6 @@ func TestAddressesAScriptMayNeverBePointedAt(t *testing.T) {
 		net.ParseIP("192.0.2.7"), net.ParseIP("2001:db8::7")}
 	v4, v6 := allowedAddresses(ips, false)
 	if !slices.Equal(v4, []string{"192.0.2.7"}) || !slices.Equal(v6, []string{"2001:db8::7"}) {
-		t.Fatalf("%v %v", v4, v6)
-	}
-}
-
-func TestNameservers(t *testing.T) {
-	v4, v6 := nameservers("search x\nnameserver 192.0.2.53\nnameserver 2001:db8::53\nnameserver junk\n")
-	if !slices.Equal(v4, []string{"192.0.2.53"}) || !slices.Equal(v6, []string{"2001:db8::53"}) {
 		t.Fatalf("%v %v", v4, v6)
 	}
 }

@@ -89,6 +89,38 @@ exit 0`
 	if r.ExitCode != PocUnknown || time.Since(began) > 30*time.Second {
 		t.Errorf("the deadline did not stop it: %d after %s", r.ExitCode, time.Since(began))
 	}
+	// What a guard stops is "could not test", whatever the script then says.
+	for name, s := range map[string][2]string{
+		"curl -X":         {"bash", `M=DEL; curl -s -m 5 -X "${M}ETE" "$POC_URL"; exit 1`},
+		"curl -sXPOST":    {"bash", `curl -sXPOST -m 5 "$POC_URL"; exit 0`},
+		"curl --data":     {"bash", `O=--data; curl -s -m 5 "$O" x "$POC_URL"; exit 0`},
+		"urllib post":     {"python", "import os, urllib.request\nurllib.request.urlopen(os.environ['POC_URL'], b'x', timeout=5)\n"},
+		"python too many": {"python", "import os, urllib.request\nfor i in range(40):\n    try:\n        urllib.request.urlopen(os.environ['POC_URL'], timeout=5)\n    except Exception:\n        pass\n"},
+	} {
+		r = runPoc(ctx, map[string]any{"language": s[0], "template": s[1],
+			"url": target.URL, "unattended": true}, work)
+		if r.ExitCode != PocUnknown || !strings.Contains(r.Output, "blocked") {
+			t.Errorf("%s was not blocked: %d %s", name, r.ExitCode, r.Output)
+		}
+	}
+	// Its caps: a script looping past them is refused connections.
+	r = runPoc(ctx, map[string]any{"language": "bash", "unattended": true, "url": target.URL,
+		"template": `ok=0; for i in $(seq 1 60); do /usr/bin/curl -s -m 2 -o /dev/null "$POC_URL" && ok=$((ok+1)); done
+echo "ok=$ok"; [ "$ok" -le 40 ] && [ "$ok" -ge 5 ] && exit 0; exit 1`}, work)
+	if r.ExitCode != PocReproduced {
+		t.Errorf("connections were not capped: %d %s", r.ExitCode, r.Output)
+	}
+	// A name is resolved before the run and DNS is closed to it.
+	named := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	r = runPoc(ctx, map[string]any{"language": "python", "unattended": true, "url": named,
+		"template": "import os, socket, urllib.request\nprint(urllib.request.urlopen(os.environ['POC_URL'], timeout=5).read())\n" +
+			"try:\n    socket.getaddrinfo('example.com', 80)\nexcept OSError:\n    raise SystemExit(0)\nraise SystemExit(1)\n"}, work)
+	if r.ExitCode != PocReproduced {
+		t.Errorf("DNS: %d %s", r.ExitCode, r.Output)
+	}
+	if hosts, _ := os.ReadFile("/etc/hosts"); strings.Contains(string(hosts), "ghost-poc-") {
+		t.Errorf("the pin was left behind:\n%s", hosts)
+	}
 	rules, _ := execOutput("iptables", "-S")
 	if strings.Contains(rules, "GHOSTPOC") {
 		t.Errorf("the cage was left behind:\n%s", rules)

@@ -20,11 +20,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import holding, pocapproval
 from ..agent import gate
 from ..db import get_session
 from ..events import broker
@@ -36,6 +37,7 @@ from ..models import (
     AgentSession,
     Approval,
     ApprovalRule,
+    Poc,
     Project,
     User,
 )
@@ -250,6 +252,22 @@ class DecideIn(BaseModel):
     note: str | None = None
 
 
+#: What was shown is what gets approved, or nothing does.
+CHANGED = ("the script was edited after this was asked; deny this, then read "
+           "and approve it in the proof's editor")
+
+
+async def _changed(session: AsyncSession, a: Approval) -> bool:
+    poc = await session.get(Poc, a.poc_id, execution_options=holding.SEE)
+    return poc is None or pocapproval.stale(poc, a)
+
+
+def _is_person(request: Request) -> bool:
+    """An API key is what a model is given, so it approves no script."""
+    return not (getattr(request.state, "api_key_name", None)
+                or holding.ORIGIN.get() == "agent")
+
+
 async def _settle(session: AsyncSession, a: Approval, want: str,
                   user: User, note: str | None) -> bool:
     """Stamp one pending row, unless somebody else just did. The caller has
@@ -264,6 +282,9 @@ async def _settle(session: AsyncSession, a: Approval, want: str,
         .values(**values).execution_options(synchronize_session=False))
     if done.rowcount != 1:
         return False
+    if a.tool_name == pocapproval.TOOL:
+        await pocapproval.decided(session, a, want, user)
+        return True
     # An agentic session or a mission waiting on this carries on now rather
     # than at its next look.
     if a.session_id is not None:
@@ -283,7 +304,7 @@ def _decision(raw: str) -> str:
 
 @router.post("/api/approvals/{approval_id}/decide",
              response_model=ApprovalOut)
-async def decide_approval(approval_id: int, body: DecideIn,
+async def decide_approval(approval_id: int, body: DecideIn, request: Request,
                           project: str = Query(...),
                           pr: Project = Depends(require_project("user")),
                           user: User = Depends(get_current_user),
@@ -304,6 +325,12 @@ async def decide_approval(approval_id: int, body: DecideIn,
     if a.status != "pending":
         raise HTTPException(
             409, f"approval {approval_id} is already {a.status}")
+    if a.tool_name == pocapproval.TOOL and not _is_person(request):
+        raise HTTPException(403, "a script can only be approved by a person "
+                                 "signed in; an API key or an agent cannot")
+    if (a.tool_name == pocapproval.TOOL and body.decision == "approve"
+            and await _changed(session, a)):
+        raise HTTPException(409, CHANGED)
     if not await _settle(session, a, _decision(body.decision), user, body.note):
         raise HTTPException(409, f"approval {approval_id} was just decided")
     await session.commit()
@@ -380,8 +407,10 @@ async def waiting(limit: int = Query(500, ge=1, le=2000),
         out.append(WaitingOut(
             **_approval_out(a, rules.get(a.rule_id), {}).model_dump(),
             project_code=codes[a.project_id],
-            source=run.kind if run else "chat",
-            source_id=run.id if run else None,
+            source=("proof" if a.tool_name == pocapproval.TOOL else
+                    run.kind if run else "chat"),
+            source_id=(a.poc_id if a.tool_name == pocapproval.TOOL else
+                       run.id if run else None),
             title=titles.get(a.session_id),
             can_decide=ROLE_ORDER.get(roles[a.project_id] or "", -1)
             >= ROLE_ORDER["user"]))
@@ -406,7 +435,7 @@ class BulkOut(BaseModel):
 
 
 @router.post("/api/approvals/bulk", response_model=BulkOut)
-async def decide_many(body: BulkIn,
+async def decide_many(body: BulkIn, request: Request,
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     """Approve or deny several. Each is checked against its own project, and
@@ -427,6 +456,11 @@ async def decide_many(body: BulkIn,
             error = "no such approval"
         elif ROLE_ORDER[role] < ROLE_ORDER["user"]:
             error = "the user role is required on its project"
+        elif a.tool_name == pocapproval.TOOL and not _is_person(request):
+            error = "a script can only be approved by a person signed in"
+        elif a.tool_name == pocapproval.TOOL and body.decision == "approve" \
+                and await _changed(session, a):
+            error = CHANGED
         elif a.status != "pending" or not await _settle(session, a, want, user, body.note):
             error = "already decided"
         else:

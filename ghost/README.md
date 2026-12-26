@@ -222,9 +222,11 @@ grant the right to drop privilege, not to gain any. Leave them off and
 everything but the jailed terminal still works.
 
 **Proof scripts** need the same `SETUID`/`SETGID` (each runs as its own
-throwaway uid) and `NET_ADMIN` (an unattended one is confined to its target by
-iptables). Without them the Ghost does not report `script_sandbox`, and
-findings are published without validation.
+throwaway uid) and `NET_ADMIN` (an unattended, read-only one is confined by
+iptables to the finding's host and port, with capped connections and bytes and
+no DNS; the name is pinned in `/etc/hosts`, which must be writable). Without
+them the Ghost does not report `script_sandbox`, and findings are published
+without validation.
 
 ### `--network host`, and why the example has it
 

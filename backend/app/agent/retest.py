@@ -35,7 +35,7 @@ import logging
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import pocscript
+from .. import pocapproval, pocscript
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import url_args
@@ -119,7 +119,10 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             return "empty"
 
         poc = await _poc_for(session, vuln)
-        if poc is None or not pocscript.approved(poc):
+        if poc is None or not pocscript.approved(poc) or (
+                poc.auto_approved and pocapproval.why_held(
+                    poc.language, poc.template, poc.needs_secret,
+                    await pocapproval.mode(session))):
             return "skipped"
 
         # Queue a retest task. The Ghost runs it and the verdict comes home.

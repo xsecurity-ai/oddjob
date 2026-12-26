@@ -21,7 +21,7 @@ func Sandbox(context.Context) (string, bool) { return "", false }
 
 type sandbox struct{}
 
-func newSandbox(_ context.Context, _ string, caged bool) (*sandbox, error) {
+func newSandbox(_ context.Context, _, _ string, caged bool) (*sandbox, error) {
 	if caged {
 		return nil, errors.New("no sandbox on Windows")
 	}
@@ -51,3 +51,9 @@ func (*sandbox) command(ctx context.Context, _ time.Duration, prog string,
 	argv []string) *exec.Cmd {
 	return exec.CommandContext(ctx, prog, argv...) // #nosec G204 -- approved proof
 }
+
+func (b *sandbox) guardScript(context.Context, string) (string, error) {
+	return "", errors.New("no sandbox on Windows")
+}
+
+func (b *sandbox) blocked() string { return "" }

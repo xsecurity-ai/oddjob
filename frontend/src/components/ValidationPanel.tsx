@@ -71,9 +71,10 @@ function ValidationDialog({ project, canWrite, onClose }: {
     { field: 'host', headerName: 'Host', width: 200 },
     { field: 'title', headerName: 'Finding', width: 280 },
     { field: 'scanner', headerName: 'Source', width: 110 },
-    { field: 'state', headerName: 'State', width: 120,
+    { field: 'state', headerName: 'State', width: 150,
       renderCell: (p) => (
-        <Chip size="small" label={p.row.state.replace('_', ' ')}
+        <Chip size="small" label={p.row.state === 'awaiting_approval'
+            ? 'waiting for approval' : p.row.state.replace('_', ' ')}
           sx={{ height: 18, fontSize: 9.5 }} />
       ) },
     { field: 'reason', headerName: 'Why', width: 320 },
@@ -102,7 +103,8 @@ function ValidationDialog({ project, canWrite, onClose }: {
         <Tabs value={state}
           onChange={(_, v: HeldState) => { setState(v); setSaid(null) }} sx={TAB_SX}>
           <Tab value="candidate" label={`Waiting (${
-            (d?.counts.candidate ?? 0) + (d?.counts.validating ?? 0)})`} />
+            (d?.counts.candidate ?? 0) + (d?.counts.validating ?? 0)
+            + (d?.counts.awaiting_approval ?? 0)})`} />
           <Tab value="false_positive"
             label={`False positives (${d?.counts.false_positive ?? 0})`} />
         </Tabs>
@@ -120,6 +122,15 @@ function ValidationDialog({ project, canWrite, onClose }: {
             </Box>
           )}
         </Stack>
+        {d && (
+          <Alert severity="info" sx={{ fontSize: 12, mb: 0.5 }}>
+            {d.approval_mode === 'all'
+              ? 'Every proof script waits for a person to approve it in Waiting Approvals. '
+              : 'Read-only proof scripts run automatically. Anything that could change data waits for a person in Waiting Approvals. '}
+            An unanswered request is published as could not validate after {d.approval_days} days.
+            {' '}To change this: Site Config, Agent, "Proof scripts".
+          </Alert>
+        )}
         {waiting && <Alert severity="warning" sx={{ fontSize: 12 }}>
           Nothing is being validated: {waiting}. Held findings are published as
           unvalidated after a grace period.</Alert>}
