@@ -105,11 +105,22 @@ def _amend_vuln(v, data: dict) -> bool:
     a severity a person set here stands against it (#526). Everything
     else is copied as before.
     """
-    rest = [f for f in VULN_FIELDS if f != "severity"]
+    rest = [f for f in VULN_FIELDS if f not in ("severity", "cvss_vector")]
     changed = _set_if_given(v, data, rest)
+    # A vector a person saved stands, like their severity.
+    if v.cvss_source != "person" and _set_if_given(v, data, ["cvss_vector"]):
+        v.cvss_source = "person"
+        changed = True
     if data.get("severity") is not None:
         changed = scanner_says(v, data["severity"]) or changed
     return changed
+
+
+def _new_vuln(target_id: int, data: dict, **extra) -> Vuln:
+    v = Vuln(target_id=target_id, **data, **extra)
+    if v.cvss_vector:
+        v.cvss_source = "person"
+    return v
 
 
 @router.post("", response_model=BulkResult)
@@ -354,7 +365,7 @@ async def bulk_import(payload: BulkPayload,
                 ext = data["external_id"]
 
                 def _build(t_id=t_id, data=data) -> Vuln:
-                    return Vuln(target_id=t_id, **data)
+                    return _new_vuln(t_id, data)
 
                 def _amend(v, data=data) -> None:
                     _amend_vuln(v, data)
@@ -368,8 +379,8 @@ async def bulk_import(payload: BulkPayload,
                 else:
                     updated["vulns"] += 1
             elif cur is None:
-                cur = Vuln(target_id=t_id, **data,
-                           scanner_severity=data.get("severity"))
+                cur = _new_vuln(t_id, data,
+                                scanner_severity=data.get("severity"))
                 session.add(cur)
                 by_title[(t_id, data["title"])] = cur
                 created["vulns"] += 1

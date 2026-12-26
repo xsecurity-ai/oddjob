@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import cloudnames
+from . import cloudnames, cvss
 from .hosts import InvalidHost, validate_cloud_id, validate_host
 from .models import (
     IMPACT_CHOICES,
@@ -1171,8 +1171,20 @@ class _VulnFields(BaseModel):
         return norm_sev(v)
 
 
+def norm_cvss(v: str | None) -> str | None:
+    """A CVSS 3.1 base vector in canonical order; blank is none."""
+    return cvss.normalise(v) if v and v.strip() else None
+
+
 class VulnCreate(_VulnFields):
     host: str
+    #: The score is worked out from this; there is no field to send one.
+    cvss_vector: str | None = None
+    #: True when a model chose the vector: shown as a suggestion until a
+    #: person saves it.
+    cvss_suggested: bool = False
+
+    _vec = field_validator("cvss_vector")(norm_cvss)
 
     @field_validator("host")
     @classmethod
@@ -1182,6 +1194,9 @@ class VulnCreate(_VulnFields):
 
 class VulnIn(_VulnFields):
     host: str
+    cvss_vector: str | None = None
+
+    _vec = field_validator("cvss_vector")(norm_cvss)
 
 
 class VulnOut(_VulnFields):
@@ -1209,6 +1224,12 @@ class VulnOut(_VulnFields):
     triage_note: str | None = None
     triage_by: str | None = None
     triage_at: datetime | None = None
+
+    #: CVSS 3.1 base vector, the score worked out from it, and who chose
+    #: it: `model` (a suggestion nobody has saved) or `person`.
+    cvss_vector: str | None = None
+    cvss_score: float | None = None
+    cvss_source: str | None = None
 
     # ---- lifecycle. See app/lifecycle.py ----------------------------
     #: Which tool reported it. NULL for a finding somebody typed in,

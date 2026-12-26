@@ -419,6 +419,11 @@ export interface Vuln {
   triage_note?: string | null
   triage_by?: string | null
   triage_at?: string | null
+  /** CVSS 3.1 base vector, the score the server works out from it, and
+   *  who chose it: `model` (a suggestion) or `person`. */
+  cvss_vector?: string | null
+  cvss_score?: number | null
+  cvss_source?: string | null
   port: number | null; protocol: string | null
   /** Source location for code findings (SAST/SCA). null for network. */
   file_path: string | null; line_number: number | null
@@ -818,6 +823,8 @@ export interface VulnsByTitleRow {
 }
 
 export interface VulnDetail extends Vuln {
+  /** Why a true positive has no CVSS vector yet. */
+  cvss_pending?: string | null
   has_secret?: boolean
   secret_validation_detail?: SecretValidationDetail | null
   occurrences: VulnOccurrence[]
@@ -3839,6 +3846,13 @@ export const api = {
           severity_source?: string | null }>(
       `/api/vulns/${vulnId}/severity`,
       { method: 'PATCH', body: JSON.stringify({ severity }) }),
+
+  cvssScore: (vector: string) =>
+    req<{ vector: string; score: number }>('/api/vulns/cvss/score' + qs({ vector })),
+  /** A person's save: the vector stops being a suggestion. */
+  saveCvss: (vulnId: number, vector: string) =>
+    req<VulnDetail>(`/api/vulns/${vulnId}`,
+      { method: 'PATCH', body: JSON.stringify({ cvss_vector: vector }) }),
 
   /** The credential behind a secret finding.
    *

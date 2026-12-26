@@ -56,7 +56,9 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
+
+from . import cvss
 
 
 def utcnow() -> datetime:
@@ -1195,6 +1197,25 @@ class Vuln(Base, TimestampMixin):
     #: like `Event.actor`, so it still says who after the account is gone.
     triage_by: Mapped[str | None] = mapped_column(String(128))
     triage_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: CVSS 3.1 base vector. Setting it works out `cvss_score` (below), so
+    #: the number is never taken from input. Independent of `severity`
+    #: and `triage`, which it does not move.
+    cvss_vector: Mapped[str | None] = mapped_column(String(64))
+    cvss_score: Mapped[float | None] = mapped_column(Float, index=True)
+    #: `model` -- suggested, nobody has saved it yet. `person` -- saved by
+    #: somebody, and no model path may replace it.
+    cvss_source: Mapped[str | None] = mapped_column(String(16))
+    #: The suggestion worker's bookkeeping, as for remediation.
+    cvss_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    cvss_error: Mapped[str | None] = mapped_column(String(500))
+
+    @validates("cvss_vector")
+    def _cvss(self, _key, value):
+        value = cvss.normalise(value) if value else None
+        self.cvss_score = cvss.score(value) if value else None
+        return value
+
     #: When a `validated_only` channel was told a person confirmed this
     #: finding (#11). Set once, so moving it out of true_positive and back
     #: never announces it twice.

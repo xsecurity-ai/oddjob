@@ -1932,7 +1932,7 @@ async def port_summary(project: str | None = None, top: int = 20,
 #: window. `get_vuln` returns it for the one being looked at.
 _VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
              "protocol", "external_id", "scanner", "lifecycle", "poc_state",
-             "secret_validation",
+             "secret_validation", "cvss_score", "cvss_vector", "cvss_source",
              "created_at", "last_seen_at")
 
 
@@ -2061,17 +2061,22 @@ async def add_finding(project: str, host: str, title: str,
                       severity: str = "info", description: str | None = None,
                       remediation: str | None = None,
                       port: int | None = None,
-                      external_id: str | None = None) -> Any:
+                      external_id: str | None = None,
+                      cvss_vector: str | None = None) -> Any:
     """File a finding against a host. Needs `user` on the project.
 
     `severity` is critical|high|medium|low|info. `external_id` is the id
     the scanner or the tracker knows it by — fill it when there is one,
     because it is what stops a re-import filing the same thing twice.
+    `cvss_vector` is a CVSS 3.1 base vector; the score is worked out from
+    it and it shows as a suggestion until a person saves it.
     """
     return await _req("POST", "/api/vulns", params={"project": project},
                       json={"host": host, "title": title, "severity": severity,
                             "description": description, "remediation": remediation,
-                            "port": port, "external_id": external_id})
+                            "port": port, "external_id": external_id,
+                            "cvss_vector": cvss_vector,
+                            "cvss_suggested": True})
 
 
 @tool(agent_equivalent="edit_finding", writes=True)
@@ -2080,17 +2085,24 @@ async def edit_finding(finding_id: int, title: str | None = None,
                        remediation: str | None = None,
                        severity: str | None = None, status: str | None = None,
                        port: int | None = None, protocol: str | None = None,
-                       external_id: str | None = None) -> Any:
+                       external_id: str | None = None,
+                       cvss_vector: str | None = None) -> Any:
     """Edit a finding. Only the fields given change. Needs `user`.
 
     `finding_id` is the `id` from list_vulns or get_target. A remediation
     written here is kept as manual and never overwritten automatically.
+    `cvss_vector` is a CVSS 3.1 base vector (the score is worked out, never
+    sent); it shows as a suggestion until a person saves it, and is refused
+    where a person has already saved one.
     """
     body = {k: v for k, v in (("title", title), ("description", description),
                               ("remediation", remediation), ("severity", severity),
                               ("status", status), ("port", port),
-                              ("protocol", protocol), ("external_id", external_id))
+                              ("protocol", protocol), ("external_id", external_id),
+                              ("cvss_vector", cvss_vector))
             if v is not None}
+    if "cvss_vector" in body:
+        body["cvss_suggested"] = True
     if not body:
         return {"error": "nothing to change"}
     return await _req("PATCH", f"/api/vulns/{int(finding_id)}", json=body)

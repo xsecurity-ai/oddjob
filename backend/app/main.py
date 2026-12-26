@@ -158,6 +158,11 @@ async def lifespan(app: FastAPI):
     from .agent.remediate import worker
     worker.start()
 
+    # CVSS 3.1 vectors for true positives that have none. Inert until a
+    # model is configured. See app/agent/cvssworker.py.
+    from .agent.cvssworker import worker as cvss_worker
+    cvss_worker.start()
+
     # Standing orders: amass, DNS and nmap follow-up a project can leave
     # running. Inert until a project switches one on -- and each one
     # queues scans against a client, so every candidate is re-gated and
@@ -699,6 +704,7 @@ async def lifespan(app: FastAPI):
     await vendors.stop()
     await version_match.stop()
     await worker.stop()
+    await cvss_worker.stop()
     # The asset sweep's detect-secrets process (#518). It would exit on
     # its own at EOF when this process dies; closing it here is tidier.
     from .dsworker import worker as _ds_worker
