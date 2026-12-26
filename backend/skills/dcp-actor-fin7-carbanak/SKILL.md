@@ -1,13 +1,15 @@
 ---
-name: "FIN7 (Carbanak, Carbon Spider, Sangria Tempest) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for FIN7 (G0046; aka Carbanak, Carbon Spider, Sangria Tempest, GOLD NIAGARA, ELBRUS) — a financially motivated Russian-speaking crime group, mapping its TTPs to the operator tooling for authorized red-team emulation."
+name: FIN7 (Carbanak) profile
+description: "ATT&CK techniques, tools and detections for a crime group known for payment card theft and later ransomware. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Carbon Spider, Sangria Tempest, GOLD NIAGARA, ELBRUS, G0046, Russia, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# FIN7 (Carbanak, Carbon Spider, Sangria Tempest) — Adversary Emulation Profile
+# FIN7 (Carbanak) profile
 
 FIN7 (MITRE ATT&CK **G0046**; also tracked as Carbanak, Carbon Spider, Sangria Tempest, GOLD NIAGARA, ELBRUS, and ITG14) is one of the most prolific and best-documented financially motivated cybercrime groups, active since at least 2013. Originally infamous for large-scale point-of-sale (POS) intrusions to steal payment-card data — operating behind the front company "Combi Security" — the group pivoted to "big game hunting" ransomware around 2020, running its own Darkside/BlackMatter Ransomware-as-a-Service and acting as an affiliate/tooling supplier for REvil, Cl0p, Black Basta, ALPHV/BlackCat, LockBit, and others. FIN7 is characterized by disciplined operational tradecraft: convincing social engineering (including spearphishing of IT staff and physically mailed BadUSB drives), heavily obfuscated custom loaders (POWERTRASH), signature backdoors (Carbanak/Anunak, Lizar/Diceloader), purchased/cracked commercial tooling (Cobalt Strike, Core Impact), and a productized EDR-killer (AvNeutralizer/AuKill) sold on criminal forums.
 

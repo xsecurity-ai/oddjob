@@ -1,13 +1,14 @@
 ---
-name: "Technical methods and evidence"
-description: "Evidence-led phisher technical methods and evidence interpretation for the relevant environment."
+name: Phishing evidence notes
+description: Explains how to inspect campaign artifacts and attribute clicks, sign-ins and tokens correctly. Use when judging campaign results.
+category: Social engineering
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Technical methods and evidence
+# Phishing evidence notes
 
 Use the relevant existing technique skills for implementation details. These notes
 explain technical prerequisites and evidentiary limits; they do not define an

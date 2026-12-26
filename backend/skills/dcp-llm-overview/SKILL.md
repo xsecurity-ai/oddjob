@@ -1,13 +1,15 @@
 ---
-name: "LLM Red Team Skill Catalog — AATMF v3"
-description: "LLM red team category — full AATMF v3 tactic coverage (T01–T15). Routing skill: read this first to identify which tactic applies, then load the matching sub-skill. Maps to MITRE ATLAS where overlap exists."
+name: LLM red team skill index
+description: Maps an attacker goal to the matching AATMF tactic, T1 to T15, and lists test tools. Use first when red teaming a model or AI application.
+category: AI and LLM
+keywords: [MITRE ATLAS, promptfoo]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Red Team Skill Catalog — AATMF v3
+# LLM red team skill index
 
 This is the **routing skill** for AI/LLM red-team work. The 15 sub-skills below cover every tactic in the AI/ML Adversarial Tactics, Techniques & Mitigations Framework (AATMF v3). Load the specific sub-skill that matches the attacker objective.
 

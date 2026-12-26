@@ -1,13 +1,15 @@
 ---
-name: "Hardcoded Credentials"
-description: "Systematic hunt for hardcoded credentials, API keys, certificates, and default passwords in extracted IoT firmware. Covers /etc/shadow and passwd parsing, busybox httpd configs, telnet/dropbear stanzas, MQTT/cloud API key extraction, and cross-referencing against known default-credential databases."
+name: Hardcoded credentials in firmware
+description: Searches an unpacked root filesystem for passwords, keys, certificates and cloud tokens. Use after a firmware image is extracted.
+category: IoT and hardware
+keywords: [default password, "/etc/shadow", dropbear, telnet, MQTT]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Hardcoded Credentials
+# Hardcoded credentials in firmware
 
 > Extracted rootfs often contains plaintext or weakly hashed credentials,
 > embedded TLS private keys, cloud API tokens, and hardcoded admin accounts.
@@ -156,6 +158,10 @@ grep -rn "serial\|SerialNum\|MAC\|mac_addr" "$ROOT/etc/config/" 2>/dev/null | he
 
 ## Phase 6 — Default Credential Matrix Cross-Reference
 
+Reading these lists is offline work. Trying a pair on a device is not.
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+
 ```bash
 # Extract all discovered usernames
 USERS=$(grep -v 'nologin\|false\|halt\|sync\|shutdown' "$ROOT/etc/passwd" | \
@@ -230,7 +236,7 @@ cp /tmp/all_strings.txt "$EVDIR/strings_all.txt"
 
 ## References
 
-- SecLists default credentials: `https://github.com/danielmiessler/SecLists/tree/master/Passwords/Default-Credentials`
+- SecLists default credentials (person only): `https://github.com/danielmiessler/SecLists/tree/master/Passwords/Default-Credentials`
 - RouterSploit modules: `https://github.com/threat9/routersploit`
 - trufflehog: `https://github.com/trufflesecurity/trufflehog`
 - Hashcat hash-modes: `https://hashcat.net/wiki/doku.php?id=hashcat`

@@ -1,7 +1,7 @@
 """repositories: records, pulls, scans, links, leads, dependencies
 
 Revision ID: 0dd3bd642a69
-Revises: 43e99600bb1a
+Revises: d946bb31294f
 Create Date: 2026-12-26 12:36:14.409008
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '0dd3bd642a69'
-down_revision: Union[str, Sequence[str], None] = '43e99600bb1a'
+down_revision: Union[str, Sequence[str], None] = 'd946bb31294f'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

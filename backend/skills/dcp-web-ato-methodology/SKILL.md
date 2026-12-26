@@ -1,13 +1,15 @@
 ---
-name: "Account Takeover (ATO) Methodology"
-description: "Account Takeover decision tree — 9 canonical ATO paths, chaining patterns (IDOR→ATO, XSS→ATO, OAuth→ATO), MFA bypass entry points."
+name: Account takeover paths
+description: Compares nine routes to taking over an account, from password reset to OAuth and XSS. Use when deciding how a web flaw could reach another user's account.
+category: Web
+keywords: [ATO, IDOR, MFA, session fixation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Account Takeover (ATO) Methodology
+# Account takeover paths
 
 ATO is an outcome, not a vuln class. Reach it via 9 canonical paths.
 

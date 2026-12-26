@@ -1,0 +1,106 @@
+# Cloud Ghosts
+
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · **Cloud Ghosts** |
+| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
+Oddjob can launch Ghosts on AWS, Google Cloud, Azure and DigitalOcean, change
+their addresses and terminate them. Set up an account first:
+[Cloud permissions](cloud-permissions.md).
+
+> The Google Cloud, Azure and DigitalOcean support is tested against fake APIs
+> only. Before you rely on one, try a launch, an address cycle and a terminate,
+> and check the provider's console.
+
+## Launch one
+
+**Ghosts → Deploy a Ghost → Deploy to the cloud**. Choose the provider, region
+and count. The project's own account is used if it has one, otherwise the site's.
+
+Oddjob refuses before launching anything if:
+
+- it cannot reach the server URL the Ghosts would dial, or that URL's
+  certificate does not verify while **Ghosts skip TLS verification** is off;
+- the count is more than the free addresses in the region.
+
+A Ghost that has not connected ten minutes after launch is marked "never
+connected".
+
+## What you can do with it
+
+- **Cycle its address** on demand, when a target blocks it, or on a schedule.
+- **Autoscale** between a floor and a ceiling, per provider and project, under
+  the account's instance cap. Autoscaled Ghosts that fall a minor release behind
+  are replaced, unless you turn that off.
+- **Kill it.** That terminates the instance and releases its address.
+- **Run your own commands after launch**, as root on the instance, with the
+  project's post-install hook.
+- **Limit its memory** with **Ghost memory limit (MiB)** on the account. Blank
+  sizes it from the instance.
+
+A Ghost keeps the account and region it was launched with, so changing an account
+later does not strand it.
+
+## What Oddjob creates
+
+| | AWS | Google Cloud | Azure | DigitalOcean |
+|---|---|---|---|---|
+| Instance | EC2, Amazon Linux | Ubuntu 24.04 | Ubuntu 24.04 | Droplet, Ubuntu 24.04 |
+| Default region | the account's | `us-central1` | `eastus` | `nyc3` |
+| Default size | the account's | `e2-medium` | `Standard_B2s` | `s-2vcpu-2gb` |
+| Address | Elastic IP | ephemeral external IP | static public IP | Reserved IP |
+| Marked by | tag `oddjob=ghost` | labels and VPC `oddjob-<id>` | resource group `oddjob-<id>` | tag and project `oddjob-<id>` |
+
+`<id>` is derived from `ODDJOB_SECRET`. Oddjob deletes only what carries its
+mark, so changing that secret orphans what it made on those three providers.
+
+**Inbound ports 80, 443, 8000, 8080, 8443, 9443 and 10000 are open to the
+internet** on every cloud Ghost, for callbacks and a decoy page. Oddjob adds no
+rule for SSH. If you supply your own network or security group, keep it at least
+that narrow.
+
+## Provider notes
+
+**AWS**
+
+- On the first launch in a region, Oddjob creates the default VPC if there is
+  none, and a security group called `oddjob-ghost-inbound`. If the Elastic IP
+  quota is under 20 and nobody has asked for more, it asks for 20. AWS approves
+  that in its own time.
+- An account's subnet, security group, key pair and AMI apply only in its default
+  region. Elsewhere a Ghost gets the default VPC, no key pair and the current
+  Amazon Linux image.
+- If you make the security group yourself, tag it `oddjob=ghost`, so that Oddjob
+  can add ports to it.
+- Every ten minutes, Oddjob releases tagged addresses and deletes tagged
+  interfaces that nothing uses. It never touches an untagged one.
+
+**Google Cloud**
+
+- A cycle replaces the external address, so nothing is reserved.
+- Instances get no service account.
+- An account's project cannot change while it has live Ghosts.
+
+**Azure**
+
+- Operations are slower, so a scheduled rotation covers fewer Ghosts per pass.
+- Each VM gets a generated SSH key that is thrown away.
+- An account's subscription cannot change while it has live Ghosts.
+
+**DigitalOcean**
+
+- A Reserved IP changes only inbound traffic, so a small service on the Droplet
+  sends outbound traffic through it too. After your first launch, check that the
+  address a target sees changes on a cycle.
+- The Droplet's metadata service answers without a special header, and holds the
+  user-data. Anything on the Droplet can read it.
+
+Only AWS asks for a quota increase. The others refuse a count above their limit.

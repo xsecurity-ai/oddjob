@@ -1,0 +1,110 @@
+# Scanners and tools
+
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · **Scanners and tools** · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
+| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
+What a [Ghost](../ghost/README.md) runs, and the task arguments that change it.
+You set them in the task dialog, in `task_ghost`'s `args` or over the API.
+
+| Runs as a program | Built into the Ghost |
+|---|---|
+| nmap, masscan, nuclei, Chromium | amass, httpx, katana, gobuster, dnsx, virtual-host discovery, TLS checks, DNS and reverse lookups |
+
+A Ghost installs missing programs at startup, from a fixed list that the server
+checks too. It tells Oddjob what it could not get, and is not offered work that
+needs it. A task addressed to that Ghost by name fails at once with the reason.
+
+## nmap: which NSE scripts run
+
+A scan with version detection (`-sV`) also runs NSE scripts. `scripts` chooses
+which:
+
+| `scripts` | Adds |
+|---|---|
+| `curated` (default) | Oddjob's set: `default`, `safe`, `vuln`, TLS and SMB checks, `smtp-open-relay`, and `mysql-empty-password` and `ms-sql-empty-password`, **which try to log in** |
+| `banner` | `--script banner` only |
+| `none` | nothing |
+
+Use `none` or `banner` when the rules of engagement say "version or banner only".
+With either, `aggressive` and an `extra` containing `--script`, `-sC` or `-A` are
+refused.
+
+- `aggressive` adds `-O -A`. Without raw sockets it adds only `-sC`, and the task
+  says that OS detection was skipped.
+- The **nmap new hosts** standing order sets `aggressive` on its TCP scans. Turn
+  that off with `nmap_aggressive`.
+- A `udp` task without `ports` scans the 100 most common UDP ports.
+
+## httpx
+
+It records everything one exchange can show: status, title, server, technologies,
+hashes, certificate, CDN and redirects, with the request and response.
+
+| Argument | Default | |
+|---|---|---|
+| `fingerprint` | `true` | Favicon hash and JARM |
+| `http2` | `true` | One extra request |
+| `follow_redirects` | `host` | `none`, or `all`, **which can leave the scope** |
+| `pipeline`, `vhost` | `false` | More traffic |
+| `max_body`, `body_budget` | 1 MB, 32 MB | Per response, and per task |
+| `threads`, `rate`, `timeout_s` | `50`, `150` a second, `10` | |
+| `extra` | | More httpx flags. An unsupported one fails the task. |
+
+Options that contact third parties, or every name in a certificate, are never on
+by default.
+
+## amass
+
+| Argument | Default | |
+|---|---|---|
+| `mode` | `passive` | `active` sends traffic to the target's own systems |
+| `recursive` | `true` | Follow what the sources turn up |
+| `max_dns_queries` | `20000` | In flight at once |
+| `resolvers` | eight public ones | Named on purpose: a host's own resolver may give internal answers |
+| `resolvers_qps` | `100` | For each resolver |
+| `timeout_seconds` | `2700` | A run that is cut off still reports what it found |
+
+Add API keys for passive sources under **Site Config → Amass data sources**.
+
+## screenshot
+
+It captures a page in headless Chromium. The image includes Chromium. The Ghost
+does not install a browser, so a host without one is not offered these tasks.
+
+- A browser runs the page's JavaScript, so this counts as **state-changing** and
+  a read-only project refuses it. The same goes for `nmap`, `nuclei` and `katana`.
+- Allow 512 MB for each task.
+
+## The live browser
+
+For recording a sign-in, an operator can drive a real Chromium window on the
+Ghost. It runs on a private display inside a bubblewrap sandbox, and there is no
+way to turn the sandbox off. To use it, see
+[Test accounts](credentials-recorder.md).
+
+It needs a Ghost installed directly on Linux. The Docker image lacks the packages
+and is untested for this. On Ubuntu 24.04:
+
+```bash
+sudo apt-get install -y xvfb x11vnc xauth bubblewrap
+export GHOST_BROWSER=/path/to/chrome      # or have Chromium on PATH
+```
+
+Ubuntu 24.04 blocks the namespaces that bubblewrap needs. The Ghost uses the
+distribution's `chrome` AppArmor profile when there is one, or set
+`GHOST_DISPLAY_PREFIX="aa-exec -p chrome --"`.
+
+To check a host, from `ghost/`:
+
+```bash
+CHROME=/path/to/chrome go test ./internal/desktop ./internal/shell
+```

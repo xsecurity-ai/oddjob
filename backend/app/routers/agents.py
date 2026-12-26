@@ -45,6 +45,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -125,6 +126,7 @@ from ..models import (
     Vuln,
     WebAsset,
 )
+from ..query import parse_when
 from ..repos import creds as repo_creds
 from ..repos import paths as repo_paths
 from ..repos import service as repo_service
@@ -657,7 +659,7 @@ class AgentOut(BaseModel):
     hostname: str | None = None
     privileged: bool = False
     #: Whether this Ghost will carry proxied streams. Off unless
-    #: somebody turned it on; see the SOCKS section of the README.
+    #: somebody turned it on; see docs/ghost-proxy.md.
     proxy_enabled: bool = False
     #: Whether its tunnel is up RIGHT NOW, in this process. Not
     #: stored anywhere -- a tunnel is only true while its socket is.
@@ -1635,6 +1637,72 @@ async def reap_lost(session: AsyncSession, project_id: int,
                     session, pr, slack.ghost_offline,
                     name=a.name, ip=a.outbound_ip, quiet_for=quiet or None)
     return freed
+
+
+async def release_held(session: AsyncSession, a: Agent, why: str, *,
+                       requeue: bool, now: datetime | None = None) -> dict[str, int]:
+    """Settle the work a disabled Ghost is still holding. Does not commit.
+
+    `reap_lost` never does this: a disabled Ghost is `disabled`, not `lost`,
+    whatever its last beat says. So every path that disables one has to say
+    what becomes of its work, and the sweep in `app/fleetsweep.py` catches
+    what a path forgot.
+
+    `requeue` is for a Ghost that died or was scaled away: nobody chose to
+    stop its work, so it is put back exactly as a lost Ghost's is. False is
+    for one a person stopped. Either way a cancelled task stays cancelled, a
+    sign-in is never tried again by itself, and a replay never moves to
+    another address. Only claimed and running work: a queued task a person
+    addressed to this Ghost is theirs to cancel or unpin.
+    """
+    now = now or datetime.now(UTC)
+    out = {"requeued": 0, "closed": 0}
+    for t in (await session.execute(
+            select(AgentTask).where(AgentTask.agent_id == a.id,
+                                    AgentTask.status.in_(_IN_FLIGHT))
+            .order_by(AgentTask.id)
+            # Skipped, not waited for: whoever holds the row is settling it,
+            # and the sweep looks again.
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True))).scalars():
+        if requeue and _timing_out(t):
+            t.cancel_requested_at = t.cancel_acked_at = None
+            t.output = None
+            await _requeue_rest(session, t, set(), now, "its ghost is gone")
+            out["requeued"] += 1
+            continue
+        if t.cancel_requested_at is not None and not _timing_out(t):
+            t.status = "cancelled"
+            t.finished_at = now
+            t.error = CANCEL_UNACKED
+        elif requeue and t.kind not in NO_REQUEUE_KINDS and not _staged_signin(t):
+            t.status = "queued"
+            t.agent_id = None
+            t.claimed_at = t.started_at = None
+            t.error = (f"requeued: {why}. It was not run to completion and "
+                       f"nothing was imported from it.")
+            out["requeued"] += 1
+            continue
+        else:
+            await _discard_signin(session, t)
+            t.status = "failed"
+            t.finished_at = now
+            t.cancel_requested_at = t.cancel_acked_at = None
+            t.error = (f"closed: {why}. Its credential is refused, so no "
+                       f"result could have arrived; restart it by hand to "
+                       f"run it again.")
+        out["closed"] += 1
+        if t.kind == secretvalidate.KIND:
+            # The finding must not read `pending` for ever.
+            try:
+                async with session.begin_nested():
+                    await secretvalidate.apply_failure(session, t)
+            except Exception:                        # noqa: BLE001
+                log.exception("secret validation failure for task %s", t.id)
+    if out["requeued"] or out["closed"]:
+        log.warning("%s was disabled holding work: %d requeued, %d closed",
+                    a.name, out["requeued"], out["closed"])
+    return out
 
 
 #: How much of the queue one poll will look at. Bounded because a
@@ -4729,24 +4797,60 @@ def _in_state(state: str):
     return AgentTask.status.in_(raw)
 
 
-@router.get("/tasks", response_model=list[TaskRow])
-async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
-                             offset: Annotated[int, Query(ge=0)] = 0,
-                             state: Annotated[str | None, Query(
-                                 description="only tasks in this state")] = None,
-                             per_state: Annotated[int | None, Query(ge=1, le=1000,
-                                 description="the newest this many of EACH state, so a "
-                                             "long queue does not hide what finished")] = None,
-                             pr: Project = Depends(require_project("readonly")),
-                             _: User = Depends(get_current_user),
-                             session: AsyncSession = Depends(get_session)):
-    """Every task on this engagement, newest first.
+#: What `since`/`until` may be measured on.
+_TASK_TIMES = {"created": AgentTask.created_at, "started": AgentTask.started_at,
+               "finished": AgentTask.finished_at}
+TaskTimeField = Literal["created", "started", "finished"]
+TaskOrder = Literal["asc", "desc"]
 
-    The per-agent list answers "what has this scanner done"; this
-    answers "what is happening on this engagement", which is the
-    question with a queue in it. Includes tasks no agent ever took,
-    which the per-agent view by definition cannot.
-    """
+
+def _task_filters(pr: Project, *, state: str | None = None,
+                  status: str | None = None, kind: str | None = None,
+                  agent_id: int | None = None, task_id: int | None = None,
+                  since: str | None = None, until: str | None = None,
+                  time_field: str = "created") -> list:
+    """The WHERE every task list and count shares, so they cannot disagree.
+    `since` is inclusive and `until` exclusive; a task with no `time_field`
+    time (never started, not finished) is outside any window on it."""
+    column = _TASK_TIMES.get(time_field)
+    if column is None:
+        raise HTTPException(422, "time_field is created, started or finished")
+    where = [AgentTask.project_id == pr.id]
+    if state is not None:
+        where.append(_in_state(state))
+    if status is not None:
+        where.append(AgentTask.status == status)
+    if kind is not None:
+        where.append(AgentTask.kind == kind)
+    if agent_id is not None:
+        where.append(AgentTask.agent_id == agent_id)
+    if task_id is not None:
+        where.append(AgentTask.id == task_id)
+    start, end = parse_when("since", since), parse_when("until", until)
+    if start is not None:
+        where.append(column >= start)
+    if end is not None:
+        where.append(column < end)
+    return where
+
+
+def _cursor(order: str, task_id: int) -> str:
+    return base64.urlsafe_b64encode(f"t1:{order}:{task_id}".encode()).decode().rstrip("=")
+
+
+def _read_cursor(cursor: str) -> tuple[str, int]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        version, order, task_id = raw.split(":")
+        if version != "t1" or order not in ("asc", "desc"):
+            raise ValueError(raw)
+        return order, int(task_id)
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(422, "not a task cursor; pass next_cursor back unchanged") \
+            from None
+
+
+async def _settle_cancels(session: AsyncSession, pr: Project) -> None:
     # Cancels past their grace are settled here as well as on a beat:
     # a project whose every ghost is offline has nothing beating to do
     # it, and "cancelling..." for ever is the one answer that is wrong.
@@ -4758,6 +4862,24 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
                 AgentTask.status.in_(_IN_FLIGHT),
                 AgentTask.cancel_requested_at.is_not(None)))).scalars().all()):
         await session.commit()
+
+
+async def _task_slice(session: AsyncSession, where: list, *, limit: int,
+                      offset: int = 0, cursor: str | None = None,
+                      order: str | None = None) -> tuple[list, str | None]:
+    """One page of (task, has_output), and the cursor for the next, or None.
+
+    Keyset on the id: unique, assigned in creation order and never changed,
+    so a page boundary cannot fall inside a tie, and a task queued while a
+    client is paging newest-first sorts before the first page instead of
+    shifting every later one."""
+    if cursor:
+        was, last = _read_cursor(cursor)
+        if order is not None and order != was:
+            raise HTTPException(422, f"this cursor was issued for order={was}")
+        order = was
+        where = [*where, AgentTask.id < last if was == "desc" else AgentTask.id > last]
+    order = order or "desc"
     # The table lists hundreds of done tasks, and `output`/`stderr` can
     # be megabytes each (nmap XML, crawl bodies). None of them are on
     # TaskRow -- it carries a `has_output` flag, not the text -- but a
@@ -4771,22 +4893,18 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
              defer(AgentTask.summary), defer(AgentTask.import_result))
     has_out = (func.octet_length(
         func.coalesce(AgentTask.output, "")) > 0).label("has_output")
-    wanted = select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
-    if state is not None:
-        wanted = wanted.where(_in_state(state))
-    elif per_state is not None:
-        ids: list[int] = []
-        # The states a reader sees, so two stored ones that read the same share a
-        # quota and "cancelling" gets its own.
-        for shown in {*_STATE.values(), "cancelling"}:
-            ids += (await session.execute(select(AgentTask.id).where(
-                AgentTask.project_id == pr.id, _in_state(shown))
-                .order_by(AgentTask.id.desc()).limit(per_state))).scalars().all()
-        wanted = wanted.where(AgentTask.id.in_(ids))
-        limit = len(ids)
     rows = (await session.execute(
-        wanted.options(*heavy)
-        .order_by(AgentTask.id.desc()).offset(offset).limit(limit))).all()
+        select(AgentTask, has_out).where(*where).options(*heavy)
+        .order_by(AgentTask.id.desc() if order == "desc" else AgentTask.id.asc())
+        # One past the page says whether there is another.
+        .offset(offset).limit(limit + 1))).all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return rows, _cursor(order, rows[-1][0].id) if more else None
+
+
+async def _task_rows(session: AsyncSession, user: User, pr: Project,
+                     rows: list) -> list[TaskRow]:
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
     who = {u.id: u.username for u in (await session.execute(
@@ -4796,9 +4914,12 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     # Where each waiting task sits, from the dispatcher's own ordering.
     # Over the whole queue, not just the rows on this page: "top of its
     # band" is a fact about tasks this page may not include.
+    # Skipped when nothing on this page is waiting: a client walking a long
+    # history page by page should not rank the whole queue for each.
     place = {o[0]: (*o[1:], n) for n, o in enumerate(
-        await taskqueue.queue_order(session, pr.id), 1)}
-    operator = await _operator(session, _, pr)
+        await taskqueue.queue_order(session, pr.id), 1)} \
+        if any(t.status == "queued" for t, _ in rows) else {}
+    operator = await _operator(session, user, pr)
     out = []
     for t, has_output in rows:
         args = json.loads(t.args) if t.args else {}
@@ -4822,6 +4943,156 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             has_output=has_output,
             import_as=t.import_as), operator))
     return out
+
+
+class TaskPage(BaseModel):
+    """A page of the engagement's tasks that says whether it is all of them."""
+    items: list[TaskRow]
+    #: Every task matching the filters, not only those from this page on.
+    total: int
+    has_more: bool
+    #: Pass back as `cursor`, with the same filters. None on the last page.
+    next_cursor: str | None = None
+
+
+async def task_page(session: AsyncSession, user: User, pr: Project, *,
+                    limit: int = 500, offset: int = 0, cursor: str | None = None,
+                    order: str | None = None, **filters) -> TaskPage:
+    await _settle_cancels(session, pr)
+    where = _task_filters(pr, **filters)
+    total = (await session.execute(
+        select(func.count()).select_from(AgentTask).where(*where))).scalar_one()
+    rows, next_cursor = await _task_slice(
+        session, where, limit=limit, offset=offset, cursor=cursor, order=order)
+    return TaskPage(items=await _task_rows(session, user, pr, rows), total=total,
+                    has_more=next_cursor is not None, next_cursor=next_cursor)
+
+
+@router.get("/tasks", response_model=list[TaskRow])
+async def list_project_tasks(
+        response: Response,
+        limit: int = Query(500, ge=1, le=5000),
+        offset: Annotated[int, Query(ge=0)] = 0,
+        state: Annotated[str | None, Query(
+            description="only tasks in this state")] = None,
+        per_state: Annotated[int | None, Query(ge=1, le=1000,
+            description="the newest this many of EACH state, so a "
+                        "long queue does not hide what finished")] = None,
+        cursor: str | None = None,
+        order: TaskOrder | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Every task on this engagement, newest first.
+
+    The per-agent list answers "what has this scanner done"; this
+    answers "what is happening on this engagement", which is the
+    question with a queue in it. Includes tasks no agent ever took,
+    which the per-agent view by definition cannot.
+
+    The body is a bare list; `X-Has-More` says whether it was cut short and
+    `X-Next-Cursor` continues it. `/tasks/page` says the same in the body.
+    `since` (inclusive) and `until` (exclusive) apply to `time_field`.
+    """
+    await _settle_cancels(session, pr)
+    where = _task_filters(pr, state=state, status=status, kind=kind, agent_id=agent_id,
+                          since=since, until=until, time_field=time_field)
+    if state is None and per_state is not None:
+        if cursor:
+            raise HTTPException(422, "cursor cannot be combined with per_state")
+        ids: list[int] = []
+        more = False
+        # The states a reader sees, so two stored ones that read the same share a
+        # quota and "cancelling" gets its own.
+        for shown in {*_STATE.values(), "cancelling"}:
+            found = (await session.execute(select(AgentTask.id).where(
+                *where, _in_state(shown))
+                .order_by(AgentTask.id.desc()).limit(per_state + 1))).scalars().all()
+            more = more or len(found) > per_state
+            ids += found[:per_state]
+        where = [AgentTask.id.in_(ids)]
+        rows, _ = await _task_slice(session, where, limit=len(ids), offset=offset,
+                                    order=order)
+        next_cursor = None
+    else:
+        rows, next_cursor = await _task_slice(
+            session, where, limit=limit, offset=offset, cursor=cursor, order=order)
+        more = next_cursor is not None
+    response.headers["X-Has-More"] = "true" if more else "false"
+    if next_cursor:
+        response.headers["X-Next-Cursor"] = next_cursor
+    return await _task_rows(session, user, pr, rows)
+
+
+# Declared before `/tasks/{task_id}`, which would otherwise take "page".
+@router.get("/tasks/page", response_model=TaskPage)
+async def page_project_tasks(
+        limit: int = Query(500, ge=1, le=5000),
+        offset: Annotated[int, Query(ge=0)] = 0,
+        cursor: str | None = None,
+        order: TaskOrder | None = None,
+        state: str | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        task_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """The task list with `total`, `has_more` and `next_cursor`."""
+    return await task_page(
+        session, user, pr, limit=limit, offset=offset, cursor=cursor, order=order,
+        state=state, status=status, kind=kind, agent_id=agent_id, task_id=task_id,
+        since=since, until=until, time_field=time_field)
+
+
+async def task_summary(session: AsyncSession, pr: Project, **filters) -> dict:
+    """Counts by state, stored status and kind, all computed in SQL."""
+    where = _task_filters(pr, **filters)
+    stopping = AgentTask.cancel_requested_at.is_not(None)
+    by_state: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    total = 0
+    for raw, asked, kind, n in await session.execute(
+            select(AgentTask.status, stopping, AgentTask.kind, func.count())
+            .where(*where).group_by(AgentTask.status, stopping, AgentTask.kind)):
+        state = "cancelling" if asked and raw in _IN_FLIGHT else _STATE.get(raw, raw)
+        by_state[state] = by_state.get(state, 0) + n
+        by_status[raw] = by_status.get(raw, 0) + n
+        by_kind[kind] = by_kind.get(kind, 0) + n
+        total += n
+    return {"total": total, "by_state": by_state, "by_status": by_status,
+            "by_kind": by_kind, "time_field": filters.get("time_field", "created"),
+            "since": filters.get("since"), "until": filters.get("until")}
+
+
+@router.get("/tasks/summary", response_model=dict)
+async def summarise_project_tasks(
+        state: str | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        _: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """How many tasks match, by state, status and kind, without paging them."""
+    await _settle_cancels(session, pr)
+    return await task_summary(session, pr, state=state, status=status, kind=kind,
+                              agent_id=agent_id, since=since, until=until,
+                              time_field=time_field)
 
 
 @router.get("/tasks/counts", response_model=dict[str, int])
@@ -5244,6 +5515,57 @@ async def _set_priority(session: AsyncSession, pr: Project, user: User,
             "unchanged": [i for i in want if i not in changed]}
 
 
+#: Kinds that mean something only on the Ghost they were addressed to.
+PINNED_KINDS = (*NO_REQUEUE_KINDS, "install", "shell", "browser_record",
+                "browser_replay")
+
+
+@router.post("/tasks/{task_id}/unpin")
+async def unpin_task(task_id: int,
+                     pr: Project = Depends(require_project("user")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Give a queued task back to the pool, so any Ghost can take it.
+
+    For work addressed to a Ghost that is gone: it waits for that Ghost and
+    no other. The task keeps its priority. A replay, an install, a shell
+    command and browser work are refused, because which Ghost runs them is
+    part of what was asked for.
+    """
+    t = await session.scalar(
+        select(AgentTask).where(AgentTask.id == task_id,
+                                AgentTask.project_id == pr.id)
+        .with_for_update())
+    if t is None:
+        raise HTTPException(404, "no such task")
+    if t.status != "queued":
+        raise _not_queued(t, "unpinned")
+    if t.kind in PINNED_KINDS:
+        raise HTTPException(
+            409, f"a {t.kind} task belongs to the ghost it was addressed to. "
+                 f"Cancel it and queue it again on another one.")
+    if t.agent_id is None:
+        return {"ok": True, "id": t.id, "unpinned": False,
+                "note": "already in the pool"}
+    was = await session.get(Agent, t.agent_id)
+    t.agent_id = None
+    # Its place was among that Ghost's tasks, not the pool's.
+    t.queue_pos = None
+    args = _task_args(t)
+    if args.pop("addressed_to", None) is not None:
+        t.args = json.dumps(args)
+    await session.commit()
+    await audit.record(session, "ui", "ghost.task.unpin", user=user,
+                       project_code=pr.code,
+                       detail=f"returned {t.kind} task {t.id} to the pool from "
+                              f"{was.name if was else 'a removed ghost'}",
+                       commit=True)
+    await broker.publish("agents", action="task", project=pr.code)
+    return {"ok": True, "id": t.id, "unpinned": True,
+            "note": await _nobody_can_run(session, pr.id, t.kind, None)
+                    or "any ghost on this project can take it now"}
+
+
 @router.post("/tasks/priority")
 async def set_tasks_priority(body: BulkPriorityIn,
                              pr: Project = Depends(require_project("user")),
@@ -5564,6 +5886,7 @@ async def cancel_tasks(body: BulkCancelIn,
 
 @router.get("/{agent_id}/tasks", response_model=list[TaskOut])
 async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
+                     task_id: int | None = None,
                      pr: Project = Depends(require_project("readonly")),
                      user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
@@ -5572,7 +5895,8 @@ async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
     # this per-agent list does not detoast a result body it will not send.
     rows = (await session.execute(
         select(AgentTask).where(AgentTask.agent_id == agent_id,
-                                AgentTask.project_id == pr.id)
+                                AgentTask.project_id == pr.id,
+                                *([AgentTask.id == task_id] if task_id is not None else []))
         .options(defer(AgentTask.output), defer(AgentTask.stderr))
         .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
     operator = await _operator(session, user, pr)
@@ -6020,8 +6344,14 @@ async def retired(body: RetiredIn,
     # not a state an agent can put itself into to dodge one — and a
     # ghost that retired on the dead-man switch must not come back as
     # enabled the moment somebody restarts its host.
+    # Already disabled: somebody killed it, and the kill closed its work.
+    # Otherwise it stopped itself, having been out of touch too long, and
+    # what it held is a lost Ghost's work.
+    killed = a.status == "disabled"
     a.status = "disabled"
     a.last_seen = now
+    await release_held(session, a, f"{a.name} shut down while holding this",
+                       requeue=not killed, now=now)
     detail = f"{a.name} confirmed shutdown: {a.retired_reason}"
     if body.removed:
         detail += f"; uninstalled {', '.join(body.removed[:8])}"
@@ -8645,6 +8975,13 @@ async def proxy_pac(request: Request,
     cert = str(cfg.get("proxy.tls_cert") or "").strip()
     key = str(cfg.get("proxy.tls_key") or "").strip()
     port = int(cfg.get("proxy.port") or 8443)
+    # The TLS listener's port, NOT `proxy.port`: that one is plaintext
+    # and closes a TLS handshake (see proxyserver.demux). Behind a port
+    # mapping the browser needs the PUBLISHED number, which only the
+    # deployment knows, so docker-compose.yml passes it in.
+    published = os.environ.get("ODDJOB_PROXY_TLS_PUBLIC_PORT", "").strip()
+    tls_port = (int(published) if published.isdecimal() and 0 < int(published) < 65536
+                else int(cfg.get("proxy.tls_port") or 8444))
     host = (request.url.hostname or "").strip()
     if not (cert and key):
         raise HTTPException(
@@ -8663,8 +9000,9 @@ async def proxy_pac(request: Request,
         "// failure is a failure, not a quiet fallback to your own\n"
         "// address -- which is the one thing that must not happen on\n"
         "// an engagement.\n"
+        f"// SOCKS5, through an SSH tunnel, is port {port}.\n"
         "function FindProxyForURL(url, host) {\n"
-        f'  return "HTTPS {host}:{port}";\n'
+        f'  return "HTTPS {host}:{tls_port}";\n'
         "}\n")
 
 

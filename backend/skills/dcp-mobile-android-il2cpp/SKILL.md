@@ -1,13 +1,15 @@
 ---
-name: "Unity IL2CPP Game Reversing Playbook"
-description: "Unity IL2CPP game reversing — Il2CppDumper metadata recovery, global-metadata.dat decryption, IDA/Ghidra symbol restore via generated scripts, Frida method hooking, IAP/license bypass, and zygisk-il2cpp-dumper for obfuscated metadata."
+name: Unity IL2CPP app reversing
+description: Recovers symbols from a Unity game with Il2CppDumper and hooks its native methods. Use when an Android app ships libil2cpp.so.
+category: Mobile
+keywords: [global-metadata.dat, Ghidra, IDA, Frida, license bypass, in-app purchase, zygisk-il2cpp-dumper]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Unity IL2CPP Game Reversing Playbook
+# Unity IL2CPP app reversing
 
 > Unity IL2CPP compiles C# to C++ then to native `libil2cpp.so`. The
 > managed bytecode is stripped — `jadx` and `apktool` expose only the

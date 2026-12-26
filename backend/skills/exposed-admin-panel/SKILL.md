@@ -1,6 +1,8 @@
 ---
-name: Exposed admin / management panel
-description: A login or management interface is reachable. Confirm it is really that panel, test only safe auth properties, and never spray credentials.
+name: Exposed admin panels
+description: Confirms what a reachable management login is and whether it enforces sign-in, without guessing passwords. Use when a scan finds an admin interface.
+category: Web
+keywords: [management panel, login]
 triggers:
   - fingerprint:admin-panel
   - fingerprint:login
@@ -15,7 +17,7 @@ ghost_tasks:
   - screenshot
 ---
 
-# Exposed admin / management panel
+# Exposed admin panels
 
 ## Identify
 A management UI reachable from the testing egress — `/admin`, `/manager`,
@@ -31,10 +33,10 @@ not a guessed path's 404.
 - **Auth required?** An unauthenticated GET that returns the dashboard
   (not a redirect to login) is the finding. A `401`/`302-to-login` means
   auth is enforced — record that, do not call it bypassed.
-- **Default-credential check is operator-go, not a spray.** Testing one
-  documented default pair may be in scope; a credential spray is a
-  different, louder act — draft it for a human, never auto-queue it, and
-  stop before lockout (a few attempts can DoS an SSO/IdP).
+- **Do not try default or guessed passwords, and never spray them.** A person
+  may test one documented default pair, and only where the engagement's rules
+  explicitly allow it. The agent never runs it and never queues it: a few
+  attempts can lock accounts or DoS an SSO/IdP.
 
 ## Do not
 - Do not brute-force or enumerate users at volume.

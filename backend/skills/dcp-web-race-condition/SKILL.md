@@ -1,13 +1,15 @@
 ---
-name: "Race Conditions (TOCTOU)"
-description: "Race condition / TOCTOU exploitation — concurrent and parallel-request attacks against web applications that check then act, write session state before validating it, or perform slow operations that widen the race window. Covers single-endpoint races (double-spend, coupon abuse, balance overflow) and multi-endpoint state-leak races where a session write on one endpoint leaks privilege into another endpoint mid-request."
+name: Web race conditions
+description: Sends parallel requests to test double spending, coupon reuse and state leaks between endpoints. Use when a request checks something before acting on it.
+category: Web
+keywords: [TOCTOU]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Race Conditions (TOCTOU)
+# Web race conditions
 
 Exploits applications that check authorization or state at one moment and act on it at another, or that write session state before validating it. The race window is the time between check and act — wider windows (slow ops like bcrypt/Argon2, DB round-trips, network calls) make the race trivially winnable.
 
@@ -70,6 +72,10 @@ Pattern:
 - `POST /login` with `username=admin&password=wrong` — server writes `session["user"]="admin"` BEFORE bcrypt, returns 401 only after bcrypt completes (~200ms).
 - `GET /admin_panel` — checks only `session["user"] == "admin"`.
 - During the bcrypt window, `/admin_panel` returns admin content. After bcrypt, `/login` clears the session and returns 401.
+
+The burst below is a run of failed logins for a real account and can lock it.
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 ```python
 python3 - <<'PY'

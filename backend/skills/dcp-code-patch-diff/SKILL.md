@@ -1,13 +1,14 @@
 ---
-name: "Patch-Diff Research"
-description: "Authorized patch-diff workflow for deriving and validating vulnerability variants from a known vulnerable-to-fixed source change."
+name: Patch variant research
+description: Compares pinned vulnerable and fixed commits to find and validate related flaws nearby. Use when you have both source revisions and a safe test target.
+category: Source code review
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Patch-Diff Research
+# Patch variant research
 
 Use this workflow only on source, commits, and test targets the engagement is
 authorized to inspect. A patch is evidence of a changed security boundary, not

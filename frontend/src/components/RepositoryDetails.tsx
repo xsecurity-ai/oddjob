@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Alert, Box, Button, Chip, CircularProgress, Link, Stack, Tab, Tabs, TextField, Typography } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { humanBytes } from '../lib/evidence'
 import { DataTable } from './DataTable'
 import { DeleteRepositoryDialog, EditRepositoryDialog, PullDialog, ScanDialog } from './RepositoryDialogs'
 import { RepositoryFiles } from './RepositoryFiles'
@@ -105,7 +106,7 @@ function Summary({ repo, write }: { repo: RepositoryDetail; write: boolean }) {
     ['Default branch', repo.default_branch ?? '—'], ['Pulled branch, tag or commit', repo.ref ?? 'Default branch'],
     ['History', repo.full_history ? `Full (${(repo.commits ?? 0).toLocaleString()} commits)` : 'Latest commit only'],
     ['Last pulled', when(repo.pulled_at)],
-    ['Size', repo.commit ? `${repo.file_count.toLocaleString()} files, ${(repo.size_bytes / 1048576).toFixed(1)} MB` : '—'],
+    ['Size', repo.commit ? `${repo.file_count.toLocaleString()} files, ${humanBytes(repo.size_bytes)}` : '—'],
     ...(skipped.length ? [['Left out', skipped.map(([k, n]) => `${k}: ${n}`).join(', ')] as [string, string]] : []),
   ]
   return <Stack spacing={2} sx={{ p: 2, maxWidth: 1000 }}>

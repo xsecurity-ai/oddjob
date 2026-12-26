@@ -780,6 +780,14 @@ check("only names and versions were sent", ASKED == [("npm", "left-pad", "1.0.0"
 st, d = call(f"/api/repositories/{RID}/dependencies", token=admin)
 check("and the dependency shows it", d[0]["advisories"] == ["GHSA-test-0001"], d)
 
+call(f"/api/repositories/{RID}/pull", "POST",
+     {"via": "server", "full_history": True, "then_scan": ["trufflehog"]}, token=admin)
+drain()
+st, d = call(f"/api/repositories/{RID}", token=admin)
+check("a full-history pull has the secrets scan read earlier commits",
+      [x["history"] for x in d["scans"] if x["tool"] == "trufflehog"][:1] == [True],
+      d["scans"][:2])
+
 print("\n--- nothing kept the token ---")
 
 

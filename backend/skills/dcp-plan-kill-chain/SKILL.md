@@ -1,13 +1,15 @@
 ---
-name: "Causal attack-path analysis"
-description: "Kill chain analysis and attack path decision-making — findings analysis, attack vector selection, target prioritization, causal prerequisites and evidence confidence."
+name: Attack path analysis
+description: Checks that each step in an attack path supplies what the next one needs, with evidence. Use when linking findings into a chain.
+category: Planning
+keywords: [target prioritization]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Causal attack-path analysis
+# Attack path analysis
 
 An attack path is a hypothesis about compatible security primitives, not a list of
 technique names. Each link needs an input/precondition, resulting capability,

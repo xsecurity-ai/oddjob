@@ -1,13 +1,15 @@
 ---
-name: "GitHub Actions Expression Injection"
-description: "GitHub Actions ${{ }} expression injection — attacker-controlled context (issue/PR title, body, branch name, commit message) substituted into run: steps, unsafe pull_request_target + PR-head checkout, GITHUB_TOKEN scope abuse, artifact/cache poisoning, action tag-vs-SHA pinning."
+name: GitHub Actions expression injection
+description: Finds workflows that put untrusted issue, branch or commit text into run steps. Use when a repository's GitHub Actions workflows are in scope.
+category: CI/CD
+keywords: ["pull_request_target", "GITHUB_TOKEN", artifact poisoning, cache poisoning, action pinning]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# GitHub Actions Expression Injection
+# GitHub Actions expression injection
 
 `${{ <expr> }}` is interpolated by the runner **before** the shell sees the line. If the expression sources from untrusted `github.event.*`, the substituted text is parsed by `bash` (or `pwsh`) as code — full RCE on the runner, with whatever token + secrets the job exposes.
 

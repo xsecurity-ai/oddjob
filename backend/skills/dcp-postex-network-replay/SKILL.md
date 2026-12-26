@@ -1,13 +1,15 @@
 ---
-name: "Network Replay Attack Playbook"
-description: "PCAP-based network replay attacks: capture auth sequences, session tokens, and protocol frames, then replay or inject to achieve unauthorized access or session hijack."
+name: Network traffic replay
+description: Captures authentication, session and protocol traffic, then replays it to test for missing freshness checks. Use when packet capture is approved.
+category: Post-exploitation
+keywords: [PCAP, session hijack]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Network Replay Attack Playbook
+# Network traffic replay
 
 > Authorized use only. Replay attacks require network capture of live traffic
 > which may incidentally capture credentials or PII from non-target systems.

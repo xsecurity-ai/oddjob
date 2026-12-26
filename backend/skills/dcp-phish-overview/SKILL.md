@@ -1,13 +1,15 @@
 ---
-name: "Phishing / Social-Engineering Skill Catalog"
-description: "Phishing / social-engineering catalog for the Phisher agent. Use ONLY when the engagement RoE authorizes a phishing engagement. Covers pretext design, GoPhish campaigns, evilginx2 MFA-bypass proxying, O365 credential/token harvest, lookalike domains, and the mandatory blue-team deconfliction handshake."
+name: Phishing skill index
+description: Lists the phishing skills and the approvals each campaign needs first. Use first when the rules of engagement authorize phishing.
+category: Social engineering
+keywords: [social engineering, GoPhish, evilginx2, O365]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Phishing / Social-Engineering Skill Catalog
+# Phishing skill index
 
 **Gating.** Every skill here refuses to execute unless the engagement
 RoE authorizes a phishing engagement and the blue-team

@@ -1,13 +1,15 @@
 ---
-name: "YARA Rule Authoring + Hunting"
-description: "YARA rule authoring + hunting — `condition:` syntax, hex patterns with wildcards, `for`/`any of them`, PE module, ELF module, hash module, math module. Build per-family signatures, hunt at scale via VT/MalwareBazaar/Hybrid Analysis. Avoid common pitfalls (collisions, slow rules, regex traps)."
+name: YARA rules from binary samples
+description: Writes YARA rules from byte patterns and capabilities, then scans local files or malware databases. Use when you have a sample to match.
+category: Reverse engineering
+keywords: [VirusTotal, MalwareBazaar, Hybrid Analysis, ELF]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# YARA Rule Authoring + Hunting
+# YARA rules from binary samples
 
 ## Anatomy of a good rule
 

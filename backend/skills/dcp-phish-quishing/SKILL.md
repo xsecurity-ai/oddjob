@@ -1,13 +1,15 @@
 ---
-name: "QR-Code Phishing (Quishing)"
-description: "QR-code phishing (Quishing) — generate QR lures embedding credential-harvest URLs, embed in PDF or email bodies, bypass email gateway URL scanners that cannot parse QR image payloads."
+name: QR code phishing
+description: Builds emails or PDFs whose QR code opens a credential page, to test user and mail gateway response. Use only when phishing is authorized.
+category: Social engineering
+keywords: [URL scanner]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# QR-Code Phishing (Quishing)
+# QR code phishing
 
 Email gateway URL scanners parse hyperlinks and anchor tags — they
 rarely decode QR codes embedded as images. A QR code pointing at a

@@ -1,13 +1,15 @@
 ---
-name: "Anti-Debug Bypass Playbook"
-description: "Detect and neutralize anti-debug / anti-VM checks — IsDebuggerPresent, ptrace, NtGlobalFlag, timing, hardware-breakpoint detection."
+name: Anti-debugging check bypass
+description: Finds and neutralizes debugger, timing and virtual machine checks in a binary. Use when a sample stops running under analysis.
+category: Reverse engineering
+keywords: [IsDebuggerPresent, ptrace, NtGlobalFlag, anti-VM]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Anti-Debug Bypass Playbook
+# Anti-debugging check bypass
 
 Malware and protected commercial software check for debuggers and
 sandboxes before running real logic. Bypassing these checks is required

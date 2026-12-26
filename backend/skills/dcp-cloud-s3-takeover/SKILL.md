@@ -1,13 +1,15 @@
 ---
-name: "S3 Subdomain Takeover"
-description: "Detect and claim dangling S3 buckets referenced by subdomains (CNAME → s3 hostnames where bucket no longer exists)."
+name: S3 bucket subdomain takeover
+description: Finds subdomains that point at deleted S3 buckets and proves the takeover safely. Use when a CNAME resolves to an S3 hostname with no bucket.
+category: Cloud and containers
+keywords: [dangling DNS]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# S3 Subdomain Takeover
+# S3 bucket subdomain takeover
 
 When a subdomain has a `CNAME` to an S3 hostname (e.g.
 `assets.example.com → assets-example.s3.amazonaws.com`) but the bucket

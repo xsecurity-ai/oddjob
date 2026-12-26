@@ -1,13 +1,15 @@
 ---
-name: "Forensicator / DFIR Skill Catalog"
-description: "Use to close the Offensive Vaccine loop on the defender side. The Detector agent produces Sigma / YARA rules from offensive operations; this catalog validates those rules against real memory dumps, event logs, and forensic artifacts using Volatility 3, plaso, and sigma-cli. Without this catalog, detection rules are theoretical."
+name: Forensic detection validation
+description: Tests Sigma and YARA rules against memory dumps, event logs and timelines from an exercise. Use when checking that detections fire on real artifacts.
+category: Forensics
+keywords: [DFIR, Volatility, plaso, sigma-cli]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Forensicator / DFIR Skill Catalog
+# Forensic detection validation
 
 the operator emits attacks AND detection rules. This catalog feeds the
 detection rules back through real forensic artifacts to confirm they fire

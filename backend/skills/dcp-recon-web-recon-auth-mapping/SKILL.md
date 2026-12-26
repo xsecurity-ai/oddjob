@@ -1,13 +1,14 @@
 ---
-name: "Authentication Surface Mapping"
-description: "Authentication surface — login endpoints, JWT/OAuth/SAML/SSO/API-key mechanism identification."
+name: Authentication surface mapping
+description: Lists sign-in endpoints and identifies cookies, JWT, OAuth, SAML, SSO or API keys. Use before testing authentication.
+category: Reconnaissance
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Authentication Surface Mapping
+# Authentication surface mapping
 
 Map every authentication mechanism the target exposes. Exploit downstream needs to know exactly how to hold a session (cookie, JWT, API key) and where to attack auth (token theft, race-condition on bcrypt, SSO redirect chain).
 

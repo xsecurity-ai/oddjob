@@ -1,13 +1,15 @@
 ---
-name: "U-Boot Bootloader Attack"
-description: "U-Boot bootloader attack playbook — console interrupt to break the autoboot countdown, environment variable inspection and manipulation, bootargs override to spawn init=/bin/sh, secure-boot bypass techniques, and fault-injection basics (voltage and clock glitching). Covers MIPS, ARM, and AArch64 targets."
+name: U-Boot bootloader testing
+description: Interrupts U-Boot over UART, reviews its environment and tests boot argument and secure boot controls. Use when you have a device's serial console.
+category: IoT and hardware
+keywords: [bootargs, MIPS, ARM, AArch64, glitching]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# U-Boot Bootloader Attack
+# U-Boot bootloader testing
 
 > U-Boot is the dominant open-source bootloader for embedded Linux devices.
 > A UART console with an unpatched autoboot allows complete OS compromise

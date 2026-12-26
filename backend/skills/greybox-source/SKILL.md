@@ -1,6 +1,8 @@
 ---
-name: "Source-guided coverage"
-description: "Inventory routes, authentication hints and risky sinks in a repository to decide what to test live."
+name: Source-guided test planning
+description: Lists routes, authentication and risky sinks in source to decide what to test live. Use when you have both the code and a running copy.
+category: Source code review
+keywords: [grey box]
 triggers:
   - fingerprint:git
   - fingerprint:source
@@ -8,7 +10,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Source-guided coverage
+# Source-guided test planning
 
 ## When to use
 You have both the source and a running copy in scope.

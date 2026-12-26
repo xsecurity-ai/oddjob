@@ -1,6 +1,7 @@
 ---
-name: "Source code audit"
-description: "Review source for exploitable flaws by following untrusted input to sensitive operations."
+name: Source code audit
+description: Follows untrusted input to sensitive operations and reviews authentication and query code. Use when source for the deployed version is available.
+category: Source code review
 triggers:
   - fingerprint:git
   - fingerprint:source
