@@ -41,7 +41,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import roe, targetshare, tooldefs
+from .. import ipv6, roe, targetshare, tooldefs
 from ..cooperate import Slicer
 from ..events import broker
 from ..models import (
@@ -764,7 +764,8 @@ async def sweep(session: AsyncSession) -> None:
 
 
 # ----------------------------------------------------- before every turn
-async def ghost_refusal(session: AsyncSession, project_id: int) -> str | None:
+async def ghost_refusal(session: AsyncSession, project_id: int,
+                        target_id: int | None = None) -> str | None:
     """Why no Ghost can do this session's work right now."""
     from ..routers.agents import _can_take, _eligible_agents
 
@@ -778,6 +779,10 @@ async def ghost_refusal(session: AsyncSession, project_id: int) -> str | None:
                 "waiting for a Ghost: every online one is paused or draining")
     if not any(_can_take(a, "httpx") or _can_take(a, "replay") for a in able):
         return "waiting for a Ghost that can run web checks"
+    if target_id is not None and not any(a.ipv6_ok for a in able):
+        host = await session.scalar(select(Target.host).where(Target.id == target_id))
+        if host and await ipv6.Needs(session, project_id)("httpx", {"targets": [host]}):
+            return "waiting for a Ghost with working IPv6: the target has no IPv4 address"
     return None
 
 
@@ -813,7 +818,7 @@ async def before_turn(session: AsyncSession, m: AgentMission, pr: Project,
         _block(m, "waiting", "the agent may not act: writes are off in Site "
                              "Config", timedelta(minutes=1))
         return False
-    if why := await ghost_refusal(session, pr.id):
+    if why := await ghost_refusal(session, pr.id, m.target_id):
         _block(m, "waiting", why, timedelta(seconds=30))
         return False
     if m.status == "paused" and await occupying(session, pr.id, m.id) >= MAX_RUNNING:

@@ -29,7 +29,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from .. import cloud_loop_health, healthchecks, servicehealth, webobscache
+from .. import cloud_loop_health, healthchecks, ipv6, servicehealth, webobscache
 from ..db import get_session
 from ..models import (
     Agent,
@@ -188,17 +188,20 @@ MOVING_WINDOW = timedelta(minutes=15)
 STALL_REASON_PHRASE = {
     "no_ghost": "no online ghost on their project",
     "no_tool": "no online ghost can run the queued kind",
+    "no_ipv6": "no online ghost has working IPv6 for targets that need it",
     "geo": "no online ghost in the required region",
     "slots": "ghosts present and able, with no free slot",
 }
-_STALL_ORDER = {"no_ghost": 0, "no_tool": 1, "geo": 2, "slots": 3}
+_STALL_ORDER = {"no_ghost": 0, "no_tool": 1, "no_ipv6": 2, "geo": 3, "slots": 4}
 
 
 def _stall_reason(mode: str | None, eligible: list,
-                  tasks: list[tuple[str, str | None]]) -> tuple[str, str]:
+                  tasks: list[tuple[str, str | None]],
+                  need_ipv6: int = 0) -> tuple[str, str]:
     """Why a project's old queued work is not running, as (reason, detail).
 
-    `tasks` is each stranded task's (kind, region). Mirrors the
+    `tasks` is each stranded task's (kind, region), and `need_ipv6` how many
+    were passed over for want of IPv6. Mirrors the
     dispatcher's own filters -- `_eligible_agents` decided `eligible`,
     and `_has_runner`/`_has_tool`/`_regions_of` are the same predicates
     `_can_take` uses -- so this page names the cause the scheduler acts
@@ -221,6 +224,8 @@ def _stall_reason(mode: str | None, eligible: list,
            if any(_has_runner(a, k) and _has_tool(a, k) for a in eligible)})
     if unrunnable:
         return ("no_tool", "no online ghost can run: " + ", ".join(unrunnable))
+    if need_ipv6 and not any(a.ipv6_ok for a in eligible):
+        return ("no_ipv6", f"{need_ipv6} task(s) wait: {ipv6.WAIT_REASON}")
     # geo-mode work whose region no online ghost advertises. A named
     # region runs there or not at all (see `_can_take`), so an
     # unadvertised region is a stall, not a fall-through.
@@ -354,19 +359,21 @@ async def _ghosts(session: AsyncSession) -> dict:
             .where(Project.id.in_(stalled_pids)))).all())
         by_pid: dict[int, list[tuple[str, str | None]]] = {}
         oldest: dict[int, datetime] = {}
-        for pid, kind, region, created in (await session.execute(
+        need_ipv6: dict[int, int] = {}
+        for pid, kind, region, created, v6 in (await session.execute(
                 select(AgentTask.project_id, AgentTask.kind,
-                       AgentTask.region, AgentTask.created_at)
+                       AgentTask.region, AgentTask.created_at, ipv6.waiting())
                 .where(AgentTask.project_id.in_(stalled_pids),
                        AgentTask.status == "queued",
                        AgentTask.created_at < now - timedelta(hours=1)))).all():
             by_pid.setdefault(pid, []).append((kind, region))
+            need_ipv6[pid] = need_ipv6.get(pid, 0) + bool(v6)
             if pid not in oldest or created < oldest[pid]:
                 oldest[pid] = created
         for pid in stalled_pids:
             elig = await _eligible_agents(session, pid)
             reason, detail = _stall_reason(
-                modes.get(pid), elig, by_pid.get(pid, []))
+                modes.get(pid), elig, by_pid.get(pid, []), need_ipv6.get(pid, 0))
             stalled_projects.append(
                 {"project": codes.get(pid), "pooled": old_by_project[pid],
                  "has_ghosts": pid in staffed,

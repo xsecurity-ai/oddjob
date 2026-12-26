@@ -1988,6 +1988,22 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       },
     },
     {
+      field: 'ipv6_ok', headerName: 'IPv6', width: 150,
+      valueGetter: (_v, row) => row.outbound_ipv6
+        ?? (row.ipv6_ok === true ? 'yes' : row.ipv6_ok === false ? 'no' : ''),
+      renderCell: (p) => (
+        <Tooltip title={p.row.ipv6_note ?? (p.row.ipv6_ok == null
+          ? 'This ghost has not said. It gets no work that needs IPv6.' : '')}>
+          <Box component="span" sx={{ fontSize: 12,
+            fontFamily: 'ui-monospace, monospace',
+            color: p.row.ipv6_ok ? neon.text : alpha(neon.muted, 0.6) }}>
+            {p.row.ipv6_ok ? (p.row.outbound_ipv6 ?? 'yes')
+              : p.row.ipv6_ok === false ? 'no' : '—'}
+          </Box>
+        </Tooltip>
+      ),
+    },
+    {
       // The agent's own answer, not the source address of its
       // connection. Those differ whenever there is NAT, a proxy or a
       // tunnel in between, and in those cases the observed one is the

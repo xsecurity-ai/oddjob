@@ -100,6 +100,9 @@ class CloudAccountIn(BaseModel):
     #: published `ghost_image` rolls out on its own. On by default; these are
     #: our instances, so the docker-socket grant it needs is on our own box.
     ghost_auto_update: bool = True
+    #: Give new Ghosts IPv6 as well as IPv4. May add a network to the account.
+    #: Left out: the stored value stays.
+    ghost_ipv6: bool = False
     ghost_memory_limit_mib: GhostMemoryLimit | None = None
     max_instances: int = Field(default=10, ge=1, le=MAX_INSTANCES_CAP)
     #: Minutes between automatic IP rotations of each running Ghost; 0
@@ -158,6 +161,7 @@ class CloudAccountOut(BaseModel):
     server_url: str | None
     ghost_insecure: bool
     ghost_auto_update: bool
+    ghost_ipv6: bool
     ghost_memory_limit_mib: int | None
     max_instances: int
     rotate_minutes: int
@@ -361,6 +365,7 @@ def _out(acct: CloudAccount, live: int,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
         ghost_insecure=bool(acct.ghost_insecure),
         ghost_auto_update=bool(acct.ghost_auto_update),
+        ghost_ipv6=bool(acct.ghost_ipv6),
         ghost_memory_limit_mib=acct.ghost_memory_limit_mib,
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
         autoscale_enabled=bool(acct.autoscale_enabled),
@@ -482,6 +487,8 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.server_url = (body.server_url or "").strip() or None
     acct.ghost_insecure = body.ghost_insecure
     acct.ghost_auto_update = body.ghost_auto_update
+    if "ghost_ipv6" in body.model_fields_set:
+        acct.ghost_ipv6 = body.ghost_ipv6
     if "ghost_memory_limit_mib" in body.model_fields_set:
         acct.ghost_memory_limit_mib = body.ghost_memory_limit_mib
     acct.max_instances = body.max_instances
@@ -516,6 +523,7 @@ def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
         ghost_image=src.ghost_image, server_url=src.server_url,
         ghost_insecure=src.ghost_insecure,
         ghost_auto_update=src.ghost_auto_update,
+        ghost_ipv6=src.ghost_ipv6,
         ghost_memory_limit_mib=src.ghost_memory_limit_mib,
         max_instances=src.max_instances, rotate_minutes=src.rotate_minutes,
         autoscale_enabled=src.autoscale_enabled,

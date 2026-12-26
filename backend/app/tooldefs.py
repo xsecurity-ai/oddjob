@@ -171,7 +171,10 @@ CLOUD_ACCOUNT = (
     P("gcp_project", desc="Google Cloud"), P("region"), P("instance_type"),
     P("ami_id"), P("subnet_id"), P("security_group_id"), P("key_name"),
     P("ghost_image"), P("server_url"), P("ghost_insecure", "boolean"),
-    P("ghost_auto_update", "boolean"), P("ghost_memory_limit_mib", "integer"),
+    P("ghost_auto_update", "boolean"),
+    P("ghost_ipv6", "boolean", desc="Give new Ghosts IPv6 too; needs the extra "
+      "permissions in docs/cloud-permissions.md"),
+    P("ghost_memory_limit_mib", "integer"),
     P("max_instances", "integer"), P("rotate_minutes", "integer"),
     P("autoscale_enabled", "boolean"), P("autoscale_hours", "number"),
     P("autoscale_regions", "[string]"), P("autoscale_min", "integer"),

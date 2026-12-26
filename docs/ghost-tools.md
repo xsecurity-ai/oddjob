@@ -44,6 +44,20 @@ refused.
   that off with `nmap_aggressive`.
 - A `udp` task without `ports` scans the 100 most common UDP ports.
 
+## IPv6 targets
+
+Write an address as `2001:db8::1`, `[2001:db8::1]:8443` or
+`https://[2001:db8::1]/`. A Ghost [without working IPv6](ghosts.md#ipv6) leaves
+such targets out and lists them as `NOT TESTED`; if nothing is left, the task
+fails.
+
+| Tool | |
+|---|---|
+| nmap | IPv6 targets run as a second scan, with `-6` |
+| masscan | It sends IPv4 only. IPv6 targets get a connect scan at the same rate: no UDP, and no large ranges |
+| vhost | An IPv6 address needs `domain` |
+| Callbacks | `{{callback_host}}` is the Ghost's IPv6 address when every target is one |
+
 ## httpx
 
 It records everything one exchange can show: status, title, server, technologies,
@@ -57,10 +71,25 @@ hashes, certificate, CDN and redirects, with the request and response.
 | `pipeline`, `vhost` | `false` | More traffic |
 | `max_body`, `body_budget` | 1 MB, 32 MB | Per response, and per task |
 | `threads`, `rate`, `timeout_s` | `50`, `150` a second, `10` | |
-| `extra` | | More httpx flags. An unsupported one fails the task. |
+| `extra` | | More httpx flags, from the list below. Another one is refused when you queue the task. |
 
 Options that contact third parties, or every name in a certificate, are never on
 by default.
+
+Flags `extra` takes:
+
+- **Which answers to keep:** `-mc`, `-fc` (status), `-ml`, `-fl` (length), `-ms`,
+  `-fs` (text), `-mr`, `-fe` (regex). The task says how many answers they removed.
+- **What to ask:** `-ports`, `-path`, `-x`, `-sni`, `-vhost`, `-pipeline`, `-pa`,
+  `-tls-probe`, `-csp-probe`, `-asn`, `-nf`, `-nfs`, `-ldp`.
+- **How:** `-threads`, `-rl`, `-timeout`, `-retries`, `-maxr`, `-maxhr`, `-fr`.
+- **What to take out:** `-er`, `-ep`, `-hash`.
+
+Flags for output that is always on, such as `-title`, are accepted and change
+nothing. Headers go in `headers`, not `-H`.
+
+A task names every target it got no answer from, and why. One that ends with no
+result and nothing filtered out is `failed`, not `done`.
 
 ## amass
 

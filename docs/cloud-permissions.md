@@ -108,6 +108,53 @@ What the conditions do:
 
 **Test access** uses `sts:GetCallerIdentity`, which needs no permission.
 
+### AWS: IPv6
+
+Only if **Give new ghosts IPv6 as well** is on, and the account names no subnet
+of its own. Add this as a second policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "FindOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:DescribeInternetGateways",
+       "ec2:DescribeRouteTables"],
+     "Resource": "*"},
+    {"Sid": "MakeOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:CreateVpc",
+       "ec2:CreateSubnet",
+       "ec2:CreateInternetGateway",
+       "ec2:CreateRouteTable"],
+     "Resource": [
+       "arn:aws:ec2:*:*:vpc/*",
+       "arn:aws:ec2:*:*:subnet/*",
+       "arn:aws:ec2:*:*:internet-gateway/*",
+       "arn:aws:ec2:*:*:route-table/*"],
+     "Condition": {"StringEquals": {"aws:RequestTag/oddjob": "ghost"}}},
+    {"Sid": "BuildOnlyInOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:CreateSubnet",
+       "ec2:CreateRouteTable",
+       "ec2:AttachInternetGateway",
+       "ec2:CreateRoute",
+       "ec2:AssociateRouteTable"],
+     "Resource": "*",
+     "Condition": {"StringEquals": {"ec2:ResourceTag/oddjob": "ghost"}}},
+    {"Sid": "TagOurIpv6NetworkOnCreate", "Effect": "Allow",
+     "Action": "ec2:CreateTags",
+     "Resource": "*",
+     "Condition": {"StringEquals": {"ec2:CreateAction": ["CreateVpc", "CreateSubnet", "CreateInternetGateway", "CreateRouteTable"]}}}
+  ]
+}
+```
+
+It creates one VPC per region, called `oddjob-ghost-ipv6`, with its own gateway,
+route table and subnets. Oddjob can add subnets and routes only to that one. A
+VPC, subnet, gateway or route table costs nothing and is not deleted.
+
 ## Google Cloud
 
 1. Enable the Compute Engine API in the project.
@@ -158,6 +205,13 @@ gcloud iam service-accounts keys create oddjob-key.json \
 
 Paste the contents of `oddjob-key.json` into Oddjob, then delete the file.
 
+**For IPv6**, add these. They are for a second network, `oddjob-<id>-v6`:
+
+```yaml
+  - compute.regionOperations.get
+  - compute.subnetworks.create
+```
+
 ## Azure
 
 Save this as `oddjob-role.json` with your subscription ID in it:
@@ -207,6 +261,10 @@ az ad sp create-for-rbac --name oddjob --role "Oddjob Ghosts" \
   --scopes /subscriptions/SUBSCRIPTION
 ```
 
+**For IPv6** on a subnet of your own, add
+`Microsoft.Network/virtualNetworks/subnets/read`. Oddjob's own network needs
+nothing more.
+
 Enter the tenant, subscription and client (`appId`) IDs in Oddjob, with the
 `password` as the client secret.
 
@@ -221,3 +279,5 @@ Under **API → Tokens**, create a token with custom scopes:
 | `reserved_ip` | `create`, `read`, `update`, `delete` |
 | `firewall` | `create`, `read`, `update` |
 | `project`, `tag` | `create`, `read` |
+
+IPv6 needs nothing more.

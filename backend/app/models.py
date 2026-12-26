@@ -4993,6 +4993,12 @@ class Agent(Base, TimestampMixin):
     #: What qualifies it: which lookup failed, what the address is not.
     #: Prose from the agent, for a tooltip rather than a column.
     outbound_ip_note: Mapped[str | None] = mapped_column(Text)
+    #: Whether its IPv6 works, proven by a connection. NULL: it has not
+    #: said, which app/ipv6.py reads as no.
+    ipv6_ok: Mapped[bool | None] = mapped_column(Boolean)
+    outbound_ipv6: Mapped[str | None] = mapped_column(String(45))
+    #: How it was decided, or what failed.
+    ipv6_note: Mapped[str | None] = mapped_column(Text)
     #: What `outbound_ip` is CALLED, from a PUBLIC resolver.
     #:
     #: 8.8.8.8 and not the agent's own resolver, which is the whole
@@ -5266,6 +5272,10 @@ class CloudAccount(Base, TimestampMixin):
     #: to the image it launched with until it is reprovisioned.
     ghost_auto_update: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: Give new instances IPv6 as well. Off by default: it can add a network
+    #: to the account. A launch goes on without it when it cannot be set up.
+    ghost_ipv6: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
     #: Optional Go soft memory limit in MiB for new instances.
     ghost_memory_limit_mib: Mapped[int | None] = mapped_column(Integer)
 
@@ -5918,6 +5928,9 @@ class AgentTask(Base, TimestampMixin):
     #: task produced priority -1, which nobody could tell apart from a
     #: real band. Not indexed, for the reason `priority` is not.
     queue_pos: Mapped[int | None] = mapped_column(BigInteger)
+    #: Set when a Ghost without IPv6 passed this over because every target
+    #: is on IPv6 only; hides it from such Ghosts until then. app/ipv6.py.
+    ipv6_wait_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: How many times an agent has tried and failed this.
     #:
     #: A failure is usually about the agent or the moment, not the

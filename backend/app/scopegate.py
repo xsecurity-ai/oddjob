@@ -268,6 +268,10 @@ def as_host(raw: str) -> str:
         # barred.example, and leaving the prefix on made it a name
         # the lists could not match.
         s = s.rsplit("@", 1)[1]
+    # `[2001:db8::/64]`, which a Ghost reads as the range. Cut at the slash,
+    # only its first address would be checked.
+    if s.startswith("[") and s.endswith("]") and _is_cidr(s[1:-1]):
+        s = s[1:-1]
     if "/" in s and not _is_cidr(s):
         s = s.split("/", 1)[0]
     # The bracketed form FIRST. A bracketed IPv6 literal carrying a
@@ -340,6 +344,13 @@ def _probes(raw: str) -> list[str]:
     if _is_cidr(s):
         net = ipaddress.ip_network(s, strict=False)
         return sorted({str(net.network_address), str(net.broadcast_address)})
+    # `first-last`: read as a name, no list would match either end.
+    first, dash, last = s.partition("-")
+    if dash and _parse_addr(first) is not None:
+        if last.isdigit() and "." in first:         # 192.0.2.1-9
+            last = first.rsplit(".", 1)[0] + "." + last
+        if _parse_addr(last) is not None:
+            return [first, last]
     return [s]
 
 

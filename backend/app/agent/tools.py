@@ -2108,6 +2108,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 # shape and only this says which is which.
                 **({"address_source": a.outbound_ip_source}
                    if a.outbound_ip_source else {}),
+                # Null is "has not said", which is treated as no.
+                "ipv6": a.ipv6_ok,
+                **({"ipv6_address": a.outbound_ipv6} if a.outbound_ipv6 else {}),
                 # Said plainly: an agent without raw sockets cannot run
                 # masscan and will silently connect-scan with nmap, so
                 # it changes what tasking is worth sending.
