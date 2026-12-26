@@ -34,6 +34,7 @@ from app.models import (  # noqa: E402
     Approval,
     Project,
     Target,
+    TargetShare,
     User,
     VersionMatch,
     Vuln,
@@ -470,6 +471,7 @@ async def main():
 
     await automation_holds()
     await framed_results_are_masked()
+    await the_tasks_page()
 
 
 async def automation_holds():
@@ -525,6 +527,109 @@ async def automation_holds():
         got = await versionmatch.queue_confirms(s, pid)
         check("and then the confirmation is queued", got["queued_tasks"] == 1, got)
     call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+
+
+async def the_tasks_page():
+    print("== what the Tasks page reads ==")
+    call("/api/projects", "POST", {"code": "OTHER", "name": "Other"}, token=ADMIN)
+    call("/api/users", "POST", {"username": "reader",
+                                "password": "reader-password-1"}, token=ADMIN)
+    st, r = call("/api/auth/login", "POST",
+                 {"username": "reader", "password": "reader-password-1"})
+    reader = r["access_token"]
+    st, _ = call("/api/projects/ACME/acl", "POST",
+                 {"username": "reader", "role": "readonly"}, token=ADMIN)
+    check("a read-only member", st == 201, st)
+    st, m = start("look around")
+    mid = m["id"]
+    async with SessionLocal() as s:
+        pid = (await s.execute(select(Project.id).where(
+            Project.code == "ACME"))).scalar_one()
+        other = (await s.execute(select(Project.id).where(
+            Project.code == "OTHER"))).scalar_one()
+        with missionctx.filing(mid):
+            host = Target(project_id=pid, host="198.51.100.90")
+            away = Target(project_id=other, host="198.51.100.91")
+            s.add_all([host, away])
+            await s.flush()
+            s.add(Vuln(target_id=host.id, title="seen on the page",
+                       severity="low", status="open"))
+            s.add(Vuln(target_id=away.id, title="not this project's",
+                       severity="low", status="open"))
+            await s.flush()
+        s.add(AgentTask(
+            project_id=pid, kind="httpx", status="done", mission_id=mid,
+            args=json.dumps({"targets": ["198.51.100.90",
+                                         "http://u:synthetic-pw@198.51.100.90/"],
+                             "password": "synthetic-pw"})))
+        await s.commit()
+    path = f"/api/agent/missions/{mid}?project=ACME"
+    st, d = call(path, token=reader)
+    check("a reader opens a mission", st == 200 and d["goal"] == "look around", (st, d))
+    check("its task names only bare targets",
+          [t["targets"] for t in d["tasks"]] == [["198.51.100.90"]], d["tasks"])
+    check("no argument or login comes with it", "synthetic-pw" not in json.dumps(d), d)
+    check("its findings and hosts are this project's",
+          [f["title"] for f in d["finding_list"]] == ["seen on the page"]
+          and d["found_hosts"] == ["198.51.100.90"], d)
+    check("and counted", (d["scanned"], d["findings"]) == (1, 1), d)
+    async with SessionLocal() as s:
+        s.add_all([AgentTask(project_id=pid, kind="httpx", status=state,
+                             mission_id=mid,
+                             args=json.dumps({"targets": [host_]}))
+                   for state, host_ in (("done", "https://198.51.100.90/"),
+                                        ("done", "198.51.100.90:443"),
+                                        ("queued", "198.51.100.92"),
+                                        ("cancelled", "198.51.100.93"))])
+        await s.commit()
+    listed = get(mid)
+    check("work no ghost picked up is not counted as scanned",
+          (listed["scanned"], listed["findings"], listed["waiting_on"]) == (1, 1, 1),
+          listed)
+    st, _ = call(f"/api/agent/missions/{mid}?project=OTHER", token=ADMIN)
+    check("not reachable from another project", st == 404, st)
+    st, _ = call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=reader)
+    check("a reader cannot stop it", st == 403, st)
+    call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
+
+    print("== what to know before starting one ==")
+    warn = "/api/agent/missions/warnings?project=ACME"
+    st, w = call(warn, token=reader)
+    check("the defaults that act alone are named",
+          st == 200 and w["shared_targets"] == 0
+          and {"version confirmation", "secret checking"} <= set(w["automation"])
+          and "port scanning" not in w["automation"], w)
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        pr.auto_version_confirm = pr.validate_secrets = False
+        pr.auto_nmap, pr.auto_poc = "off", "off"
+        await s.commit()
+    check("nothing on, nothing to warn of",
+          call(warn, token=ADMIN)[1] == {"automation": [], "shared_targets": 0})
+    async with SessionLocal() as s:
+        (await s.get(Project, pid)).auto_nmap = "tcp"
+        mine = (await s.execute(select(Target.id).where(
+            Target.project_id == pid, Target.host == "198.51.100.90"))).scalar_one()
+        theirs = (await s.execute(select(Target.id).where(
+            Target.project_id == other))).scalar_one()
+        s.add_all([TargetShare(target_id=mine, project_id=other),
+                   TargetShare(target_id=theirs, project_id=pid)])
+        await s.commit()
+    w = call(warn, token=ADMIN)[1]
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        pr.auto_nmap, pr.kitchen_sink = "off", True
+        await s.commit()
+    sink = call(warn, token=ADMIN)[1]["automation"]
+    check("the kitchen sink counts as automation",
+          {"port scanning", "web crawling", "nuclei scanning"} <= set(sink)
+          and "automatic proofs" not in sink, sink)
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        pr.auto_nmap, pr.kitchen_sink = "tcp", False
+        await s.commit()
+    check("standing orders and shares in both directions",
+          w == {"automation": ["port scanning"], "shared_targets": 2}, w)
 
 
 async def framed_results_are_masked():

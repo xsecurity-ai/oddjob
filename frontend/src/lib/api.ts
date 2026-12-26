@@ -2461,7 +2461,21 @@ export interface Mission {
   /** When the newest stored turn started; it moves when a reply lands. */
   last_turn_at: string | null
   finished_at: string | null
+  /** Distinct targets its scans named, and findings filed by or from it. */
+  scanned: number
+  findings: number
 }
+
+export interface MissionDetail extends Mission {
+  tasks: {
+    id: number; kind: string; status: string; targets: string[]
+    created_at: string; finished_at: string | null
+  }[]
+  finding_list: { id: number; title: string; severity: string; host: string }[]
+  found_hosts: string[]
+}
+
+export interface MissionWarnings { automation: string[]; shared_targets: number }
 
 export const api = {
   // auth
@@ -3451,8 +3465,12 @@ export const api = {
     req<AgentReply>('/api/agent/chat' + qs({ project, thread }),
       { method: 'POST', body: JSON.stringify({ message, history }) }),
   /** This project's recent agent missions, newest first. */
-  missions: (project: string) =>
-    req<Mission[]>('/api/agent/missions' + qs({ project })),
+  missions: (project: string, limit?: number) =>
+    req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
+  mission: (project: string, id: number) =>
+    req<MissionDetail>(`/api/agent/missions/${id}` + qs({ project })),
+  missionWarnings: (project: string) =>
+    req<MissionWarnings>('/api/agent/missions/warnings' + qs({ project })),
   startMission: (project: string, body: MissionIn) =>
     req<Mission>('/api/agent/missions' + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),

@@ -122,12 +122,18 @@ async def cancel_ended(session) -> None:
         .execution_options(synchronize_session=False))
 
 
-async def outstanding(session, mission_id: int) -> int:
-    return (await session.execute(
-        select(func.count(AgentTask.id)).where(
-            AgentTask.mission_id == mission_id,
+async def outstanding_many(session, mission_ids: list[int]) -> dict[int, int]:
+    """Tasks still to finish or import, per mission; none is left out."""
+    return dict((await session.execute(
+        select(AgentTask.mission_id, func.count(AgentTask.id)).where(
+            AgentTask.mission_id.in_(mission_ids),
             or_(AgentTask.status.in_(("queued", "claimed", "running")),
-                AgentTask.import_state == "pending")))).scalar_one()
+                AgentTask.import_state == "pending"))
+        .group_by(AgentTask.mission_id))).all())
+
+
+async def outstanding(session, mission_id: int) -> int:
+    return (await outstanding_many(session, [mission_id])).get(mission_id, 0)
 
 
 async def _news(session, m: AgentMission) -> str:

@@ -265,11 +265,15 @@ async def hold(session: AsyncSession, project_id: int) -> Hold:
     return Hold(frozenset(found), frozenset(seen), frozenset(found_ids | scanned_ids))
 
 
+async def writing_many(session: AsyncSession, threads: list[int]) -> set[int]:
+    """Which of these threads a mission is still the writer of."""
+    return set((await session.execute(
+        select(AgentMission.session_id).where(
+            AgentMission.session_id.in_(threads),
+            or_(AgentMission.status.in_(ACTIVE),
+                AgentMission.lease_until > datetime.now(UTC))))).scalars())
+
+
 async def writing(session: AsyncSession, thread: int) -> bool:
     """Whether a mission is still the writer of this thread."""
-    return (await session.execute(
-        select(AgentMission.id).where(
-            AgentMission.session_id == thread,
-            or_(AgentMission.status.in_(ACTIVE),
-                AgentMission.lease_until > datetime.now(UTC)))
-        .limit(1))).first() is not None
+    return bool(await writing_many(session, [thread]))

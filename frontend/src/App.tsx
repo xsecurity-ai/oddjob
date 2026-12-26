@@ -17,6 +17,7 @@ import BuildIcon from '@mui/icons-material/BuildOutlined'
 import MemoryIcon from '@mui/icons-material/MemoryOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
+import TasksIcon from '@mui/icons-material/Checklist'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
 import MonitorHeartIcon from '@mui/icons-material/MonitorHeartOutlined'
@@ -55,6 +56,7 @@ const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ de
 const ToolsView = lazy(() => import('./views/ToolsView').then((m) => ({ default: m.ToolsView })))
 const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
+const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
 const ProfileView = lazy(() => import('./views/ProfileView').then((m) => ({ default: m.ProfileView })))
@@ -375,8 +377,9 @@ export default function App() {
     { key: 'credentials', label: 'Credentials', icon: <KeyIcon fontSize="small" /> },
     {
       // The group's key is its first child's: where a click on it would go.
-      key: 'lineage', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
+      key: 'aitasks', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
       children: [
+        { key: 'aitasks', label: 'Tasks', icon: <TasksIcon fontSize="small" /> },
         // The route key stays 'lineage' so existing links keep working.
         { key: 'lineage', label: 'Investigator', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
@@ -438,6 +441,7 @@ export default function App() {
     vulns: <VulnsView project={scope} />,
     coverage: <CoverageView project={scope} />,
     lineage: <LineageView project={scope} />,
+    aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,
