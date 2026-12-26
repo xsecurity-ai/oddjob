@@ -366,7 +366,7 @@ export function SiteConfigView() {
         // live access test and its own save, like a project's override,
         // and shares that editor rather than growing a second one here.
         // "Save configuration" below does not touch it.
-        { key: 'aws', label: 'AWS account', node: <CloudAccountEditor scope="site" /> },
+        { key: 'aws', label: 'Cloud accounts', node: <CloudAccountEditor scope="site" /> },
         ]} />
 
         <Box sx={{ position: 'sticky', bottom: 0, py: 1.5,

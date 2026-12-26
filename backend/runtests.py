@@ -186,6 +186,7 @@ SUITES = [
     "tests/reportpackdeletetest.py",
     "tests/skillsapitest.py",
     "tests/facttest.py",
+    "tests/dossiertest.py",
     "tests/orchestratortest.py",
     "tests/skillspagetest.py",
     "tests/slacktest.py",
@@ -309,6 +310,8 @@ SUITES = [
     # Drives `app.cloudaws` in-process against a fake fleet: no boto3,
     # no AWS account, no network.
     "tests/cloudtest.py",
+    # The DigitalOcean, Google Cloud and Azure fleets over fake HTTP APIs.
+    "tests/multicloudtest.py",
     # The deferred-import lock and worker: drives both in-process against
     # the server's database, with the server's own import worker off.
     "tests/importworktest.py",

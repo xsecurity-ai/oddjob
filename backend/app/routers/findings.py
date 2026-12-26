@@ -21,6 +21,7 @@ from .. import (
     assetfetch,
     assetwork,
     audit,
+    cvss,
     lifecycle,
     lineage,
     manifest,
@@ -58,7 +59,15 @@ from ..models import (
     WebAssetFile,
 )
 from ..query import apply_search, apply_sort, paginate
-from ..schemas import Page, PocCreate, PocOut, VulnCreate, VulnOut, norm_sev
+from ..schemas import (
+    Page,
+    PocCreate,
+    PocOut,
+    VulnCreate,
+    VulnOut,
+    norm_cvss,
+    norm_sev,
+)
 from ..scopegate import assert_allowed
 from ..security import (
     assert_role_for_target,
@@ -198,7 +207,7 @@ SORTABLE = {
     "port": Vuln.port, "updated_at": Vuln.updated_at,
     "created_at": Vuln.created_at, "triage": Vuln.triage,
     "external_id": Vuln.external_id, "poc_state": _POC_RANK,
-    "lifecycle": _LIFECYCLE_RANK,
+    "lifecycle": _LIFECYCLE_RANK, "cvss_score": Vuln.cvss_score,
 }
 
 #: What a chained column filter may reference. Deliberately a list and
@@ -249,6 +258,7 @@ FILTERABLE = {
     "severity": Vuln.severity,
     "poc_state": _POC_LABEL,
     "description": Vuln.description,
+    "cvss_vector": Vuln.cvss_vector,
     "severity_name": Vuln.severity,
 }
 
@@ -281,7 +291,8 @@ def _vuln_out(row, sweeps: dict | None = None,
             "external_id", "created_at", "updated_at",
             "scanner", "first_seen_at", "last_seen_at",
             "severity_source", "scanner_severity", "severity_reason",
-            "triage_note", "triage_by", "triage_at")},
+            "triage_note", "triage_by", "triage_at",
+            "cvss_vector", "cvss_score", "cvss_source")},
         host=row[1], project_code=row[2],
         lifecycle=vd.state, lifecycle_why=vd.why,
         last_looked_at=vd.last_looked,
@@ -961,6 +972,8 @@ class VulnDetail(VulnOut):
     occurrences: list[VulnOccurrence] = []
     #: Whether the match was by identifier or by title, so a reader can
     #: judge how much to trust the grouping.
+    #: Why a true positive has no CVSS vector yet, in words.
+    cvss_pending: str | None = None
     grouped_by: str = "title"
     #: When a sweep could not clear this finding because it was
     #: configured differently, WHICH part of the configuration
@@ -1039,8 +1052,11 @@ async def get_vuln(vuln_id: int,
                 changed = manifest.differences(json.loads(a.detail),
                                                json.loads(b.detail))
 
+    from ..agent import cvssworker
+
     return VulnDetail(
         **out.model_dump(),
+        cvss_pending=await cvssworker.why_pending(session, vuln, target),
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
@@ -1419,6 +1435,23 @@ class VulnEdit(BaseModel):
     port: int | None = Field(default=None, ge=0, le=65535)
     protocol: str | None = Field(default=None, max_length=8)
     external_id: str | None = Field(default=None, max_length=128)
+    #: CVSS 3.1 base vector. There is no score field: it is worked out.
+    cvss_vector: str | None = Field(default=None, max_length=200)
+    #: True when a model chose the vector rather than a person.
+    cvss_suggested: bool = False
+
+    _vec = field_validator("cvss_vector")(norm_cvss)
+
+
+@router.get("/vulns/cvss/score")
+async def cvss_score(vector: str = Query(..., max_length=200),
+                     _: User = Depends(get_current_user)):
+    """What a CVSS 3.1 base vector works out to, before it is saved."""
+    try:
+        canonical = cvss.normalise(vector)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return {"vector": canonical, "score": cvss.score(canonical)}
 
 
 @router.patch("/vulns/{vuln_id}", response_model=VulnDetail)
@@ -1450,6 +1483,15 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
         raise HTTPException(403, "no write access to this finding") from None
 
     changes = body.model_dump(exclude_unset=True)
+    suggested = changes.pop("cvss_suggested", False)
+    vector_sent = "cvss_vector" in changes
+    if vector_sent:
+        # Held until commit, so two writers cannot interleave.
+        await session.refresh(v, with_for_update=True)
+        if suggested and v.cvss_source == "person":
+            raise HTTPException(
+                409, "a person saved this CVSS vector; a suggestion does "
+                     "not replace it")
     if "severity" in changes:
         sev = (changes["severity"] or "").lower()
         if sev not in SEVERITIES:
@@ -1471,9 +1513,21 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
         if v.severity_source != SEVERITY_OPERATOR and "severity" not in changed:
             changed.append("severity")
         operator_sets(v, changes.pop("severity"), None)
+    # Saving a vector is the judgement, even when it is the one already
+    # suggested. Clearing it hands the finding back to the suggester.
+    source = None
+    if vector_sent:
+        if changes["cvss_vector"] is not None:
+            source = "model" if suggested else "person"
+        if v.cvss_source != source and "cvss_vector" not in changed:
+            changed.append("cvss_vector")
     for k in changed:
         if k in changes:
             setattr(v, k, changes[k])
+    if "cvss_vector" in changed:
+        v.cvss_source = source
+        v.cvss_attempts = 0
+        v.cvss_error = None
     if "remediation" in changed:
         v.remediation_source = "manual" if v.remediation else None
         v.remediation_error = None
@@ -2377,7 +2431,10 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
                       session: AsyncSession = Depends(get_session)):
     t = await _target_for(session, project, body.host)
-    v = Vuln(target_id=t.id, **body.model_dump(exclude={"host"}))
+    v = Vuln(target_id=t.id,
+             **body.model_dump(exclude={"host", "cvss_suggested"}))
+    if v.cvss_vector:
+        v.cvss_source = "model" if body.cvss_suggested else "person"
     try:
         # Inside a savepoint so the unique (target_id, external_id) index
         # (#441) turns a duplicate into a clean 409 rather than a 500 at
@@ -2693,6 +2750,10 @@ async def build_poc(vuln_id: int, body: PocRequest | None = None,
         # Not a server error: the model answered and the answer may
         # not be run. Said plainly so the operator knows whether to
         # write one by hand.
+        from ..agent import writeback
+        await writeback.no_proof(session, target_id=target.id, project_id=pr.id,
+                                 vuln_id=vuln_id, reason=str(e))
+        await session.commit()
         raise HTTPException(
             422, f"no proof was written: {e}") from e
     await session.commit()

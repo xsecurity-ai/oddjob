@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import (
     addresses,
     audit,
+    dossier,
     intel,
     lifecycle,
     logbook,
@@ -1283,6 +1284,19 @@ async def target_detail(project: str, host: str,
             secret_set=bool(c.secret),
         ) for c in creds],
     )
+
+
+@router.get("/{project}/{host}/dossier")
+async def target_record(project: str, host: str,
+                        max_chars: int = Query(dossier.DEFAULT_CHARS, ge=500,
+                                               le=dossier.MAX_CHARS),
+                        pr: Project = Depends(require_project("readonly")),
+                        session: AsyncSession = Depends(get_session)):
+    """Everything recorded about one target, as one size-bounded text with
+    secrets withheld: the same record the built-in agent is given."""
+    t = await _find(session, project, host)
+    return {"host": t.host,
+            "record": await dossier.build(session, t, [pr.id], max_chars=max_chars)}
 
 
 @router.get("/{project}/{host}/waf-observations",

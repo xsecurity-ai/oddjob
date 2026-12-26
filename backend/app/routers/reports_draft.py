@@ -121,9 +121,11 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
 
     findings = []
     used_ids = []
+    scored = []
     if ids:
         rows = (await session.execute(
-            select(Vuln.id, Vuln.title, Vuln.severity, Vuln.triage, Vuln.status)
+            select(Vuln.id, Vuln.title, Vuln.severity, Vuln.triage, Vuln.status,
+                   Vuln.cvss_vector, Vuln.cvss_score, Vuln.cvss_source)
             .join(Target, Target.id == Vuln.target_id)
             .where(Vuln.id.in_(ids), in_project(project_id)))).all()
         by_id = {row.id: row for row in rows}
@@ -142,6 +144,11 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
                 ):
                     if (value := getattr(row, key)) in allowed:
                         fields[key] = value
+                if row.cvss_vector:
+                    note = (" - model-suggested, not confirmed"
+                            if row.cvss_source == "model" else "")
+                    scored.append(f"- {label}: {row.cvss_score:.1f} "
+                                  f"({row.cvss_vector}){note}")
                 findings.append(fields)
                 used_ids.append(finding_id)
     if not findings and not notes:
@@ -168,6 +175,9 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
         session, reply, provider=provider, model=model, project_id=project_id,
         user_id=user_id, kind="report_draft", started_at=started, finished_at=finished)
     markdown = drafting.markdown(reply, omitted)
+    if scored:
+        # Written here, not by the model, so the numbers are the stored ones.
+        markdown += "\n\n## CVSS 3.1\n\n" + "\n".join(scored)
 
     # Recheck access and lock the exact pin before writing. Archive/delete may
     # win while inference runs; in that case never silently pick another type.

@@ -26,6 +26,7 @@ import FullscreenExitIcon from '@mui/icons-material/FullscreenExit'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import CloudIcon from '@mui/icons-material/CloudOutlined'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
+import { PROVIDERS, providerName } from '../lib/cloudProviders'
 import type { ColumnDef } from '../lib/columns'
 import { splitVersion } from '../lib/cellFacts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -104,6 +105,18 @@ const cloudLive = (a: GhostAgent) =>
   && !['terminating', 'terminated'].includes(a.cloud_state ?? '')
 
 /** "4m ago" — a heartbeat is only useful relative to now. */
+const isV6 = (ip?: string | null) => !!ip && ip.includes(':')
+// Loopback, private and carrier-NAT ranges: a proxy or tunnel, not an egress.
+const INNER_V4 = /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/
+/** What the IPv4 column shows: the ghost's own IPv4; failing that, a public
+ *  IPv4 we saw it connect from; failing that, whatever it reported. */
+const shownIp = (row: { outbound_ip?: string | null; last_ip?: string | null }) => {
+  const own = row.outbound_ip, seen = row.last_ip
+  if (own && !isV6(own)) return own
+  if (seen && !isV6(seen) && !INNER_V4.test(seen)) return seen
+  return own ?? seen ?? ''
+}
+
 function ago(iso: string | null): string {
   if (!iso) return 'never'
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
@@ -273,7 +286,7 @@ function CloudDetail({ agent, canCycle, canKill, cycling, cycleError,
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
         <CloudIcon sx={{ fontSize: 16, color: neon.cyan }} />
         <Typography sx={{ fontSize: 11, color: neon.cyan, fontWeight: 600 }}>
-          AWS
+          {providerName(agent.cloud_provider)}
         </Typography>
         <Chip size="small" label={state} sx={{ height: 18, fontSize: 10,
           color: CLOUD_COLOR[state] ?? neon.muted,
@@ -286,7 +299,7 @@ function CloudDetail({ agent, canCycle, canKill, cycling, cycleError,
         Public IP: <Box component="span" sx={{ color: neon.text,
           fontFamily: 'ui-monospace, monospace' }}>{agent.outbound_ip ?? '—'}</Box>
         {agent.cloud_has_eip === false && (
-          <Box component="span" sx={{ color: neon.yellow }}> (no Elastic IP)</Box>
+          <Box component="span" sx={{ color: neon.yellow }}> (no reserved address)</Box>
         )}
         {' · '}Cycled {agent.cloud_ip_cycles ?? 0} time(s)
         {agent.cloud_ip_cycled_at ? `, last ${ago(agent.cloud_ip_cycled_at)}` : ''}
@@ -1654,7 +1667,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       renderCell: (p) => {
         if (!canWrite(project)) return null
         if (p.row.status === 'disabled' && cloudLive(p.row) && admin) {
-          // Killed, but AWS refused the terminate: the instance is still
+          // Killed, but the cloud refused the terminate: the instance is still
           // there (and billing). Killing again retries it.
           return (
             <Tooltip title={'Killed, but its instance was not terminated'
@@ -1779,7 +1792,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 the confirm also terminates the instance and releases its EIP. */}
             {admin && (
               <Tooltip title={p.row.cloud_account_id != null
-                ? 'Terminate: kill it and terminate its AWS instance'
+                ? `Terminate: kill it and terminate its ${providerName(p.row.cloud_provider)} instance`
                 : 'Terminate this Ghost'}>
                 <IconButton size="small" onClick={() => setConfirmKill(p.row)}>
                   <PowerSettingsNewIcon sx={{ fontSize: 17, color: neon.red }} />
@@ -1981,7 +1994,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // last hop — 127.0.0.1 through a reverse tunnel — which tells an
       // operator nothing about what the client will see in their logs.
       field: 'outbound_ip', headerName: 'IPv4', width: 150,
-      valueGetter: (_v, row) => row.outbound_ip ?? row.last_ip ?? '',
+      valueGetter: (_v, row) => shownIp(row),
       renderCell: (p) => {
         const own = p.row.outbound_ip
         const seen = p.row.last_ip
@@ -2017,7 +2030,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                          color: inner ? neon.yellow
                                       : own ? neon.text : alpha(neon.muted, 0.7),
                          overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {own || seen}
+                {shownIp(p.row)}
               </Box>
               {inner && (
                 <Chip size="small" label="container" sx={{
@@ -2036,7 +2049,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
     },
     {
       // How the ghost got there: Manual (someone ran the enrollment
-      // command) or AWS (Oddjob launched it). The instance details live
+      // command) or a cloud's name (Oddjob launched it). The instance details live
       // in the tooltip and the detail panel, not as more text here.
       // There is no "running" chip: the dot beside the name already says
       // whether it is up, and the cycle button says it can move. Only a
@@ -2044,9 +2057,11 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // and the no-EIP warning are shown; "never connected" is on the
       // Deployed-to cell beside it.
       field: 'cloud_type', headerName: 'Type', width: 170,
-      type: 'singleSelect', valueOptions: ['Manual', 'AWS', 'AWS Autoscale'],
+      type: 'singleSelect',
+      valueOptions: ['Manual', ...PROVIDERS.flatMap(
+        (c) => [providerName(c), `${providerName(c)} Autoscale`])],
       valueGetter: (_v, row) => (row.cloud_account_id == null ? 'Manual'
-        : row.autoscaled ? 'AWS Autoscale' : 'AWS'),
+        : `${providerName(row.cloud_provider)}${row.autoscaled ? ' Autoscale' : ''}`),
       renderCell: (p) => {
         const row = p.row as GhostAgent
         const blocks = row.active_blocks ?? []
@@ -2084,7 +2099,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
             <Tooltip title={
               <Box component="span" sx={{ whiteSpace: 'pre-line' }}>
-                {`AWS instance ${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}`
+                {`${providerName(row.cloud_provider)} instance ${row.cloud_instance_id ?? '?'} in ${row.cloud_region ?? '?'}`
                 + ` (${state})\n`
                 + `IP cycled ${row.cloud_ip_cycles ?? 0} time(s)`
                 + (row.cloud_ip_cycled_at ? `, last ${ago(row.cloud_ip_cycled_at)}` : '')
@@ -2096,7 +2111,8 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
               <Box component="span" onClick={() => setDetailFor(row)} sx={{
                 color: neon.cyan, fontSize: 11.5, cursor: 'pointer',
                 display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                <CloudIcon sx={{ fontSize: 14 }} />{row.autoscaled ? 'AWS Autoscale' : 'AWS'}
+                <CloudIcon sx={{ fontSize: 14 }} />{providerName(row.cloud_provider)}
+                {row.autoscaled ? ' Autoscale' : ''}
               </Box>
             </Tooltip>
             {!['running', 'cycling'].includes(state) && (
@@ -2105,9 +2121,9 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                 bgcolor: alpha(color, 0.14) }} />
             )}
             {row.cloud_has_eip === false && live && (
-              <Tooltip title={'No Elastic IP: the region\'s quota was full. On the '
+              <Tooltip title={'No reserved address: the region\'s quota was full. On the '
                 + 'instance\'s auto-assigned public IP; rotation retries the allocation.'}>
-                <Box sx={{ color: neon.yellow, fontSize: 10.5 }}>no EIP</Box>
+                <Box sx={{ color: neon.yellow, fontSize: 10.5 }}>no fixed IP</Box>
               </Tooltip>
             )}
             {blockChip}
@@ -2463,11 +2479,12 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
             else setNoAwsAlert(true)
           }}>
           <CloudIcon sx={{ fontSize: 18, color: neon.cyan, mr: 1 }} />
-          <ListItemText primary="Deploy with AWS"
+          <ListItemText primary="Deploy to the cloud"
             secondary={!effective?.configured
-              ? 'No AWS account configured'
+              ? 'No cloud account configured'
               : !admin ? 'Project admin only'
-              : `${effective.scope === 'project' ? 'Project' : 'Site'} account · `
+              : `${providerName(effective.provider)} · `
+                + `${effective.scope === 'project' ? 'Project' : 'Site'} account · `
                 + `${effective.region}`}
             slotProps={{ secondary: { sx: { fontSize: 11 } } }} />
         </MenuItem>
@@ -2483,25 +2500,25 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       )}
 
       <Dialog open={noAwsAlert} onClose={() => setNoAwsAlert(false)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ color: neon.yellow, fontSize: 15 }}>No AWS account</DialogTitle>
+        <DialogTitle sx={{ color: neon.yellow, fontSize: 15 }}>No cloud account</DialogTitle>
         <DialogContent>
           <Alert severity="warning" variant="outlined" sx={{ fontSize: 12.5 }}>
-            No AWS account is configured. Configure one in Site settings → AWS
-            account, or in this project's settings → AWS account.
+            No cloud account is configured. Configure one in Site settings → cloud
+            account, or in this project's settings → cloud account.
           </Alert>
           <Stack spacing={0.75} sx={{ mt: 1.5, fontSize: 12.5 }}>
             {me?.user.is_site_admin && (
               <Link component="button" underline="hover" sx={{ textAlign: 'left', color: neon.cyan }}
                 onClick={() => { setNoAwsAlert(false)
                   push({ view: 'config', project: null, section: 'aws' }) }}>
-                Open Site Config → AWS account
+                Open Site Config → cloud account
               </Link>
             )}
             {admin && (
               <Link component="button" underline="hover" sx={{ textAlign: 'left', color: neon.cyan }}
                 onClick={() => { setNoAwsAlert(false)
                   push({ view: 'settings', project, section: 'aws' }) }}>
-                Open {project} settings → AWS account
+                Open {project} settings → cloud account
               </Link>
             )}
             {!admin && !me?.user.is_site_admin && (
@@ -2594,10 +2611,10 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           </Typography>
           {confirmKill && cloudLive(confirmKill) && (
             <Alert severity="warning" sx={{ mt: 1.5, fontSize: 12.5 }}>
-              This is an AWS ghost: its EC2 instance
+              This is a {providerName(confirmKill.cloud_provider)} ghost: its instance
               {confirmKill.cloud_instance_id ? ` ${confirmKill.cloud_instance_id}` : ''}
               {confirmKill.cloud_region ? ` (${confirmKill.cloud_region})` : ''} is
-              terminated and its Elastic IP released. That cannot be undone.
+              terminated and its address released. That cannot be undone.
             </Alert>
           )}
           <Divider sx={{ my: 1.5, borderColor: alpha(neon.cyan, 0.15) }} />

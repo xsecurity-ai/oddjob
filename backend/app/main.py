@@ -158,6 +158,11 @@ async def lifespan(app: FastAPI):
     from .agent.remediate import worker
     worker.start()
 
+    # CVSS 3.1 vectors for true positives that have none. Inert until a
+    # model is configured. See app/agent/cvssworker.py.
+    from .agent.cvssworker import worker as cvss_worker
+    cvss_worker.start()
+
     # Standing orders: amass, DNS and nmap follow-up a project can leave
     # running. Inert until a project switches one on -- and each one
     # queues scans against a client, so every candidate is re-gated and
@@ -432,6 +437,12 @@ async def lifespan(app: FastAPI):
         # restart sweeps everything once, which is harmless.
         last_sweep: dict[int, datetime] = {}
 
+        try:
+            async with _Sess() as s0:
+                await cloudaws.recover_interrupted_cycles(s0)
+        except Exception as e:                       # noqa: BLE001
+            print(f"cloud: could not recover interrupted cycles: {e}")
+
         await asyncio.sleep(120)      # after the readiness window
         while True:
             try:
@@ -450,6 +461,7 @@ async def lifespan(app: FastAPI):
                         accts = (await s.execute(
                             select(CloudAccount))).scalars().all()
                         now = datetime.now(UTC)
+                        pairs = []
                         for acct in accts:
                             if acct.rotate_minutes <= 0:
                                 continue
@@ -475,23 +487,32 @@ async def lifespan(app: FastAPI):
                                 held = await cloudaws.agents_with_open_listener(
                                     s, [a.id for a in due])
                                 due = [a for a in due if a.id not in held]
-                            for a in due:
-                                try:
-                                    ip = await cloudaws.cycle_ip(s, a, acct)
-                                    pr = await s.get(Project, a.project_id)
-                                    await broker.publish(
-                                        "agents", action="update",
-                                        project=pr.code if pr else None)
-                                    print(f"cloud: rotated {a.name} -> {ip}")
-                                except cloudaws.CloudError as e:
-                                    print(f"cloud: rotate {a.name} failed: {e}")
+                            pairs += [(acct, a) for a in due]
+                        pairs = cloudaws.oldest_due_first(pairs)
+                        # The other clouds take far longer per cycle than EC2,
+                        # so each runs on its own, outside this block's budget.
+                        for acct, a in pairs:
+                            if acct.provider != "aws":
+                                cloudaws.start_cycle(a.id, acct.id)
+                        for acct, a in pairs:
+                            if acct.provider != "aws":
+                                continue
+                            try:
+                                ip = await cloudaws.cycle_ip(s, a, acct)
+                                pr = await s.get(Project, a.project_id)
+                                await broker.publish(
+                                    "agents", action="update",
+                                    project=pr.code if pr else None)
+                                print(f"cloud: rotated {a.name} -> {ip}")
+                            except cloudaws.CloudError as e:
+                                print(f"cloud: rotate {a.name} failed: {e}")
                         # Elastic IP sweep: recorded leaks and orphaned
                         # oddjob-tagged addresses. Only for accounts that can
                         # be reached at all; one failing account does not stop
                         # the next.
                         sweep_ids = [
                             a.id for a in accts
-                            if a.access_key_id and a.secret_key_sealed
+                            if cloudaws.has_credentials(a)
                             and now - last_sweep.get(a.id, datetime.min.replace(
                                 tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
                         return now, sweep_ids
@@ -699,6 +720,7 @@ async def lifespan(app: FastAPI):
     await vendors.stop()
     await version_match.stop()
     await worker.stop()
+    await cvss_worker.stop()
     # The asset sweep's detect-secrets process (#518). It would exit on
     # its own at EOF when this process dies; closing it here is tidier.
     from .dsworker import worker as _ds_worker
@@ -1021,7 +1043,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills", "overview", "tools")
+                  "skills", "overview", "tools", "aitasks")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

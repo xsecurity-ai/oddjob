@@ -443,7 +443,8 @@ async def site_health(_: User = Depends(require_site_admin),
     # distinguish that from work actually being queued.
     workers = {}
     for name, mod, attr in (("standing_orders", "..automation", "worker"),
-                            ("remediation", "..agent.remediate", "worker")):
+                            ("remediation", "..agent.remediate", "worker"),
+                            ("cvss", "..agent.cvssworker", "worker")):
         try:
             import importlib
             w = getattr(importlib.import_module(mod, __package__), attr)

@@ -93,7 +93,8 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
                     image: str, insecure: bool = False,
                     auto_update: bool = True, *,
                     memory_limit_mib: int | None = None,
-                    post_install: str | None = None) -> str:
+                    post_install: str | None = None,
+                    host_setup: str | None = None) -> str:
     """The cloud-init script that turns a bare instance into a Ghost.
 
     Installs Docker and runs the Ghost container exactly as the deploy docs
@@ -166,9 +167,11 @@ def build_user_data(server_url: str, enroll_token: str, agent_name: str,
         hook = ("\n# --- operator post-install (Project.ghost_post_install) "
                 "---\n# Runs on the EC2 host as root, after the Ghost "
                 "container is started.\n" + post_install.strip() + "\n")
+    setup = host_setup or ("if command -v dnf >/dev/null 2>&1; then dnf install "
+                           "-y docker; else yum install -y docker; fi")
     return f"""#!/bin/bash
 set -euo pipefail
-if command -v dnf >/dev/null 2>&1; then dnf install -y docker; else yum install -y docker; fi
+{setup}
 systemctl enable --now docker
 {watch}docker run -d --name ghost --restart unless-stopped \\
   --network host \\
@@ -406,7 +409,14 @@ class AwsFleet:
     """boto3-backed EC2 mechanics for one account and region. Synchronous;
     call from a worker thread. Each method does one provider job and returns
     plain data, so the orchestration below can be tested against it with a
-    fake EC2 client in place of boto3's (`ec2=`, `ssm=`, `sleep=`)."""
+    fake EC2 client in place of boto3's (`ec2=`, `ssm=`, `sleep=`).
+
+    Also the reference for the interface every provider in `fleets`
+    implements."""
+
+    ip_noun = "Elastic IP"
+    #: None: `build_user_data`'s own Amazon Linux lines.
+    host_setup = None
 
     def __init__(self, access_key_id: str = "", secret_key: str = "",
                  region: str = "us-east-1", *, ec2=None, ssm=None,
@@ -718,7 +728,7 @@ class AwsFleet:
                 log.warning("swap: could not re-bind %s to %s: %s",
                             old_alloc, instance_id, e)
             raise CloudError(
-                f"the Elastic IP quota is full and the current address "
+                f"the {self.ip_noun} quota is full and the current address "
                 f"{old_alloc} could not be released to make room")
         try:
             alloc, ip = self.allocate_and_associate(
@@ -919,16 +929,29 @@ class AwsFleet:
         return out
 
 
-def fleet_for(account: CloudAccount, region: str | None = None) -> AwsFleet:
+def has_credentials(account: CloudAccount) -> bool:
+    """Whether the account holds what its provider signs in with (sealed or
+    not: opening it is `fleet_for`'s business)."""
+    if not account.secret_key_sealed:
+        return False
+    return account.provider == "digitalocean" or bool(account.access_key_id)
+
+
+def fleet_for(account: CloudAccount, region: str | None = None):
     """Build a live fleet from an account, decrypting its secret. `region`
     overrides the account's: an instance stays in the region it was launched
     in even if the account's default has moved since. Raises CloudError if
     the secret cannot be opened under the current server key."""
     secret = cloudcrypto.open_secret(account.secret_key_sealed)
-    if not account.access_key_id or not secret:
+    if not has_credentials(account) or not secret:
         raise CloudError(
             "this cloud account has no usable secret key — set it again "
             "(a stored one cannot be opened if ODDJOB_SECRET changed)")
+    if account.provider != "aws":
+        from . import fleets
+        return fleets.build(account.provider, secret, account.access_key_id,
+                            fleets.config_of(account), region or account.region,
+                            subnet_id=account.subnet_id)
     return AwsFleet(account.access_key_id, secret, region or account.region)
 
 
@@ -1137,15 +1160,20 @@ async def account_regions(account: CloudAccount, *,
     Adds `cached` (whether this came from the cache). Raises CloudError if
     the account has no usable key."""
     secret = cloudcrypto.open_secret(account.secret_key_sealed)
-    if not account.access_key_id or not secret:
+    if not has_credentials(account) or not secret:
         raise CloudError("no usable access key and secret on the account")
-    sig = (account.access_key_id, account.region, account.secret_key_sealed)
+    sig = (account.access_key_id, account.region, account.secret_key_sealed,
+           account.provider_config)
     hit = _regions_cache.get(account.id)
     now = time.monotonic()
     if not fresh and hit and hit[0] == sig and now - hit[1] < REGIONS_TTL:
         return {**hit[2], "cached": True}
-    res = await asyncio.to_thread(regions_headroom, account.access_key_id,
-                                  secret, account.region)
+    if account.provider == "aws":
+        res = await asyncio.to_thread(regions_headroom, account.access_key_id,
+                                      secret, account.region)
+    else:
+        from . import fleets
+        res = await asyncio.to_thread(fleets.regions_headroom, account)
     _regions_cache[account.id] = (sig, time.monotonic(), res)
     return {**res, "cached": False}
 
@@ -1186,6 +1214,13 @@ def invalidate_offerings(account_id: int) -> None:
         _offerings_cache.pop(k, None)
 
 
+def curated_types(provider: str) -> tuple[dict, ...]:
+    if provider == "aws":
+        return CURATED_INSTANCE_TYPES
+    from . import fleets
+    return fleets.PROVIDERS[provider].instance_types
+
+
 def _offerings_one(ec2, region: str, want: set[str]) -> set[str]:
     """The curated types EC2 offers in `region` (DescribeInstanceTypeOfferings,
     paginated), intersected with `want`."""
@@ -1221,9 +1256,9 @@ async def instance_type_offerings(account: CloudAccount,
     if it genuinely offers none of the curated types -- IS cached. See
     `read_all` for why that distinction matters."""
     secret = cloudcrypto.open_secret(account.secret_key_sealed)
-    if not account.access_key_id or not secret:
+    if not has_credentials(account) or not secret:
         raise CloudError("no usable access key and secret on the account")
-    want = set(CURATED_TYPE_NAMES)
+    want = {t["instance_type"] for t in curated_types(account.provider)}
     sig = (account.access_key_id, account.secret_key_sealed)
     now = time.monotonic()
     out: dict[str, set[str]] = {}
@@ -1251,6 +1286,9 @@ async def instance_type_offerings(account: CloudAccount,
         errored: set[str] = set()
         for region in todo:
             try:
+                if account.provider != "aws":
+                    res[region] = fleet_for(account, region).offerings(want)
+                    continue
                 res[region] = _offerings_one(
                     make("ec2", account.access_key_id, secret, region),
                     region, want)
@@ -1292,7 +1330,9 @@ def fit_note(vcpu: int, stats: dict) -> str:
 
 
 def recommend_instance_types(offerings: dict[str, set[str]],
-                             regions: list[str], stats: dict) -> list[dict]:
+                             regions: list[str], stats: dict,
+                             curated: tuple[dict, ...] = CURATED_INSTANCE_TYPES
+                             ) -> list[dict]:
     """The curated types offered in the INTERSECTION of `regions` -- so one
     the autoscaler could launch in every selected region -- each annotated
     with vCPU, memory and a fit note from the current fleet. Pure.
@@ -1305,7 +1345,7 @@ def recommend_instance_types(offerings: dict[str, set[str]],
         return []
     common: set[str] = set.intersection(*(offerings[r] for r in considered))
     out = []
-    for t in CURATED_INSTANCE_TYPES:
+    for t in curated:
         if t["instance_type"] in common:
             out.append({**t, "offered_regions": considered,
                         "fit": fit_note(t["vcpu"], stats)})
@@ -1460,22 +1500,47 @@ async def site_account(session: AsyncSession,
         CloudAccount.provider == provider))).scalar_one_or_none()
 
 
-async def project_account(session: AsyncSession,
-                          project_id: int) -> CloudAccount | None:
+async def project_account(session: AsyncSession, project_id: int,
+                          provider: str = "aws") -> CloudAccount | None:
     """This project's own account -- the override -- or None."""
     from sqlalchemy import select
     return (await session.execute(select(CloudAccount).where(
-        CloudAccount.project_id == project_id))).scalar_one_or_none()
+        CloudAccount.project_id == project_id,
+        CloudAccount.provider == provider))).scalar_one_or_none()
 
 
-async def effective_account(session: AsyncSession,
-                            project_id: int) -> CloudAccount | None:
+#: Every provider, in the order an unnamed one is chosen.
+PROVIDER_KEYS = ("aws", "digitalocean", "gcp", "azure")
+
+
+async def effective_accounts(session: AsyncSession,
+                             project_id: int) -> list[CloudAccount]:
+    """The account in force for each provider that has one: the project's own,
+    else the site's. In PROVIDER_KEYS order."""
+    out = []
+    for p in PROVIDER_KEYS:
+        a = (await project_account(session, project_id, p)
+             or await site_account(session, p))
+        if a is not None:
+            out.append(a)
+    return out
+
+
+async def effective_account(session: AsyncSession, project_id: int,
+                            provider: str | None = None) -> CloudAccount | None:
     """The account a provision for this project uses NOW: its own if it has
     one, else the site's, else None. Only for new launches -- a Ghost
     already running keeps the row in `cloud_account_id`, so a later change
-    of override does not strand it on credentials that never launched it."""
-    return (await project_account(session, project_id)
-            or await site_account(session))
+    of override does not strand it on credentials that never launched it.
+
+    With no `provider` named: AWS if there is an AWS account at either scope
+    (what every caller got before other providers existed), else the first
+    provider that has one."""
+    if provider is not None:
+        return (await project_account(session, project_id, provider)
+                or await site_account(session, provider))
+    found = await effective_accounts(session, project_id)
+    return found[0] if found else None
 
 
 async def check_ceiling(session: AsyncSession, account: CloudAccount,
@@ -1528,18 +1593,20 @@ def capacity_refusal(h: dict, count: int, reserved: int = 0) -> str | None:
     says so. Addresses that could not be counted refuse outright: room
     that cannot be confirmed is not room."""
     region = h.get("region")
+    noun = h.get("noun") or "Elastic IP"
     if h.get("free") is None:
-        return (f"could not count the Elastic IPs in {region}"
+        return (f"could not count the {noun}s in {region}"
                 + (f" ({h['note']})" if h.get("note") else "")
                 + "; the room for new Ghosts cannot be confirmed")
     k = max(h["free"] - reserved, 0)
     if count <= k:
         return None
-    msg = (f"only {k} Elastic IP{'' if k == 1 else 's'} available in "
+    msg = (f"only {k} {noun}{'' if k == 1 else 's'} available in "
            f"{region}; request fewer or raise the quota")
     extra = []
     if h.get("quota_source") == "assumed":
-        extra.append(f"the quota could not be read, so the AWS default of "
+        extra.append(f"the quota could not be read, so the "
+                     f"{'AWS' if noun == 'Elastic IP' else 'provider'} default of "
                      f"{h['quota']} is assumed"
                      + (f": {h['note']}" if h.get("note") else ""))
     if reserved:
@@ -1616,6 +1683,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
         project_id=pr.id, name=name, connection_mode="callback",
         target_os="linux", status="offline",
         cloud_account_id=account.id, cloud_region=region,
+        cloud_provider=account.provider,
         cloud_state="provisioning", **keys)
     session.add(agent)
     await session.flush()        # for a stable name; id not needed by AWS
@@ -1628,7 +1696,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
                                 # Same hook on every Ghost this project
                                 # launches -- hand-provisioned and
                                 # autoscaled both reach here.
-                                post_install=pr.ghost_post_install)
+                                post_install=pr.ghost_post_install,
+                                host_setup=getattr(fleet, "host_setup", None))
 
     # Inbound security group. An operator-set `security_group_id` is honoured
     # in the HOME region (their rules, their call); everywhere else -- and in
@@ -1643,7 +1712,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
     notes: list[str] = []
     subnet_id = account.subnet_id if home else None
     sg_id = account.security_group_id if home else None
-    if not sg_id:
+    if not sg_id or getattr(fleet, "extra_security_group", False):
         # The decoy port is per-Ghost (`Agent.welcome_port`, default 9443,
         # already in GHOST_INBOUND_PORTS); open this Ghost's if it was moved.
         want = set(GHOST_INBOUND_PORTS)
@@ -1651,11 +1720,11 @@ async def _provision_one(session: AsyncSession, pr: Project,
             want.add(int(agent.welcome_port))
         want_ports = tuple(sorted(want))
         try:
-            sg_id = await asyncio.to_thread(
+            made = await asyncio.to_thread(
                 fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
+            sg_id = sg_id or made
         except Exception as e:   # noqa: BLE001 — provider errors are opaque
             notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
-            sg_id = None
     try:
         quota_note = await asyncio.to_thread(fleet.ensure_eip_quota)
     except Exception as e:      # noqa: BLE001 — never worth failing a launch
@@ -1672,6 +1741,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
     except Exception as e:       # noqa: BLE001 — provider errors are opaque
         agent.cloud_state = "error"
         agent.cloud_note = f"launch failed: {e}"[:500]
+        # Set only when the instance may exist despite the failure.
+        agent.cloud_instance_id = getattr(e, "instance_id", None)
         return agent
     # Recorded the moment it exists: whatever happens next, the row
     # names the instance, so it can be found and terminated.
@@ -1679,7 +1750,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
     stage = "did not reach running"
     try:
         await asyncio.to_thread(fleet.wait_running, iid)
-        stage = "could not get an Elastic IP"
+        noun = getattr(fleet, "ip_noun", "Elastic IP")
+        stage = f"could not get {'an' if noun == 'Elastic IP' else 'a'} {noun}"
         async with region_lock(account.id, region):
             alloc, ip = await asyncio.to_thread(
                 fleet.allocate_and_associate, iid,
@@ -1798,6 +1870,8 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
     invalidate_regions(account.id)
     async with region_lock(account.id, agent.cloud_region or account.region):
         await session.refresh(agent)
+        if agent.cloud_state in ("terminating", "terminated"):
+            raise CloudError("this Ghost's instance was terminated meanwhile")
         try:
             res = await asyncio.to_thread(
                 fleet.reassociate, agent.cloud_instance_id,
@@ -1859,6 +1933,18 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
         return
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
+    if account.provider in (None, "aws"):
+        await _terminate(session, agent, account, fleet)
+        return
+    # The other clouds' cycles run for minutes, detached from the loop: wait
+    # for one in progress, so it cannot mark a terminated Ghost running.
+    async with region_lock(account.id, agent.cloud_region or account.region):
+        await session.refresh(agent)
+        await _terminate(session, agent, account, fleet)
+
+
+async def _terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
+                     fleet: AwsFleet) -> None:
     agent.cloud_state = "terminating"
     await session.commit()
     invalidate_regions(account.id)
@@ -1888,6 +1974,66 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
     # not kept waiting on it. It writes nothing to the database: an
     # interface it cannot delete is tagged, and the sweep collects it.
     _spawn(_eni_followup(fleet, iid, enis))
+
+
+#: Ghosts whose scheduled cycle is running on its own, and how many may.
+_cycling: set[int] = set()
+DETACHED_CYCLES = 8
+
+
+def oldest_due_first(pairs: list[tuple[CloudAccount, Agent]]) -> list:
+    """Longest-waiting first, across accounts, so that a pass that runs out
+    of time does not starve the same accounts every time."""
+    def last(pair) -> datetime:
+        a = pair[1]
+        seen = [t if t.tzinfo else t.replace(tzinfo=UTC)
+                for t in (a.cloud_ip_cycled_at, a.cloud_cycle_failed_at) if t]
+        return max(seen, default=datetime.min.replace(tzinfo=UTC))
+    return sorted(pairs, key=last)
+
+
+def start_cycle(agent_id: int, account_id: int) -> bool:
+    """Cycle a Ghost in a task of its own, which no sweep timeout cancels
+    half-way (an Azure operation can take minutes)."""
+    if agent_id in _cycling or len(_cycling) >= DETACHED_CYCLES:
+        return False
+    _cycling.add(agent_id)
+    _spawn(_detached_cycle(agent_id, account_id))
+    return True
+
+
+async def _detached_cycle(agent_id: int, account_id: int) -> None:
+    from .db import SessionLocal
+    from .events import broker
+    from .models import Project
+    try:
+        async with SessionLocal() as s:
+            agent = await s.get(Agent, agent_id)
+            account = await s.get(CloudAccount, account_id)
+            if agent is None or account is None or agent.cloud_state != "running":
+                return
+            ip = await cycle_ip(s, agent, account)
+            pr = await s.get(Project, agent.project_id)
+            await broker.publish("agents", action="update",
+                                 project=pr.code if pr else None)
+            log.info("cloud: rotated %s -> %s", agent.name, ip)
+    except Exception as e:          # noqa: BLE001 -- nobody awaits this
+        log.warning("cloud: rotate of agent %s failed: %s", agent_id, e)
+    finally:
+        _cycling.discard(agent_id)
+
+
+async def recover_interrupted_cycles(session: AsyncSession) -> int:
+    """At startup: a restart mid-cycle leaves a Ghost "cycling", which no
+    scheduled pass selects. AWS is left as it always was."""
+    from sqlalchemy import update
+    res = await session.execute(update(Agent).where(
+        Agent.cloud_state == "cycling",
+        Agent.cloud_provider.is_not(None), Agent.cloud_provider != "aws").values(
+        cloud_state="running",
+        cloud_note="an IP cycle was interrupted; the next one will redo it"))
+    await session.commit()
+    return res.rowcount
 
 
 #: Post-terminate ENI checks still running. Held so the event loop does

@@ -1,0 +1,69 @@
+---
+name: "Lookalike Domain"
+description: "Register and provision a lookalike / Punycode phishing domain with DNS and TLS so GoPhish and evilginx2 lures resolve and pass modern mail + browser checks."
+roe_tier: operator-go
+version: "1.0.0"
+---
+
+> Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
+
+# Lookalike Domain
+
+The lure link's domain must look plausible and pass SPF/DKIM/DMARC or
+modern inboxes drop the mail and browsers flag the page. This skill
+stands up the domain that `evilginx2-proxy`
+sit behind.
+
+## Choose the name
+
+- Combosquat / lookalike: `acme-portal.example`, `login-acme.example`,
+  `acme-sso.example` (a real word the victim associates with the
+  brand). Prefer this over raw typos.
+- IDN homograph (Punycode): visually-similar Unicode characters
+  (`аcme.example` with a Cyrillic а → `xn--cme-8cd.example`). Use only
+  when the RoE allows and the mail path won't strip it.
+
+```bash
+python3 - <<'PY'
+import idna
+print(idna.encode("аcme.example").decode())   # punycode (xn--...)
+PY
+```
+
+- NEVER pick a name confusable with a DIFFERENT customer's brand
+  (the rules of engagement scope only).
+
+## DNS
+
+```
+A     @            <testing-host-ip>
+A     login        <testing-host-ip>
+MX    @            10 mail.<lookalike>.
+TXT   @            "v=spf1 a mx ip4:<testing-host-ip> -all"
+TXT   default._domainkey  "v=DKIM1; k=rsa; p=<pubkey>"
+TXT   _dmarc       "v=DMARC1; p=none; rua=mailto:dmarc@<lookalike>"
+```
+
+For evilginx2, delegate NS to the sandbox so it can answer ACME
+challenges itself.
+
+## TLS
+
+```bash
+acme.sh --issue --standalone -d login.acme-portal.example
+# or let evilginx2 manage Let's Encrypt automatically
+```
+
+## Verify before sending
+
+```bash
+dig +short login.acme-portal.example
+# check SPF/DKIM/DMARC alignment with a test send to a controlled box
+swaks --to test@controlled.example --from it@acme-portal.example --server localhost
+```
+
+## Failsafe
+
+On stop, `dns_failover_to_safe`: repoint the domain to a static
+"authorized security test — contact your security team" page within 5
+minutes.

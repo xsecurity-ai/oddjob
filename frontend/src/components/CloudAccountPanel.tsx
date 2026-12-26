@@ -7,13 +7,16 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api, type CloudAccessTest, type CloudAccount, type CloudAccountIn,
-  type CloudEffective, type CloudProvisionResult, type CloudScope,
+  type CloudEffective, type CloudProvider, type CloudProvisionResult, type CloudScope,
+  type CloudTestIn,
 } from '../lib/api'
+import { PROVIDERS, PROVIDER_FORMS, providerName } from '../lib/cloudProviders'
 import { countFits, countHelper, regionChoice } from '../lib/cloudRegions'
 import { neon, glow } from '../theme'
 
 /**
- * AWS accounts, for ghosts Oddjob launches itself.
+ * Cloud accounts (AWS, DigitalOcean, Google Cloud, Azure), for ghosts
+ * Oddjob launches itself. One account per provider per scope.
  *
  * Two scopes. The SITE account (Site Config, site admins) is what every
  * project provisions on unless it has its own; a PROJECT account (that
@@ -31,6 +34,10 @@ import { neon, glow } from '../theme'
 /** The form's own state. Strings throughout, because a number box being
  *  edited is a string until it is sent. */
 export interface CloudDraft {
+  provider: CloudProvider
+  tenant_id: string
+  subscription_id: string
+  gcp_project: string
   access_key_id: string
   secret_key: string
   region: string
@@ -55,9 +62,10 @@ export interface CloudDraft {
 
 /** The server's defaults, so a blank form submits what a fresh account
  *  would have anyway. */
-export const blankCloudDraft = (): CloudDraft => ({
-  access_key_id: '', secret_key: '', region: 'us-east-1',
-  instance_type: 't3.small', ami_id: '', subnet_id: '',
+export const blankCloudDraft = (provider: CloudProvider = 'aws'): CloudDraft => ({
+  provider, tenant_id: '', subscription_id: '', gcp_project: '',
+  access_key_id: '', secret_key: '', region: PROVIDER_FORMS[provider].region,
+  instance_type: PROVIDER_FORMS[provider].instanceType, ami_id: '', subnet_id: '',
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
   server_url: '', ghost_insecure: false, ghost_auto_update: true,
   ghost_memory_limit_mib: '',
@@ -67,6 +75,9 @@ export const blankCloudDraft = (): CloudDraft => ({
 })
 
 export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
+  provider: a.provider as CloudProvider,
+  tenant_id: a.tenant_id ?? '', subscription_id: a.subscription_id ?? '',
+  gcp_project: a.gcp_project ?? '',
   access_key_id: a.access_key_id ?? '',
   secret_key: '',          // write-only; never comes back
   region: a.region, instance_type: a.instance_type,
@@ -127,10 +138,13 @@ export function draftProblem(d: CloudDraft): string | null {
 export function draftToBody(d: CloudDraft): CloudAccountIn {
   const opt = (s: string) => s.trim() || null
   return {
+    ...(d.provider === 'azure' ? { tenant_id: opt(d.tenant_id),
+      subscription_id: opt(d.subscription_id) } : {}),
+    ...(d.provider === 'gcp' ? { gcp_project: opt(d.gcp_project) } : {}),
     access_key_id: opt(d.access_key_id),
     ...(d.secret_key.trim() ? { secret_key: d.secret_key.trim() } : {}),
-    region: d.region.trim() || 'us-east-1',
-    instance_type: d.instance_type.trim() || 't3.small',
+    region: d.region.trim() || PROVIDER_FORMS[d.provider].region,
+    instance_type: d.instance_type.trim() || PROVIDER_FORMS[d.provider].instanceType,
     ami_id: opt(d.ami_id),
     subnet_id: opt(d.subnet_id),
     security_group_id: opt(d.security_group_id),
@@ -169,12 +183,22 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
       onChange({ ...value, [k]: e.target.value }),
   })
   const rot = Number(value.rotate_minutes)
+  const form = PROVIDER_FORMS[value.provider]
   return (
     <Stack spacing={1.5}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <TextField label="Access key ID" placeholder="AKIA…"
-          autoComplete="off" {...f('access_key_id')} />
-        <TextField label="Secret access key" type="password"
+        {form.idLabel && <TextField label={form.idLabel}
+          placeholder={value.provider === 'aws' ? 'AKIA…' : ''}
+          autoComplete="off" {...f('access_key_id')} />}
+        {value.provider === 'azure' && <>
+          <TextField label="Tenant ID" autoComplete="off" {...f('tenant_id')} />
+          <TextField label="Subscription ID" autoComplete="off" {...f('subscription_id')} />
+        </>}
+        {value.provider === 'gcp' && <TextField label="Project ID (optional)"
+          placeholder="from the key file" autoComplete="off" {...f('gcp_project')} />}
+        <TextField label={form.secretLabel}
+          type={form.secretMultiline ? 'text' : 'password'}
+          multiline={form.secretMultiline} rows={form.secretMultiline ? 3 : undefined}
           autoComplete="new-password" {...f('secret_key')}
           placeholder={secretSet ? '(unchanged)' : ''}
           helperText={secretSet === undefined
@@ -199,16 +223,16 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
                                 : '0 = off. Max 1440.'} />
       </Stack>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <TextField label="AMI ID (optional)" placeholder="latest, resolved at launch"
+        <TextField label={form.image} placeholder="latest, resolved at launch"
           {...f('ami_id')} />
-        <TextField label="Subnet ID (optional)" placeholder="default VPC"
+        <TextField label={form.subnet} placeholder="default"
           {...f('subnet_id')} />
-        <TextField label="Security group ID (optional)" {...f('security_group_id')} />
+        {form.firewall && <TextField label={form.firewall} {...f('security_group_id')} />}
       </Stack>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <TextField label="Key pair name (optional)"
+        {form.key && <TextField label={form.key}
           helperText="Break-glass SSH. A ghost needs no inbound access."
-          {...f('key_name')} />
+          {...f('key_name')} />}
         <TextField label="Ghost image" {...f('ghost_image')} />
         <TextField label="Server URL (optional)"
           placeholder="https://… (this Oddjob's URL)"
@@ -265,7 +289,7 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
               helperText="Blank = no limit (max instances still caps)." />
           </Stack>
           <Autocomplete multiple freeSolo disableCloseOnSelect
-            size="small" options={COMMON_AWS_REGIONS}
+            size="small" options={value.provider === 'aws' ? COMMON_AWS_REGIONS : []}
             value={value.autoscale_regions} disabled={disabled}
             onChange={(_, v) => onChange({ ...value,
               autoscale_regions: (v as string[]).map((r) => r.trim()).filter(Boolean) })}
@@ -320,13 +344,13 @@ function AccessResult({ r }: { r: CloudAccessTest }) {
           <Box sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>{r.arn}</Box>
           <Box sx={{ color: neon.muted }}>
             {r.eip_quota !== undefined
-              ? `Elastic IPs: ${r.eip_in_use ?? '?'} of ${r.eip_quota} in use, room for ${r.eip_room}.`
+              ? `Addresses: ${r.eip_in_use ?? '?'} of ${r.eip_quota} in use, room for ${r.eip_room}.`
               : r.eip_note}
           </Box>
         </>
       ) : (
         <>
-          <Box>AWS refused the key{r.error_code ? ` (${r.error_code})` : ''}.</Box>
+          <Box>The provider refused the credential{r.error_code ? ` (${r.error_code})` : ''}.</Box>
           {r.message && <Box sx={{ color: neon.muted }}>{r.message}</Box>}
         </>
       )}
@@ -390,12 +414,13 @@ function ProvisionResult({ r }: { r: CloudProvisionResult }) {
 }
 
 /** The query key for one scope's stored account. */
-const accountKey = (scope: CloudScope, project?: string) =>
-  scope === 'site' ? ['site-cloud'] : ['ghost-cloud', project]
+const accountKey = (scope: CloudScope, provider: CloudProvider, project?: string) =>
+  scope === 'site' ? ['site-cloud', provider] : ['ghost-cloud', project, provider]
 
 /** The query key for a project's effective account (what a provision
  *  would use). Invalidated whenever either scope changes. */
-export const effectiveKey = (project: string) => ['ghost-cloud-effective', project]
+export const effectiveKey = (project: string, provider?: CloudProvider) =>
+  ['ghost-cloud-effective', project, ...(provider ? [provider] : [])]
 
 /**
  * Edit one account in place, for a settings page: the site account
@@ -406,19 +431,41 @@ export const effectiveKey = (project: string) => ['ghost-cloud-effective', proje
 export function CloudAccountEditor({ scope, project }: {
   scope: CloudScope; project?: string
 }) {
+  const [provider, setProvider] = useState<CloudProvider>('aws')
+  return (
+    <Stack spacing={1.5}>
+      <TextField select size="small" label="Cloud provider" value={provider}
+        sx={{ maxWidth: 260 }}
+        onChange={(e) => setProvider(e.target.value as CloudProvider)}>
+        {PROVIDERS.map((p) => (
+          <MenuItem key={p} value={p}>{PROVIDER_FORMS[p].name}</MenuItem>))}
+      </TextField>
+      {/* Keyed: switching provider starts a fresh form, so one provider's
+          typed secret can never be saved to another. */}
+      <ProviderAccountEditor key={provider} scope={scope} project={project}
+        provider={provider} />
+    </Stack>
+  )
+}
+
+function ProviderAccountEditor({ scope, project, provider }: {
+  scope: CloudScope; project?: string; provider: CloudProvider
+}) {
   const qc = useQueryClient()
-  const key = accountKey(scope, project)
+  const form = PROVIDER_FORMS[provider]
+  const key = accountKey(scope, provider, project)
   const isSite = scope === 'site'
   const { data: acct, isLoading, error } = useQuery({
     queryKey: key,
-    queryFn: () => (isSite ? api.siteCloudAccount() : api.cloudAccount(project as string)),
+    queryFn: () => (isSite ? api.siteCloudAccount(provider)
+      : api.cloudAccount(project as string, provider)),
     enabled: isSite || !!project,
   })
   // For a project: what it falls back to with no override, so the page
   // can say "using the site account" rather than "nothing is set".
   const eff = useQuery({
-    queryKey: effectiveKey(project ?? ''),
-    queryFn: () => api.cloudEffective(project as string),
+    queryKey: effectiveKey(project ?? '', provider),
+    queryFn: () => api.cloudEffective(project as string, provider),
     enabled: !isSite && !!project,
   })
   const [draft, setDraft] = useState<CloudDraft | null>(null)
@@ -433,8 +480,8 @@ export function CloudAccountEditor({ scope, project }: {
   // once: an SSE refetch mid-edit must not overwrite what is being typed.
   useEffect(() => {
     if (isLoading || draft) return
-    setDraft(acct ? draftFromAccount(acct) : blankCloudDraft())
-  }, [acct, isLoading, draft])
+    setDraft(acct ? draftFromAccount(acct) : blankCloudDraft(provider))
+  }, [acct, isLoading, draft, provider])
 
   const refresh = () => {
     if (isSite) {
@@ -447,8 +494,8 @@ export function CloudAccountEditor({ scope, project }: {
   }
   const save = useMutation({
     mutationFn: (d: CloudDraft) => (isSite
-      ? api.setSiteCloudAccount(draftToBody(d))
-      : api.setCloudAccount(project as string, draftToBody(d))),
+      ? api.setSiteCloudAccount(provider, draftToBody(d))
+      : api.setCloudAccount(project as string, provider, draftToBody(d))),
     onSuccess: (a) => {
       qc.setQueryData(key, a)
       setDraft(draftFromAccount(a))
@@ -456,11 +503,11 @@ export function CloudAccountEditor({ scope, project }: {
     },
   })
   const remove = useMutation({
-    mutationFn: () => (isSite ? api.deleteSiteCloudAccount()
-                              : api.deleteCloudAccount(project as string)),
+    mutationFn: () => (isSite ? api.deleteSiteCloudAccount(provider)
+                              : api.deleteCloudAccount(project as string, provider)),
     onSuccess: () => {
       qc.setQueryData(key, null)
-      setDraft(blankCloudDraft())
+      setDraft(blankCloudDraft(provider))
       setConfirmRemove(false)
       setOverriding(false)
       refresh()
@@ -470,13 +517,16 @@ export function CloudAccountEditor({ scope, project }: {
   // the server has stored (the secret above all, which it never sends).
   const test = useMutation({
     mutationFn: (d: CloudDraft) => {
-      const body = {
+      const body: CloudTestIn = {
+        ...(d.tenant_id.trim() ? { tenant_id: d.tenant_id.trim() } : {}),
+        ...(d.subscription_id.trim() ? { subscription_id: d.subscription_id.trim() } : {}),
+        ...(d.gcp_project.trim() ? { gcp_project: d.gcp_project.trim() } : {}),
         ...(d.access_key_id.trim() ? { access_key_id: d.access_key_id.trim() } : {}),
         ...(d.secret_key.trim() ? { secret_key: d.secret_key.trim() } : {}),
         ...(d.region.trim() ? { region: d.region.trim() } : {}),
       }
-      return isSite ? api.testSiteCloudAccess(body)
-                    : api.testCloudAccess(project as string, body)
+      return isSite ? api.testSiteCloudAccess(provider, body)
+                    : api.testCloudAccess(project as string, provider, body)
     },
   })
 
@@ -495,26 +545,26 @@ export function CloudAccountEditor({ scope, project }: {
         fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.16em',
         textTransform: 'uppercase', color: neon.cyan, textShadow: glow(neon.cyan, 0.5), mb: 1.5,
       }}>
-        {isSite ? 'AWS account' : 'AWS account (overrides site)'}
+        {form.name} account{isSite ? '' : ' (overrides site)'}
       </Typography>
       <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
         {isSite
-          ? 'Ghosts deployed with AWS run on this account and bill to it, for '
-            + 'every project that has no AWS account of its own. Its instance '
+          ? `Ghosts deployed on ${form.name} run on this account and bill to it, for `
+            + `every project that has no ${form.name} account of its own. Its instance `
             + 'ceiling is shared by all of them.'
-          : `Ghosts deployed with AWS for ${project} run on this account instead `
+          : `Ghosts deployed on ${form.name} for ${project} run on this account instead `
             + 'of the site account. Remove the override to go back to the site account.'}
-        {' '}The secret key is sealed on the server and never shown again. The key
-        needs EC2 instance and Elastic IP actions, nothing more{' '}
+        {' '}The secret is sealed on the server and never shown again. It needs
+        only the permissions to run instances and their addresses{' '}
         <Box component="span" onClick={() => setShowPolicy(!showPolicy)}
           sx={{ color: neon.cyan, cursor: 'pointer', textDecoration: 'underline' }}>
-          {showPolicy ? '(hide IAM policy)' : '(show IAM policy)'}
+          {showPolicy ? '(hide permissions)' : '(show permissions)'}
         </Box>.
       </Typography>
       {showPolicy && (
         <Box component="pre" sx={{ fontSize: 11, color: neon.text, mb: 1.5, p: 1,
           overflowX: 'auto', border: `1px solid ${alpha(neon.cyan, 0.2)}` }}>
-          {CLOUD_IAM_POLICY}
+          {provider === 'aws' ? CLOUD_IAM_POLICY : form.permissions}
         </Box>
       )}
       {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{String(error)}</Alert> : null}
@@ -536,9 +586,9 @@ export function CloudAccountEditor({ scope, project }: {
                   ? 'automatic' : `${siteEff.ghost_memory_limit_mib} MiB`}.
                 {' '}{siteEff.live_instances ?? 0} of {siteEff.max_instances} instance(s)
                 live across all projects using it.</>
-            : 'No site account is configured and this project has none of its own, '
-              + 'so Deploy with AWS is unavailable. Set an override here, or ask a '
-              + 'site admin to configure Site Config → AWS account.'}
+            : `No ${form.name} site account is configured and this project has none of `
+              + `its own, so ${form.name} cannot be deployed to. Set an override here, `
+              + 'or ask a site admin to add one in Site Config.'}
         </Alert>
       )}
 
@@ -634,7 +684,7 @@ export function CloudAccountEditor({ scope, project }: {
             disabled={!draft || !!problem || save.isPending}
             onClick={() => draft && save.mutate(draft)}
             sx={{ color: neon.green, borderColor: alpha(neon.green, 0.5) }}>
-            {save.isPending ? 'Saving…' : 'Save AWS account'}
+            {save.isPending ? 'Saving…' : `Save ${form.name} account`}
           </Button>
         </Stack>
       )}
@@ -643,7 +693,7 @@ export function CloudAccountEditor({ scope, project }: {
 }
 
 /**
- * The Ghosts page's "Deploy with AWS": launch on the EFFECTIVE account.
+ * The Ghosts page's "Deploy to the cloud": launch on the EFFECTIVE account.
  * Only opened when one is configured; the caller alerts otherwise. Admin
  * on the project -- the server refuses anyone else.
  *
@@ -655,13 +705,45 @@ export function CloudAccountEditor({ scope, project }: {
 export function CloudProvisionDialog({ project, effective, onClose }: {
   project: string; effective: CloudEffective; onClose: () => void
 }) {
+  const [provider, setProvider] = useState<CloudProvider>(effective.provider ?? 'aws')
+  const chosen = useQuery({
+    queryKey: effectiveKey(project, provider),
+    queryFn: () => api.cloudEffective(project, provider),
+    enabled: provider !== (effective.provider ?? 'aws'),
+  })
+  const eff = provider === (effective.provider ?? 'aws') ? effective : chosen.data
+  const picker = (effective.providers?.length ?? 0) > 1 && (
+    <TextField select size="small" label="Cloud provider" value={provider}
+      sx={{ minWidth: 220, mb: 1.5, mt: 0.5 }}
+      onChange={(e) => setProvider(e.target.value as CloudProvider)}>
+      {effective.providers?.map((p) => (
+        <MenuItem key={p.provider} value={p.provider}>{p.name}</MenuItem>))}
+    </TextField>
+  )
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ color: neon.cyan }}>
+        Deploy with {providerName(provider)} — {project}</DialogTitle>
+      {/* Keyed: region and result belong to one provider. */}
+      {eff ? <ProvisionForm key={provider} project={project} provider={provider}
+        effective={eff} picker={picker} onClose={onClose} />
+        : <DialogContent>{picker}<CircularProgress size={16} /></DialogContent>}
+    </Dialog>
+  )
+}
+
+function ProvisionForm({ project, provider, effective, picker, onClose }: {
+  project: string; provider: CloudProvider; effective: CloudEffective
+  picker: React.ReactNode; onClose: () => void
+}) {
   const qc = useQueryClient()
+  const form = PROVIDER_FORMS[provider]
   const home = effective.region ?? ''
   const [count, setCount] = useState('1')
   const [region, setRegion] = useState(home)
   const provision = useMutation({
     mutationFn: (n: number) => api.provisionCloud(
-      project, n, region && region !== home ? region : undefined),
+      project, n, region && region !== home ? region : undefined, provider),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['ghost-agents', project] })
       void qc.invalidateQueries({ queryKey: effectiveKey(project) })
@@ -671,13 +753,13 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
   // Every enabled region with its Elastic IP room, read from AWS (and
   // cached on the server for a minute): not refetched on fleet events.
   const regions = useQuery({
-    queryKey: ['ghost-cloud-regions', project],
-    queryFn: () => api.cloudRegions(project),
+    queryKey: ['ghost-cloud-regions', project, provider],
+    queryFn: () => api.cloudRegions(project, provider),
     enabled: effective.configured && effective.usable,
     staleTime: 60_000,
     retry: false,
   })
-  const choices = (regions.data?.regions ?? []).map(regionChoice)
+  const choices = (regions.data?.regions ?? []).map((r) => regionChoice(r, form.ipNoun))
   const chosen = choices.find((c) => c.region === region)
   const free = chosen?.free ?? null
   const n = Number(count)
@@ -688,15 +770,15 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
   const mono = { fontFamily: 'ui-monospace, monospace' }
 
   return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ color: neon.cyan }}>Deploy with AWS — {project}</DialogTitle>
+    <>
       <DialogContent>
+        {picker}
         <Typography sx={{ fontSize: 12.5, color: neon.text, mb: 1 }}>
           On the{' '}
           <Box component="span" sx={{ color: neon.cyan }}>
             {effective.scope === 'project' ? "project's own" : 'site'}
           </Box>{' '}
-          AWS account: {effective.instance_type}, default region{' '}
+          {form.name} account: {effective.instance_type}, default region{' '}
           <Box component="span" sx={mono}>{home}</Box>.
           {' '}{effective.live_instances ?? 0} of {effective.max_instances} instance(s) live
           {effective.scope === 'site' ? ' across all projects using it' : ''}.
@@ -731,7 +813,7 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
               input: regions.isLoading ? { endAdornment: (
                 <CircularProgress size={14} sx={{ mr: 3, color: neon.cyan }} />) } : undefined,
             }}
-            helperText={regions.isLoading ? 'Reading regions and Elastic IPs…'
+            helperText={regions.isLoading ? `Reading regions and ${form.ipNoun}s…`
               : regions.data?.note ?? ' '}>
             {/* While loading, the default is the only entry, so the box can
                 show it rather than a value MUI cannot find. */}
@@ -757,7 +839,7 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
             onChange={(e) => setCount(e.target.value)} sx={{ width: 150 }}
             slotProps={{ htmlInput: { min: 1, max: Math.max(1, Math.min(50, free ?? 50)) } }}
             error={!regions.isLoading && !!chosen && !countOk}
-            helperText={countHelper(region, chosen, regions.isLoading)}
+            helperText={countHelper(region, chosen, regions.isLoading, form.ipNoun)}
             disabled={provision.isPending || !chosen?.available} />
         </Stack>
         {regions.error ? <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>
@@ -768,17 +850,16 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
         )}
         {chosen?.available && free !== null && n > free && Number.isInteger(n) && (
           <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
-            Only {free} Elastic IP{free === 1 ? '' : 's'} available in {region}: each
+            Only {free} {form.ipNoun}{free === 1 ? '' : 's'} available in {region}: each
             ghost gets one, so request fewer or raise the quota.
-            {chosen.assumed ? ' (The quota could not be read; the AWS default of 5 is assumed.)' : ''}
+            {chosen.assumed ? ' (The quota could not be read; a default is assumed.)' : ''}
           </Alert>
         )}
         {away && (
           <Alert severity="info" sx={{ mt: 1, fontSize: 12 }}>
             {region} is not the account's default region ({home}). Ghosts there
-            launch in its default VPC with no security group, subnet or key pair
-            from the account (those are {home} ids), on {region}'s current
-            Amazon Linux image.
+            launch on the default network and image, without the account's
+            image, subnet, firewall or key overrides.
           </Alert>
         )}
         {effective.server_url_problem && (
@@ -789,7 +870,7 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
           <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>
             The {effective.scope} account has no usable secret key. An admin
             must re-enter it in {effective.scope === 'site'
-              ? 'Site Config → AWS account' : "this project's settings → AWS account"}.
+              ? 'Site Config → cloud account' : "this project's settings → cloud account"}.
           </Alert>
         )}
         {provision.isPending && (
@@ -816,6 +897,6 @@ export function CloudProvisionDialog({ project, effective, onClose }: {
               + (region ? ` in ${region}` : '')}
         </Button>
       </DialogActions>
-    </Dialog>
+    </>
   )
 }

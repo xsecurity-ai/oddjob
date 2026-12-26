@@ -28,6 +28,7 @@ import { useAuth } from '../lib/auth'
 /** A long scanner paragraph, shown as written rather than reflowed:
  *  the line breaks in a tool's output usually mean something. */
 import { IntelBacklinks } from './IntelBacklinks'
+import { CvssField } from './CvssField'
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
@@ -515,6 +516,10 @@ export function VulnModal({ id, onClose, onHost }: {
                 </Stack>
               )}
             </Box>
+
+            <CvssField key={data.id} vulnId={data.id} vector={data.cvss_vector}
+              score={data.cvss_score} source={data.cvss_source}
+              pending={data.cvss_pending} canWrite={canWrite(data.project_code)} />
 
             {/* Removing the row itself. Offered only once the verdict
                 says the finding is not real — a true positive still

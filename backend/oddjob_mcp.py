@@ -1007,13 +1007,13 @@ MCP_ONLY: dict[str, str] = {
         "because an MCP caller drives the loop itself and needs one cheap "
         "call that says 'not yet' or returns the trimmed response.",
     "cloud_status":
-        "Whether this engagement can launch Ghosts on AWS, and on which "
+        "Whether this engagement can launch Ghosts in a cloud, and on which "
         "account. Only useful to a caller that deploys infrastructure; "
         "the in-product assistant tasks the Ghosts that exist and "
         "provisions nothing, so it would be a question whose answer it "
         "can never act on.",
     "set_cloud_ghost_memory_limit":
-        "Project AWS account settings belong to infrastructure operators. "
+        "Project cloud account settings belong to infrastructure operators. "
         "The in-product assistant does not configure cloud launches.",
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
@@ -1312,6 +1312,9 @@ async def list_targets(project: str | None = None, search: str | None = None,
 async def get_target(project: str, host: str) -> Any:
     """Everything known about one target: detail, ports, services, vulns, PoCs, implants.
 
+    Before acting on the host, read target_dossier: it adds scan task results,
+    working memory, triage reasons and notes.
+
     One round trip. This used to be four — detail, then services, then
     vulns, then PoCs — until `/detail` turned out to exist and to return
     exactly this shape for the host modal in the UI. The four-call
@@ -1366,6 +1369,19 @@ async def get_target(project: str, host: str) -> Any:
         # log book is never mistaken for an empty one.
         "logbook": lb,
     }
+
+
+@tool(agent_equivalent="target_dossier")
+async def target_dossier(project: str, host: str, max_chars: int = 12000) -> Any:
+    """Everything recorded about one host in one size-bounded text: log book,
+    findings with triage and proof results, services, scan tasks, working
+    memory, notes, web and intel. Stored secrets are withheld.
+
+    Call it before doing anything with a host, and record what came of it
+    with add_logbook_entry afterwards, including what did not work.
+    """
+    return await _req("GET", f"/api/targets/{project}/{quote(host, safe='')}/dossier",
+                      params={"max_chars": max(500, min(max_chars, 24000))})
 
 
 @tool(agent_equivalent="add_target", writes=True)
@@ -1728,9 +1744,17 @@ async def list_skills(query: str = "", host: str | None = None,
                      params={"q": query or None, "via": "mcp"})
     if _failed(cat):
         return cat
-    if not host:
-        return cat
     from app import skillindex
+    if not host:
+        items = cat.get("items", [])
+        total = len(items)
+        limit = total if (query or "").strip() else skillindex.BROWSE_LIMIT
+        out = {"items": items[:limit], "total": total}
+        if total > limit:
+            out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; "
+                                "narrow with `query` or pass `host` to rank by "
+                                "fingerprint")
+        return out
     svc = await _req("GET", "/api/services",
                      params={"host": host, "project": project, "limit": 20000})
     if _failed(svc):
@@ -1932,7 +1956,7 @@ async def port_summary(project: str | None = None, top: int = 20,
 #: window. `get_vuln` returns it for the one being looked at.
 _VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
              "protocol", "external_id", "scanner", "lifecycle", "poc_state",
-             "secret_validation",
+             "secret_validation", "cvss_score", "cvss_vector", "cvss_source",
              "created_at", "last_seen_at")
 
 
@@ -2061,17 +2085,22 @@ async def add_finding(project: str, host: str, title: str,
                       severity: str = "info", description: str | None = None,
                       remediation: str | None = None,
                       port: int | None = None,
-                      external_id: str | None = None) -> Any:
+                      external_id: str | None = None,
+                      cvss_vector: str | None = None) -> Any:
     """File a finding against a host. Needs `user` on the project.
 
     `severity` is critical|high|medium|low|info. `external_id` is the id
     the scanner or the tracker knows it by — fill it when there is one,
     because it is what stops a re-import filing the same thing twice.
+    `cvss_vector` is a CVSS 3.1 base vector; the score is worked out from
+    it and it shows as a suggestion until a person saves it.
     """
     return await _req("POST", "/api/vulns", params={"project": project},
                       json={"host": host, "title": title, "severity": severity,
                             "description": description, "remediation": remediation,
-                            "port": port, "external_id": external_id})
+                            "port": port, "external_id": external_id,
+                            "cvss_vector": cvss_vector,
+                            "cvss_suggested": True})
 
 
 @tool(agent_equivalent="edit_finding", writes=True)
@@ -2080,17 +2109,24 @@ async def edit_finding(finding_id: int, title: str | None = None,
                        remediation: str | None = None,
                        severity: str | None = None, status: str | None = None,
                        port: int | None = None, protocol: str | None = None,
-                       external_id: str | None = None) -> Any:
+                       external_id: str | None = None,
+                       cvss_vector: str | None = None) -> Any:
     """Edit a finding. Only the fields given change. Needs `user`.
 
     `finding_id` is the `id` from list_vulns or get_target. A remediation
     written here is kept as manual and never overwritten automatically.
+    `cvss_vector` is a CVSS 3.1 base vector (the score is worked out, never
+    sent); it shows as a suggestion until a person saves it, and is refused
+    where a person has already saved one.
     """
     body = {k: v for k, v in (("title", title), ("description", description),
                               ("remediation", remediation), ("severity", severity),
                               ("status", status), ("port", port),
-                              ("protocol", protocol), ("external_id", external_id))
+                              ("protocol", protocol), ("external_id", external_id),
+                              ("cvss_vector", cvss_vector))
             if v is not None}
+    if "cvss_vector" in body:
+        body["cvss_suggested"] = True
     if not body:
         return {"error": "nothing to change"}
     return await _req("PATCH", f"/api/vulns/{int(finding_id)}", json=body)
@@ -2452,7 +2488,9 @@ async def bulk_import(project: str,
     return await _req("POST", "/api/bulk", json={
         "project": project, "create_project": create_project,
         "targets": targets or [], "services": services or [],
-        "vulns": vulns or [], "pocs": pocs or [],
+        # A model chose any vector here, so it is a suggestion.
+        "vulns": [{**v, "cvss_suggested": True} for v in vulns or []],
+        "pocs": pocs or [],
     })
 
 
@@ -2846,9 +2884,11 @@ async def ghost_routing(project: str) -> Any:
 
 
 @tool()
-async def cloud_status(project: str) -> Any:
+async def cloud_status(project: str, provider: str | None = None) -> Any:
     """Whether Ghosts can be provisioned in the cloud for this engagement,
-    and on what. `configured` false means no AWS account is set for the
+    and on what. `provider` is aws, digitalocean, gcp or azure; omitted, the
+    first configured one (AWS first), and `providers` lists them all.
+    `configured` false means no account is set for the
     project or the site. Otherwise `scope` says which one is used
     ("project" overrides "site"), with its region, instance type, the URL
     the Ghosts would dial (`effective_server_url`), whether they skip TLS
@@ -2857,20 +2897,26 @@ async def cloud_status(project: str) -> Any:
     is the Go soft memory limit for new launches (null: automatic).
     Never any credential.
     """
-    return await _req("GET", "/api/ghosts/cloud/effective",
-                      params={"project": project})
+    params = {"project": project}
+    if provider:
+        params["provider"] = provider
+    return await _req("GET", "/api/ghosts/cloud/effective", params=params)
 
 
 @tool(writes=True)
-async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None) -> Any:
-    """Set the Go soft memory limit for future AWS Ghost launches.
+async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None,
+                                       provider: str | None = None) -> Any:
+    """Set the Go soft memory limit for future cloud Ghost launches.
 
-    Requires project admin and a project AWS account. Pass null to restore
+    Requires project admin and a project cloud account (`provider`: aws,
+    digitalocean, gcp or azure; omitted, the first the project has). Pass null to restore
     automatic sizing, or a whole number from 128 to 1,048,576 MiB. The site
-    AWS account and already-running Ghosts are unaffected.
+    account and already-running Ghosts are unaffected.
     """
-    return await _req("PUT", "/api/ghosts/cloud/memory-limit",
-                      params={"project": project},
+    params = {"project": project}
+    if provider:
+        params["provider"] = provider
+    return await _req("PUT", "/api/ghosts/cloud/memory-limit", params=params,
                       json={"ghost_memory_limit_mib": memory_limit_mib})
 
 

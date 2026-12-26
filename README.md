@@ -234,11 +234,13 @@ older build ignores the flag and runs a plain `-sV` scan.
 
 ### Cloud Ghosts on AWS
 
-Oddjob can launch Ghosts itself on an AWS account. There are two places
-to set one: **Site Config → AWS account** (site admin), used by every
-project, and **Project settings → AWS account** (project admin), which
-overrides the site account for that one engagement. Ghosts → Deploy a
-Ghost → Deploy with AWS launches on whichever applies; with neither set it
+Oddjob can launch Ghosts itself on AWS, or on DigitalOcean, Google Cloud
+or Azure (see [below](#cloud-ghosts-on-digitalocean-google-cloud-and-azure)).
+This section is AWS. There are two places to set an account: **Site Config →
+Cloud accounts** (site admin), used by every project, and **Project
+settings → Cloud accounts** (project admin), which overrides the site
+account for that one engagement. Ghosts → Deploy a Ghost → Deploy to the
+cloud launches on whichever applies; with neither set it
 says where to configure one. A Ghost keeps the account it was launched
 on, so changing or removing an override later does not strand it. The
 instance ceiling is per account: the site account's is shared by every
@@ -254,7 +256,7 @@ addresses. It also releases unassociated addresses tagged `oddjob=ghost`
 that no Ghost holds. It never touches an address tagged otherwise, or
 one with no tags.
 
-**Region.** The Deploy with AWS dialog lists every region the account
+**Region.** The deploy dialog lists every region the account
 can launch in (`ec2:DescribeRegions`, enabled or opted in), each with
 its free Elastic IPs, and launches in the one chosen; the default is the
 account's region. A Ghost records the region it was launched in, and its
@@ -430,6 +432,113 @@ and interfaces Oddjob tagged when it launched them. A key on the older
 policy (without the two network-interface actions) still provisions and
 terminates; only the interface check and sweep are skipped, with a log
 line saying so.
+
+### Cloud Ghosts on DigitalOcean, Google Cloud and Azure
+
+These work like AWS: an account per provider, site-wide or per project,
+pick the provider and region when deploying, cycle a Ghost's address on
+demand, on a block or on a schedule, terminate, autoscale between a floor
+and a ceiling under the account's instance cap, and a post-install hook. A
+project can use several at once; each has its own autoscaling settings,
+floor and cap. Deploys use AWS first when no provider is named. In the API
+and MCP tools this is the `provider` argument (`aws`, `digitalocean`,
+`gcp`, `azure`).
+
+The secret (API token, key file or client secret) is sealed on the server
+like the AWS secret key. No read returns it.
+
+**They have been tested against fake APIs only, not against real
+accounts.** Try one Ghost, one IP cycle and one terminate, and check the
+provider's console, before relying on a provider.
+
+**What Oddjob will touch.** Each install derives an 8-character id from
+`ODDJOB_SECRET`. Everything it creates on these three carries it, and it
+only deletes what does. Changing `ODDJOB_SECRET` orphans those resources.
+(AWS is unchanged and uses the tag `oddjob=ghost`.)
+
+**Inbound** is the same TCP ports as AWS, open to the internet, and nothing
+else is added for SSH.
+
+| | DigitalOcean | Google Cloud | Azure |
+|---|---|---|---|
+| Instance | Droplet, Ubuntu 24.04 | instance, Ubuntu 24.04 | VM, Ubuntu 24.04 |
+| Default region / size | `nyc3` / `s-2vcpu-2gb` | `us-central1` / `e2-medium` | `eastus` / `Standard_B2s` |
+| Address | Reserved IP | ephemeral external IP | Standard static public IP |
+| Kept together by | tag and project `oddjob-<id>` | labels, own VPC `oddjob-<id>` | resource group `oddjob-<id>` |
+| Optional overrides | image, VPC UUID, SSH key | image, subnetwork, extra network tag | image, subnet, security group |
+
+An override you supply replaces what Oddjob would have made, including its
+firewall rules where it names a network or security group: keep those no
+wider than the defaults.
+
+Differences from AWS:
+
+- No automatic quota increase. Provision refuses a count past the room
+  the provider reports.
+- The size list is a short fixed list per provider.
+- **DigitalOcean:** a Reserved IP only changes inbound traffic, so a small
+  service on the Droplet routes outbound through it too. Check after the
+  first deploy that the address a target sees changes on a cycle. The
+  Droplet's metadata service (which holds user-data) needs no header.
+- **Google Cloud:** a cycle removes and re-adds the access config, so there
+  is nothing to release and no reserved address. Instances get no service
+  account.
+- **Azure:** operations are slower, so a scheduled rotation pass covers
+  fewer Ghosts. Each VM gets a generated SSH key that is thrown away.
+- The Google Cloud project or Azure subscription of an account cannot be
+  changed while it has live Ghosts.
+
+#### DigitalOcean permissions
+
+```
+Custom-scoped API token:
+  account:read, regions:read, sizes:read, actions:read
+  droplet:create, droplet:read, droplet:delete
+  reserved_ip:create, reserved_ip:read, reserved_ip:update, reserved_ip:delete
+  firewall:create, firewall:read, firewall:update
+  project:create, project:read, tag:create, tag:read
+  image:read, vpc:read, ssh_key:read
+```
+
+#### Google Cloud permissions
+
+Enable the Compute Engine API, create a service account with a custom role,
+and paste its JSON key.
+
+```
+Custom role for the service account:
+  compute.instances.create/get/delete/setLabels/setTags/setMetadata
+  compute.instances.addAccessConfig/deleteAccessConfig
+  compute.disks.create/setLabels, compute.images.useReadOnly
+  compute.networks.create/get/updatePolicy
+  compute.subnetworks.get/use/useExternalIp
+  compute.firewalls.create/get/update
+  compute.projects.get, compute.regions.get/list, compute.machineTypes.list
+  compute.zoneOperations.get, compute.globalOperations.get
+```
+
+#### Azure permissions
+
+Register an application, give it a client secret, and assign it a custom
+role. Enter the tenant, subscription and client IDs with the secret.
+
+```
+Custom role for the app registration, at subscription scope:
+  Microsoft.Resources/subscriptions/read, .../locations/read
+  Microsoft.Resources/subscriptions/resourceGroups/read, write
+  Microsoft.Compute/virtualMachines/read, write, delete
+  Microsoft.Compute/disks/read, write, delete
+  Microsoft.Compute/locations/usages/read, vmSizes/read, operations/read
+  Microsoft.Network/virtualNetworks/read, write, subnets/join/action
+  Microsoft.Network/networkSecurityGroups/read, write, join/action
+  Microsoft.Network/networkInterfaces/read, write, delete, join/action
+  Microsoft.Network/publicIPAddresses/read, write, delete, join/action
+  Microsoft.Network/locations/usages/read, operations/read
+```
+
+These lists come from the calls Oddjob makes and the providers'
+documentation; they have not been tried against real accounts. If a call is
+refused, the error names the missing permission.
 
 ---
 
@@ -826,7 +935,7 @@ project" may mean "not yours".
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
-| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
@@ -851,11 +960,11 @@ project" may mean "not yours".
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
 
-Set **Ghost memory limit (MiB)** under the project or site **AWS account**
-settings. It is a Go soft limit for new AWS Ghosts; blank uses automatic
+Set **Ghost memory limit (MiB)** under the project or site **Cloud accounts**
+settings. It is a Go soft limit for that account's new Ghosts; blank uses automatic
 sizing. `cloud_status` (or `GET /api/ghosts/cloud/effective?project=CODE`)
 shows the effective `ghost_memory_limit_mib`. A project admin can update
-their own AWS account with `set_cloud_ghost_memory_limit` or
+their own cloud account with `set_cloud_ghost_memory_limit` or
 `PUT /api/ghosts/cloud/memory-limit?project=CODE` with
 `{"ghost_memory_limit_mib": 1024}`. Pass `null` as the value to restore
 automatic sizing. This does not modify an inherited site account.
@@ -889,6 +998,17 @@ carries a compact digest of it (`logbook`: counts and the most recent
 attempts, failures first) and `logbook_check` answers "have we tried
 this?" with a one-line verdict. Log failures too: a failed attempt is as
 valuable as a success, because it tells the next person not to repeat
+it.
+
+**The target record.** Every model call about a host is handed the same
+size-bounded summary of it by the server, not left to ask: log book,
+findings with their triage and proof results, services, scan tasks,
+working memory, notes, web and intel. The built-in chat and missions get
+it for a host named in the request and with the first tool call that
+touches one; the remediation and proof workers get it with each finding.
+Stored credentials are withheld and the text is marked as data from the
+assessed estate. MCP clients read the same record with `target_dossier`.
+A task the assistant queues is logged on its host, and so is what came of
 it.
 
 **Target Intel** is the maintained picture of one target: concise UTF-8 files in the

@@ -306,7 +306,7 @@ for path in ("/api/logbook?project=MASK", "/api/targets/MASK/app.acme.example/ti
              "/api/exploration/lineage?project=MASK"):
     st, doc = call(path, token=viewer)
     check(f"old rows are cut in {path.split('?')[0]}",
-          st == 200 and "synthetic-3" not in json.dumps(doc), f"{st} {json.dumps(doc)[:300]}")
+          st == 200 and "synthetic-3" not in json.dumps(doc, default=str), f"{st} {str(doc)[:300]}")
 for path in ("/api/logbook?project=MASK&q=synthetic-3", "/api/timeline?project=MASK&q=synthetic-3"):
     st, doc = call(path, token=viewer)
     check(f"nor found by searching {path.split('?')[0]}",
@@ -339,6 +339,49 @@ for url in ("https://app.acme.example?token=user@synthetic-tail",
 for zero in (0, 0.0):
     check(f"an unlisted {zero!r} is masked",
           redact.args({"pin": zero})["pin"] == redact.MASK, redact.args({"pin": zero}))
+
+print("== the map marks what has something found ==")
+
+
+async def place():
+    from app.models import TargetAddress, target_address_links
+    async with SessionLocal() as db:
+        target = await db.scalar(select(Target.id).where(Target.host == "app.acme.example"))
+        project = await db.scalar(select(Target.project_id).where(Target.id == target))
+        address = TargetAddress(project_id=project, address="203.0.113.9", geo_latitude=10.0, geo_longitude=20.0)
+        db.add(address)
+        # Start from nothing found: earlier sections filed findings here.
+        from app.models import Vuln
+        await db.execute(Vuln.__table__.update().values(triage="false_positive"))
+        await db.flush()
+        await db.execute(target_address_links.insert().values(
+            target_id=target, address_id=address.id))
+        await db.commit()
+
+
+asyncio.run(place())
+
+
+def spot():
+    return call("/api/overview?project=MASK", token=admin)[1]["map"]["points"][0]
+
+
+check("a target with nothing found is not marked", spot()["found"] is False, spot())
+st, vuln = call("/api/vulns?project=MASK", "POST",
+                {"host": "app.acme.example", "title": "Synthetic finding",
+                 "severity": "low"}, token=admin)
+check("finding filed", st == 201, f"{st} {vuln}")
+check("a target with a finding is marked", spot()["found"] is True, spot())
+ghosts = call("/api/overview?project=MASK", token=admin)[1]["ghosts"]
+check("each ghost says whether it is working", all("busy" in g for g in ghosts), ghosts)
+
+over = call("/api/overview?project=MASK", token=admin)[1]
+check("an untriaged finding counts", over["standing"] == {"low": 1}, over["standing"])
+check("and is not confirmed", over["confirmed"] == {} and over["confirmed_hosts"] == [], over)
+for bucket, many in (("day", 31), ("hour", 49), ("minute", 181)):
+    st, series = call(f"/api/overview/usage?bucket={bucket}&project=MASK", token=admin)
+    check(f"usage by {bucket} has every step", st == 200 and len(series) in (many, many + 1),
+          f"{st} {len(series) if st == 200 else series}")
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

@@ -92,7 +92,7 @@ from .. import (
     taskqueue,
     useragents,
 )
-from ..agent import missionctx
+from ..agent import missionctx, writeback
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -803,6 +803,8 @@ class AgentOut(BaseModel):
     autoscaled: bool = False
     cloud_instance_id: str | None = None
     cloud_region: str | None = None
+    #: aws, digitalocean, gcp or azure; null for a hand-deployed Ghost.
+    cloud_provider: str | None = None
     #: provisioning | running | cycling | error | terminating | terminated
     cloud_state: str | None = None
     cloud_note: str | None = None
@@ -1257,6 +1259,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         autoscaled=bool(a.autoscaled),
         cloud_instance_id=a.cloud_instance_id,
         cloud_region=a.cloud_region, cloud_state=a.cloud_state,
+        cloud_provider=(a.cloud_provider or "aws") if a.cloud_account_id else None,
         cloud_note="; ".join(filter(None, [a.cloud_note, a.cloud_setup_note])) or None,
         cloud_eip_leaked=[x for x in (a.cloud_eip_leaked or "").split(",") if x],
         cloud_ip_cycled_at=a.cloud_ip_cycled_at,
@@ -3870,6 +3873,7 @@ async def create_task(agent_id: int, body: TaskIn,
     await session.flush()
     await _record_tasking(session, pr, body.kind, task_args, user,
                           a, t.id)
+    await writeback.queued(session, pr.id, t)
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
@@ -4325,6 +4329,7 @@ async def create_pooled_task(body: TaskIn,
     await session.flush()
     await _record_tasking(session, pr, body.kind, task_args, user,
                           None, t.id)
+    await writeback.queued(session, pr.id, t)
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
@@ -8122,6 +8127,10 @@ async def submit_result(task_id: int, body: ResultIn,
             await session.rollback()
             log.warning("recording the confirmation result of task %s failed",
                         tid, exc_info=True)
+
+    # What a task the model queued came to, onto the hosts it was for.
+    await writeback.finished(session, task_id)
+    await session.refresh(t)
 
     code = await _project_code(session, t.project_id)
     await broker.publish("agents", action="result", project=code)

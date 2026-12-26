@@ -81,7 +81,7 @@ def _fields(model, *join_keys: str) -> tuple[str, ...]:
 #: `_set_if_given` would raise on the first row that carried one.
 TARGET_FIELDS = _fields(TargetIn, "host", "ip_address", "ip_addresses")
 SERVICE_FIELDS = _fields(ServiceIn, "host", "port", "protocol")
-VULN_FIELDS = _fields(VulnIn, "host")
+VULN_FIELDS = _fields(VulnIn, "host", "cvss_suggested")
 POC_FIELDS = _fields(PocIn, "host", "title")
 MAX_ERRORS = 50          # enough to diagnose, not enough to bury the response
 
@@ -105,11 +105,33 @@ def _amend_vuln(v, data: dict) -> bool:
     a severity a person set here stands against it (#526). Everything
     else is copied as before.
     """
-    rest = [f for f in VULN_FIELDS if f != "severity"]
+    rest = [f for f in VULN_FIELDS if f not in ("severity", "cvss_vector")]
     changed = _set_if_given(v, data, rest)
+    # A vector a person saved stands, like their severity.
+    if v.cvss_source != "person" and data.get("cvss_vector"):
+        source = "model" if data.get("cvss_suggested") else "person"
+        if _set_if_given(v, data, ["cvss_vector"]) or v.cvss_source != source:
+            v.cvss_source = source
+            changed = True
     if data.get("severity") is not None:
         changed = scanner_says(v, data["severity"]) or changed
     return changed
+
+
+def _new_vuln(target_id: int, data: dict, **extra) -> Vuln:
+    fields = {k: val for k, val in data.items() if k != "cvss_suggested"}
+    v = Vuln(target_id=target_id, **fields, **extra)
+    if v.cvss_vector:
+        v.cvss_source = "model" if data.get("cvss_suggested") else "person"
+    return v
+
+
+async def _lock_for_vector(session: AsyncSession, v: Vuln, data: dict) -> None:
+    """`bulk_import` locks the rows it read. This is for one another request
+    created since, which the upsert finds: re-read and hold it too."""
+    if data.get("cvss_vector"):
+        await session.flush()        # a refresh would drop unflushed changes
+        await session.refresh(v, with_for_update={"key_share": True})
 
 
 @router.post("", response_model=BulkResult)
@@ -328,7 +350,13 @@ async def bulk_import(payload: BulkPayload,
     rows = child_clean["vulns"]
     if rows:
         ids = [tid[h] for h, _ in rows if h in tid]
-        have = (await session.execute(select(Vuln).where(Vuln.target_id.in_(ids)))).scalars().all()
+        stmt = select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+        if any(data.get("cvss_vector") for _, data in rows):
+            # Held before who saved each vector is looked at, so a person's
+            # save cannot land in between. All at once and in id order: locked
+            # one by one in payload order, two imports can deadlock.
+            stmt = stmt.with_for_update(key_share=True)
+        have = (await session.execute(stmt)).scalars().all()
         # Per target: the same scanner id on another host is another finding.
         by_ext = {(v.target_id, v.external_id): v for v in have if v.external_id}
         by_title = {(v.target_id, v.title): v for v in have}
@@ -354,9 +382,10 @@ async def bulk_import(payload: BulkPayload,
                 ext = data["external_id"]
 
                 def _build(t_id=t_id, data=data) -> Vuln:
-                    return Vuln(target_id=t_id, **data)
+                    return _new_vuln(t_id, data)
 
-                def _amend(v, data=data) -> None:
+                async def _amend(v, data=data) -> None:
+                    await _lock_for_vector(session, v, data)
                     _amend_vuln(v, data)
 
                 cur, was_created = await upsert_vuln(
@@ -368,8 +397,8 @@ async def bulk_import(payload: BulkPayload,
                 else:
                     updated["vulns"] += 1
             elif cur is None:
-                cur = Vuln(target_id=t_id, **data,
-                           scanner_severity=data.get("severity"))
+                cur = _new_vuln(t_id, data,
+                                scanner_severity=data.get("severity"))
                 session.add(cur)
                 by_title[(t_id, data["title"])] = cur
                 created["vulns"] += 1

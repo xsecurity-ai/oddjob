@@ -419,6 +419,11 @@ export interface Vuln {
   triage_note?: string | null
   triage_by?: string | null
   triage_at?: string | null
+  /** CVSS 3.1 base vector, the score the server works out from it, and
+   *  who chose it: `model` (a suggestion) or `person`. */
+  cvss_vector?: string | null
+  cvss_score?: number | null
+  cvss_source?: string | null
   port: number | null; protocol: string | null
   /** Source location for code findings (SAST/SCA). null for network. */
   file_path: string | null; line_number: number | null
@@ -818,6 +823,8 @@ export interface VulnsByTitleRow {
 }
 
 export interface VulnDetail extends Vuln {
+  /** Why a true positive has no CVSS vector yet. */
+  cvss_pending?: string | null
   has_secret?: boolean
   secret_validation_detail?: SecretValidationDetail | null
   occurrences: VulnOccurrence[]
@@ -1725,6 +1732,7 @@ export interface GhostAgent {
   autoscaled?: boolean
   cloud_instance_id?: string | null
   cloud_region?: string | null
+  cloud_provider?: CloudProvider | null
   cloud_state?: CloudState | null
   /** The provider's last word when something went wrong. Prose. */
   cloud_note?: string | null
@@ -1763,6 +1771,15 @@ export interface GhostBlock {
   last_seen: string | null
 }
 export type CloudScope = 'site' | 'project'
+export type CloudProvider = 'aws' | 'digitalocean' | 'gcp' | 'azure'
+export interface CloudTestIn {
+  access_key_id?: string
+  secret_key?: string
+  region?: string
+  tenant_id?: string
+  subscription_id?: string
+  gcp_project?: string
+}
 
 /** GET /api/ghosts/cloud/effective: what a provision for this project
  *  would launch on -- its own account, else the site's, else nothing.
@@ -1770,6 +1787,9 @@ export type CloudScope = 'site' | 'project'
 export interface CloudEffective {
   configured: boolean
   scope: CloudScope | null
+  provider?: CloudProvider | null
+  /** Every provider with an account in force for this project. */
+  providers?: { provider: CloudProvider; name: string; scope: CloudScope; region: string }[]
   region: string | null
   instance_type: string | null
   ghost_memory_limit_mib: number | null
@@ -1829,6 +1849,9 @@ export interface CloudAccount {
   /** "site": the site-wide account; "project": one engagement's own. */
   scope: CloudScope
   provider: string
+  tenant_id?: string | null
+  subscription_id?: string | null
+  gcp_project?: string | null
   access_key_id: string | null
   /** False with an access key present means re-enter the secret. */
   secret_set: boolean
@@ -1868,6 +1891,9 @@ export interface CloudAccount {
 /** What a PUT sends. `secret_key` is write-only: omit to keep the one
  *  on file, send a value to replace it. */
 export interface CloudAccountIn {
+  tenant_id?: string | null
+  subscription_id?: string | null
+  gcp_project?: string | null
   access_key_id?: string | null
   secret_key?: string | null
   region?: string
@@ -2435,7 +2461,21 @@ export interface Mission {
   /** When the newest stored turn started; it moves when a reply lands. */
   last_turn_at: string | null
   finished_at: string | null
+  /** Distinct targets its scans named, and findings filed by or from it. */
+  scanned: number
+  findings: number
 }
+
+export interface MissionDetail extends Mission {
+  tasks: {
+    id: number; kind: string; status: string; targets: string[]
+    created_at: string; finished_at: string | null
+  }[]
+  finding_list: { id: number; title: string; severity: string; host: string }[]
+  found_hosts: string[]
+}
+
+export interface MissionWarnings { automation: string[]; shared_targets: number }
 
 export const api = {
   // auth
@@ -3425,8 +3465,12 @@ export const api = {
     req<AgentReply>('/api/agent/chat' + qs({ project, thread }),
       { method: 'POST', body: JSON.stringify({ message, history }) }),
   /** This project's recent agent missions, newest first. */
-  missions: (project: string) =>
-    req<Mission[]>('/api/agent/missions' + qs({ project })),
+  missions: (project: string, limit?: number) =>
+    req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
+  mission: (project: string, id: number) =>
+    req<MissionDetail>(`/api/agent/missions/${id}` + qs({ project })),
+  missionWarnings: (project: string) =>
+    req<MissionWarnings>('/api/agent/missions/warnings' + qs({ project })),
   startMission: (project: string, body: MissionIn) =>
     req<Mission>('/api/agent/missions' + qs({ project }),
       { method: 'POST', body: JSON.stringify(body) }),
@@ -3738,32 +3782,35 @@ export const api = {
     `/api/ghosts/download/${encodeURIComponent(goos)}/${encodeURIComponent(arch)}`,
   /** Which AWS account a provision for this project would use, and
    *  where its ghosts would dial. User on the project; no secrets. */
-  cloudEffective: (project: string) =>
-    req<CloudEffective>('/api/ghosts/cloud/effective' + qs({ project })),
+  cloudEffective: (project: string, provider?: CloudProvider) =>
+    req<CloudEffective>('/api/ghosts/cloud/effective'
+      + qs({ project, ...(provider ? { provider } : {}) })),
   /** The site-wide AWS account, or null. Site admin. */
-  siteCloudAccount: () => req<CloudAccount | null>('/api/site/cloud'),
-  setSiteCloudAccount: (body: CloudAccountIn) =>
-    req<CloudAccount>('/api/site/cloud', { method: 'PUT', body: JSON.stringify(body) }),
-  deleteSiteCloudAccount: () => req<void>('/api/site/cloud', { method: 'DELETE' }),
-  testSiteCloudAccess: (body: { access_key_id?: string; secret_key?: string; region?: string }) =>
-    req<CloudAccessTest>('/api/site/cloud/test',
+  siteCloudAccount: (provider: CloudProvider) =>
+    req<CloudAccount | null>('/api/site/cloud' + qs({ provider })),
+  setSiteCloudAccount: (provider: CloudProvider, body: CloudAccountIn) =>
+    req<CloudAccount>('/api/site/cloud' + qs({ provider }),
+      { method: 'PUT', body: JSON.stringify(body) }),
+  deleteSiteCloudAccount: (provider: CloudProvider) =>
+    req<void>('/api/site/cloud' + qs({ provider }), { method: 'DELETE' }),
+  testSiteCloudAccess: (provider: CloudProvider, body: CloudTestIn) =>
+    req<CloudAccessTest>('/api/site/cloud/test' + qs({ provider }),
       { method: 'POST', body: JSON.stringify(body) }),
   /** The engagement's OWN AWS account (an override of the site's), or
    *  null. Admin on the project. */
-  cloudAccount: (project: string) =>
-    req<CloudAccount | null>('/api/ghosts/cloud' + qs({ project })),
-  setCloudAccount: (project: string, body: CloudAccountIn) =>
-    req<CloudAccount>('/api/ghosts/cloud' + qs({ project }),
+  cloudAccount: (project: string, provider: CloudProvider) =>
+    req<CloudAccount | null>('/api/ghosts/cloud' + qs({ project, provider })),
+  setCloudAccount: (project: string, provider: CloudProvider, body: CloudAccountIn) =>
+    req<CloudAccount>('/api/ghosts/cloud' + qs({ project, provider }),
       { method: 'PUT', body: JSON.stringify(body) }),
   /** Removes the override; the project falls back to the site account.
    *  Instances already launched keep running. */
-  deleteCloudAccount: (project: string) =>
-    req<void>('/api/ghosts/cloud' + qs({ project }), { method: 'DELETE' }),
+  deleteCloudAccount: (project: string, provider: CloudProvider) =>
+    req<void>('/api/ghosts/cloud' + qs({ project, provider }), { method: 'DELETE' }),
   /** sts:GetCallerIdentity with the stored key, or with unsaved values
    *  from the form. Admin. 200 either way; `ok` says whether AWS took it. */
-  testCloudAccess: (project: string,
-                    body: { access_key_id?: string; secret_key?: string; region?: string }) =>
-    req<CloudAccessTest>('/api/ghosts/cloud/test' + qs({ project }),
+  testCloudAccess: (project: string, provider: CloudProvider, body: CloudTestIn) =>
+    req<CloudAccessTest>('/api/ghosts/cloud/test' + qs({ project, provider }),
       { method: 'POST', body: JSON.stringify(body) }),
   /** Elastic IP quota headroom in the EFFECTIVE account's region, read
    *  from AWS with its stored key. Admin. */
@@ -3772,25 +3819,30 @@ export const api = {
       + qs({ project, ...(region ? { region } : {}) })),
   /** Every region the effective account can launch in, each with its
    *  Elastic IP headroom. Admin. Cached server-side for a minute. */
-  cloudRegions: (project: string) =>
-    req<CloudRegions>('/api/ghosts/cloud/regions' + qs({ project })),
+  cloudRegions: (project: string, provider?: CloudProvider) =>
+    req<CloudRegions>('/api/ghosts/cloud/regions'
+      + qs({ project, ...(provider ? { provider } : {}) })),
   /** Recommended instance sizes that every one of `regions` can launch
    *  (empty = all enabled regions), with a fit note from the live fleet.
    *  Admin. */
-  cloudInstanceTypes: (project: string, regions: string[]) =>
+  cloudInstanceTypes: (project: string, regions: string[], provider?: CloudProvider) =>
     req<CloudInstanceTypes>('/api/ghosts/cloud/instance-types'
-      + qs({ project, ...(regions.length ? { regions: regions.join(',') } : {}) })),
+      + qs({ project, ...(provider ? { provider } : {}),
+             ...(regions.length ? { regions: regions.join(',') } : {}) })),
   /** Set the effective account's autoscaling. Enabling on a project that
    *  only inherits the site account clones it into a project override.
    *  Admin. Returns the updated effective view. */
-  setAutoscale: (project: string, body: AutoscaleIn) =>
-    req<CloudEffective>('/api/ghosts/cloud/autoscale' + qs({ project }),
+  setAutoscale: (project: string, body: AutoscaleIn, provider?: CloudProvider) =>
+    req<CloudEffective>('/api/ghosts/cloud/autoscale'
+      + qs({ project, ...(provider ? { provider } : {}) }),
       { method: 'PUT', body: JSON.stringify(body) }),
   /** Launch `count` ghosts on the effective account and enrol them, in
    *  `region` (default: the account's). Admin. 409 when no account is
    *  configured anywhere, or the region has fewer free Elastic IPs. */
-  provisionCloud: (project: string, count: number, region?: string) =>
-    req<CloudProvisionResult>('/api/ghosts/cloud/provision' + qs({ project }),
+  provisionCloud: (project: string, count: number, region?: string,
+                   provider?: CloudProvider) =>
+    req<CloudProvisionResult>('/api/ghosts/cloud/provision'
+      + qs({ project, ...(provider ? { provider } : {}) }),
       { method: 'POST', body: JSON.stringify({ count, ...(region ? { region } : {}) }) }),
   /** Bind a fresh public IP to a provisioned ghost. User role. */
   cycleCloudIp: (agentId: number) =>
@@ -3839,6 +3891,13 @@ export const api = {
           severity_source?: string | null }>(
       `/api/vulns/${vulnId}/severity`,
       { method: 'PATCH', body: JSON.stringify({ severity }) }),
+
+  cvssScore: (vector: string) =>
+    req<{ vector: string; score: number }>('/api/vulns/cvss/score' + qs({ vector })),
+  /** A person's save: the vector stops being a suggestion. */
+  saveCvss: (vulnId: number, vector: string) =>
+    req<VulnDetail>(`/api/vulns/${vulnId}`,
+      { method: 'PATCH', body: JSON.stringify({ cvss_vector: vector }) }),
 
   /** The credential behind a secret finding.
    *

@@ -64,7 +64,8 @@ HELP = (
     "`audit actor <user> [since]` — who did what, and Ghost IP history "
     "(`since`: `24h`, `7d`, or a date)\n"
     "• `get_ghosts <function>` — `autoscale_detail` · `autoscale enable|disable`"
-    " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`\n"
+    " · `autoscale_min <n>` · `autoscale_max <n>` · `get_ips`"
+    " (add a cloud name to pick one)\n"
     "• `pause_operations` / `resume_operations` — stop/start this "
     "project's Ghosts taking new work\n"
     "• `verbosity [debug|default|validated_only]` — how much this channel hears\n"
@@ -511,26 +512,40 @@ async def _cmd_verbosity(session, authz, rest, cfg) -> str:
 # ====================================================================
 # get_ghosts
 # ====================================================================
+_PROVIDER_WORDS = {"aws": "aws", "digitalocean": "digitalocean",
+                   "do": "digitalocean", "gcp": "gcp", "azure": "azure"}
+
+
 async def _cmd_get_ghosts(session, authz, rest, cfg, base) -> str:
     fn, _, arg = rest.strip().partition(" ")
     fn = fn.strip().lower()
-    arg = arg.strip()
+    # A cloud may be named anywhere after the function: `autoscale on gcp`.
+    words = arg.split()
+    named = [w for w in words if w.lower() in _PROVIDER_WORDS]
+    provider = _PROVIDER_WORDS[named[0].lower()] if named else None
+    if len(named) > 1:
+        return "_Name one cloud provider at a time._"
+    arg = " ".join(w for w in words if w not in named)
     if not fn:
         return ("_Usage:_ `/oddjob get_ghosts <function>` — "
                 "`autoscale_detail`, `autoscale enable|disable`, "
-                "`autoscale_min <n>`, `autoscale_max <n>`, `get_ips`.")
+                "`autoscale_min <n>`, `autoscale_max <n>`, `get_ips`. "
+                "Add `aws`, `digitalocean`, `gcp` or `azure` to pick a cloud.")
     if fn == "get_ips":
         return await _ghosts_get_ips(session, authz)
     if fn == "autoscale_detail":
-        return await _ghosts_autoscale_detail(session, authz, base)
+        return await _ghosts_autoscale_detail(session, authz, base, provider)
     if fn in ("autoscale_min", "autoscale_max"):
-        return await _ghosts_autoscale_bound(session, authz, cfg, fn, arg)
+        return await _ghosts_autoscale_bound(session, authz, cfg, fn, arg,
+                                             provider)
     if fn == "autoscale":
         a = arg.lower()
         if a in ("enable", "enabled", "on"):
-            return await _ghosts_autoscale_toggle(session, authz, cfg, True)
+            return await _ghosts_autoscale_toggle(session, authz, cfg, True,
+                                                  provider)
         if a in ("disable", "disabled", "off"):
-            return await _ghosts_autoscale_toggle(session, authz, cfg, False)
+            return await _ghosts_autoscale_toggle(session, authz, cfg, False,
+                                                  provider)
         return "_Usage:_ `/oddjob get_ghosts autoscale enable|disable`"
     return (f"Unknown ghosts function `{fn}`. Try `autoscale_detail`, "
             f"`autoscale enable|disable`, `autoscale_min <n>`, "
@@ -557,16 +572,17 @@ async def _ghosts_get_ips(session, authz) -> str:
     return f"*Ghost IPs for {pr.code}* ({len(rows)} row(s)):\n```\n{body}\n```"
 
 
-async def _ghosts_autoscale_detail(session, authz, base) -> str:
+async def _ghosts_autoscale_detail(session, authz, base, provider=None) -> str:
     from sqlalchemy import func, select
 
     from . import cloudaws
     from .models import Agent
 
     pr = authz.project
-    acct = await cloudaws.effective_account(session, pr.id)
+    acct = await cloudaws.effective_account(session, pr.id, provider)
     if acct is None:
-        return f"*{pr.code}* has no cloud account configured."
+        return (f"*{pr.code}* has no {provider + ' ' if provider else ''}"
+                "cloud account configured.")
     live = await session.scalar(
         select(func.count()).select_from(Agent).where(
             Agent.cloud_account_id == acct.id,
@@ -576,6 +592,7 @@ async def _ghosts_autoscale_detail(session, authz, base) -> str:
     mx = acct.autoscale_max if acct.autoscale_max is not None \
         else "account ceiling"
     lines = [f"*Autoscale for {pr.code}* (account scope: _{scope}_)",
+             *([] if acct.provider == "aws" else [f"*Provider:* {acct.provider}"]),
              f"*Enabled:* {'yes' if on else 'no'}",
              f"*Min:* {acct.autoscale_min} · *Max:* {mx}",
              f"*Live instances:* {int(live or 0)}",
@@ -586,12 +603,24 @@ async def _ghosts_autoscale_detail(session, authz, base) -> str:
     return "\n".join(lines)
 
 
-async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool) -> str:
+async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool,
+                                   provider: str | None = None) -> str:
     if not _need(authz.role, "admin"):
         return "Changing autoscaling needs the *admin* role on this project."
-    own, err = await _apply_autoscale(session, authz, cfg, enabled=enabled)
+    own, err = await _apply_autoscale(session, authz, cfg, enabled=enabled,
+                                      provider=provider)
     if err:
         return err
+    if not enabled and provider is None:
+        # "Off" means off: every other provider still scaling this project
+        # is turned off too, not only the one edited above.
+        from . import cloudaws
+        for other in await cloudaws.effective_accounts(session, authz.project.id):
+            if other.provider != own.provider and other.autoscale_enabled:
+                _, err = await _apply_autoscale(
+                    session, authz, cfg, enabled=False, provider=other.provider)
+                if err:
+                    return err
     return (f"Autoscaling *{'enabled' if enabled else 'disabled'}* for "
             f"*{authz.project.code}* (min={own.autoscale_min}, "
             f"max={own.autoscale_max if own.autoscale_max is not None else 'account ceiling'})."
@@ -600,16 +629,19 @@ async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool) -> str:
                "launch — set one on the Ghosts page."))
 
 
-async def _ghosts_autoscale_bound(session, authz, cfg, which, arg) -> str:
+async def _ghosts_autoscale_bound(session, authz, cfg, which, arg,
+                                  provider: str | None = None) -> str:
     if not _need(authz.role, "admin"):
         return "Changing autoscaling needs the *admin* role on this project."
     if not arg.strip().isdigit():
         return f"_Usage:_ `/oddjob get_ghosts {which} <whole number>`"
     n = int(arg.strip())
     if which == "autoscale_min":
-        own, err = await _apply_autoscale(session, authz, cfg, amin=n)
+        own, err = await _apply_autoscale(session, authz, cfg, amin=n,
+                                          provider=provider)
     else:
-        own, err = await _apply_autoscale(session, authz, cfg, amax=n)
+        own, err = await _apply_autoscale(session, authz, cfg, amax=n,
+                                          provider=provider)
     if err:
         return err
     return (f"*{authz.project.code}* autoscale min={own.autoscale_min}, "
@@ -618,7 +650,7 @@ async def _ghosts_autoscale_bound(session, authz, cfg, which, arg) -> str:
 
 
 async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
-                           amax=None):
+                           amax=None, provider: str | None = None):
     """Turn autoscaling on/off or set a bound for THIS project. -> (own, err).
 
     Mirrors `routers/cloud.set_autoscale`: it clones the site account into
@@ -634,10 +666,11 @@ async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
     from .routers.cloud import _clone_account
 
     pr = authz.project
-    eff = await cloudaws.effective_account(session, pr.id)
+    eff = await cloudaws.effective_account(session, pr.id, provider)
     if eff is None:
-        return None, f"*{pr.code}* has no cloud account configured."
-    own = await cloudaws.project_account(session, pr.id)
+        return None, (f"*{pr.code}* has no {provider + ' ' if provider else ''}"
+                      "cloud account configured.")
+    own = await cloudaws.project_account(session, pr.id, eff.provider)
     cloned = own is None
     if own is None:
         own = _clone_account(eff, pr.id)

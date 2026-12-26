@@ -166,6 +166,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              // intent -> fact -> finding steps and how they
                              // link. Scoped, beside its coverage summary.
                              'lineage',
+                             // The agent's missions on this project.
+                             'aitasks',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,

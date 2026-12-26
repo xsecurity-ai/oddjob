@@ -20,7 +20,9 @@ an agent reading them is being fed untrusted input all day.
 """
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -37,7 +39,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, logbook, ranking, redact, trafficcrypto
+from .. import assetsearch, dnsrecords, dossier, logbook, ranking, redact, trafficcrypto
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
@@ -48,6 +50,7 @@ from ..models import (
     Credential,
     Event,
     Exploit,
+    Fact,
     Implant,
     Poc,
     PortScanCoverage,
@@ -62,9 +65,10 @@ from ..models import (
     WebAsset,
     target_address_links,
 )
-from ..scopegate import index_for
+from ..scopegate import as_host, index_for, task_hosts
 from ..targetshare import in_project, in_projects
 from ..timeline import record
+from . import writeback
 from .inteltools import LOCAL_INTEL_TOOLS, IntelTools
 from .untrusted import frame
 
@@ -94,6 +98,7 @@ def _rows(items: list[dict], limit: int, total: int) -> dict:
 
 
 MAX_ROWS = 200
+log = logging.getLogger("oddjob.tools")
 
 #: How a caller says "unset this" to a tool whose numeric/boolean
 #: arguments already use None for "not given". `""` is the spelling on
@@ -221,9 +226,124 @@ class Focus:
         return s.strip("[]") in self.names
 
 
+#: Hosts whose record one tool result may carry, and one turn in all.
+RECORDS_PER_CALL = 3
+RECORDS_PER_TURN = 8
+#: Arguments naming a host outright, and ids of rows that hang off one.
+_HOST_ARGS = ("host", "targets", "url")
+_ID_ARGS = {
+    "finding_id": Vuln, "finding_ids": Vuln, "vuln_id": Vuln,
+    "web_id": WebAddress, "web_address_id": WebAddress, "asset_id": WebAsset,
+    "service_id": Service, "poc_id": Poc,
+}
+
+
+def _ids(value) -> list[int]:
+    out = []
+    for v in value if isinstance(value, list) else [value]:
+        if str(v).isdigit() and 0 < int(v) <= 2_147_483_647:
+            out.append(int(v))
+    return out[:50]
+
+
+async def _touched(session, visible, args: dict) -> tuple[set[str], set[int]]:
+    """The host names and target ids one call's arguments point at. Not yet
+    scoped: the caller's query for the targets does that."""
+    words: list[str] = []
+    for key in _HOST_ARGS:
+        value = args.get(key)
+        if isinstance(value, str):
+            words += re.split(r"[\s,]+", value)
+        elif isinstance(value, list):
+            words += [str(v) for v in value]
+    words += task_hosts(_as_args(args.get("args")))
+    ids = set(_ids(args.get("target_id"))) | set(_ids(args.get("target_ids")))
+    for key, model in _ID_ARGS.items():
+        if wanted := _ids(args.get(key)):
+            ids.update(i for i in (await session.execute(
+                select(model.target_id).where(model.id.in_(wanted)))).scalars() if i)
+    if wanted := _ids(args.get("task_id")):
+        stmt = select(AgentTask.args).where(AgentTask.id.in_(wanted))
+        if visible is not None:
+            stmt = stmt.where(AgentTask.project_id.in_(visible))
+        for raw in (await session.execute(stmt)).scalars():
+            words += task_hosts(_as_args(raw))
+    names = dict.fromkeys((as_host(w) or w).lower() for w in words if w)
+    return set(list(names)[:50]), ids
+
+
+def _with_record(tool: Tool, session, visible, tscoped, user, supplied,
+                 touched) -> Tool:
+    """Make the first call that touches a host also return its record.
+
+    The code supplies it, so the model has it whether or not it thought to
+    ask. Once a turn per host: the second copy would only cost tokens.
+    """
+    inner = tool.fn
+
+    @functools.wraps(inner)
+    async def call(**args):
+        with writeback.acting(f"assistant({user.username})"):
+            out = await inner(**args)
+        if not isinstance(out, dict):
+            return out
+        room = min(RECORDS_PER_CALL, RECORDS_PER_TURN - len(supplied))
+        try:
+            names, ids = await _touched(session, visible, args)
+            if not names and not ids:
+                return out
+            found = await dossier.resolve(session, names, tscoped(), limit=50)
+            if ids:
+                found += (await session.execute(select(Target).where(
+                    tscoped(), Target.id.in_(ids),
+                    Target.id.not_in([t.id for t in found]))
+                    .order_by(Target.id).limit(50))).scalars().all()
+            if touched is not None:
+                touched.update(t.id for t in found)
+            rows = [t for t in found if t.id not in supplied][:max(room, 0)]
+            records = {}
+            for t in rows:
+                records[t.host] = await dossier.build(session, t, visible)
+                supplied.add(t.id)
+        except Exception:                                # noqa: BLE001
+            log.warning("record for %s not attached", tool.name, exc_info=True)
+            return {"target_record": "could not be read", **out}
+        # First, so the length cut on a large result does not take it.
+        return {"target_record": records, **out} if records else out
+
+    tool.fn = call
+    return tool
+
+
 def build(session: AsyncSession, project: Project | None, user: User,
           allow_writes: bool, scope_ids: list[int] | None = None,
-          role: str | None = None, focus: Focus | None = None) -> list[Tool]:
+          role: str | None = None, focus: Focus | None = None,
+          supplied: set[int] | None = None,
+          touched: set[int] | None = None) -> list[Tool]:
+    """`_build`, with each tool that touches a host also handing over what
+    is recorded about it (app/dossier.py). `supplied` holds the targets whose
+    record the model already has this turn; `touched` collects every target a
+    call pointed at."""
+    supplied = set() if supplied is None else supplied
+    pid = project.id if project else None
+
+    def tscoped():
+        if pid is not None:
+            return in_project(pid)
+        if scope_ids is None:
+            return sa_true()
+        return in_projects(scope_ids) if scope_ids else sa_false()
+
+    visible = [pid] if pid is not None else scope_ids
+    return [_with_record(t, session, visible, tscoped, user, supplied, touched)
+            for t in _build(session, project, user, allow_writes, scope_ids,
+                            role, focus, supplied)]
+
+
+def _build(session: AsyncSession, project: Project | None, user: User,
+           allow_writes: bool, scope_ids: list[int] | None,
+           role: str | None, focus: Focus | None,
+           supplied: set[int]) -> list[Tool]:
     """Tools for one project, or for everything the user may read.
 
     `project` is the engagement in view; None means the operator is
@@ -594,6 +714,18 @@ def build(session: AsyncSession, project: Project | None, user: User,
             "logbook": await logbook.digest(session, t.id),
         }
 
+    async def target_dossier(host: str, max_chars: int = dossier.MAX_CHARS) -> dict:
+        t = await _target(host) or next(iter(await dossier.resolve(
+            session, [as_host(host) or host.strip()], tscoped(), limit=1)), None)
+        if t is None:
+            return {"error": f"no target {host!r} in scope"}
+        supplied.add(t.id)
+        return {"host": t.host, "record": await dossier.build(
+            session, t, _visible(), max_chars=max_chars)}
+
+    def _visible() -> list[int] | None:
+        return [pid] if pid is not None else scope_ids
+
     async def rank_targets(limit: int = 10, kind: str = "all") -> dict:
         """Which hosts are worth going after first, and WHY.
 
@@ -710,8 +842,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
             rows = [r for r in rows if term in r["slug"].lower()
                     or term in r["name"].lower() or term in r["description"].lower()
                     or any(term in tr.lower() for tr in r["triggers"])]
-        return {"items": rows, "total": len(rows),
-                "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
+        total = len(rows)
+        limit = total if term else skillindex.BROWSE_LIMIT
+        out = {"items": rows[:limit], "total": total,
+               "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
+        if total > limit:
+            out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; narrow "
+                                "with `query` or pass `host` to rank by fingerprint")
+        return out
 
     async def get_skill(slug: str, file: str = "") -> dict:
         """One skill's full methodology body, by slug."""
@@ -774,6 +912,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": "this needs one engagement in view; name the "
                              "project"}
         from .. import factgraph
+        had = (await session.execute(select(Fact).where(
+            Fact.project_id == project.id, Fact.kind == kind.strip().lower(),
+            Fact.subject == subject.strip(), Fact.body == body.strip())
+            .limit(1))).scalars().first()
+        if had is not None:
+            return {"ok": True, "id": had.id, "kind": had.kind,
+                    "subject": had.subject, "note": "already recorded"}
         try:
             f = await factgraph.record(session, project.id, kind, subject, body,
                                        source=f"agent({user.username})")
@@ -977,6 +1122,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return _rows([{"id": v.id, "host": h, "title": v.title, "severity": v.severity,
                        "status": v.status, "port": v.port,
                        "external_id": v.external_id,
+                       "cvss_vector": v.cvss_vector, "cvss_score": v.cvss_score,
+                       "cvss_source": v.cvss_source,
                        "description": (v.description or "")[:1500]}
                       for v, h in rows], MAX_ROWS, total)
 
@@ -1614,13 +1761,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if account is None or account.project_id != project.id:
             return {"error": f"no test account {account_id} in {project.code}",
                     "status": 404}
-        if focus is not None:
-            from ..scopegate import task_hosts
-            if any(not focus.allows(host) for host in task_hosts({"url": account.origin})):
-                return {
-                    "error": "the account origin is outside this target-bound session",
-                    "status": 403,
-                }
+        if focus is not None and any(
+                not focus.allows(host) for host in task_hosts({"url": account.origin})):
+            return {
+                "error": "the account origin is outside this target-bound session",
+                "status": 403,
+            }
         return await _via(renew_session, account_id=account.id, agent_id=agent_id,
                           visit_path=visit_path, user=user, pr=project, session=session)
 
@@ -1640,7 +1786,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
             # A metadata row names an origin, so it is scoped too: a
             # target-bound conversation should not even learn that another
             # application was recorded.
-            from ..scopegate import task_hosts
             got["items"] = [r for r in got["items"]
                             if all(focus.allows(h)
                                    for h in task_hosts({"url": r.get("origin") or ""}))]
@@ -1665,7 +1810,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
                              "queues a Ghost replay; enable writes", "status": 403}
         if focus is not None:
             from ..models import BrowserJob
-            from ..scopegate import task_hosts
             job = await session.get(BrowserJob, int(recording_id))
             if job is None or job.project_id != project.id:
                 return {"error": f"no recording {recording_id} on this engagement",
@@ -1702,7 +1846,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
         out = redact.for_model({**out, "sensitive": redact.sensitive(t.kind, t.args)})
         if t.kind == "browser_replay":
             from ..browserkinds import agent_result, task_note
-            from ..scopegate import task_hosts
             if focus is not None and any(not focus.allows(h) for h in task_hosts(_as_args(t.args))):
                 return {
                     "error": "this browser task is outside this target-bound session",
@@ -2217,6 +2360,14 @@ def build(session: AsyncSession, project: Project | None, user: User,
              _obj({"kinds": {"type": "string"}, "q": {"type": "string"},
                    "limit": {"type": "integer"}}),
              project_timeline),
+        Tool("target_dossier",
+             "Everything recorded about one host in one size-bounded text: log "
+             "book, findings with triage and proof results, services, scan "
+             "tasks, working memory, notes, web and intel. Secrets withheld. "
+             "Read it before doing anything with a host you have not been "
+             "given the record of.",
+             _obj({"host": {"type": "string"},
+                   "max_chars": {"type": "integer"}}, ["host"]), target_dossier),
         Tool("rank_targets",
              "Which hosts are worth going after first — the highest-value "
              "targets, where to start — with the reason for each: findings "
@@ -2452,6 +2603,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if t is None:
             return {"error": f"no target {host!r}"}
         first = note.strip().splitlines()[0] if note.strip() else "note"
+        if (await session.execute(select(Event.id).where(
+                Event.target_id == t.id, Event.kind == "note",
+                Event.detail == note.strip()).limit(1))).first() is not None:
+            return {"ok": True, "host": t.host, "note": "already recorded"}
         await record(session, t.id, "note", first, detail=note.strip(),
                      actor=f"agent({user.username})")
         await session.commit()
@@ -2537,6 +2692,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
         sev = severity.lower()
         if sev not in ("critical", "high", "medium", "low", "info"):
             return {"error": "severity must be one of critical/high/medium/low/info"}
+        had = (await session.execute(select(Vuln.id, Vuln.severity, Vuln.triage).where(
+            Vuln.target_id == t.id,
+            func.lower(Vuln.title) == title[:1000].lower()).limit(1))).first()
+        if had is not None:
+            return {"ok": True, "host": t.host, "finding_id": had.id,
+                    "note": f"already filed ({had.severity}, triage {had.triage}); "
+                            f"nothing added. Use edit_finding to change it."}
         v = Vuln(target_id=t.id, title=title[:1000], severity=sev,
                  description=description or None)
         session.add(v)
@@ -2602,7 +2764,6 @@ def build(session: AsyncSession, project: Project | None, user: User,
             create_pooled_task,
             create_task,
         )
-        from ..scopegate import task_hosts
         if pid is None or project is None:
             return {"error": "tasking needs one engagement in view"}
         kind = (kind or "").strip().lower()
@@ -3240,7 +3401,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def edit_finding(finding_id: int, title: str = "", description: str = "",
                            remediation: str = "", severity: str = "",
-                           status: str = "", external_id: str = "") -> dict:
+                           status: str = "", external_id: str = "",
+                           cvss_vector: str = "") -> dict:
         from ..routers.findings import VulnEdit, edit_vuln
         if (bad := _needs("user")):
             return bad
@@ -3251,7 +3413,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": f"no finding {finding_id} in this engagement"}
         patch = {k: v for k, v in (("title", title), ("description", description),
                                    ("remediation", remediation), ("severity", severity),
-                                   ("status", status), ("external_id", external_id)) if v}
+                                   ("status", status), ("external_id", external_id),
+                                   ("cvss_vector", cvss_vector)) if v}
+        if cvss_vector:
+            from ..schemas import norm_cvss
+            try:
+                norm_cvss(cvss_vector)
+            except ValueError as e:
+                return {"error": str(e)}
+            patch["cvss_suggested"] = True
         if not patch:
             return {"error": "nothing to change"}
         return await _via(edit_vuln, vuln_id=int(finding_id), body=VulnEdit(**patch),
@@ -3572,6 +3742,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
         if not isinstance(payload, dict):
             return {"error": "rows must be a JSON object keyed by kind"}
         payload.setdefault("project", project.code)
+        # A model chose these, whatever the rows say.
+        for row in payload.get("vulns") or []:
+            if isinstance(row, dict):
+                row["cvss_suggested"] = True
         try:
             body = BulkPayload(**payload)
         except Exception as e:                           # noqa: BLE001
@@ -3804,7 +3978,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
              delete_waf_observation, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
-             "status or external_id. `finding_id` is the `id` from "
+             "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
+             "worked out, and it shows as a suggestion until a person saves "
+             "it). `finding_id` is the `id` from "
              "list_findings or get_host. Only the fields given change.",
              _obj({"finding_id": {"type": "integer"},
                    "title": {"type": "string"},
@@ -3813,7 +3989,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "severity": {"type": "string",
                                 "description": "critical|high|medium|low|info"},
                    "status": {"type": "string"},
-                   "external_id": {"type": "string"}}, ["finding_id"]),
+                   "external_id": {"type": "string"},
+                   "cvss_vector": {"type": "string",
+                                   "description": "CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"}},
+                  ["finding_id"]),
              edit_finding, writes=True),
         Tool("triage_findings",
              "Record a verdict on findings by id: needs_investigating, "

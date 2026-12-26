@@ -112,12 +112,28 @@ func OutboundAddress(ctx context.Context, publicURL string) Address {
 		getenv:  os.Getenv,
 	}
 	if publicURL != "" {
-		hc := &http.Client{Timeout: publicIPTimeout}
+		// IPv4 first: a dual-stack host would otherwise answer with its
+		// IPv6 address. A host with no IPv4 still gets an answer.
+		v4 := &http.Client{Timeout: publicIPTimeout, Transport: ipv4Only()}
+		any6 := &http.Client{Timeout: publicIPTimeout}
 		p.public = func(ctx context.Context) (string, error) {
-			return publicIP(ctx, hc, publicURL)
+			if ip, err := publicIP(ctx, v4, publicURL); err == nil && ip != "" {
+				return ip, nil
+			}
+			return publicIP(ctx, any6, publicURL)
 		}
 	}
 	return outboundAddress(ctx, p)
+}
+
+// ipv4Only is the default transport, dialling over IPv4 alone.
+func ipv4Only() *http.Transport {
+	t := &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true}
+	d := &net.Dialer{Timeout: publicIPTimeout}
+	t.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp4", addr)
+	}
+	return t
 }
 
 // outboundAddress is the order, and the reasoning for it:
