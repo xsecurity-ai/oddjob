@@ -456,9 +456,10 @@ async def _refuse_move(session: AsyncSession, acct: CloudAccount,
     old = fleets.config_of(acct)
     new = _provider_fields(acct, body)["config"]
     key = "gcp_project" if acct.provider == "gcp" else "subscription_id"
-    if old.get(key) and new.get(key) != old[key] and await _live_count(session, acct.id):
-        raise HTTPException(409, "terminate this account's Ghosts before changing "
-                                 f"its {key}")
+    if old.get(key) and new.get(key) != old[key] \
+            and await _unterminated_count(session, acct.id):
+        raise HTTPException(409, "terminate this account's Ghosts, failed ones too, "
+                                 f"before changing its {key}")
 
 
 def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
@@ -603,6 +604,19 @@ def _test_detail(res: dict) -> str:
             f"in {res.pop('_region')}: "
             + (f"ok, account {res.get('account')}" if res.get("ok")
                else f"refused ({res.get('error_code')})"))
+
+
+async def _unterminated_count(session: AsyncSession, account_id: int) -> int:
+    """Ghosts that may still have something in the cloud: launching, or with
+    an instance whose termination is not confirmed."""
+    from sqlalchemy import and_, func, or_
+    n = await session.scalar(
+        select(func.count()).select_from(Agent).where(
+            Agent.cloud_account_id == account_id,
+            or_(Agent.cloud_state == "provisioning",
+                and_(Agent.cloud_instance_id.is_not(None),
+                     func.coalesce(Agent.cloud_state, "") != "terminated"))))
+    return int(n or 0)
 
 
 async def _live_count(session: AsyncSession, account_id: int) -> int:

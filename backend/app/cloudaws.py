@@ -1712,7 +1712,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
     notes: list[str] = []
     subnet_id = account.subnet_id if home else None
     sg_id = account.security_group_id if home else None
-    if not sg_id:
+    if not sg_id or getattr(fleet, "extra_security_group", False):
         # The decoy port is per-Ghost (`Agent.welcome_port`, default 9443,
         # already in GHOST_INBOUND_PORTS); open this Ghost's if it was moved.
         want = set(GHOST_INBOUND_PORTS)
@@ -1720,11 +1720,11 @@ async def _provision_one(session: AsyncSession, pr: Project,
             want.add(int(agent.welcome_port))
         want_ports = tuple(sorted(want))
         try:
-            sg_id = await asyncio.to_thread(
+            made = await asyncio.to_thread(
                 fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
+            sg_id = sg_id or made
         except Exception as e:   # noqa: BLE001 — provider errors are opaque
             notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
-            sg_id = None
     try:
         quota_note = await asyncio.to_thread(fleet.ensure_eip_quota)
     except Exception as e:      # noqa: BLE001 — never worth failing a launch
@@ -1741,6 +1741,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
     except Exception as e:       # noqa: BLE001 — provider errors are opaque
         agent.cloud_state = "error"
         agent.cloud_note = f"launch failed: {e}"[:500]
+        # Set only when the instance may exist despite the failure.
+        agent.cloud_instance_id = getattr(e, "instance_id", None)
         return agent
     # Recorded the moment it exists: whatever happens next, the row
     # names the instance, so it can be found and terminated.
@@ -1868,6 +1870,8 @@ async def cycle_ip(session: AsyncSession, agent: Agent, account: CloudAccount,
     invalidate_regions(account.id)
     async with region_lock(account.id, agent.cloud_region or account.region):
         await session.refresh(agent)
+        if agent.cloud_state in ("terminating", "terminated"):
+            raise CloudError("this Ghost's instance was terminated meanwhile")
         try:
             res = await asyncio.to_thread(
                 fleet.reassociate, agent.cloud_instance_id,
@@ -1929,6 +1933,18 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
         return
     fleet = fleet or await asyncio.to_thread(
         fleet_for, account, agent.cloud_region)
+    if account.provider in (None, "aws"):
+        await _terminate(session, agent, account, fleet)
+        return
+    # The other clouds' cycles run for minutes, detached from the loop: wait
+    # for one in progress, so it cannot mark a terminated Ghost running.
+    async with region_lock(account.id, agent.cloud_region or account.region):
+        await session.refresh(agent)
+        await _terminate(session, agent, account, fleet)
+
+
+async def _terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
+                     fleet: AwsFleet) -> None:
     agent.cloud_state = "terminating"
     await session.commit()
     invalidate_regions(account.id)
@@ -1958,6 +1974,66 @@ async def terminate(session: AsyncSession, agent: Agent, account: CloudAccount,
     # not kept waiting on it. It writes nothing to the database: an
     # interface it cannot delete is tagged, and the sweep collects it.
     _spawn(_eni_followup(fleet, iid, enis))
+
+
+#: Ghosts whose scheduled cycle is running on its own, and how many may.
+_cycling: set[int] = set()
+DETACHED_CYCLES = 8
+
+
+def oldest_due_first(pairs: list[tuple[CloudAccount, Agent]]) -> list:
+    """Longest-waiting first, across accounts, so that a pass that runs out
+    of time does not starve the same accounts every time."""
+    def last(pair) -> datetime:
+        a = pair[1]
+        seen = [t if t.tzinfo else t.replace(tzinfo=UTC)
+                for t in (a.cloud_ip_cycled_at, a.cloud_cycle_failed_at) if t]
+        return max(seen, default=datetime.min.replace(tzinfo=UTC))
+    return sorted(pairs, key=last)
+
+
+def start_cycle(agent_id: int, account_id: int) -> bool:
+    """Cycle a Ghost in a task of its own, which no sweep timeout cancels
+    half-way (an Azure operation can take minutes)."""
+    if agent_id in _cycling or len(_cycling) >= DETACHED_CYCLES:
+        return False
+    _cycling.add(agent_id)
+    _spawn(_detached_cycle(agent_id, account_id))
+    return True
+
+
+async def _detached_cycle(agent_id: int, account_id: int) -> None:
+    from .db import SessionLocal
+    from .events import broker
+    from .models import Project
+    try:
+        async with SessionLocal() as s:
+            agent = await s.get(Agent, agent_id)
+            account = await s.get(CloudAccount, account_id)
+            if agent is None or account is None or agent.cloud_state != "running":
+                return
+            ip = await cycle_ip(s, agent, account)
+            pr = await s.get(Project, agent.project_id)
+            await broker.publish("agents", action="update",
+                                 project=pr.code if pr else None)
+            log.info("cloud: rotated %s -> %s", agent.name, ip)
+    except Exception as e:          # noqa: BLE001 -- nobody awaits this
+        log.warning("cloud: rotate of agent %s failed: %s", agent_id, e)
+    finally:
+        _cycling.discard(agent_id)
+
+
+async def recover_interrupted_cycles(session: AsyncSession) -> int:
+    """At startup: a restart mid-cycle leaves a Ghost "cycling", which no
+    scheduled pass selects. AWS is left as it always was."""
+    from sqlalchemy import update
+    res = await session.execute(update(Agent).where(
+        Agent.cloud_state == "cycling",
+        Agent.cloud_provider.is_not(None), Agent.cloud_provider != "aws").values(
+        cloud_state="running",
+        cloud_note="an IP cycle was interrupted; the next one will redo it"))
+    await session.commit()
+    return res.rowcount
 
 
 #: Post-terminate ENI checks still running. Held so the event loop does

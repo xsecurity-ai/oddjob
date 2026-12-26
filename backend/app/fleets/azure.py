@@ -28,6 +28,7 @@ from .base import (
     CloudApiError,
     Fleet,
     Http,
+    LaunchUncertain,
     cached_token,
     log,
     name_slug,
@@ -413,14 +414,21 @@ class AzureFleet(Fleet):
                     "networkProfile": {"networkInterfaces": [{
                         "id": nic_url,
                         "properties": {"deleteOption": "Delete"}}]}}})
-        except Exception:
-            for step in (lambda: self._delete(self._url("virtualMachines", vm)),
-                         lambda: self._delete(nic_url),
-                         lambda: self.release(ip_name)):
+        except Exception as why:
+            left = False
+            for i, step in enumerate((
+                    lambda: self._delete(self._url("virtualMachines", vm)),
+                    lambda: self._delete(nic_url),
+                    lambda: self.release(ip_name))):
                 try:
                     step()
                 except CloudApiError as e:
+                    left = left or i == 0
                     log.warning("cleanup after failed launch of %s: %s", vm, e)
+            if left:
+                raise LaunchUncertain(
+                    f"{why}; VM {vm} could not be removed: kill this Ghost to "
+                    f"terminate it", vm) from why
             raise
         return vm
 

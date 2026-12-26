@@ -38,6 +38,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DELETE FROM cloud_accounts WHERE provider <> 'aws'")
+    # Their rows stay (ON DELETE SET NULL); their ids do not fit VARCHAR(32).
+    op.execute("UPDATE agents SET cloud_instance_id = NULL, cloud_eip_alloc_id = NULL "
+               "WHERE cloud_provider <> 'aws'")
     for table, column, old, new, nullable in _WIDER:
         op.alter_column(table, column, existing_type=sa.String(new),
                         type_=sa.String(old), existing_nullable=nullable)

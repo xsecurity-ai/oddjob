@@ -524,6 +524,7 @@ for p in CODE:
     asyncio.run(lifecycle(p))
 
 # =====================================================================
+# =====================================================================
 print("\n== inbound is no wider than the AWS group ==")
 PORTS = set(cloudaws.GHOST_INBOUND_PORTS)
 fw = next(iter(DO.firewalls.values()))
@@ -711,6 +712,105 @@ async def scaling():
         await s.delete(site)
         await s.commit()
 
+
+print("\n== review fixes ==")
+
+
+async def extra_tag_and_uncertain_launch():
+    async with SessionLocal() as s:
+        pr, acct = await load(s, "MC-GCP", "gcp")
+        acct.security_group_id = "operator-extra"
+        await s.commit()
+        GCP.firewalls.clear()
+        a = (await cloudaws.provision(
+            s, pr, acct, 1, server_url="https://oddjob.acme.example"))[0]
+        check("gcp: an extra network tag still gets Oddjob's inbound rule",
+              len(GCP.firewalls) == 1 and "operator-extra" in
+              GCP.bodies[-1]["tags"]["items"], str(a.cloud_note))
+        await cloudaws.terminate(s, a, acct)
+        acct.security_group_id = None
+        await s.commit()
+
+        g = fleets.build("gcp", GCP_KEY, None, {}, "us-central1")
+        polled = []
+
+        def slow(request):
+            path = request.url.path
+            if request.method == "POST" and path.endswith("/instances"):
+                return reply(200, {"status": "RUNNING", "selfLink":
+                                   "https://compute.googleapis.com/compute/v1/op/1"})
+            if path.endswith("/op/1"):
+                polled.append(request.method)
+                if polled and slow.broken:
+                    return reply(503, {"error": {"message": "unavailable"}})
+                return reply(200, {"status": "DONE"})
+            return route(request)
+
+        base.TRANSPORT = httpx.MockTransport(slow)
+        args = {"ami": "img", "instance_type": "e2-medium", "user_data": "",
+                "name": "slow", "subnet_id": None, "security_group_id": None,
+                "key_name": None}
+        slow.broken = False
+        got = g.launch(**args)
+        check("gcp: an operation is polled with GET, never .../wait",
+              polled == ["GET"] and got == "us-central1-a/slow", str(polled))
+        slow.broken = True
+        a = (await cloudaws.provision(
+            s, pr, acct, 1, server_url="https://oddjob.acme.example"))[0]
+        check("gcp: a launch that cannot be confirmed keeps the instance id",
+              a.cloud_state == "error" and (a.cloud_instance_id or "").startswith(
+                  "us-central1-a/"), str((a.cloud_instance_id, a.cloud_note)))
+        base.TRANSPORT = httpx.MockTransport(route)
+        st, out = call("/api/ghosts/cloud?project=MC-GCP&provider=gcp", "PUT",
+                       {"gcp_project": "other-project",
+                        "server_url": "https://oddjob.acme.example"}, token=admin)
+        check("gcp: the project cannot move while a failed Ghost has an instance",
+              st == 409, str(out))
+        await cloudaws.terminate(s, a, acct)
+        await cloudaws.drain_followups()
+
+
+async def detached_rotation():
+    async with SessionLocal() as s:
+        pr, acct = await load(s, "MC-AZ", "azure")
+        a = (await cloudaws.provision(
+            s, pr, acct, 1, server_url="https://oddjob.acme.example"))[0]
+        before = a.outbound_ip
+        check("a scheduled cycle starts once",
+              cloudaws.start_cycle(a.id, acct.id)
+              and not cloudaws.start_cycle(a.id, acct.id))
+        await cloudaws.drain_followups()
+        await s.refresh(a)
+        check("...and completes on its own", a.cloud_state == "running"
+              and a.outbound_ip != before, str(a.cloud_note))
+        a.cloud_state = "cycling"
+        await s.commit()
+        n = await cloudaws.recover_interrupted_cycles(s)
+        await s.refresh(a)
+        check("a cycle interrupted by a restart is made schedulable again",
+              n == 1 and a.cloud_state == "running")
+        await cloudaws.terminate(s, a, acct)
+        await cloudaws.drain_followups()
+
+
+async def slack_provider():
+    from types import SimpleNamespace
+
+    from app import slackcmd
+    async with SessionLocal() as s:
+        pr, _ = await load(s, "MC-GCP", "gcp")
+        authz = SimpleNamespace(project=pr, role="admin", user=None)
+        got = await slackcmd._cmd_get_ghosts(s, authz, "autoscale_detail gcp", {}, "")
+        check("slack: a cloud can be named", "*Provider:* gcp" in got, got)
+        got = await slackcmd._cmd_get_ghosts(s, authz, "autoscale_detail azure", {}, "")
+        check("slack: an unconfigured one says so", "no azure cloud account" in got, got)
+
+
+asyncio.run(extra_tag_and_uncertain_launch())
+asyncio.run(detached_rotation())
+asyncio.run(slack_provider())
+check("gcp: two-digit region suffixes are accepted",
+      bool(__import__("re").match(fleets.PROVIDERS["gcp"].region_re, "europe-west12")))
 
 asyncio.run(scaling())
 print(f"\n{ok} passed, {fail} failed")
