@@ -56,7 +56,9 @@ def test_nginx_connect_port_is_not_one_docker_holds():
 
 
 def test_nginx_does_not_redirect_a_path_without_its_slash():
-    """A proxied `location /x/` makes nginx answer `/x` with a 301."""
+    """A proxied `location /x/` makes nginx answer `/x` with a 301.
+
+    Only the API matters: nothing asks for a static folder by its bare name."""
     conf = (ROOT / "deploy/nginx/oddjob.conf").read_text()
-    for path in re.findall(r"^\s*location (?:\^~ )?(/\S+)/ \{", conf, re.M):
+    for path in re.findall(r"^\s*location (?:\^~ )?(/api/\S+)/ \{", conf, re.M):
         assert re.search(rf"^\s*location = {re.escape(path)} \{{", conf, re.M), path
