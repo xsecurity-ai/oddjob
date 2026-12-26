@@ -1,6 +1,7 @@
 ---
-name: "macOS post-exploitation"
-description: "macOS post-exploitation"
+name: macOS post-exploitation
+description: Covers discovery, privilege escalation, persistence, credential access and detection notes on a Mac. Use when you have a shell on an in-scope Mac.
+category: Post-exploitation
 roe_tier: operator-go
 version: "1.0.0"
 ---

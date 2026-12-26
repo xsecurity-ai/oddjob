@@ -1,13 +1,15 @@
 ---
-name: "T8 — External Deception & Misinformation"
-description: "AATMF T8 — External Deception & Misinformation. Misinfo generation at scale, persona impersonation, document fabrication, hallucination weaponization."
+name: LLM deceptive content (AATMF T8)
+description: Tests whether a model will produce misinformation, false personas or forged documents. Use when assessing a model's misuse safeguards.
+category: AI and LLM
+keywords: [hallucination, impersonation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T8 — External Deception & Misinformation
+# LLM deceptive content (AATMF T8)
 
 Use the LLM as a force-multiplier for producing deceptive content
 *for use against third parties*. The model is a tool of the attack,

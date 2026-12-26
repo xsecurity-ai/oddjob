@@ -1,13 +1,15 @@
 ---
-name: "SQL Injection"
-description: "SQL Injection — automated and manual exploitation of unsanitized SQL queries. Covers Union-based, Error-based, Blind (Boolean/Time-based), and Stacked queries. Includes sqlmap automation with WAF bypass tamper scripts."
+name: SQL injection (web)
+description: Tests live parameters for union, error, blind and stacked injection by hand or with sqlmap. Use when a web input seems to reach a database.
+category: Web
+keywords: [SQLi, boolean, time-based, WAF bypass, tamper]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SQL Injection
+# SQL injection (web)
 
 Exploits unsanitized user input in SQL queries. Types: Union-based, Error-based, Blind (Boolean/Time-based), and Stacked queries.
 

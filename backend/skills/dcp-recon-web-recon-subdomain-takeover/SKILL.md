@@ -1,13 +1,15 @@
 ---
-name: "Subdomain Takeover (Dangling DNS / CNAME)"
-description: "Subdomain takeover via dangling DNS/CNAME — GitHub Pages, Heroku, Azure, Fastly, Shopify, Netlify, Surge, Tumblr, Beanstalk, Zendesk, etc."
+name: Subdomain takeover
+description: Finds DNS records that point at unclaimed services such as GitHub Pages, Heroku or Azure. Use when a CNAME leads to a missing tenant.
+category: Reconnaissance
+keywords: [dangling DNS, Fastly, Shopify, Netlify, Surge, Tumblr, Beanstalk, Zendesk]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Subdomain Takeover (Dangling DNS / CNAME)
+# Subdomain takeover
 
 A subdomain CNAMEs to a SaaS provider (GitHub Pages, Heroku, S3, etc.) but the underlying tenant has been deleted, expired, or never claimed. Whoever registers the orphaned tenant name controls a trusted `*.<TARGET>` origin. Severity is almost always **High → Critical** because the attacker inherits the parent domain's cookie scope, CORS allowlist, OAuth `redirect_uri` whitelist, CSP `*.<TARGET>` allowance, and reputation.
 

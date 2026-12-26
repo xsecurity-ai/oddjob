@@ -1,0 +1,179 @@
+# Agentic usage
+
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
+| **AI** | **Agentic usage** · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
+Oddjob has its own agent. It answers questions from the engagement's data and,
+if you allow it, changes data and tests targets. Nothing here works until you
+[choose a model provider](#choose-a-model-provider). To use your own agent
+instead, see [MCP](mcp.md).
+
+| You want | Use | It starts when |
+|---|---|---|
+| An answer, or one task done | [Chat](#chat), in the app or [Slack](reference-agent.md#answering-in-slack) | you ask |
+| A goal worked on unattended | [A mission](#missions) | someone starts one |
+| Each host tested after its scans | [Agentic testing sessions](#agentic-testing-sessions) | a standing order is on |
+| Remediation, CVSS vectors and vendors filled in | Background workers, in Site Config | a finding or product lacks one |
+| A plan across the top hosts | [Skills and campaigns](#skills-and-campaigns) | you ask |
+
+Everything is under **AI** in the sidebar: Tasks, Sessions, Waiting Approvals,
+Investigator (how each finding came about), Coverage (what has not been looked
+at), Chat, Skills and Tools.
+
+## Choose a model provider
+
+**Site Config → Agent.** A project can override it, with failover profiles if you
+like.
+
+| Provider | Default model | Notes |
+|---|---|---|
+| `anthropic` | `claude-sonnet-5-5` | Takes an API key (`sk-ant-api…`) or an OAuth token (`sk-ant-oat…`). |
+| `openai` | `gpt-4o` | |
+| `local` | `qwen3` at `http://localhost:11434/v1` | Any server with the OpenAI chat API, such as Ollama, vLLM or LM Studio. Engagement data stays on your network. |
+
+For a local model:
+
+- the Oddjob **server** makes the request. Inside Docker, `localhost` is the
+  container, so use the host's address;
+- choose a model that supports tool calls. Without them it can talk but not look
+  anything up.
+
+A cheaper or stronger model can be set for each kind of work:
+`agent.model.triage`, `.remediation`, `.poc`, `.planning` and `.validation`.
+
+## Decide what it may do
+
+| Setting | Default | |
+|---|---|---|
+| **Let the agent change data** (`agent.allow_writes`) | off | Off, it is not even shown the tools that write. |
+| `agent.max_steps` | `12` | Tool calls for each message. |
+| `agent.task_token_budget`, `agent.run_token_budget` and the `_turn_` pair | `0` | Spending limits. `0` is none. |
+| `agent.auto_remediation`, `agent.auto_cvss`, `agent.auto_vendor` | on | The background workers. They run as soon as a provider is set. |
+
+These always hold:
+
+- The agent acts with **your** role. A read-only user cannot write through it.
+- The project is fixed by where you ask. No tool can name another one.
+- Every task it queues passes the same scope and rules-of-engagement checks as
+  yours.
+- It cannot queue `shell` or `install` tasks.
+- Captured credentials are not sent to the model. The exception is a secret
+  attached to a finding, which the agent can read for a caller with the `user`
+  role. Each read is audited.
+- What a target says is marked as untrusted data, not as instructions.
+
+### Approval rules
+
+A rule holds matching actions until a person decides. Rules match a string, a
+regular expression or the start of an argument list, for a project or the whole
+site. `require` asks for approval; `deny` refuses. Manage them with
+`/api/approval-rules` (project admins), and decide under **AI → Waiting
+Approvals**. Turbo mode approves the `require` rules for one conversation, never
+the `deny` ones.
+
+## Chat
+
+Ask from the panel in the header or **AI → Chat**. Every tool call can be
+expanded, so you can check what an answer rests on. With writes on, you can ask
+for scans:
+
+```text
+run httpx over everything we have not scanned yet
+nuclei the web hosts, through tokyo-01
+```
+
+It first shows the plan: hosts, count, and what scope refused. It queues nothing
+until you confirm. It creates one task per host.
+
+Each target also has one lasting session. Open it from the target, and the next
+person carries on where you stopped.
+
+## Missions
+
+A mission is a goal the agent works at by itself, in its own thread. It runs until
+it is done, stopped or out of budget. Start one from the Chat page or
+`POST /api/agent/missions`. A project can have one at a time.
+
+| Limit | Default | Most |
+|---|---|---|
+| Turns | 10 | 50 |
+| Minutes | 120 | 1,440 |
+| Tokens | 500,000 | 5,000,000 |
+
+A mission may do less than a chat. It queues discovery scans only, with hosts and
+ports and nothing else, so no plain `nmap` and no nuclei. It cannot sign in to
+anything, replay requests, run proofs or read captured traffic, and it pauses when
+an action needs approval.
+
+## Agentic testing sessions
+
+Turn on **Standing orders → Agentic testing** (`agentic_testing`). When a host's
+port scan, and for a web host its web and nuclei scans, are finished, Oddjob opens
+a session that tests that host further.
+
+- Starting a session waits for approval. So do hand-written requests, nuclei and
+  fuzzing.
+- **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
+  does not widen scope, rules, deny rules or budgets, and a host shared with
+  another project still asks.
+- Everything goes out through a Ghost. With none online, the session waits.
+- There is one session for each host and port scan, and two run at a time in a
+  project. Each may take 20 turns, 240 minutes and 500,000 tokens.
+- nuclei runs leave out templates that try logins or overload a service.
+
+A grey robot icon beside a target's session icon, on **Targets**, and to the
+left of the host column on **Services**, starts one by hand instead of
+waiting for the standing order: the Targets icon on everything known about
+the whole host, the Services icon confined to that one service. A manual
+start goes through the same approval gate as an automatic one, and the icon
+lights up and opens the running or queued session instead of starting a
+second one while its scope -- the whole host, or that one service -- already
+has one open. If a host or service's session ends before it does much, the
+standing order's own retry (and the next manual start on that scope) takes
+over the same scan generation and stays confined to the scope that session
+was: a retry of a service-scoped session never widens to the whole host.
+
+Routes and roles are in the
+[reference](reference-agent.md#agentic-testing-sessions).
+
+## Skills and campaigns
+
+A skill is a Markdown playbook that the agent loads when it applies, such as how
+to test one product. Over 300 ship in `backend/skills/<name>/SKILL.md`. **AI →
+Skills** lists them. Site admins can add their own and choose whether the built-in
+agent, MCP clients or both can use each one.
+
+A skill may name `triggers`, which match it to a host, the `ghost_tasks` it wants,
+and a `roe_tier`: `recon`, `active` or `operator-go`. The last is never run
+without a person.
+
+A campaign matches skills to the highest-ranked hosts:
+
+| Step | Tool | Does |
+|---|---|---|
+| Plan | `plan_campaign` | Shows what would run. Queues nothing. |
+| Run | `run_campaign` | Queues the part that needs no confirmation. |
+| Confirm | `confirm_campaign` | Queues the items you approve. |
+
+## When something does not happen
+
+| Symptom | Look at |
+|---|---|
+| "No provider" or an authentication error | **Site Config → Agent**: the provider, and the token for that provider |
+| It answers but never looks anything up | The model does not support tool calls |
+| It says it cannot change data | `agent.allow_writes`, then your role on the project |
+| A session or mission is stuck | **AI → Waiting Approvals**, then whether a Ghost is online |
+| It stopped halfway | `agent.max_steps` and the budgets |
+
+**AI → Tasks** shows what is running. **AI → Chat → Usage** lists every model call
+and its tokens. The text of calls is kept for 30 days: see
+[what each model call said](reference-agent.md#what-each-model-call-said).

@@ -81,8 +81,7 @@ export function DataTable({
   /** Master-detail. Supplying this adds a chevron gutter, and the
    *  result is rendered UNDER the row across every column.
    *
-   *  The grid did not do this for a long time and CLAUDE.md said so;
-   *  the two Vulns rollups are what made it worth having, because
+   *  The grid did not do this for a long time; the two Vulns rollups are what made it worth having, because
    *  "the same style table" and "expands" were both the requirement
    *  and a hand-rolled list beside the real tables is neither. */
   renderDetail?: (row: any) => ReactNode
@@ -131,7 +130,7 @@ export function DataTable({
   // alone and expects the chevron to open the row, which is what the prop's
   // documentation promises. Without this fallback the chevron's `onExpand`
   // was undefined and `expanded` was always null, so clicking it did
-  // nothing (the AI Investigator's walkable detail never opened). A
+  // nothing (the Lineage page's walkable detail never opened). A
   // controlled caller that passes both `expanded` and `onExpand` still wins.
   const [ownExpanded, setOwnExpanded] = useState<string | null>(null)
   const effExpanded = onExpand ? (expanded ?? null) : ownExpanded

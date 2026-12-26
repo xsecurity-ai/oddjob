@@ -1,13 +1,15 @@
 ---
-name: "Coverage-Guided Fuzzing Playbook"
-description: "Coverage-guided fuzzing methodology for compiled binaries and libraries: target scoping, fuzzer selection (AFL++/libFuzzer/Honggfuzz), harness skeleton, ASan+UBSan flags, corpus curation, crash triage and minimization (afl-tmin/minimize_corpus), exploitability rubric. Outputs corpora and crashes to ./. Triggers on: 'fuzz', 'fuzzing', 'AFL', 'libFuzzer', 'harness', 'crash triage', 'coverage-guided', 'afl-tmin', 'sanitizer', 'corpus'."
+name: Coverage-guided fuzzing
+description: Builds a harness, runs AFL++ or libFuzzer with sanitizers, and triages the crashes. Use when a parser or library takes complex input.
+category: Reverse engineering
+keywords: [Honggfuzz, ASan, UBSan, afl-tmin, corpus, crash triage]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Coverage-Guided Fuzzing Playbook
+# Coverage-guided fuzzing
 
 Find memory-corruption and logic bugs by systematically mutating inputs
 while tracking code coverage. Works on parsers, network protocol

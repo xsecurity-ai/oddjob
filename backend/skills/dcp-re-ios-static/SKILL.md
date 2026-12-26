@@ -1,13 +1,15 @@
 ---
-name: "iOS IPA Static Analysis"
-description: "iOS IPA static analysis — class-dump-z / class-dump-ng, Hopper / IDA / Ghidra for Mach-O ARM64, Objective-C runtime introspection, Swift demangling, App Transport Security check, plist analysis, embedded provisioning profile parse. For dynamic Frida/Objection see mobile/SKILL.md."
+name: iOS app static review
+description: Unpacks an IPA and reads class metadata, plist settings, secrets, endpoints and URL handlers. Use when you have an IPA but no jailbroken device.
+category: Reverse engineering
+keywords: [class-dump, Hopper, IDA, Ghidra, Mach-O, ARM64, Objective-C, Swift, App Transport Security]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# iOS IPA Static Analysis
+# iOS app static review
 
 ## Acquire the IPA
 

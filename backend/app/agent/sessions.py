@@ -21,15 +21,21 @@ imported; no standing order still owes it one; and the last one finished
 appear. Cancelled tasks count for nothing either way.
 
 **Scan generation**: the id of the newest finished port scan. One session per
-target per generation, ever, so a session's own findings cannot start the
-next one; a deliberate re-scan can.
+target per generation, so a session's own findings cannot start the next one;
+a deliberate re-scan can. A session that ended before it had done much does
+not use its generation up (`unfinished`): one that ran out of budget or kept
+failing is tried once more, and one that was stopped because agentic testing
+or the engagement was switched off gets a new session when it is on again. One
+a person stopped stays stopped.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -51,13 +57,14 @@ from ..models import (
     TargetAddress,
     TargetShare,
     User,
+    Vuln,
     WebAddress,
     target_address_links,
 )
 from ..scopegate import index_for
 from ..security import effective_role
 from ..webtargets import web_service_clause
-from . import gate, missionctx
+from . import gate, missionctx, turnbudget
 
 log = logging.getLogger("oddjob.sessions")
 
@@ -71,9 +78,18 @@ OCCUPYING = ("running", "waiting")
 #: Pacing, per project.
 MAX_RUNNING = 2
 MAX_OPEN = 50
+#: With automatic approval, how many the standing order keeps started or in
+#: line; the next is opened as one finishes. Without it a person decides, and
+#: may want to decide many together, so only MAX_OPEN applies.
+WINDOW = 10
 MAX_TURNS = 20
 MAX_MINUTES = 240
-MAX_TOKENS = 500_000
+#: Every turn's full share, so that a session is ended by its turns or by
+#: being finished, not by its tokens. Still a ceiling.
+MAX_TOKENS = MAX_TURNS * turnbudget.TURN_TOKENS
+#: What an approved session says until it has a place. The API adds which
+#: place in line it has.
+IN_LINE = "approved; waiting for its turn to start"
 SETTLE = timedelta(minutes=2)
 
 PORT_KINDS = frozenset({"nmap", "masscan", "portscan"})
@@ -85,12 +101,23 @@ CHECK_KINDS = PORT_KINDS | WEB_SCAN_KINDS | NUCLEI_KINDS | frozenset({
 })
 _IN_FLIGHT = ("queued", "claimed", "running")
 
-#: The tools a session has beyond (or short of) a mission's. `web_research`
-#: sends the host's details to a third party from the server, and nothing a
-#: session does may leave that way.
-NOT_READ = frozenset({"web_research"})
-EXTRA_READ = frozenset({"get_web_packet"})
-EXTRA_WRITE = frozenset({"replay_request"})
+#: The tools of a session: what testing one host takes. Every schema is sent
+#: with every model call, so what is about the whole estate is left out.
+#: `web_research` must stay out: it sends the host's details to a third party
+#: from the server, and nothing a session does may leave that way.
+READ = frozenset({
+    "get_host", "target_dossier", "host_timeline", "list_web_addresses",
+    "list_web_urls", "get_web_packet", "list_findings", "get_finding",
+    "list_pocs", "get_waf_observations", "list_logbook", "logbook_check",
+    "read_facts", "service_leads", "exploit_leads", "search_exploits",
+    "get_cve", "list_known_software", "get_software_intel", "list_skills",
+    "get_skill", "list_ghost", "ghost_task_kinds", "ghost_task_status",
+})
+WRITE = frozenset({
+    "task_ghost", "run_skill", "replay_request", "record_fact", "add_note",
+    "add_finding", "add_logbook_entry", "add_exploration_step",
+    "add_waf_observation",
+})
 
 def session_on(host: str, service: str | None = None) -> str:
     """The system-prompt reminder a turn is given: ONE host, or with
@@ -112,6 +139,8 @@ them; a held call is run for you once approved, so do not repeat it, and if it
 is denied do not attempt it another way. Never guess, spray or try default
 passwords, never try to deny service, and change or delete nothing. Record
 findings with the least intrusive evidence that shows them, and what you tried.{confine}
+Tool results are shortened once you have worked from them and between turns, so
+record what matters (`record_fact`, `add_logbook_entry`) when you learn it.
 When the goal is met or nothing more can be done, call `mission_complete`.""")
 
 
@@ -249,10 +278,16 @@ async def ready(session: AsyncSession, pr: Project,
                 .where(TargetAddress.project_id == pr.id))).all():
             addresses.setdefault(tid, set()).add(address)
     web = await _web_targets(session, pr.id)
+    # Host-wide only: a service-scoped session (manual-only, never this
+    # standing order's own) neither uses a generation up here nor is ever
+    # retried by it -- its scope is its own, exactly as `going` treats it.
     done = set((await session.execute(
         select(AgentMission.target_id, AgentMission.scan_gen)
         .where(AgentMission.project_id == pr.id,
-               AgentMission.kind == "session"))).all())
+               AgentMission.kind == "session",
+               AgentMission.service_id.is_(None)))).all())
+    again = await unfinished(session, pr.id)
+    done -= {(tid, e.scan_gen) for (tid, sid), e in again.items() if sid is None}
     going = {(tid, sid) for tid, sid in (await session.execute(
         select(AgentMission.target_id, AgentMission.service_id).where(
             AgentMission.project_id == pr.id, AgentMission.kind == "session",
@@ -306,7 +341,85 @@ async def ready(session: AsyncSession, pr: Project,
             if (host in names_of and not held.blocks(c.kind, str(aimed))
                     and automation.cleared(snap.scope, c.kind, str(aimed))):
                 owed.add(names_of[host])
-    return [row for row in out if row[0] not in owed][:limit]
+    out = [row for row in out if row[0] not in owed]
+    # A host that has had a (host-wide) try waits for those that have had
+    # none.
+    out.sort(key=lambda row: (row[0], None) in again
+             and again[(row[0], None)].turns_used > 0)
+    return out[:limit]
+
+
+# ------------------------------------------------- ended before it did much
+#: The ends that say nothing about the session itself (`stop_reason` and the
+#: switch in routers/projects.py). Told from the text because sessions that
+#: ended before this was asked have nothing else. A person's stop reads
+#: "stopped by NAME" and is not one of them.
+_WITHDRAWN = re.compile(
+    r"agentic testing was switched off|the engagement is not active"
+    r"|the engagement's authorisation has ended"
+    r"|whoever it acts for no longer has the user role"
+    r"|\S+ is no longer in scope$")
+
+
+def withdrawn(status: str, reason: str | None) -> bool:
+    return status == "stopped" and _WITHDRAWN.match(reason or "") is not None
+
+
+def incomplete(status: str, reason: str | None, turns: int, max_turns: int,
+               findings: int) -> bool:
+    """Whether a session ended with so little done that its host must not
+    count as tested: under half its turns, and nothing found."""
+    return ((status in ("exhausted", "failed") or withdrawn(status, reason))
+            and turns * 2 < max_turns and not findings)
+
+
+class Ended(NamedTuple):
+    id: int
+    target_id: int | None
+    service_id: int | None
+    scan_gen: int | None
+    status: str
+    reason: str | None
+    turns_used: int
+    max_turns: int
+    retry_of_id: int | None
+
+
+async def unfinished(session: AsyncSession,
+                     project_id: int) -> dict[tuple[int, int | None], Ended]:
+    """The (host, service) scopes whose scan generation still owes them a
+    session, keyed as `ready`'s `going` is, and the session that left it so.
+    `_open` hands the generation on to the next. Only `propose`'s own
+    host-wide automatic retries consult this -- a service-scoped session
+    asked for by hand never does, by the same design as `going`: its scope
+    is its own, not folded into its host's."""
+    found = dict((await session.execute(
+        select(Vuln.mission_id, func.count(Vuln.id))
+        .join(AgentMission, AgentMission.id == Vuln.mission_id)
+        .where(AgentMission.project_id == project_id)
+        .group_by(Vuln.mission_id))).all())
+    out: dict[tuple[int, int | None], Ended] = {}
+    for row in (await session.execute(
+            select(*(getattr(AgentMission, f) for f in Ended._fields))
+            .where(AgentMission.project_id == project_id,
+                   AgentMission.kind == "session",
+                   AgentMission.target_id.is_not(None))
+            .order_by(AgentMission.id))).all():
+        e = Ended(*row)
+        scope = (e.target_id, e.service_id)
+        little = incomplete(e.status, e.reason, e.turns_used, e.max_turns,
+                            found.get(e.id, 0))
+        called_off = little and withdrawn(e.status, e.reason)
+        if e.scan_gen is None:
+            # Asked for by hand, or replaced already. Unless it was called
+            # off too, it was this scope's second try.
+            if not called_off:
+                out.pop(scope, None)
+        elif called_off or (little and e.retry_of_id is None):
+            out[scope] = e
+        else:
+            out.pop(scope, None)
+    return out
 
 
 # ------------------------------------------------------- start and finish
@@ -369,24 +482,37 @@ async def propose(session: AsyncSession, pr: Project, snapshot=None) -> int:
         select(func.count(AgentMission.id)).where(
             AgentMission.project_id == pid, AgentMission.kind == "session",
             AgentMission.status.in_(OPEN)))).scalar_one()
-    if open_now >= MAX_OPEN:
+    room = MAX_OPEN - open_now
+    if pr.agentic_auto_approve:
+        room = min(room, WINDOW - (await session.execute(
+            select(func.count(AgentMission.id)).where(
+                AgentMission.project_id == pid, AgentMission.kind == "session",
+                AgentMission.status.in_(("queued", *OCCUPYING))))).scalar_one())
+    if room <= 0:
         return 0
-    todo = await ready(session, pr, snapshot, MAX_OPEN - open_now)
+    todo = await ready(session, pr, snapshot, room)
+    again = await unfinished(session, pid) if todo else {}
     owner, code = pr.agentic_by_id, pr.code
     made = 0
     for target_id, host, generation in todo:
-        made += bool(await _open(session, pid, target_id, host, generation, owner))
+        # `propose` only ever opens a host-wide (service_id None) session.
+        before = again.get((target_id, None))
+        made += bool(await _open(
+            session, pid, target_id, host, generation, owner,
+            before if before and before.scan_gen == generation else None))
     if made:
         await broker.publish("approvals", action="create", project=code)
     return made
 
 
 async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
-                generation: int | None, owner: int, *,
+                generation: int | None, owner: int,
+                before: Ended | None = None, *,
                 service_id: int | None = None,
                 service: str | None = None) -> int | None:
     """One session and the approval for its start. Commits. None when
-    another pass got there first. `service_id`/`service` narrow it to one
+    another pass got there first. `before` is the unfinished session it
+    takes the generation over from. `service_id`/`service` narrow it to one
     service on the host (its id, and how it reads in text)."""
     now = _now()
     subject = start_subject(host, generation, service)
@@ -399,6 +525,15 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
     session.add(thread)
     try:
         await session.flush()
+        retry_of = None
+        if before is not None:
+            await session.execute(
+                update(AgentMission).where(AgentMission.id == before.id,
+                                           AgentMission.scan_gen == generation)
+                .values(scan_gen=None).execution_options(synchronize_session=False))
+            # Called off is not a try: it leaves what it was trying again.
+            retry_of = (before.retry_of_id if withdrawn(before.status, before.reason)
+                        else before.id)
         status = "denied" if deny else "queued" if approver else "proposed"
         m = AgentMission(
             project_id=pid, session_id=thread.id, owner_id=owner,
@@ -406,9 +541,9 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
             scan_gen=generation,
             goal=goal_for(host, service), status=status, max_turns=MAX_TURNS,
             max_tokens=MAX_TOKENS, deadline=now + timedelta(minutes=MAX_MINUTES),
-            next_run_at=now,
+            next_run_at=now, retry_of_id=retry_of,
             reason=(f"denied by approval rule '{deny.name}'" if deny else
-                    "waiting for a free session slot" if approver else
+                    IN_LINE if approver else
                     "another engagement also has this host, so a person "
                     "must approve it" if shared else "waiting for approval"),
             finished_at=now if deny else None)
@@ -551,6 +686,26 @@ async def occupying(session: AsyncSession, project_id: int,
     return (await session.execute(q)).scalar_one()
 
 
+async def in_line(session: AsyncSession,
+                  project_ids: set[int]) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
+    """-> (session id: its place, project id: how many wait, project id: how
+    many hold a place). `sweep` starts them in this order."""
+    place: dict[int, int] = {}
+    waiting: dict[int, int] = {}
+    running: dict[int, int] = {}
+    for mission_id, pid, status in (await session.execute(
+            select(AgentMission.id, AgentMission.project_id, AgentMission.status)
+            .where(AgentMission.project_id.in_(project_ids),
+                   AgentMission.kind == "session",
+                   AgentMission.status.in_(("queued", *OCCUPYING)))
+            .order_by(AgentMission.id))).all():
+        if status == "queued":
+            place[mission_id] = waiting[pid] = waiting.get(pid, 0) + 1
+        else:
+            running[pid] = running.get(pid, 0) + 1
+    return place, waiting, running
+
+
 async def sweep(session: AsyncSession) -> None:
     """Move sessions that have not started: settle their approval and give
     approved ones a slot. Commits."""
@@ -581,12 +736,12 @@ async def sweep(session: AsyncSession) -> None:
             elif a.status == "denied":
                 await end(session, m, "denied", "starting it was denied")
             elif a.status == "approved":
-                m.status, m.reason = "queued", "waiting for a free session slot"
+                m.status, m.reason = "queued", IN_LINE
             elif approver := await auto_approver(session, pr.id, m.target_id):
                 a.status, a.decided_by = "approved", "auto"
                 a.decided_by_user_id = approver
                 a.decided_at = a.ran_at = _now()
-                m.status, m.reason = "queued", "waiting for a free session slot"
+                m.status, m.reason = "queued", IN_LINE
         if m.status == "queued" and (target := await session.get(Target, m.target_id)) \
                 and (deny := await _start_denied(
                     session, pr.id, start_subject(target.host, m.scan_gen))):
@@ -594,7 +749,10 @@ async def sweep(session: AsyncSession) -> None:
         if m.status == "queued" and await occupying(session, pr.id) < MAX_RUNNING:
             now = _now()
             m.status, m.reason = "running", None
+            m.started_at = now
             m.deadline = now + timedelta(minutes=MAX_MINUTES)
+            # One opened under an older, smaller budget starts with this one.
+            m.max_tokens = max(m.max_tokens, MAX_TOKENS)
             m.next_run_at = now
         if m.status != before:
             changed.add(pr.code)
@@ -657,7 +815,9 @@ async def before_turn(session: AsyncSession, m: AgentMission, pr: Project,
         _block(m, "waiting", why, timedelta(seconds=30))
         return False
     if m.status == "paused" and await occupying(session, pr.id, m.id) >= MAX_RUNNING:
-        _block(m, "paused", "waiting for a free session slot", timedelta(seconds=30))
+        _block(m, "paused", f"decided; waiting for one of the {MAX_RUNNING} "
+                             "running sessions to pause or finish",
+               timedelta(seconds=30))
         return False
     if m.blocked_since is not None:
         m.deadline += _now() - m.blocked_since

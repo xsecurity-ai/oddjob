@@ -1,13 +1,15 @@
 ---
-name: "Path Traversal / Local File Inclusion (LFI)"
-description: "Path traversal and Local File Inclusion (LFI) — arbitrary file reading via directory traversal, PHP filter/input/data wrappers for RCE, log poisoning, static resource disclosure, and information leakage. Use for any challenge involving file path manipulation, ../ traversal, local file read, PHP wrappers, or sensitive file disclosure."
+name: Path traversal and file inclusion (web)
+description: Tests file parameters for reads outside the web root, PHP wrappers and log inclusion (LFI). Use when a live request names a file or template.
+category: Web
+keywords: [local file inclusion, "php://filter", log poisoning, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Path Traversal / Local File Inclusion (LFI)
+# Path traversal and file inclusion (web)
 
 Exploits insufficient path validation to read arbitrary files or include them for execution. Often targets file download/display endpoints, template inclusion, or static resource handlers.
 

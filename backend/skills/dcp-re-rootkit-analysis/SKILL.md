@@ -1,13 +1,15 @@
 ---
-name: "Rootkit Analysis"
-description: "Rootkit detection and analysis — UEFI rootkits, kernel-level rootkits, bootkits, DKOM techniques, SSDT/IDT/IRP hooking, hypervisor rootkits, and firmware implant detection using GMER, Volatility, chipsec, and UEFITool."
+name: Rootkit and bootkit analysis
+description: Finds hooks, hidden drivers, boot changes and UEFI implants in memory and firmware. Use when a system may be hiding activity below user mode.
+category: Reverse engineering
+keywords: [DKOM, SSDT, IDT, IRP, GMER, Volatility, chipsec, UEFITool, hypervisor]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Rootkit Analysis
+# Rootkit and bootkit analysis
 
 Detect and analyze rootkits operating at kernel, boot, and firmware levels — from user-mode hiding techniques through UEFI implants and hypervisor-based rootkits.
 

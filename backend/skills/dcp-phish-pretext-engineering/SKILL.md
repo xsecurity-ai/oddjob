@@ -1,13 +1,15 @@
 ---
-name: "Pretext Engineering"
-description: "Design a credible phishing pretext and target shortlist from OSINT before any campaign is built — sender persona, scenario, timing, and the minimal target set."
+name: Phishing pretext design
+description: Plans the story, sender, timing and smallest useful target list from OSINT. Use before building an authorized phishing campaign.
+category: Social engineering
+keywords: [social engineering]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Pretext Engineering
+# Phishing pretext design
 
 The pretext is the campaign. A technically perfect evilginx2 proxy
 behind an implausible story converts nobody and burns the engagement.

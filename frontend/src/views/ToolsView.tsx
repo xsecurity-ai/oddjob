@@ -1,16 +1,17 @@
 import { useMemo, useState } from 'react'
 import {
-  Box, Dialog, DialogContent, DialogTitle, Link, MenuItem, TextField, Typography,
+  Box, Dialog, DialogContent, DialogTitle, MenuItem, TextField, Typography,
 } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { NameCell, WrapCell } from '../components/NameCell'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
 
 interface Arg { name: string; type: string; required: boolean; description: string }
 interface ToolRow {
-  name: string; description: string; agent: boolean; writes: boolean
+  name: string; title: string; summary: string; description: string; agent: boolean; writes: boolean
   args: Arg[]; mcp: { name: string; description: string; args: Arg[] }[]
 }
 
@@ -51,18 +52,17 @@ export function ToolsView() {
         arguments: args.map((a) => `${a.name}${a.required ? '*' : ''}`).join(', ') }
     }), [list.data, surface])
   const columns = useMemo<ColumnDef[]>(() => [
-    { field: 'name', headerName: 'Tool', flex: 1, minWidth: 220,
-      // A button, so a keyboard reaches what the row click does.
+    { field: 'name', headerName: 'Tool', flex: 1, minWidth: 230,
+      valueGetter: (_v, t) => t.title,
+      filterValue: (t) => [t.title, t.name],
       renderCell: ({ row: t }) => (
-        <Link component="button" underline="hover" onClick={(e) => {
-          e.stopPropagation(); setOpen(t)
-        }} sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
-                 whiteSpace: 'nowrap', textAlign: 'left', color: neon.cyan,
-                 font: 'inherit', fontFamily: `'Share Tech Mono', monospace` }}>
-          {t.name}
-        </Link>
+        <NameCell name={t.title} id={t.name} onOpen={() => setOpen(t)} />
       ) },
-    { field: 'description', headerName: 'Description', flex: 3, minWidth: 340 },
+    { field: 'description', headerName: 'What it does', flex: 2, minWidth: 320,
+      valueGetter: (_v, t) => t.summary,
+      // A search still reaches the model's own text, which the dialog shows.
+      filterValue: (t) => [t.summary, t.description],
+      renderCell: ({ value }) => <WrapCell text={value} /> },
     { field: 'offered', headerName: 'Offered to', width: 130 },
     { field: 'access', headerName: 'Access', width: 100,
       renderCell: ({ row: t }) => (
@@ -91,9 +91,19 @@ export function ToolsView() {
           </TextField>
         } />
       <Dialog open={!!open} onClose={() => setOpen(null)} fullWidth maxWidth="md">
-        <DialogTitle>{open?.name}</DialogTitle>
+        <DialogTitle>
+          {open?.title}
+          <Typography variant="caption" component="div"
+            sx={{ color: neon.muted, fontFamily: `'Share Tech Mono', monospace` }}>
+            {open?.name}
+          </Typography>
+        </DialogTitle>
         <DialogContent>
-          <Typography sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>{open?.description}</Typography>
+          <Typography sx={{ mb: 2 }}>{open?.summary}</Typography>
+          <Typography variant="subtitle2">Instructions to the model</Typography>
+          <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>
+            {open?.description}
+          </Typography>
           {open?.agent && <Args title="Arguments for the agent" args={open.args} />}
           {open?.mcp.map((m) => (
             <Box key={m.name}>

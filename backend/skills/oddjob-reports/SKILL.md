@@ -1,9 +1,11 @@
 ---
-name: oddjob-reports
-description: Write and revise customer-facing security reports in Oddjob. Use a report type's rules, keep internal tooling out of the text, attach the evidence the report relies on, lint before sharing, and export a zip the customer can open.
+name: Customer report writing
+description: Explains how to write, check, revise and export a customer-facing report in Oddjob. Use before creating or editing any report.
+category: Product guides
+keywords: [reports, lint]
 ---
 
-# Reports
+# Customer report writing
 
 A report in Oddjob is Markdown you write, held under a **report type**: the
 rules it follows, with the files it depends on stored beside it. You can write

@@ -1,6 +1,7 @@
 ---
-name: "Binary security review"
-description: "Triage a compiled program for hardening gaps, secrets and dangerous input handling."
+name: Compiled binary security review
+description: Checks a compiled program for missing hardening, embedded secrets, old libraries and unsafe input handling. Use when a binary is supplied or downloadable.
+category: Reverse engineering
 triggers:
   - fingerprint:elf
   - fingerprint:pe
@@ -9,7 +10,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Binary security review
+# Compiled binary security review
 
 ## When to use
 The client supplied a binary, or one was downloadable from an in-scope host.

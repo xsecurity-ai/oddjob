@@ -1,13 +1,15 @@
 ---
-name: "Sub-GHz ISM Band Capture and Replay"
-description: "Sub-GHz RF capture and replay for 433/868/915 MHz ISM-band targets (garage doors, car keys, alarm sensors, weather stations). Covers fixed-code replay with HackRF/Flipper Zero/RTL-SDR, rolling-code analysis with rfcat, signal visualization with inspectrum and Universal Radio Hacker, and encoding/modulation identification."
+name: Sub-GHz radio capture and replay
+description: Records and replays 433, 868 and 915 MHz signals and identifies fixed or rolling codes. Use when remotes, alarms or sensors are in scope.
+category: IoT and hardware
+keywords: [ISM band, HackRF, Flipper Zero, RTL-SDR, rfcat, inspectrum, Universal Radio Hacker, garage door]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Sub-GHz ISM Band Capture and Replay
+# Sub-GHz radio capture and replay
 
 > The 433/868/915 MHz ISM bands host a vast range of devices: garage door
 > openers, car remote entry, alarm sensors, smart meters, weather stations,

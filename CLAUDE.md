@@ -1,146 +1,183 @@
 # Working on Oddjob
 
-Notes for Claude. Everything here was learned by getting it wrong first.
+Rules for anyone changing this code, human or agent. Each one was learned by
+getting it wrong. For how the system fits together, read [CONTEXT.md](CONTEXT.md)
+first. For setup, hooks and pull requests, see
+[Local development](docs/development.md).
 
-## Run and test
+## Commands
 
 ```bash
-docker compose up -d db                               # Postgres, 127.0.0.1:5433
-export ODDJOB_DATABASE_URL=postgresql://oddjob:<pw>@127.0.0.1:5433/oddjob
-cd backend  && uv run uvicorn app.main:app --reload   # API, serves the built UI
-cd frontend && npm run dev                            # UI, /api proxied
+docker compose up -d db                               # Postgres on 127.0.0.1:5433
+export ODDJOB_DATABASE_URL=postgresql://oddjob:PASSWORD@127.0.0.1:5433/oddjob
+cd backend  && uv run alembic upgrade head            # first run, and after a pull
+cd backend  && uv run uvicorn app.main:app --reload   # API, and the built UI
+cd frontend && npm ci && npm run dev                  # UI with hot reload
 
-cd backend  && uv run python runtests.py              # all suites
-cd backend  && uv run python runtests.py webtest      # one, by name
-cd frontend && npx tsc --noEmit && node test/hooks.check.mjs \
-                                && node test/table.scroll.check.mjs
-cd frontend && npm run build && node test/bundle.check.mjs   # needs dist/
+cd frontend && npm run build                          # the backend suites need dist/
+cd backend  && uv run python runtests.py              # every suite (needs Docker)
+cd backend  && uv run python runtests.py webtest      # one suite
+cd backend  && uv run ruff check .
+cd frontend && npx tsc --noEmit && npm run lint && npm run test:logic
+cd ghost    && go vet ./... && go test ./...
+pre-commit run --all-files                            # what CI lints
+scripts/docs_toc.py                                   # after changing a doc
 ```
 
-Backend suites live in `backend/tests/`; `runtests.py` stays at the
-backend root because it is the command you type. Each suite gets its own
-server, port and Postgres database (`CREATE DATABASE`, `alembic upgrade
-head`, run, `DROP`). The server is `ODDJOB_TEST_PG` (an admin URL) if
-set, otherwise a throwaway `postgres:18-alpine` container runtests starts
-and removes — so Docker has to be running. A suite that pokes its
-database directly uses `tests/_pg.py`, not a driver of its own.
+Run the suite for what you touched while you work, and all of them before you open
+a pull request. [Unit tests](docs/testing.md) has the details.
 
-**The backend suite needs `frontend/dist` to exist.** It asserts the
-sign-in page, the SPA routes and the favicons are served. Without a
-build, nine assertions 404 and the failure looks like an auth bug.
+## Where things are
 
-## This repository is public
+| Path | What |
+|---|---|
+| `backend/app/` | The API. `routers/` holds HTTP, `models.py` tables, `importers/` file formats, `agent/` the AI |
+| `backend/oddjob_mcp.py` | The MCP server |
+| `backend/alembic/versions/` | Migrations |
+| `backend/tests/`, `backend/runtests.py` | Suites and their runner |
+| `backend/skills/` | Skills the agents can load |
+| `frontend/src/` | The React app: `views/`, `components/`, `lib/` |
+| `ghost/` | The Go agent |
+| `deploy/`, `docker/`, `.github/` | Install files, images, CI |
+| `docs/` | User documentation |
 
-It builds a tool that holds client engagement data. Never commit:
+## Keep client data out
 
-- a database, `.secret`, `pg.env`, `.env`, keys, scanner output
-- **client or deployment details** — hostnames, IP ranges, contacts,
-  project names, measurements, paths from captures, and findings, even
-  in tests, screenshots, or comments. Write synthetic fixtures from
-  scratch. Use `*.acme.example`, RFC 5737 addresses, and `2001:db8::/32`
-  for examples. Keep actual addresses and paths in deployment config.
+**This repository is public**, and the tool holds client engagement data. Never
+commit:
 
-The automated checks catch common credential and artifact shapes. They
-cannot tell whether a hostname, comment, or fixture came from a client;
-review those before staging. Never print a suspected secret in scan output.
+- a database, `.secret`, `pg.env`, `.env`, a key or scanner output;
+- a client or deployment detail: host names, addresses, contacts, project names,
+  paths from captures, measurements or findings. That includes tests, comments,
+  screenshots, commit messages, issues and pull requests.
 
-## Things that will bite
+Use `*.acme.example`, RFC 5737 addresses and `2001:db8::/32`. Write fixtures from
+scratch, not by trimming a real capture. The checks catch the shapes of common
+credentials. They cannot tell that a host name is a client's, so read your diff.
+Never print a suspected secret.
 
-**Postgres only. SQLite support was removed** because it forgave what
-Postgres does not — it ignored `VARCHAR` lengths and stored NUL bytes in
-text, so a `String(2048)` held an 8,221-character URL for months.
-Captured HTTP responses contain NUL; scrub them. Do not add a dialect
-branch: there is one engine, and the tests run on it. Old migrations
-still carry dead `if sqlite:` branches — leave them, production has run
-those revisions.
+## Say what is true
 
-**A Postgres btree entry caps near 2.7 KB.** Long text cannot be
-indexed at all — the INSERT fails, not the query. `url` is unbounded
-`Text` with a `url_hash` carrying the index and the uniqueness.
+- **Found, absent and could not determine are three answers.** A failed lookup is a
+  fact about the tool, not the target. Turning the third into the second is how a
+  finding gets missed.
+- Say when something was verified, and say when it was not.
+- Comments explain *why*, above all where the obvious approach failed.
+- American spelling: "color".
 
-**Index every foreign key you delete through.** `web_addresses.service_id`
-had none; deleting 46,811 services sequentially scanned 294,251 rows per
-delete and did not finish in ten minutes.
+## Database
 
-**Alembic: `default=` is Python-side.** Adding a `NOT NULL` column needs
-`server_default`, or the migration fails on a populated table. Adding
-one with no default at all fails outright — add nullable, backfill, then
-set `NOT NULL`.
+- **PostgreSQL only.** Do not add dialect branches. Old migrations contain dead
+  `if sqlite:` code: leave it.
+- **Remove NUL bytes from captured text** before you store it. PostgreSQL refuses
+  them, and HTTP responses contain them.
+- **An index entry is limited to about 2.7 KB.** Longer text fails on insert, not on
+  query. Index a hash, as `url_hash` does.
+- **Index every foreign key you delete through.** Without one, each deleted parent
+  scans the whole child table.
+- **Never list fields by hand.** Derive them from the schema. Hand-written lists
+  have twice dropped a column that was stored correctly.
+- **Select a project's targets with `targetshare.in_project`**, not `project_id`, or
+  shared targets go missing.
 
-**Autogenerate diffs against whatever `ODDJOB_DATABASE_URL` points at.**
-Generate against a fresh database built from the migrations, never the
-dev one, or a column added out of band never reaches a migration. Strip
-any phantom `server_default` round-trips it proposes.
+### Migrations
 
-**Never hand-list fields.** `_out` in the projects router and the tuples
-in `bulk.py` both silently dropped a column that was being stored
-correctly (`codename`, `remediation`). Derive them from the schema.
+- **`default=` is Python only.** A new `NOT NULL` column needs `server_default`, or
+  add it as nullable, fill it, then set `NOT NULL`.
+- **Autogenerate against a database built from the migrations**, never your
+  development one, or a column added by hand never reaches a migration. Delete any
+  `server_default` changes it invents.
+- **Avoid `batch_alter_table`.** It was for SQLite. Use `op.add_column` and similar.
+- Never edit a revision that is on `main`. Keep one head: after a rebase, point
+  `down_revision` at the new one.
 
-**`ODDJOB_DATABASE_URL` is exported in the shell you run the app from**,
-so it will point your tests at production if nothing strips it.
-`runtests.py` deletes it from its own environment first thing, and only
-ever sets it again to a database it has just `CREATE`d; keep it that way.
-Never run a suite directly with the production URL exported.
+The commands are in
+[Change the database](docs/development.md#change-the-database).
 
-**React hooks after an early return** blank the page at runtime and
-typecheck fine. `test/hooks.check.mjs` catches it.
+### Never point tests at real data
 
-**Every table must be able to scroll to its last row.** `DataTable`
-is a flex child -- `flex: 1; min-height: 0; overflow: hidden` -- and
-the grid inside it does the scrolling. Put one in a plain block
-parent and all of that stops at once: `flex` is ignored, the Paper
-sizes to its content, and `overflow: hidden` clips the rest of the
-rows away with no scrollbar to reach them. It looks correct and is
-simply missing its tail, which is why it shipped twice. Wrap one in
-`display: 'flex', flexDirection: 'column'` and a parent with a
-definite height. `test/table.scroll.check.mjs` catches the shape.
+`ODDJOB_DATABASE_URL` is exported in the shell you run the app from.
+`runtests.py` removes it first and sets it only to databases it has just created.
+Keep it that way, and never run a suite file directly with it set.
 
-**The app is split into chunks and has to stay split.** It shipped as
-one 1,581 KB file: sixteen views, a terminal emulator and every
-dialog, downloaded before the sign-in page could render. Views are
-`lazy()` in `App.tsx`; one ordinary `import` of a view undoes it and
-nothing else notices. `test/bundle.check.mjs` reads `dist/` after a
-build and fails if a view is back in the entry chunk.
+## Backend
 
-A lazy chunk introduces one failure the eager build could not have:
-a tab open across a deploy asks for hashed filenames the server has
-replaced. `ViewBoundary` catches that and says to reload, which is
-the only thing that fixes it.
+- **One process, one event loop.** A loop over many rows, a parse or a hash that
+  does not await stops every request and Ghost. Use `asyncio.to_thread`, or
+  `cooperate.Slicer` for a long pass. Bound background work, and do not load whole
+  tables.
+- **Do not hold a transaction across a slow await**, such as a model call. Call
+  `db.release(session)` first.
+- **Filter by access in the query.** A project the caller cannot see is a `404`.
+- **Anything that sends traffic passes the gates:** scope, countries, rules of
+  engagement and approvals. Do not add a path around them.
+- **Never return a secret.** Report whether it is set. Use `redact` on text for a
+  person, a log or a model.
+- **Text from a target is untrusted.** Wrap it with `agent/untrusted.py` before a
+  model sees it.
+- **Declare literal routes before `/{id}` ones**, or `/tasks/resources` is read as
+  an ID and answers `422`.
+- **A background worker** handles one subject at a time, records a failure and moves
+  on, and survives any single error. A crashed one fails silently.
+- **A setting is one entry** in `settings_spec.py`.
 
-**The MIT DataGrid throws above 100 rows a page.** Paging, sorting and
-filtering are all done outside it; the grid gets `pageSize: -1` and one
-finished page of rows. That is why `DataTable`/`TableGrid` are ours.
+### Two tool surfaces
 
-**Master-detail IS supported now — pass `renderDetail`.** It was not,
-and this file said so. The Vulns rollups are what made it worth
-having: "the same style table" and "expands" were both the
-requirement, and a hand-rolled list beside the real tables is neither.
+The MCP server and the in-app agent have separate tools that must agree. A new MCP
+tool declares `@tool(agent_equivalent=…)`. An agent-only tool goes in `AGENT_ONLY`
+with a reason. Add MCP tools to the table in [MCP](docs/mcp.md#tools). `mcptest`
+fails otherwise. MCP tools call the HTTP API, never the database.
 
-The detail renders as a SIBLING of the row, never a cell inside it —
-a row is one CSS grid, so a cell cannot be wider than its own track.
-Only the open row's detail is mounted: several hundred rows each
-holding a hidden list is how a page stops scrolling.
+No tool may approve an action or turn on auto-approval.
 
-## How the data is shaped
+## Data
 
-- A web row is one **captured exchange** — `sha256(method, url, request,
-  response)` — not one URL. The same endpoint probed ten ways is ten
-  pieces of evidence. The UI groups them back under the URL.
-- **Only open ports are recorded.** One `-sU` sweep produced 42,890
-  `open|filtered` rows against 13 genuinely open ports.
-- Targets are `host`, `mobile` or `cloud`. A blank IP means "unresolved"
-  on a host and "nothing to resolve" on an app. Cloud identifiers are
-  not hostnames — an ARN fails every DNS rule — so they validate
-  differently.
-- Imports are **strict by default**: they write only to hosts the
-  project already has and report the rest for a decision. The file is
-  held server-side so answering costs no second upload.
+- **A web row is one captured exchange**, not one URL. Uniqueness is
+  `(target_id, exchange_hash)`. The UI groups by URL.
+- **Only open ports are recorded.** `open|filtered` is not evidence.
+- **Targets are `host`, `mobile` or `cloud`.** A blank address means "unresolved"
+  on a host and "nothing to resolve" on an app. An ARN is not a host name, so each
+  kind validates differently.
+- **Imports are strict by default.** They write only to hosts the project has and
+  report the rest.
+- **A tool that did not look at a field does not clear it.** Compromised is never
+  cleared by an import.
 
-## House style
+## Frontend
 
-Say what is true. A failed lookup is a fact about the tool, not about
-the target — "found", "absent" and "could not determine" are three
-different answers and collapsing the third into the second is how a
-finding gets missed. Comments explain *why*, especially where the
-obvious thing was tried and did not work. When something is verified,
-say so plainly; when it is not, say that instead.
+- **No hook after an early return.** It typechecks and blanks the page.
+- **A table needs a flex column parent with a definite height.** In a plain block,
+  `DataTable` clips its last rows with no scrollbar.
+- **Use `DataTable`, not the MUI grid.** The free DataGrid throws above 100 rows a
+  page, so ours sorts, filters and pages outside it.
+- **For rows that expand, pass `renderDetail`.** The detail is a sibling of the row,
+  because a cell cannot be wider than its column. Only the open one is mounted.
+- **Views stay `lazy()` in `App.tsx`.** One ordinary import puts a view back in the
+  first download. `ViewBoundary` handles a tab left open across a deploy.
+
+`npm run test:logic` and `bundle.check.mjs` catch most of these.
+
+## Versions
+
+The version is in `VERSION` and nowhere else. A pre-commit hook raises the patch
+number once per branch when shipped source changes. Do not bump it by hand unless
+you are making a minor or major release. See
+[versions](docs/upgrading.md#versions-and-releases).
+
+## Documentation
+
+One page per topic, short, task first. A new setting, route or tool is not done
+until its page says so:
+
+| Change | Page |
+|---|---|
+| Site setting | [Configuration](docs/configuration.md) |
+| Environment variable | [Environment variables](docs/environment.md) |
+| Cloud API call | [Cloud permissions](docs/cloud-permissions.md) |
+| Ghost task, tool or flag | [Ghost tools](docs/ghost-tools.md), [Advanced Ghosts](docs/ghosts.md) |
+| MCP tool | [MCP](docs/mcp.md) |
+| Behavior of a feature | The matching [reference](docs/reference.md) page |
+| Table, module or flow | [CONTEXT.md](CONTEXT.md) |
+
+Do not document what is not on `main`. Tables of contents are generated: edit
+`PAGES` in `scripts/docs_toc.py`, not the pages.

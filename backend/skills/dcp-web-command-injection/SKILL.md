@@ -1,13 +1,15 @@
 ---
-name: "OS Command Injection"
-description: "OS Command Injection — exploiting applications that pass user input to OS commands without sanitization. Covers injection operators (;, |, ||, &&, $(), backticks, newline), blind detection (time-based, OOB callback), and bypass techniques (space, keyword, encoding)."
+name: OS command injection (web)
+description: Tests web inputs for command execution with operators, timing and out-of-band callbacks. Use when a live feature seems to run system commands.
+category: Web
+keywords: [OOB, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# OS Command Injection
+# OS command injection (web)
 
 Exploits applications that pass user input to OS commands without sanitization.
 

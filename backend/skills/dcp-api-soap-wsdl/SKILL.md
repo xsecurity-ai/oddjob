@@ -1,6 +1,8 @@
 ---
-name: "SOAP / WSDL Attack Surface"
-description: "SOAP / WSDL exploitation — WSDL enumeration via ?wsdl, XXE in SOAP envelope, WS-Addressing replay, WS-Security UsernameToken brute, SAML token injection in WS-Trust, schema validation bypass."
+name: SOAP and WSDL testing
+description: Tests SOAP services for XXE, WS-Security weaknesses, message replay and action confusion. Use when a target exposes a WSDL or a SOAP endpoint.
+category: API
+keywords: [WS-Addressing, UsernameToken, WS-Trust, SAML]
 triggers:
   - "fingerprint:wsdl"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SOAP / WSDL Attack Surface
+# SOAP and WSDL testing
 
 Legacy enterprise integrations still ship SOAP — payment processors, ERP middleware, government APIs, Java EE bus systems.
 
@@ -44,6 +46,7 @@ The `<wsse:UsernameToken>` often carries `<wsse:Password>` in clear text. If the
 ```bash
 # WSPolicy may demand: Type="...#PasswordText"
 curl -sk -X POST -d @ws-attack.xml https://target/svc
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Brute: cycle a username dict, observe response time/error class
 ```
 

@@ -1,13 +1,15 @@
 ---
-name: "Access Control Playbook"
-description: "Missing modifiers, wrong msg.sender checks, default-public functions, missing onlyOwner / onlyRole / onlyDAO authorization."
+name: Smart contract access control
+description: Finds state-changing functions with missing modifiers, wrong sender checks or open initializers. Use when auditing Solidity contracts.
+category: Smart contracts
+keywords: [msg.sender, onlyOwner, onlyRole]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Access Control Playbook
+# Smart contract access control
 
 Access control bugs are the most boring class — and the most common in
 production audits. They're cheap to find with grep + LSP. They drain

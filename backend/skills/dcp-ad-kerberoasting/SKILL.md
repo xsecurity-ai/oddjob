@@ -1,6 +1,8 @@
 ---
-name: "Kerberoasting Playbook"
-description: "Request Kerberos TGS tickets for SPN-bound service accounts and crack offline with hashcat — classic AD priv-esc primitive."
+name: Kerberoasting service accounts
+description: Requests Kerberos service tickets for accounts with an SPN and cracks them offline. Use when you hold any domain account and cracking is approved.
+category: Active Directory
+keywords: [TGS, hashcat, Active Directory]
 triggers:
   - "port:88"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Kerberoasting Playbook
+# Kerberoasting service accounts
 
 ## Prerequisite
 Any valid domain user. No special privileges required.

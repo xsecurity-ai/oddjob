@@ -410,8 +410,7 @@ export default function App() {
         { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
         { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
           icon: <ApprovalsIcon fontSize="small" /> },
-        // The route key stays 'lineage' so existing links keep working.
-        { key: 'lineage', label: 'Investigator', icon: <LineageIcon fontSize="small" /> },
+        { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
         { key: 'agent', label: 'Chat', icon: <ChatIcon fontSize="small" /> },
         { key: 'skills', label: 'Skills', icon: <DescriptionIcon fontSize="small" /> },
