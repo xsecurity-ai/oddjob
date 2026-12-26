@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import case, func, or_, select
@@ -38,6 +39,12 @@ from .meta import stats
 router = APIRouter(prefix="/api/overview", tags=["overview"])
 
 RUNNING = ("claimed", "running")
+#: The findings this screen counts: confirmed, or still to be looked at.
+STANDING = ("true_positive", "needs_investigating")
+#: Time series: bucket -> (how far back, step).
+BUCKETS = {"day": (timedelta(days=30), timedelta(days=1)),
+           "hour": (timedelta(hours=48), timedelta(hours=1)),
+           "minute": (timedelta(hours=3), timedelta(minutes=1))}
 #: How long a finished task stays on the map.
 FADE = timedelta(minutes=30)
 MAX_ARCS = 200
@@ -84,16 +91,31 @@ async def overview(project: str | None = None,
     findings = (await session.execute(on_targets(
         select(Vuln.id, Vuln.title, Vuln.severity, Target.host, Vuln.created_at)
         .join(Target, Target.id == Vuln.target_id))
-        .where(Vuln.severity.in_(("critical", "high", "medium")))
+        .where(Vuln.severity.in_(("critical", "high", "medium")),
+               Vuln.triage.in_(STANDING))
         .order_by(Vuln.id.desc()).limit(25))).all()
     # The worst still standing, whenever it was found.
     top = (await session.execute(on_targets(
         select(Vuln.id, Vuln.title, Vuln.severity, Target.host, Vuln.created_at)
         .join(Target, Target.id == Vuln.target_id))
-        .where(Vuln.triage.not_in(DISMISSED_TRIAGE))
+        .where(Vuln.triage.in_(STANDING))
         .order_by(case({s: i for i, s in enumerate(SEVERITIES)}, value=Vuln.severity,
                        else_=len(SEVERITIES)), Vuln.id.desc())
         .limit(10))).all()
+    standing = dict((await session.execute(on_targets(
+        select(Vuln.severity, func.count()).join(Target, Target.id == Vuln.target_id)
+    ).where(Vuln.triage.in_(STANDING)).group_by(Vuln.severity))).all())
+    confirmed = dict((await session.execute(on_targets(
+        select(Vuln.severity, func.count()).join(Target, Target.id == Vuln.target_id)
+    ).where(Vuln.triage == "true_positive").group_by(Vuln.severity))).all())
+    # Hosts with something confirmed, worst first.
+    worst = [func.count().filter(Vuln.severity == s) for s in ("critical", "high", "medium")]
+    ranked = (await session.execute(on_targets(
+        # By name: two projects may each hold the same host.
+        select(Target.host, *worst).join(Vuln, Vuln.target_id == Target.id))
+        .where(Vuln.triage == "true_positive")
+        .group_by(Target.host)
+        .order_by(*[w.desc() for w in worst], Target.host).limit(5))).all()
     events = (await session.execute(on_targets(
         select(Event.at, Event.kind, Event.summary, Event.actor, Target.host)
         .join(Target, Target.id == Event.target_id))
@@ -134,21 +156,30 @@ async def overview(project: str | None = None,
         shares.setdefault(tid, []).append(pid)
     #: (project, hostname or address) -> where it is
     where: dict[tuple[int, str], tuple[float, float]] = {}
+    # Something has been found: a finding nobody dismissed, or marked hacked.
+    with_findings = set((await session.execute(
+        select(Vuln.target_id).where(
+            Vuln.target_id.in_({r[0] for r in located}),
+            Vuln.triage.not_in(DISMISSED_TRIAGE)))).scalars())
+    reached: set[tuple[int, str]] = set()
     points: dict[tuple[float, float], dict] = {}
     counted: set[int] = set()
     for tid, pid, host, hacked, aid, address, lat, lon, country in located:
+        found = bool(hacked) or tid in with_findings
         for member in (pid, *shares.get(tid, ())):
             for name in (host, address):
                 where.setdefault((member, name.lower()), (lat, lon))
+                if found:
+                    reached.add((member, name.lower()))
         key = (round(lat, 1), round(lon, 1))
         if key not in points and len(points) >= MAX_POINTS:
             continue
         p = points.setdefault(key, {"lat": key[0], "lon": key[1], "country": country,
-                                    "hosts": [], "count": 0, "hacked": False})
+                                    "hosts": [], "count": 0, "found": False})
         if aid not in counted:          # one address may carry many names
             counted.add(aid)
             p["count"] += 1
-        p["hacked"] = p["hacked"] or bool(hacked)
+        p["found"] = p["found"] or found
         if len(p["hosts"]) < 8 and host not in p["hosts"]:
             p["hosts"].append(host)
 
@@ -164,6 +195,12 @@ async def overview(project: str | None = None,
                            and a.status != "disabled"),
             "lat": at.latitude if at else None, "lon": at.longitude if at else None,
             "country": at.country if at else None})
+    # Asked apart from the arcs, which stop at a limit.
+    working = set((await session.execute(mine(
+        select(AgentTask.agent_id), AgentTask.project_id)
+        .where(AgentTask.status.in_(RUNNING)).distinct())).scalars())
+    for g in ghosts:
+        g["busy"] = g["id"] in working
     by_id = {g["id"]: g for g in ghosts}
 
     arcs, running = [], []
@@ -177,14 +214,19 @@ async def overview(project: str | None = None,
         if not src or src["lat"] is None:
             continue
         for host in hosts:
-            to = where.get((t.project_id, as_host(host).lower()))
+            name = (t.project_id, as_host(host).lower())
+            to = where.get(name)
             if to and len(arcs) < MAX_ARCS:
                 arcs.append({"from": [src["lat"], src["lon"]], "to": list(to),
                              "kind": t.kind, "host": host, "ghost": src["name"],
+                             "found": name in reached,
                              "live": t.status in RUNNING})
 
     return {
         "totals": totals, "triage": triage, "tasks": tasks,
+        "standing": standing, "confirmed": confirmed,
+        "confirmed_hosts": [dict(zip(("host", "critical", "high", "medium"), r, strict=True))
+                            for r in ranked],
         "findings": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
                      for r in findings],
         "top": [dict(zip(("id", "title", "severity", "host", "at"), r, strict=True))
@@ -198,3 +240,38 @@ async def overview(project: str | None = None,
         "ghosts": ghosts, "running": running,
         "map": {"points": list(points.values()), "arcs": arcs},
     }
+
+
+@router.get("/usage")
+async def usage_series(bucket: Literal["day", "hour", "minute"] = "day",
+                       project: str | None = None,
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Model tokens over time, every step present so a quiet one reads as zero."""
+    vis = await visible_project_ids(session, user)
+    if project:
+        pid = await session.scalar(
+            select(Project.id).where(Project.code == project.upper()))
+        vis = [pid] if pid and (vis is None or pid in vis) else []
+    span, step = BUCKETS[bucket]
+    now = datetime.now(UTC)
+    # Cut in UTC, whatever zone the database session is in.
+    at = func.date_trunc(bucket, LlmCall.started_at, "UTC")
+    stmt = (select(at, func.sum(LlmCall.prompt_tokens), func.sum(LlmCall.completion_tokens),
+                   func.sum(LlmCall.cache_read_tokens), func.count())
+            .where(LlmCall.started_at >= now - span).group_by(at))
+    if vis is not None:
+        stmt = stmt.where(LlmCall.project_id.in_(vis))
+    found = {d.astimezone(UTC): rest for d, *rest in (await session.execute(stmt)).all()}
+    start = (now - span).replace(second=0, microsecond=0)
+    if bucket != "minute":
+        start = start.replace(minute=0)
+    if bucket == "day":
+        start = start.replace(hour=0)
+    rows = []
+    while start <= now:
+        p, c, r, n = found.get(start, (0, 0, 0, 0))
+        rows.append({"at": start, "prompt": int(p or 0), "completion": int(c or 0),
+                     "cache_read": int(r or 0), "calls": n})
+        start += step
+    return rows

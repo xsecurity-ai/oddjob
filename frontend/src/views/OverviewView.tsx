@@ -8,6 +8,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import { useQuery } from '@tanstack/react-query'
 import { req } from '../lib/api'
 import { neon, glow } from '../theme'
+import { FindingCharts, TokenSeries, type Host } from '../components/OverviewCharts'
 import { WorldMap, type Arc, type Base, type Point } from '../components/WorldMap'
 
 interface Finding { id: number; title: string; severity: string; host: string; at: string }
@@ -17,6 +18,9 @@ interface Overview {
     open_ports: number; vulns: number; pocs: number
     by_severity: Record<string, number> } | null
   triage: Record<string, number>
+  standing: Record<string, number>
+  confirmed: Record<string, number>
+  confirmed_hosts: Host[]
   tasks: Record<string, number>
   findings: Finding[]
   top: Finding[]
@@ -76,7 +80,8 @@ export function OverviewView({ project }: { project: string | null }) {
   if (!d) return <CircularProgress aria-label="Loading overview" sx={{ m: 'auto' }} />
 
   const t = d.totals
-  const sev = t?.by_severity ?? {}
+  const sev = d.standing
+  const standing = Object.values(sev).reduce((n, v) => n + v, 0)
   const active = (d.tasks.claimed ?? 0) + (d.tasks.running ?? 0)
   const online = d.ghosts.filter((g) => g.online).length
   const tokens = d.usage.reduce((n, u) => n + u.prompt + u.completion, 0)
@@ -87,11 +92,14 @@ export function OverviewView({ project }: { project: string | null }) {
       body: <Grid empty="Nothing is running."
         head={['Task', 'Kind', 'Subject', 'Ghost', 'Started']}
         rows={d.running.map((r) => [r.id, r.kind, r.subject, r.ghost ?? '—', when(r.started_at)])} /> },
-    { key: 'findings', title: 'Findings', value: t?.vulns ?? 0,
+    { key: 'findings', title: 'Findings', value: standing,
       sub: ['critical', 'high', 'medium', 'low'].map((k) => `${sev[k] ?? 0} ${k}`).join(' · '),
       body: <>
+        <FindingCharts confirmed={d.confirmed} hosts={d.confirmed_hosts} />
         <Typography variant="body2" sx={{ mb: 1 }}>
-          Triage: {Object.entries(d.triage).map(([k, n]) => `${n} ${k}`).join(' · ') || 'none'}
+          Latest true positive or needs investigating:{' '}
+          {d.triage.true_positive ?? 0} true positive · {d.triage.needs_investigating ?? 0} needs
+          investigating
         </Typography>
         <Grid empty="No findings yet." head={['Severity', 'Title', 'Host', 'Found']}
           rows={d.findings.map((f) => [f.severity, f.title, f.host, when(f.at)])} />
@@ -103,13 +111,12 @@ export function OverviewView({ project }: { project: string | null }) {
           .map((p) => [p.country ?? '—', p.count, p.hosts.join(', ')])} /> },
     { key: 'ghosts', title: 'Ghosts', value: `${online}/${d.ghosts.length}`, sub: 'online',
       body: <Grid empty="No ghosts enrolled." head={['Name', 'State', 'Country']}
-        rows={d.ghosts.map((g) => [g.name, g.online ? 'online' : 'offline', g.country ?? '—'])} /> },
+        rows={d.ghosts.map((g) => [g.name,
+          g.online ? (g.busy ? 'online, working' : 'online, idle') : 'offline',
+          g.country ?? '—'])} /> },
     { key: 'usage', title: 'LLM tokens (30 days)', value: short(tokens),
       sub: `${d.usage.reduce((n, u) => n + u.calls, 0)} calls`,
-      body: <Grid empty="No model calls recorded."
-        head={['Day', 'Calls', 'Input', 'Output', 'Cache read']}
-        rows={[...d.usage].reverse().map((u) =>
-          [u.day, u.calls, short(u.prompt), short(u.completion), short(u.cache_read)])} /> },
+      body: <TokenSeries project={project} /> },
     { key: 'activity', title: 'Activity', value: d.events.length,
       sub: d.events[0]?.summary ?? 'quiet',
       body: <Grid empty="Nothing has happened yet." head={['When', 'Kind', 'Host', 'What', 'Who']}

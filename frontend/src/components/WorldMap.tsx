@@ -5,11 +5,11 @@ import atlas from 'world-atlas/land-110m.json'
 import { neon } from '../theme'
 
 export interface Arc { from: [number, number]; to: [number, number]; live: boolean
-  kind: string; host: string; ghost: string }
-export interface Point { lat: number; lon: number; count: number; hacked: boolean
+  kind: string; host: string; ghost: string; found: boolean }
+export interface Point { lat: number; lon: number; count: number; found: boolean
   country: string | null; hosts: string[] }
 export interface Base { id: number; name: string; lat: number | null; lon: number | null
-  online: boolean }
+  online: boolean; busy: boolean }
 
 /** Coastlines, once: Natural Earth 1:110m (public domain) via world-atlas. */
 const RINGS: [number, number][][] = (() => {
@@ -29,6 +29,9 @@ const RINGS: [number, number][][] = (() => {
     }))
   })
 })()
+
+// Ghosts working and idle, then targets with nothing and something found.
+const GHOST = '#ffe13d', IDLE = '#ffffff', CLEAR = '#39ff14', FOUND = '#ff3b4e'
 
 // The part of the world drawn, widened if something is located beyond it.
 const NORTH = 84, SOUTH = -58
@@ -107,16 +110,19 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       A.forEach((a, i) => {
         const [x0, y0] = see(a.from), [x1, y1] = see(a.to)
         ctx.lineWidth = a.live ? 1.3 : 0.8
-        ctx.strokeStyle = a.live ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.22)'
+        const color = a.found ? FOUND : CLEAR
+        ctx.strokeStyle = color
+        ctx.globalAlpha = a.live ? 0.9 : 0.3
         ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke()
+        ctx.globalAlpha = 1
         if (!a.live) return
         // The packet travelling along it, and the box closing on the target.
         const t = still ? 0.6 : ((now / 1800 + i * 0.137) % 1)
-        ctx.fillStyle = '#ffffff'
+        ctx.fillStyle = color
         ctx.fillRect(x0 + (x1 - x0) * t - 2.5, y0 + (y1 - y0) * t - 2.5, 5, 5)
         if (t > 0.8) {
           const size = 6 + (1 - t) * 90
-          ctx.strokeStyle = neon.red
+          ctx.strokeStyle = color
           ctx.strokeRect(x1 - size / 2, y1 - size / 2, size, size)
         }
       })
@@ -125,7 +131,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       for (const p of P) {
         const [x, y] = see([p.lat, p.lon])
         const size = 4 + Math.min(7, Math.log2(p.count) * 1.5)
-        ctx.fillStyle = p.hacked ? neon.red : neon.yellow
+        ctx.fillStyle = p.found ? FOUND : CLEAR
         ctx.fillRect(x - size / 2, y - size / 2, size, size)
         ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.7)'
         ctx.strokeRect(x - size / 2 - 2, y - size / 2 - 2, size + 4, size + 4)
@@ -134,7 +140,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       for (const g of G) {
         if (g.lat === null || g.lon === null) continue
         const [x, y] = see([g.lat, g.lon])
-        ctx.fillStyle = g.online ? '#39ff14' : neon.muted
+        ctx.fillStyle = !g.online ? neon.muted : g.busy ? GHOST : IDLE
         ctx.fillRect(x - 3, y - 3, 6, 6)
         ctx.font = "10px 'Share Tech Mono', monospace"
         ctx.fillText(g.name, x + 6, y - 4)
