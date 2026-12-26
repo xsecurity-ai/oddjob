@@ -309,7 +309,7 @@ OPS: tuple[Op, ...] = (
             "/api/projects/{project}/scope/{id}", "scope entry", "admin"),
     # Not `entity="target"`: a name may have no target. What a scope decision
     # touches is never open to an unattended agent either way.
-    Op("move_to_collateral", "Move to Collateral Damage",
+    Op("move_to_collateral", "Move to collateral damage",
        "Take out-of-scope targets or names off the target list and keep them in "
        "Collateral Damage. Findings, log book and everything else recorded stay. "
        "A name that is in scope is refused unless bar is true.",
@@ -318,7 +318,7 @@ OPS: tuple[Op, ...] = (
         P("reason", desc="Why, for the record"),
         P("bar", "boolean", "Also put a name that is in scope on the out-of-scope "
                             "list. Needs admin on the project.")), in_focus=False),
-    Op("move_from_collateral", "Move back from Collateral Damage",
+    Op("move_from_collateral", "Move back from collateral damage",
        "List targets again that were moved to Collateral Damage, as they were. "
        "An exclusion the move added is removed.",
        "update", "POST", "/api/collateral/move-back",
