@@ -32,6 +32,7 @@ from .. import (
     secretdetector,
     secretvalidate,
     slack,
+    targetlookup,
     timeline,
     trafficcrypto,
 )
@@ -359,11 +360,10 @@ def _poc_out(row) -> PocOut:
 
 async def _target_for(session, project: str, host: str) -> Target:
     pr = await resolve_project(session, project)
-    t = (await session.execute(
-        select(Target).where(in_project(pr.id),
-                             Target.host == normalise_host(host)))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(pr.id), host)
     if not t:
-        raise HTTPException(404, f"no target {host!r} in {pr.code} — create it, or use /api/bulk")
+        raise HTTPException(404, targetlookup.missing(host, pr.code, why)
+                            + " — create it, or use /api/bulk")
     return t
 
 
@@ -2030,7 +2030,11 @@ async def secret_source(vuln_id: int,
 
     asset = (await session.execute(select(WebAsset).where(
         WebAsset.project_id == target.project_id,
-        WebAsset.url == sec.asset_url))).scalar_one_or_none()
+        or_(WebAsset.url == sec.asset_url, WebAsset.final_url == sec.asset_url))
+        # Two pages may ask for it by two addresses; the finding says which.
+        .order_by((WebAsset.id == row.asset_id).desc().nulls_last(),
+                  (WebAsset.url == sec.asset_url).desc(), WebAsset.id)
+        .limit(1))).scalar_one_or_none()
 
     # A finding from a PAGE, not from an asset file.
     #

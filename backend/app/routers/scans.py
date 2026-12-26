@@ -16,13 +16,11 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import secrets
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -34,6 +32,7 @@ from sqlalchemy.orm import defer
 
 from .. import (
     addresses,
+    assetversions,
     importers,
     lifecycle,
     manifest,
@@ -2123,27 +2122,8 @@ _ASSET_LOOKUP_CHUNK = 500
 
 
 def _cache_busters(parsed) -> set[str]:
-    """URLs whose "version" is the site's cache-buster, not the library's (#53).
-
-    A CMS appends its own release as `?v=` to every script it serves. So a
-    version that only the query states, and that differently named files on
-    one host share, describes none of them.
-    """
-    shared: dict[tuple[str, str], dict[str, set[str]]] = {}
-    for pa, u in parsed:
-        v = pa.version
-        parts = urlsplit(u.url)                 # the host is not evidence
-        path, query = parts.path, parts.query
-        if not v or v in path or not re.search(
-                rf"(?:^|&)(?:v|ver|version)=v?{re.escape(v)}", query, re.I):
-            continue
-        # `bootstrap.min.js` and `bootstrap.css` are one library;
-        # `jquery.validate` and `jquery.prettyPhoto` are two.
-        product = (pa.name or path.rsplit("/", 1)[-1]).lower()
-        product = re.sub(r"(?:\.(?:min|bundle|slim|js|css))+$", "", product)
-        shared.setdefault((u.host, v), {}).setdefault(product, set()).add(u.url)
-    return {url for names in shared.values() if len(names) > 1
-            for urls in names.values() for url in urls}
+    """URLs whose "version" is the site's cache-buster, not the library's (#53)."""
+    return assetversions.shared((u.url, pa.name, pa.version) for pa, u in parsed)
 
 
 async def _assets(session: AsyncSession, project: Project,
@@ -2221,10 +2201,18 @@ async def _assets(session: AsyncSession, project: Project,
                                pages[j:j + _ASSET_LOOKUP_CHUNK])))).all())
 
     busters = _cache_busters(parsed)
+    # The site's own version needs no second file to give it away (#53).
+    busters |= await assetversions.platform(session, project.id, (
+        (u.url, pa.name, pa.version, (u.host, assetversions._host(pa.page)))
+        for pa, u in parsed))
+    # A file whose banner or a person has said otherwise is settled.
+    busters -= {url for url, a in existing.items()
+                if assetversions.established(a.version_source)}
     if busters:
         from ..software import retract_versions
         await retract_versions(session, project.id, {
             u.url: pa.version for pa, u in parsed if u.url in busters})
+    replaced: dict[str, str] = {}
     for pa, u in parsed:
         version = None if u.url in busters else pa.version
         page_host = ""
@@ -2260,6 +2248,7 @@ async def _assets(session: AsyncSession, project: Project,
                 content_type=pa.content_type, status_code=pa.status_code,
                 body=pa.body,
                 first_page=pa.page, seen_on=0)
+            assetversions.read_banner(row, pa.body)
             session.add(row)
             await session.flush()
             existing[u.url] = row
@@ -2277,6 +2266,8 @@ async def _assets(session: AsyncSession, project: Project,
                 row.content_type = pa.content_type
                 row.status_code = pa.status_code
                 row.body = pa.body
+                if was := assetversions.read_banner(row, pa.body):
+                    replaced[u.url] = was
 
         if not pa.page:
             continue
@@ -2292,3 +2283,6 @@ async def _assets(session: AsyncSession, project: Project,
         # so re-importing the same crawl does not inflate it.
         row.seen_on = (row.seen_on or 0) + 1
     await session.flush()
+    if replaced:
+        from ..software import retract_versions
+        await retract_versions(session, project.id, replaced)

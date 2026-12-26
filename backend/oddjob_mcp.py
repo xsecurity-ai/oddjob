@@ -4635,13 +4635,18 @@ async def list_collateral(project: str, kind: str | None = None,
     `source` and `seen_near` say where it was seen. Filter `kind` to
     fqdn, ip or cloud. These are not targets; add_scope moves one in or
     out of scope (in-scope also spawns a target).
+
+    A row with `moved_at` was put here by a person or with
+    move_to_collateral. `target_host` is the target it still is, with its
+    findings and log book; move_from_collateral lists it again.
     """
     return _rows(await _req("GET", "/api/collateral",
                             params={"project": project, "kind": kind,
                                     "limit": limit}),
                  ("id", "kind", "value", "provider", "source", "source_label",
                   "reason", "barred", "seen_near", "page_url", "task_id",
-                  "has_evidence", "times_seen", "last_seen"), limit)
+                  "has_evidence", "times_seen", "last_seen", "moved_at", "moved_by",
+                  "moved_reason", "target_host", "vulns"), limit)
 
 
 @tool(title="Accept domain candidates",

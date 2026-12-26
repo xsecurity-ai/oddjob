@@ -164,11 +164,14 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/bulk/delete", "POST /api/bulk/patch",
         "POST /api/projects/{project}/scope/apply",
         "POST /api/projects/{project}/scope/conflicts/resolve"),
+    "A site admin's one-time repair, after reading what it would remove": (
+        "POST /api/software/cleanup", "POST /api/software/cleanup/runs/{run}/restore"),
     "Picks one of several answers a person was asked about": (
         "POST /api/enumerate/resolve",),
     "Upkeep Oddjob also runs by itself": (
         "POST /api/enumerate/geolocate", "POST /api/web/assets/fetch",
         "POST /api/web/pages/scan", "POST /api/web/assets/scan",
+        "POST /api/web/assets/recheck-locations",
         "POST /api/web/takeovers/refresh", "POST /api/domains/candidates/archived-urls",
         "POST /api/domains/candidates/ct", "POST /api/vulnfeeds/sync",
         "POST /api/vulnfeeds/version-match", "POST /api/settings/geoip/refresh",
@@ -234,7 +237,8 @@ MATRIX = (
      "set_cloud_account set_site_cloud_account",
      "set_cloud_account set_site_cloud_account test_cloud_account test_site_cloud_account",
      "delete_cloud_account delete_site_cloud_account"),
-    ("Scope", "list_scope", "", "add_scope", "edit_scope_entry", "delete_scope_entries"),
+    ("Scope", "list_scope", "", "add_scope",
+     "edit_scope_entry move_to_collateral move_from_collateral", "delete_scope_entries"),
     ("Targets", "list_targets", "get_host", "add_target",
      "edit_target set_target_flags merge_targets", "delete_targets"),
     ("Services", "list_services", "", "add_service", "edit_service", "delete_services"),

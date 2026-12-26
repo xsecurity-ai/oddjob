@@ -12,6 +12,11 @@ export interface WebAsset {
   /** null means the URL did not say — a fingerprinted bundle. NOT
    *  "current": unknown and up-to-date are different answers. */
   version: string | null
+  /** What the version rests on: a person, the file's own header, or its URL. */
+  version_source?: 'person' | 'header' | 'url' | null
+  version_evidence?: string | null
+  /** Where the file came from after redirects. */
+  final_url?: string | null
   seen_on: number
   sha256: string | null
   bytes: number | null
@@ -2383,8 +2388,17 @@ export interface Collateral {
   has_evidence: boolean
   first_seen: string
   last_seen: string
+  /** 0 when only a person has named it. */
   times_seen: number
+  /** Set when a person moved it here; `target_host` is the target it still is. */
+  moved_at: string | null
+  moved_by: string | null
+  moved_reason: string | null
+  target_host: string | null
+  vulns: number
 }
+/** Names moved, and why each of the others was not. */
+export interface CollateralMove { moved: string[]; refused: Record<string, string> }
 /** The evidence behind one collateral row, fetched on demand when the
  *  operator clicks its provenance. `text` is the DNS answer blob or the
  *  slice of the page asset that named it; `match_text` is the span to
@@ -3437,6 +3451,14 @@ export const api = {
    *  page asset that named it — opened when its provenance is clicked. */
   collateralEvidence: (project: string, id: number) =>
     req<CollateralEvidence>(`/api/collateral/${id}/evidence` + qs({ project })),
+
+  moveToCollateral: (project: string,
+                     body: { hosts: string[]; reason?: string; bar?: boolean }) =>
+    req<CollateralMove>('/api/collateral/move' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
+  moveFromCollateral: (project: string, hosts: string[]) =>
+    req<CollateralMove>('/api/collateral/move-back' + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ hosts }) }),
 
   /** Every exchange recorded for one URL. Drives the expanded row. */
   webByUrl: (target_id: number, url: string) =>

@@ -1,7 +1,7 @@
 import { allPages } from '../lib/tableExport'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Box, Chip, Dialog, DialogContent, DialogTitle, IconButton, Menu, MenuItem,
+  Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, Menu, MenuItem,
   Stack, ToggleButton, ToggleButtonGroup, Tooltip, alpha,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -10,6 +10,7 @@ import LaunchIcon from '@mui/icons-material/Launch'
 import type { ColumnDef } from '../lib/columns'
 import { api, type Collateral, type CollateralKind } from '../lib/api'
 import { DataTable } from './DataTable'
+import { MoveToCollateral } from './MoveToCollateral'
 import { useServerTable } from '../lib/useServerTable'
 import { neon, glow } from '../theme'
 
@@ -140,6 +141,7 @@ export function CollateralPanel({ project, canWrite }: {
   const [kind, setKind] = useState<'all' | CollateralKind>('all')
   const [menu, setMenu] = useState<{ el: HTMLElement; row: Collateral } | null>(null)
   const [evidence, setEvidence] = useState<number | null>(null)
+  const [adding, setAdding] = useState(false)
 
   const table = useServerTable('collateral', {
     sort: 'last_seen', order: 'desc', pageSize: 100,
@@ -168,6 +170,18 @@ export function CollateralPanel({ project, canWrite }: {
     // The server re-checks scope on read, so taking a value in-scope
     // drops it from this list on its own; barring it flips its column.
     onSuccess: () => qc.invalidateQueries({ queryKey: ['collateral', project] }),
+  })
+
+  const back = useMutation({
+    mutationFn: async (host: string) => {
+      const r = await api.moveFromCollateral(project ?? '', [host])
+      const why = Object.values(r.refused)[0]
+      if (why) throw new Error(why)
+    },
+    onSuccess: () => {
+      for (const k of ['collateral', 'targets', 'scope-violations'])
+        void qc.invalidateQueries({ queryKey: [k] })
+    },
   })
 
   // Stable setters off `table`: it builds a new object each render, so
@@ -211,7 +225,11 @@ export function CollateralPanel({ project, canWrite }: {
       minWidth: 240, sortable: true,
       renderCell: (p) => {
         const r = p.row as Collateral
-        const detail = r.seen_near
+        const detail = r.moved_at
+          ? [`moved by ${r.moved_by ?? 'unknown'}`, r.moved_reason,
+             r.target_host && `${r.vulns} finding${r.vulns === 1 ? '' : 's'} kept`]
+            .filter(Boolean).join(' · ')
+          : r.seen_near
           ? `near ${r.seen_near}`
           : (r.page_url || r.file_path || '')
         const body = (
@@ -297,6 +315,11 @@ export function CollateralPanel({ project, canWrite }: {
           <ToggleButton value="cloud">Cloud</ToggleButton>
         </ToggleButtonGroup>
         <Box sx={{ flex: 1 }} />
+        {project && canWrite && (
+          <Button size="small" onClick={() => setAdding(true)} sx={{ fontSize: 11 }}>
+            Add a name
+          </Button>
+        )}
       </Stack>
 
       {/* A flex column, so DataTable (a flex child) can own the rest of
@@ -306,7 +329,7 @@ export function CollateralPanel({ project, canWrite }: {
           rows={rows}
           columns={columns as ColumnDef[]}
           loading={isLoading}
-          error={(error ?? scope.error) as Error | null}
+          error={(error ?? scope.error ?? back.error) as Error | null}
           server={table}
           exportAll={() => allPages((limit, offset) => api.collateral({
             project: project ?? undefined, kind: kind === 'all' ? undefined : kind,
@@ -344,8 +367,21 @@ export function CollateralPanel({ project, canWrite }: {
           sx={{ fontSize: 12.5, color: neon.orange }}>
           Add out of scope
         </MenuItem>
+        {menu?.row.moved_at && (
+          <MenuItem
+            onClick={() => {
+              back.mutate(menu.row.target_host ?? menu.row.value)
+              setMenu(null)
+            }}
+            sx={{ fontSize: 12.5 }}>
+            {menu.row.target_host ? 'Move back to targets' : 'Remove from this list'}
+          </MenuItem>
+        )}
       </Menu>
 
+      {adding && project && (
+        <MoveToCollateral project={project} hosts={null} onClose={() => setAdding(false)} />
+      )}
       {evidence != null && project && (
         <EvidenceDialog project={project} id={evidence}
           onClose={() => setEvidence(null)} />

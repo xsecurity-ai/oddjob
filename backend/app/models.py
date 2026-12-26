@@ -1094,6 +1094,28 @@ class KnownSoftware(Base, TimestampMixin):
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
+class SoftwareCleanup(Base):
+    """What one step of a software cleanup removed, so it can be put back (#13).
+
+    `kind` is `names` (a batch of `[asset id, name]` pairs) or `software` (one
+    dossier: the deployments and evidence taken off it, and the whole document
+    when nothing was left). Written in the transaction that removes it.
+    """
+    __tablename__ = "software_cleanups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    #: How many asset names or deployments are in `data`.
+    count: Mapped[int] = mapped_column(Integer)
+    data: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PortScanCoverage(Base):
     """Which ports have been scanned with which technique, per target.
 
@@ -3107,7 +3129,18 @@ class WebAsset(Base, TimestampMixin):
 
     #: Inferred from the filename. None means the URL did not say.
     name: Mapped[str | None] = mapped_column(String(128))
+    #: "" is a version that was read and REJECTED: the site's cache-buster.
     version: Mapped[str | None] = mapped_column(String(64))
+    #: What `version` rests on, strongest first: `person` (somebody recorded
+    #: it, with `version_evidence`), `header` (the file's own banner says so)
+    #: or `url`. NULL is a row whose file has not been read for a banner yet.
+    #: A weaker one never replaces a stronger one (app/assetversions.py).
+    version_source: Mapped[str | None] = mapped_column(String(8))
+    version_evidence: Mapped[str | None] = mapped_column(Text)
+    #: Where the bytes came from, after any redirects. `url` stays what the
+    #: page asked for; a finding in the file is located by this (#58). NULL:
+    #: not fetched, or fetched before this was kept.
+    final_url: Mapped[str | None] = mapped_column(Text)
 
     #: Set once the bytes have been fetched. Absent means the asset
     #: is known by reference only -- nothing has retrieved it.
@@ -3725,6 +3758,21 @@ class DiscoveredAsset(Base, TimestampMixin):
     page_url: Mapped[str | None] = mapped_column(Text)
     match_offset: Mapped[int | None] = mapped_column(Integer)
     match_text: Mapped[str | None] = mapped_column(String(200))
+
+    # --- put here by a person, not by a sighting (#52) -------------------
+    #: When somebody moved it here, and who. NULL: only ever sighted.
+    moved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    moved_by: Mapped[str | None] = mapped_column(String(128))
+    #: Why, in their words. Not `reason`, which each sighting rewrites.
+    moved_reason: Mapped[str | None] = mapped_column(Text)
+    #: The target this was. The row itself is untouched, with its findings
+    #: and log book; while `moved_at` is set it is left out of THIS project's
+    #: target lists. Per project, because a target can be shared.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: The exclusion the move added, so that moving back can take it off.
+    scope_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("project_scope.id", ondelete="SET NULL"), index=True)
 
     first_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)

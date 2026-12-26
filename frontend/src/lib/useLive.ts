@@ -71,7 +71,7 @@ const DATA = ['target', 'stats', 'explore', 'timeline']
 const KIND_KEYS: Record<string, string[]> = {
   agents: ['agents', 'ghost', 'enumerate-pending', 'targets-unscanned', 'web-pending',
            'probe-pending', 'standing-order'],
-  targets: [...DATA, 'exploration-coverage', 'intel', 'enumerate', 'takeovers', 'scope-', 'dns-records', 'merge-plan',
+  targets: [...DATA, 'collateral', 'exploration-coverage', 'intel', 'enumerate', 'takeovers', 'scope-', 'dns-records', 'merge-plan',
             'web-pending', 'probe-pending', 'asset-search', 'tags', 'tagged'],
   services: [...DATA, 'exploration-coverage', 'services'],
   vulns: [...DATA, 'exploration-coverage', 'vuln', 'remediation'],

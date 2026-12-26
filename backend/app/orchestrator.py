@@ -42,10 +42,10 @@ The decision per task:
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import concurrency, factgraph, ranking, roe, skillindex, skills, skillstore
+from . import collateral, concurrency, factgraph, ranking, roe, skillindex, skills, skillstore
 from .models import Project, Service, Target, WebAddress
 from .targetshare import in_project
 
@@ -100,7 +100,8 @@ async def plan(session: AsyncSession, project: Project, *,
     refused by scope. The caller (or the agent) decides what to do with it; the
     plan itself changes nothing.
     """
-    res = await ranking.rank(session, in_project(project.id), kind=kind)
+    res = await ranking.rank(
+        session, and_(in_project(project.id), collateral.listed(project.id)), kind=kind)
     catalogue = await skillstore.catalogue(session, "agent")
     index = skillindex.index(catalogue)
     considered = min(max(1, min(limit, MAX_LIMIT)), len(res["targets"]))

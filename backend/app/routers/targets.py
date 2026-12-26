@@ -28,12 +28,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import (
     addresses,
     audit,
+    collateral,
     dossier,
     intel,
     lifecycle,
     logbook,
     pocwork,
     ranking,
+    targetlookup,
     wafobs,
     webtargets,
 )
@@ -41,7 +43,7 @@ from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
 from ..filtering import _clause, apply_filters
-from ..hosts import host_port, normalise_host
+from ..hosts import host_port
 from ..models import (
     ROLE_ORDER,
     Credential,
@@ -423,6 +425,8 @@ async def list_targets(
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
         stmt = stmt.where(in_project(pr.id))
+    # Moved to Collateral Damage (#52); that view lists them.
+    stmt = stmt.where(collateral.listed(pr.id if project else Target.project_id))
     if hacked is not None:
         stmt = stmt.where(Target.hacked == hacked)
     if alive is not None:
@@ -486,13 +490,14 @@ async def _one(session: AsyncSession, target_id: int) -> TargetOut:
     return out
 
 
-async def _find(session: AsyncSession, project: str, host: str) -> Target:
+async def _find(session: AsyncSession, project: str, host: str, *,
+                follow: bool = True) -> Target:
+    """The target called `host`, or the one holding that address (#46).
+    `follow=False` where the call changes the target row itself."""
     pr = await resolve_project(session, project)
-    t = (await session.execute(
-        select(Target).where(in_project(pr.id),
-                             Target.host == normalise_host(host)))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(pr.id), host, follow=follow)
     if not t:
-        raise HTTPException(404, f"no target {host!r} in project {pr.code}")
+        raise HTTPException(404, targetlookup.missing(host, pr.code, why))
     return t
 
 
@@ -692,7 +697,8 @@ async def rank_targets(kind: str = Query("all", pattern="^(all|web)$"),
     Paged after ranking: `total` is how many targets were ranked, so the
     first page is the real top N and not the top of an arbitrary slice.
     """
-    res = await ranking.rank(session, in_project(pr.id), kind=kind)
+    res = await ranking.rank(
+        session, and_(in_project(pr.id), collateral.listed(pr.id)), kind=kind)
     rows = res["targets"]
     return RankedPage(items=[RankedTarget(**r) for r in rows[offset:offset + limit]],
                       total=res["ranked_of"], limit=limit, offset=offset,
@@ -1619,7 +1625,7 @@ async def update_target(project: str, host: str, body: TargetUpdate,
                         _: Project = Depends(require_project("user")),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     patch = body.model_dump(exclude_unset=True)
     # Addresses are not a column and `Target.ip_address` is read-only,
     # so they come out of the patch before the setattr loop and go
@@ -1707,7 +1713,7 @@ async def delete_target(project: str, host: str,
     not show them. Only a target in this project alone is deleted, and
     that cascades to everything recorded against it.
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     h = t.host
     pr = await resolve_project(session, project)
     outcome = await leave(session, t, pr.id)
@@ -1857,7 +1863,7 @@ async def share_target(project: str, host: str, body: ShareIn,
     rule this relaxes -- one engagement per row -- exists to keep one
     client's data out of another client's report.
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     other = await resolve_project(session, body.project)
     if other.id == pr.id:
         raise HTTPException(422, "that is this project")
@@ -1926,7 +1932,7 @@ async def unshare_target(project: str, host: str,
     that still have it. A target in this project alone is not shared,
     and removing it is a delete, which is a different button.
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     others = [c for c in (await share_codes(session, [t.id])).get(t.id, [])
               if c != pr.code]
     outcome = await leave(session, t, pr.id)

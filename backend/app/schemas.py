@@ -1385,6 +1385,9 @@ class BulkResult(BaseModel):
     updated: dict[str, int]
     skipped: dict[str, int]
     errors: list[str]
+    #: What was done differently from what the rows alone suggest: an address
+    #: another target holds, a provider's own name left out.
+    notes: list[str] = []
     elapsed_ms: int
 
 

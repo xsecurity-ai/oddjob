@@ -80,6 +80,9 @@ _SOURCEMAP = re.compile(
 class Recovered:
     """What one fetch produced."""
     status: int | None = None
+    #: Where the bytes came from, after any redirects. The files are named
+    #: after this address, not the one asked for (#58).
+    final_url: str | None = None
     #: Which bot filter refused this, if one did. Distinct from
     #: `error`, which is prose: this is the thing a count can be
     #: taken of, and "nine assets refused by Cloudflare" is a
@@ -234,6 +237,9 @@ async def fetch(client: httpx.AsyncClient, url: str, *,
         out.error = "not text"
         return out
 
+    # As it was written unless a redirect changed it: httpx's own spelling of
+    # an address differs in details that would make two of one.
+    url = out.final_url = str(r.url) if r.history else url
     name = posixpath.basename(urlparse(url).path) or "index"
     out.files.append(("raw", name, body))
     out.minified = looks_minified(body)
@@ -279,6 +285,7 @@ def _strip_nul(out: Recovered) -> None:
     out.files = [(o, clean(p), clean(b)) for o, p, b in out.files]
     out.content_type = clean(out.content_type)
     out.sourcemap_url = clean(out.sourcemap_url)
+    out.final_url = clean(out.final_url)
 
 
 def beautify(body: str) -> str:
