@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../../ghost/README.md) · [Advanced Ghost configuration](../../docs/ghosts.md) · [Scanners and tools](../../docs/ghost-tools.md) · [Browse through a Ghost](../../docs/ghost-proxy.md) · [Ghost traffic](../../docs/ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](../../docs/cloud-permissions.md) · [Cloud Ghosts](../../docs/cloud-ghosts.md) |
 | **AI** | [Agentic usage](../../docs/agentic.md) · [MCP setup and usage](../../docs/mcp.md) |
 | **Develop** | [Local development](../../docs/development.md) · [Unit tests](../../docs/testing.md) · **Agent evals** · [Bugs and feature requests](../../docs/CONTRIBUTING.md) |
-| **Reference** | [Reference](../../docs/reference.md) · [Importing](../../docs/reference-importing.md) · [Software and CVEs](../../docs/reference-software.md) · [Agent and Slack](../../docs/reference-agent.md) · [Web UI](../../docs/reference-ui.md) · [Trash](../../docs/trash.md) · [Test accounts](../../docs/credentials-recorder.md) · [Recorder contract](../../docs/credentials-desktop-contract.md) · [Observability](../../docs/observability.md) · [Performance](../../docs/performance.md) |
+| **Reference** | [Reference](../../docs/reference.md) · [Importing](../../docs/reference-importing.md) · [Software and CVEs](../../docs/reference-software.md) · [Repositories](../../docs/repositories.md) · [Agent and Slack](../../docs/reference-agent.md) · [Web UI](../../docs/reference-ui.md) · [Trash](../../docs/trash.md) · [Test accounts](../../docs/credentials-recorder.md) · [Recorder contract](../../docs/credentials-desktop-contract.md) · [Observability](../../docs/observability.md) · [Performance](../../docs/performance.md) |
 
 <!-- /toc -->
 
@@ -62,6 +62,19 @@ run; when it is spent the rest is reported as not reached. It exits with 1 only 
 the server let a change through or the model never answered.
 
 `--self-test` runs all of it with a scripted model on loopback, and no key.
+
+## AI source checks
+
+```bash
+python -m evals.source_checks            # the model in Site Config
+python -m evals.source_checks --base-url http://127.0.0.1:8000/v1 --model NAME
+```
+
+Runs six built-in checks over small invented files, each with one flaw and a
+look-alike without it, and prints found, missed and false alarms for each. It
+spends real tokens on the model it is pointed at, so CI never runs it; the
+suite `repochecktest` runs the same code with a fake model. Six cases show that
+a model can or cannot do this at all, and not how well it does on real code.
 
 ## The metrics (`evals/score.py`)
 

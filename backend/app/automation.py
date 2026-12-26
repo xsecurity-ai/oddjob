@@ -13,6 +13,12 @@ now do the next thing" that an operator otherwise has to remember:
     auto_nuclei       template scanning, and CVE confirmation
     auto_vhost        ask each origin what other names it answers to
     auto_httpx        probe every URL and record what answered
+    auto_params       look for parameters nothing links to
+    auto_graphql      check each GraphQL endpoint that is seen
+    auto_shares       list file shares where port 445 is open
+    auto_xss          try each page's parameters for script injection
+    auto_jwt          read captured JSON Web Tokens ("passive"), and also
+                      send unsigned copies back ("active")
     auto_poc          prove every finding at or above a severity floor
                       ("off" | "critical" | "high" | "medium" | "low"
                       | "info")
@@ -20,6 +26,9 @@ now do the next thing" that an operator otherwise has to remember:
                       an agentic session on it (app/agent/sessions.py);
                       `agentic_auto_approve` approves what it would hold.
                       Not part of `kitchen_sink`.
+
+The five from `auto_params` to `auto_jwt` are not part of it either. They
+run from what other scans find, a few at a time: see app/webscans.py.
 
 All of them are off by default and each one puts packets on a
 client's estate, so three things are true of everything in this file.
@@ -80,10 +89,10 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import clouds, geoip, katanaargs, nmapscripts, portargs
+from . import clouds, geoip, katanaargs, loginguess, nmapscripts, portargs, roe, webscans
 from . import domains as gen
 from .credauth import host_of
 from .db import SessionLocal
@@ -100,10 +109,13 @@ from .models import (
     Poc,
     Project,
     ProjectScope,
+    ScanCandidate,
+    Service,
     Target,
     TargetAddress,
     Vuln,
     target_address_links,
+    utcnow,
 )
 from .roots import walked_zones
 from .scope import ScopeIndex
@@ -226,6 +238,12 @@ NMAP_PROFILES: dict[str, list[dict]] = {
 #: ports, and so a manual nmap task is unchanged unless it asks.
 NMAP_AGGRESSIVE: dict = {"aggressive": True}
 
+#: Whether the standing orders' nmap scans run nmap's own checks that try a
+#: login: an empty MySQL and SQL Server password, and the SNMP community
+#: `public` (`loginguess.LEFT_OUT`). False leaves them out, as a scan a model
+#: asks for always does.
+NMAP_LOGIN_CHECKS = True
+
 assert set(WEB_CHOICES) == {"off", *WEB_KINDS}
 
 #: The two nuclei runs, as the extra arguments each one adds.
@@ -302,7 +320,10 @@ CRED_TASK_KINDS: frozenset[str] = frozenset(
     #: it is named rather than derived. It speaks HTTP and fuzzes
     #: parameters, so an authenticated DAST run needs the session exactly
     #: as the other nuclei kinds do.
-    | {"httpx", "nuclei_dast"})
+    | {"httpx", "nuclei_dast"}
+    #: The Ghost's own web checks. Not jwt_active: the token under test is
+    #: its credential, and another would answer for it.
+    | {"params", "xss", "graphql"})
 
 
 #: Every kind `plan()` asks "has this already been tasked" about.
@@ -314,6 +335,9 @@ CRED_TASK_KINDS: frozenset[str] = frozenset(
 #: this is every kind any of them can emit.
 TASKED_KINDS: tuple[str, ...] = tuple(sorted({
     "amass", "nslookup", "reverse_ip", "nmap", "vhost", "httpx",
+    # The two token kinds are left out: one URL can carry a new sort of
+    # token, so what they have done is on `ScanCandidate`, not here.
+    "params", "xss", "graphql", "smb_shares",
     *{k for ks in WEB_KINDS.values() for k in ks},
     *{k for ks in NUCLEI_KINDS.values() for k in ks},
 }))
@@ -331,6 +355,8 @@ class Candidate:
     subject: str
     args: dict = field(default_factory=dict)
     policy: str = ""
+    #: The `ScanCandidate` this came from, to be marked once queued.
+    row: int | None = None
 
 
 @dataclass
@@ -355,6 +381,13 @@ class Snapshot:
     auto_httpx: bool = False
     #: "off" or the lowest severity to prove. See models.POC_CHOICES.
     auto_poc: str = "off"
+    #: The checks that run from what other scans found. `scans` is what is
+    #: waiting for the ones that are on, as (row, kind, url, args), and
+    #: `scan_room` how many more of each kind the caps allow now.
+    auto_shares: bool = False
+    share_hosts: set[str] = field(default_factory=set)
+    scans: list[tuple[int, str, str, dict]] = field(default_factory=list)
+    scan_room: dict[str, int] = field(default_factory=dict)
     #: Findings at or above that floor with no proof recorded. Counted
     #: in `snapshot` rather than derived here, because "has a PoC" is
     #: a join and a Snapshot is meant to be the answer, not the query.
@@ -453,6 +486,9 @@ class Snapshot:
 #: must not quietly start doing the one thing somebody would want to
 #: decide on purpose. Every other entry turns a scanner up; this one
 #: would begin writing payloads for findings and firing them.
+#:
+#: Nor are the checks in app/webscans.py. A project with this switch on
+#: would start sending traffic nobody chose, on the day it upgraded.
 KITCHEN_SINK: dict[str, object] = {
     "auto_amass": True,
     "auto_resolve_ips": True,
@@ -554,6 +590,25 @@ async def scope_hosts(session: AsyncSession, project_id: int) -> set[str]:
                 out.add(base)
     return {h for h in out
             if h and "." in h and not clouds.is_cloud_domain(h)}
+
+
+#: Which policy queues each kind `webscans` finds candidates for, and what
+#: one still waiting is called.
+SCAN_POLICY = {"params": "auto_params", "xss": "auto_xss", "graphql": "auto_graphql",
+               "jwt": "auto_jwt", "jwt_active": "auto_jwt"}
+SCAN_LABELS = {"params": "page(s) not searched for hidden parameters",
+               "xss": "page(s) whose parameters were not tried for script injection",
+               "graphql": "GraphQL endpoint(s) not checked",
+               "jwt": "captured token(s) not read",
+               "jwt_active": "captured token(s) whose signature check was not tried"}
+assert set(SCAN_POLICY) == set(SCAN_LABELS) == set(webscans.WEB_CHECKS)
+
+
+def share_subject(host: str, port: int) -> str:
+    """`host`, or `host:port` for file sharing on a port of its own."""
+    if port == 445:
+        return host
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 @dataclass(frozen=True)
@@ -700,6 +755,13 @@ def gaps(s: Snapshot) -> list[Gap]:
                     else s.web_urls)
             add("auto_nuclei", f"URL(s) with no {kind} run",
                 owed(kind, pool))
+    if s.auto_shares:
+        add("auto_shares", "host(s) whose file shares were not listed",
+            owed("smb_shares", s.share_hosts))
+    for kind, label in SCAN_LABELS.items():
+        add(SCAN_POLICY[kind], label,
+            len({row for row, k, u, _ in s.scans
+                 if k == kind and cleared(s.scope, k, u)}))
     return out
 
 
@@ -962,6 +1024,21 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
                                   "auto_nuclei")
                         for u in allow(kind, want)[:cap]]
 
+    # The checks that run from what the scans above found. Their dedupe is
+    # the candidate row (app/webscans.py), and each has a small cap of its
+    # own: they are slow, and they push.
+    if s.auto_shares:
+        want = sorted(h for h in s.share_hosts
+                      if ("smb_shares", h.lower()) not in s.tasked)
+        out += [Candidate("smb_shares", h, {"targets": [h]}, "auto_shares")
+                for h in allow("smb_shares", want)[
+                    :s.scan_room.get("smb_shares", webscans.MAX_WAITING)]]
+    left = dict(s.scan_room)
+    for row, kind, url, args in s.scans:
+        if left.setdefault(kind, webscans.MAX_WAITING) > 0 and cleared(s.scope, kind, url):
+            left[kind] -= 1
+            out.append(Candidate(kind, url, {"targets": [url], **args}, SCAN_POLICY[kind], row))
+
     if s.auto_nmap in NMAP_PROFILES:
         # The cap is on HOSTS, not tasks: a profile with two arg sets
         # (TCP full + UDP) queues both for each host it reaches, and
@@ -976,9 +1053,10 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
 
 def _nmap_args(profile: dict, aggressive: bool) -> dict:
     """One profile arg set, with `aggressive` on its TCP scans."""
+    args = dict(profile)
     if aggressive and profile.get("technique") != "udp":
-        return {**profile, **NMAP_AGGRESSIVE}
-    return dict(profile)
+        args |= NMAP_AGGRESSIVE
+    return args if NMAP_LOGIN_CHECKS else loginguess.without_login_checks(args)
 
 
 #: Worst first. The `auto_poc` value is a FLOOR, so "medium" means
@@ -1145,7 +1223,26 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     cred_hosts = [h for h, _ in targets if h not in not_dns_named]
     creds_by_host = await auth_args_for_hosts(session, pr.id, cred_hosts)
 
+    # What the checks in app/webscans.py have waiting. Nothing is read for
+    # one that is off, or that the rules of engagement refuse.
+    shares = bool(pr.auto_shares) and roe.refusal(pr, "smb_shares") is None
+    share_hosts: set[str] = set()
+    if shares:
+        share_hosts = {share_subject(h, p) for h, p in (await session.execute(
+            select(Target.host, Service.port)
+            .join(Target, Target.id == Service.target_id)
+            .where(in_project(pr.id), Service.state == "open",
+                   Service.protocol == "tcp",
+                   (Service.port == 445) | (Service.name == "microsoft-ds")))).all()}
+    waiting = await webscans.pending(session, pr)
+    scan_room = await webscans.room(
+        session, pr.id, {c.kind for c in waiting} | ({"smb_shares"} if shares else set()))
+
     return Snapshot(
+        auto_shares=shares, share_hosts=share_hosts, scan_room=scan_room,
+        scans=[(c.id, c.kind, c.url,
+                {"web_id": c.web_id, "token_id": c.token} if c.kind in webscans.JWT_KINDS else {})
+               for c in waiting],
         auto_amass=bool(pr.auto_amass),
         auto_resolve_ips=bool(pr.auto_resolve_ips),
         auto_reverse_dns=bool(pr.auto_reverse_dns),
@@ -1314,7 +1411,18 @@ async def run_once(session: AsyncSession, pr: Project,
     if not await _has_live_fleet(session, pr.id):
         return {}
 
+    await webscans.sweep(session, pr)
     snap = await snapshot(session, pr)
+    if snap.scans:
+        # Settle what somebody has already checked by hand, and move what
+        # the scope gate refuses to the back, so neither fills the window
+        # `pending` reads.
+        await webscans.already_done(session, [
+            row for row, kind, url, _ in snap.scans if (kind, url.lower()) in snap.tasked])
+        await webscans.passed_over(session, [
+            row for row, kind, url, _ in snap.scans if not cleared(snap.scope, kind, url)])
+        await session.commit()
+        snap.scans = [x for x in snap.scans if (x[1], x[2].lower()) not in snap.tasked]
     if keep is not None:
         keep["snapshot"] = snap
     # In a worker thread. `plan` is pure CPU over the snapshot -- plain
@@ -1412,9 +1520,10 @@ async def run_once(session: AsyncSession, pr: Project,
         try:
             args = katanaargs.prepare(c.kind, args, pr)
             args = portargs.prepare(c.kind, args)
+            args = webscans.prepare(c.kind, args)
             args = nmapscripts.prepare(c.kind, args)
         except (katanaargs.KatanaArgError, portargs.PortArgError,
-                nmapscripts.NmapScriptsError):
+                webscans.WebScanArgError, nmapscripts.NmapScriptsError):
             log.warning("automation: %s candidate %s refused: bad args",
                         c.kind, c.subject)
             continue
@@ -1422,6 +1531,11 @@ async def run_once(session: AsyncSession, pr: Project,
                       kind=c.kind, args=json.dumps(args),
                       import_as=_import_as(c.kind), status="queued")
         session.add(t)
+        if c.row is not None:
+            await session.flush()       # for its id
+            await session.execute(
+                update(ScanCandidate).where(ScanCandidate.id == c.row)
+                .values(queued_at=utcnow(), task_id=t.id))
         if c.kind in room:
             room[c.kind] -= 1
         queued[c.policy] = queued.get(c.policy, 0) + 1
@@ -1516,6 +1630,11 @@ class Worker:
                     # did nothing and said nothing for a month.
                     | (Project.auto_vhost.is_(True))
                     | (Project.auto_httpx.is_(True))
+                    | (Project.auto_params.is_(True))
+                    | (Project.auto_graphql.is_(True))
+                    | (Project.auto_shares.is_(True))
+                    | (Project.auto_xss.is_(True))
+                    | (Project.auto_jwt != "off")
                     | (Project.agentic_testing.is_(True))
                     | (Project.kitchen_sink.is_(True))))).scalars().all()
             if not rows:

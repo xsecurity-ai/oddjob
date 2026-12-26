@@ -28,6 +28,7 @@ from . import cloudnames, cvss
 from .hosts import InvalidHost, validate_cloud_id, validate_host
 from .models import (
     IMPACT_CHOICES,
+    JWT_CHOICES,
     NMAP_CHOICES,
     NUCLEI_CHOICES,
     POC_CHOICES,
@@ -182,10 +183,20 @@ class ProjectUpdate(BaseModel):
     auto_httpx: bool | None = None
     auto_poc: str | None = None
     kitchen_sink: bool | None = None
+    #: The Ghost's own checks. Not part of `kitchen_sink`. See
+    #: app/webscans.py.
+    auto_params: bool | None = None
+    auto_graphql: bool | None = None
+    auto_shares: bool | None = None
+    auto_xss: bool | None = None
+    #: "off" | "passive" (sends nothing) | "active".
+    auto_jwt: str | None = None
     #: Agentic testing after deterministic testing, and whether what it
     #: would hold for a person is approved automatically. See app/agentic.py.
     agentic_testing: bool | None = None
     agentic_auto_approve: bool | None = None
+    auto_repo_scan: bool | None = None
+    auto_source_checks: bool | None = None
     #: Whether sessions may also edit and delete recorded target data.
     agentic_auto_edit: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
@@ -380,6 +391,17 @@ class ProjectUpdate(BaseModel):
                 f"auto_web must be one of {', '.join(WEB_CHOICES)}")
         return v
 
+    @field_validator("auto_jwt")
+    @classmethod
+    def _jwt(cls, v: str | None) -> str | None:
+        """Same refusal, same reason."""
+        if v is None:
+            return None
+        v = (v or "").strip().lower()
+        if v not in JWT_CHOICES:
+            raise ValueError(f"auto_jwt must be one of {', '.join(JWT_CHOICES)}")
+        return v
+
     @field_validator("user_agent")
     @classmethod
     def _ua(cls, v: str | None) -> str | None:
@@ -447,8 +469,15 @@ class ProjectOut(ProjectBase):
     #: Deliberately does not imply the two lookups that send a
     #: client's domain to a third party.
     kitchen_sink: bool = False
+    auto_params: bool = False
+    auto_graphql: bool = False
+    auto_shares: bool = False
+    auto_xss: bool = False
+    auto_jwt: str = "off"
     agentic_testing: bool = False
     agentic_auto_approve: bool = False
+    auto_repo_scan: bool = False
+    auto_source_checks: bool = False
     agentic_auto_edit: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
@@ -1240,6 +1269,15 @@ class VulnOut(_VulnFields):
     triage_note: str | None = None
     triage_by: str | None = None
     triage_at: datetime | None = None
+    #: For a finding in a pulled repository (app/repos/): which one, the
+    #: commit its line is in, the commit the verdict was given on, and the
+    #: later commit whose code there is different ("check again").
+    repository_id: int | None = None
+    repo_commit: str | None = None
+    #: Where a second reading of the code confirmed it. Not proof on a host.
+    code_confirmed_commit: str | None = None
+    triage_commit: str | None = None
+    recheck_commit: str | None = None
 
     #: CVSS 3.1 base vector, the score worked out from it, and who chose
     #: it: `model` (a suggestion nobody has saved) or `person`.
@@ -2256,9 +2294,40 @@ class BulkIds(BaseModel):
 
 
 class BulkPatch(BulkIds):
+    """The same change to many rows, named by `ids` or chosen by `where`."""
+    kind: Literal["targets", "services", "vulns", "pocs", "credentials",
+                  "web", "logbook", "scope"]
+    ids: list[int] | None = Field(None, min_length=1, max_length=10000)
     # Only keys present are written, so a bulk edit that sets one field does
     # not blank the others.
     fields: dict[str, object] = Field(min_length=1)
+    #: Keep to one project: a row outside it is reported missing. Required
+    #: with `where`.
+    project: str | None = None
+    #: Conditions, as in `RecordFilter` (app/bulkrecords.py).
+    where: dict[str, object] | None = None
+    #: Work out what would happen and change nothing.
+    dry_run: bool = False
+    #: How many rows `where` matches, as `dry_run` said. Required above 10.
+    confirm_count: int | None = Field(None, ge=0)
+    #: Refuse a `where` that matches more than this.
+    max_rows: int = Field(5000, ge=1, le=5000)
+    #: id -> the `updated_at` the caller last read. A row that changed since
+    #: is left alone and reported as a conflict.
+    expected: dict[int, datetime] | None = None
+
+
+class BulkItem(BaseModel):
+    id: int
+    #: changed | unchanged | missing | refused | conflict. In a dry run, what
+    #: it would be.
+    result: str
+    error: str | None = None
+
+
+class BulkSample(BaseModel):
+    id: int
+    label: str
 
 
 class BulkOpResult(BaseModel):

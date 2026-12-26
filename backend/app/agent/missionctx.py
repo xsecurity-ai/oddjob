@@ -43,7 +43,7 @@ TASK_ARGS = frozenset({"targets", "ports"})
 #: that installs or opens a shell, and `replay` only through its own route.
 SESSION_KINDS = TASK_KINDS | frozenset({
     "nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast", "katana",
-    "screenshot",
+    "screenshot", "params", "xss", "graphql", "smb_shares",
 })
 #: What a session scoped to one SERVICE may queue: `SESSION_KINDS` without
 #: the host-wide discovery kinds (`masscan`, `portscan`, `amass`, `dnsx`,
@@ -57,6 +57,7 @@ SERVICE_SESSION_KINDS = frozenset({
 #: sending: the requests that push on the target rather than look at it.
 SESSION_HELD = frozenset({
     "nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast",
+    "params", "xss", "graphql", "smb_shares",
 })
 #: Added by the server to every nuclei task a session queues. The templates
 #: left out try logins or take the target down.
@@ -266,7 +267,8 @@ def not_orphaned():
 
 #: Automatic work that pushes on something rather than looking at it.
 FOLLOW_UPS = frozenset({"nuclei", "nuclei_confirm", "nuclei_dast", "poc",
-                        "secret_validate"})
+                        "secret_validate", "params", "xss", "jwt_active",
+                        "graphql", "smb_shares"})
 
 
 @dataclass(frozen=True)

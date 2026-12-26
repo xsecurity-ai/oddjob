@@ -13,6 +13,7 @@ triggers:
 roe_tier: active
 ghost_tasks:
   - nmap
+  - smb_shares
 version: "1.0.0"
 ---
 

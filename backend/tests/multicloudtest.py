@@ -135,6 +135,8 @@ class FakeDO:
                 fid = f"fw{next(_n)}"
                 self.firewalls[fid] = {"id": fid, **body}
                 return reply(202, {"firewall": self.firewalls[fid]})
+            if len(parts) == 2:
+                return reply(200, {"firewall": self.firewalls[parts[1]]})
             return reply(200, {"firewalls": list(self.firewalls.values())})
         if kind == "droplets":
             if m == "POST":
@@ -199,6 +201,7 @@ class FakeDO:
 class FakeGCP:
     def __init__(self):
         self.instances, self.firewalls, self.networks = {}, {}, {}
+        self.subnets, self.no_subnets = {}, False
         self.log, self.bodies, self.tokens = [], [], []
         self.ip_limit = 8
         self.exhausted = set()
@@ -221,6 +224,16 @@ class FakeGCP:
             zones = [f"https://x/zones/us-central1-{z}" for z in "ab"]
             if len(parts) == 1:
                 return reply(200, {"items": [{"name": "us-central1", "status": "UP"}]})
+            if parts[2:3] == ["subnetworks"]:
+                if self.no_subnets:
+                    return reply(403, {"error": {"message": "subnetworks.create denied",
+                                                 "status": "PERMISSION_DENIED"}})
+                if m == "POST":
+                    self.subnets[body["name"]] = body
+                    return self.done("insert")
+                got = self.subnets.get(parts[3])
+                return reply(200, got) if got else reply(404, {"error": {
+                    "message": "nope", "status": "NOT_FOUND"}})
             used = sum(1 for i in self.instances if not i.endswith("theirs"))
             return reply(200, {"zones": zones, "quotas": [
                 {"metric": "IN_USE_ADDRESSES", "limit": self.ip_limit, "usage": used}]})
@@ -341,14 +354,14 @@ class FakeAzure:
 
     def _bind(self, nic, props):
         """Keep each public IP's `ipConfiguration` in step with the NICs."""
-        conf = nic + "/ipConfigurations/ip1"
         for v in self.of("publicIPAddresses").values():
-            if v["properties"].get("ipConfiguration", {}).get("id") == conf:
+            if v["properties"].get("ipConfiguration", {}).get("id", "").startswith(nic + "/"):
                 del v["properties"]["ipConfiguration"]
         for c in props.get("ipConfigurations") or []:
             pip = c["properties"].get("publicIPAddress")
             if pip:
-                self.res[pip["id"]]["properties"]["ipConfiguration"] = {"id": conf}
+                self.res[pip["id"]]["properties"]["ipConfiguration"] = {
+                    "id": f"{nic}/ipConfigurations/{c['name']}"}
 
 
 DO, GCP, AZ = FakeDO(), FakeGCP(), FakeAzure()
@@ -806,6 +819,88 @@ async def slack_provider():
         check("slack: an unconfigured one says so", "no azure cloud account" in got, got)
 
 
+async def launch_ipv6(p):
+    """The switch on: IPv6 is added, IPv4 stays as it was, nothing is left."""
+    print(f"\n== {p}: IPv6 ==")
+    async with SessionLocal() as s:
+        pr, acct = await load(s, CODE[p], p)
+        check(f"{p}: IPv6 is off unless asked for", acct.ghost_ipv6 is False)
+        acct.ghost_ipv6 = True
+        await s.commit()
+
+        async def one():
+            return (await cloudaws.provision(
+                s, pr, acct, 1, server_url="https://oddjob.acme.example"))[0]
+        nets = {k: str(v) for k, v in {**GCP.networks, **AZ.of("virtualNetworks")}.items()}
+        a = await one()
+        check(f"{p}: running, nothing to note", a.cloud_state == "running"
+              and not a.cloud_setup_note, f"{a.cloud_note} {a.cloud_setup_note}")
+        now = {**GCP.networks, **AZ.of("virtualNetworks")}
+        check(f"{p}: existing networks were not changed",
+              all(str(now[k]) == v for k, v in nets.items()))
+        if p == "digitalocean":
+            fw = next(iter(DO.firewalls.values()))["inbound_rules"]
+            opened = {src: {int(r["ports"]) for r in fw
+                            if r["sources"]["addresses"] == [src]}
+                      for src in ("0.0.0.0/0", "::/0")}
+            check("digitalocean: the Droplet has IPv6, the same ports are open",
+                  DO.bodies[-1].get("ipv6") is True
+                  and opened["::/0"] == opened["0.0.0.0/0"] == PORTS, str(opened))
+        if p == "gcp":
+            nic = GCP.bodies[-1]["networkInterfaces"][0]
+            six = [r for r in GCP.firewalls.values() if r["sourceRanges"] == ["::/0"]]
+            check("gcp: dual-stack interface in its own network",
+                  nic["stackType"] == "IPV4_IPV6" and nic["accessConfigs"]
+                  and nic["ipv6AccessConfigs"][0]["type"] == "DIRECT_IPV6"
+                  and nic["subnetwork"].endswith(f"/subnetworks/oddjob-{IID}-v6"), str(nic))
+            check("gcp: the same ports are open to IPv6, for our instances only",
+                  len(six) == 1 and {int(x) for x in six[0]["allowed"][0]["ports"]} == PORTS
+                  and six[0]["targetTags"] == [f"oddjob-ghost-{IID}"], str(six))
+        if p == "azure":
+            confs = next(iter(AZ.of("networkInterfaces").values()))[
+                "properties"]["ipConfigurations"]
+            check("azure: an IPv4 and an IPv6 configuration, IPv4 first",
+                  [c["properties"].get("privateIPAddressVersion", "IPv4") for c in confs]
+                  == ["IPv4", "IPv6"] and all(c["properties"].get("publicIPAddress")
+                                              for c in confs), str(confs))
+        await cloudaws.cycle_ip(s, a, acct)
+        if p == "azure":
+            left = [v["properties"]["publicIPAddressVersion"]
+                    for v in AZ.of("publicIPAddresses").values()]
+            check("azure: rotation moves IPv4 and leaves IPv6",
+                  sorted(left) == ["IPv4", "IPv6"], str(left))
+        await cloudaws.terminate(s, a, acct)
+        await cloudaws.drain_followups()
+        check(f"{p}: terminate leaves nothing", leftovers(p) == [], str(leftovers(p)))
+
+        # No IPv6 to be had: an IPv4 Ghost and a note, not a failed launch.
+        if p == "gcp":
+            GCP.no_subnets = True
+        if p == "azure":
+            AZ.ip_limit = 1
+        real, refused = base.TRANSPORT, []
+
+        def no_v6(request):
+            if p == "digitalocean" and request.url.path == "/v2/droplets" \
+                    and request.method == "POST" and b'"ipv6"' in request.content:
+                refused.append(1)
+                return reply(422, {"id": "unprocessable_entity", "message": "no IPv6 here"})
+            return route(request)
+        base.TRANSPORT = httpx.MockTransport(no_v6)
+        a = await one()
+        check(f"{p}: without IPv6 the launch goes on, with a note",
+              a.cloud_state == "running" and "without IPv6" in (a.cloud_setup_note or ""),
+              f"{a.cloud_state} {a.cloud_note} {a.cloud_setup_note}")
+        base.TRANSPORT, GCP.no_subnets, AZ.ip_limit = real, False, 8
+        await cloudaws.terminate(s, a, acct)
+        await cloudaws.drain_followups()
+        check(f"{p}: ...and leaves nothing", leftovers(p) == [], str(leftovers(p)))
+        acct.ghost_ipv6 = False
+        await s.commit()
+
+
+for p in CODE:
+    asyncio.run(launch_ipv6(p))
 asyncio.run(extra_tag_and_uncertain_launch())
 asyncio.run(detached_rotation())
 asyncio.run(slack_provider())

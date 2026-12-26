@@ -1118,6 +1118,7 @@ print("\n== what the task gate looks at ==")
 from app.scope import classify as _cl  # noqa: E402
 from app.scopegate import (  # noqa: E402
     TARGET_KEYS,
+    _probes,
     as_host,
     check_task_targets,
     targetish,
@@ -1243,6 +1244,12 @@ check("a bracketed literal keeps its address",
       as_host("[2001:db8::1]:443") == "2001:db8::1")
 check("userinfo does not hide the host",
       as_host("https://user@203.0.113.5/x") == "203.0.113.5")
+check("a bracketed IPv6 range is checked as the range",
+      _probes("[2001:db8::/64]") == ["2001:db8::", "2001:db8::ffff:ffff:ffff:ffff"])
+check("a first-last range is checked at both ends",
+      _probes("2001:db8::1-2001:db8::9") == ["2001:db8::1", "2001:db8::9"]
+      and _probes("192.0.2.1-9") == ["192.0.2.1", "192.0.2.9"]
+      and _probes("a-b.acme.example") == ["a-b.acme.example"])
 check("...so it does not get past the gate either",
       check_task_targets(
           _out, {"targets": ["https://user@203.0.113.5/x"]}) is not None)

@@ -361,6 +361,8 @@ class GateContext:
     #: False for a surface the operator's own rules were never written for:
     #: the MCP server's older tools. Require Approval still applies.
     rules: bool = True
+    #: Which agent this is, for the call counts (app/agent/roster.py).
+    agent: str = "assistant"
     #: Approvals already marked as run, by whoever is about to run them.
     claimed: set[int] = field(default_factory=set)
 
@@ -492,7 +494,10 @@ async def decide(tool_name: str, args: dict | None, *,
 
         builtin = ctx.hold(tool_name, args) if ctx.hold else None
         policy = (tooldefs.dangerous_call(tool_name, args)
-                  and await requires_approval(s, tool_name))
+                  and await requires_approval(s, tool_name)
+                  and not await settled(s, ctx.project_id, tool_name, args))
+        # Asked whatever `settled` said: that answers Require Approval, and a
+        # built-in rule still has its own question.
         if (ctx.guarded and not policy
                 and await approval_setting(s, tool_name) is not False):
             guarded = guard.holds(tool_name, args)
@@ -590,6 +595,19 @@ async def decide(tool_name: str, args: dict | None, *,
                     f"action has NOT run. It waits as approval {pending.id} on "
                     f"the Waiting Approvals page; once a person approves it, "
                     f"make the same call again. Do not work around it."))
+
+
+async def settled(s, project_id: int | None, tool_name: str, args: dict) -> bool:
+    """A call Require Approval has nothing to ask about: pulling again a
+    repository this engagement already holds a copy of."""
+    if tool_name != "pull_repository":
+        return False
+    from ..models import Repository
+    try:
+        repo = await s.get(Repository, int(args.get("repository_id")))
+    except (TypeError, ValueError):
+        return False
+    return bool(repo and repo.project_id == project_id and repo.snapshot)
 
 
 async def _may_release(s, ctx: GateContext, user_id: int | None,

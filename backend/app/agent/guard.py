@@ -14,7 +14,8 @@ consulted where every tool call passes (`tools.run`):
                releases it. Agentic sessions have their own
                (`sessions.holds`), missions a short list of tools.
   * `refusal`  calls nobody can approve: a stored credential in an argument,
-               and engagement data in a web search. The same for MCP, asked
+               and engagement data in a web search or in a call to an
+               external MCP server. The same for MCP, asked
                in `routers/toolcatalog.py` and `routers/research.py`.
 
 `tests/aisafetytest.py` lists every writing tool against this file and fails
@@ -31,7 +32,7 @@ from urllib.parse import quote
 
 from sqlalchemy import or_, select, true
 
-from .. import katanaargs, redact, roe
+from .. import katanaargs, redact, roe, tooldefs
 from ..models import (
     DISMISSED_TRIAGE,
     Credential,
@@ -75,28 +76,33 @@ ALWAYS = {
     "set_ghost_parallel": "changes to how much runs at once",
     "set_ghost_routing": "changes to how much runs at once",
     "start_agentic_session": "starting an agentic session",
+    "test_from_source": "starting an agentic session",
 }
 #: Held for some arguments only; see `_what`.
 SOMETIMES = frozenset({
-    "add_repository", "create_project", "delete_repository", "edit_contact",
+    "create_project", "delete_repository", "edit_contact",
     "edit_finding", "edit_listener", "edit_project", "edit_takeover",
     "enumerate_ghosts", "kill_ghosts", "cancel_ghost_tasks",
     "replay_request", "retry_ghost_tasks", "run_campaign", "run_skill",
     "set_agentic_testing", "set_finding_severity", "task_ghost",
-    "triage_findings"})
+    "triage_findings", "unpin_ghost_tasks", "update_credentials",
+    "update_findings", "update_logbook_entries"})
 #: Tools whose `confirm` argument is what starts the work. The model filling
 #: it in is not a person confirming.
 CONFIRMED = frozenset({"enumerate_ghosts", "run_campaign", "run_skill"})
 #: Tasks named one by one may be cancelled or retried up to this many at once.
 FEW = 10
 
-#: Kinds that carry a program or a whole request, or fuzz a form.
-HELD_KINDS = frozenset({"shell", "install", "poc", "replay", "nuclei_dast"})
+#: Kinds that carry a program or a whole request, put script into a page's
+#: parameters, or ask to be let in: with an unsigned token, or with a sign-in
+#: that has no name and no password.
+HELD_KINDS = frozenset({"shell", "install", "poc", "replay", "nuclei_dast",
+                        "xss", "jwt_active", "smb_shares"})
 #: Task arguments that only say where to go and how fast.
 _PLAIN_ARGS = (redact.SHOWN_ARGS | set(katanaargs.DEFAULTS) | {
     "max_domain_pages", "max_spec_endpoints", "timeout", "timeout_seconds",
     "timeout_s", "concurrency", "threads", "tags", "severity", "aggressive",
-    "follow_redirects", "extra",
+    "follow_redirects", "extra", "web_id", "token_id",
 }) - {"tools", "form_fill", "headless", "validate_secrets"}
 #: Scanner flags that change what is reported or how fast, not what is sent.
 #: Anything else in `extra` is for a person to read: a flag can load a
@@ -172,9 +178,27 @@ def _request(raw) -> str | None:
     return None
 
 
+def _finding(args: dict) -> str | None:
+    if _word(args.get("triage")) in DISMISSED_TRIAGE:
+        return "dismissing findings"
+    if any(args.get(k) for k in ("title", "description", "status")):
+        return "rewriting or closing a finding"
+    return ("lowering a severity" if args.get("severity")
+            and _word(args["severity"]) not in ("critical", "high") else None)
+
+
 def _what(name: str, args: dict) -> str | None:
     if name in ALWAYS:
         return ALWAYS[name]
+    # Require Approval holds a change to several rows. One row is asked about
+    # here, as the tool for one row is: a list of one is no way round it.
+    if name in ("update_findings", "update_logbook_entries", "update_credentials"):
+        if args.get("dry_run") is True:
+            return None
+        if name == "update_findings":
+            return _finding(args)
+        return (ALWAYS["edit_logbook_entry"] if name == "update_logbook_entries"
+                else "changes to a credential")
     if name == "enumerate_ghosts" and "project" in args:
         # The MCP tool: no preview, so the list itself is the confirmation.
         if len(str(args.get("hosts") or "").replace(",", " ").split()) > FEW:
@@ -189,14 +213,12 @@ def _what(name: str, args: dict) -> str | None:
         return ("lowering a severity"
                 if _word(args.get("severity")) not in ("critical", "high") else None)
     if name == "edit_finding":
-        if any(args.get(k) for k in ("title", "description", "status")):
-            return "rewriting or closing a finding"
-        return ("lowering a severity" if args.get("severity")
-                and _word(args["severity"]) not in ("critical", "high") else None)
-    if name == "add_repository":
-        # A pull presents it to whatever server the address names.
-        return ("giving a stored credential to a server"
-                if args.get("credential_id") is not None else None)
+        return _finding(args)
+    if name == "unpin_ghost_tasks":
+        # They may have been put on one Ghost for the address it sends from.
+        ids = args.get("ids")
+        return (None if isinstance(ids, list) and len(ids) <= FEW
+                else "changes to many tasks")
     if name == "delete_repository":
         return "deletes" if args.get("confirm") else None
     if name == "kill_ghosts":
@@ -325,8 +347,6 @@ async def _query_refusal(session, pids: list[int] | None, query: str) -> str | N
     """Why this search would tell a third party about an engagement. `pids`
     are the ones to look at, None for all: a refusal must not tell a caller
     about an engagement they cannot see."""
-    from ..scope import BARRED, ScopeIndex
-    from ..scopegate import as_host, targetish
     if len(query) > MAX_QUERY:
         return f"a query is at most {MAX_QUERY} characters"
     terms = query.split()
@@ -334,12 +354,18 @@ async def _query_refusal(session, pids: list[int] | None, query: str) -> str | N
         return "it holds a value too long to be a product, version or CVE"
     if "://" in query or "@" in query:
         return "it holds a URL or an address"
+    return (await _names_host(session, pids, terms)
+            or await _names_client(session, pids, query))
+
+
+async def _names_host(session, pids: list[int] | None,
+                      terms: list[str]) -> str | None:
+    from ..scope import BARRED, ScopeIndex
+    from ..scopegate import as_host, targetish
     rows = select(ProjectScope)
-    names = select(Project.code, Project.client, Project.codename)
     ours = true()
     if pids is not None:
         rows = rows.where(ProjectScope.project_id.in_(pids))
-        names = names.where(Project.id.in_(pids))
         ours = in_projects(pids)
     scope = ScopeIndex((await session.execute(rows)).scalars().all())
     for term in terms:
@@ -358,6 +384,13 @@ async def _query_refusal(session, pids: list[int] | None, query: str) -> str | N
                 Target.host.endswith("." + host, autoescape=True)))
                 .limit(1))).first():
             return "it names a host of the engagement"
+    return None
+
+
+async def _names_client(session, pids: list[int] | None, query: str) -> str | None:
+    names = select(Project.code, Project.client, Project.codename)
+    if pids is not None:
+        names = names.where(Project.id.in_(pids))
     lowered = f" {' '.join(re.findall(r'[a-z0-9]+', query.lower()))} "
     for code, client, codename in (await session.execute(names)).all():
         # A code is upper case, so an ordinary word is not taken for one.
@@ -372,9 +405,11 @@ async def _query_refusal(session, pids: list[int] | None, query: str) -> str | N
 
 async def _refuse(s, name: str, args: dict, pids: list[int] | None,
                   known: dict) -> str | None:
-    # The one argument a credential belongs in.
-    given = args.get("secret")
-    text = "\n".join(_strings({k: v for k, v in args.items() if k != "secret"}))
+    external = name.startswith(tooldefs.EXTERNAL)
+    # The one argument a credential belongs in, for a tool of ours.
+    given = None if external else args.get("secret")
+    text = "\n".join(_strings(args if given is None else {
+        k: v for k, v in args.items() if k != "secret"}))
     if "stored" not in known:
         known["stored"] = set()
         for pid in pids or ():
@@ -382,7 +417,9 @@ async def _refuse(s, name: str, args: dict, pids: list[int] | None,
     seen = known.setdefault("seen", set())
     if isinstance(given, str):
         seen |= _spellings(given)
-    if any(v in text for v in seen | known["stored"]):
+    if copied := {v for v in seen | known["stored"] if v in text}:
+        # For whoever stores the conversation, which holds these arguments.
+        known.setdefault("copied", set()).update(copied)
         return ("Refused: an argument holds a credential this engagement "
                 "stores. It stays on its finding; refer to it by the "
                 "finding's id. Nothing was done.")
@@ -392,7 +429,26 @@ async def _refuse(s, name: str, args: dict, pids: list[int] | None,
             return (f"Refused: this would go to a third party and {why}. "
                     f"Ask about the software: a product, a version or a "
                     f"CVE id. Nothing was sent.")
+    if external:
+        why = await _names_client(s, pids, text)
+        if why is None and await _nobody_asked(s, name):
+            why = await _names_host(s, pids, _WORDS.split(text))
+            why = why and f"{why}, which only a person may let out"
+        if why:
+            return (f"Refused: this would go to a server outside Oddjob and "
+                    f"{why}. Nothing was sent.")
     return None
+
+
+#: Between the words of an argument, however it is written.
+_WORDS = re.compile(r"[\s,;|\"'()<>{}\[\]]+")
+
+
+async def _nobody_asked(s, name: str) -> bool:
+    """Whether a site admin switched Require Approval off for this tool, so
+    that nobody sees what it is about to send."""
+    from ..toolrun import approval_setting
+    return await approval_setting(s, name) is False
 
 
 async def refusal(name: str, args: dict | None, writes: bool) -> str | None:

@@ -123,8 +123,8 @@ _CATEGORIES = frozenset({
 LEFT_OUT = ("mysql-empty-password", "ms-sql-empty-password",
             "mysql-vuln-cve2012-2122", "snmp-*")
 LEFT_OUT_NOTE = (
-    "Left out, because a model asked for this scan: nmap's checks that try a "
-    "login (empty MySQL and SQL Server passwords, SNMP community `public`). "
+    "Left out of this scan: nmap's checks that try a login (empty MySQL and "
+    "SQL Server passwords, SNMP community `public`). "
     "A person can run them from the Ghosts page.")
 _CREDENTIAL_ARG = re.compile(
     r"(?i)creds?\b|pass|user(?:name|db)?\b|communit|brute")
@@ -208,6 +208,13 @@ def _nmap(args: dict) -> str:
     else:
         return " ".join(out)
     return " ".join([*out, f"--script={_script_selection(','.join(names))}"])
+
+
+def without_login_checks(args: dict) -> dict:
+    """An nmap task's arguments with the checks in LEFT_OUT left out, whoever
+    asked for it. For the standing orders (`automation.NMAP_LOGIN_CHECKS`)."""
+    extra = _nmap(args)
+    return {**args, "extra": extra} if extra else dict(args)
 
 
 def _agent_tokens(extra) -> list[str]:
@@ -309,7 +316,8 @@ def task_args(kind: str, args: dict | None) -> dict:
     extra = args.get("extra")
     if kind == "nmap" and (extra := _nmap(args)):
         args["extra"] = extra
-    words = "\n".join(str(v) for k, v in _json_leaves(args))
+    # With its name: a header can be written as {"Authorization": "Basic ..."}.
+    words = "\n".join(f"{k}: {v}" for k, v in _json_leaves(args))
     if _USERINFO.search(words) or _BASIC.search(words):
         raise LoginGuess("a task's arguments hold a login. A credential for "
                          "a host belongs in Credentials; scans use it from "

@@ -50,6 +50,7 @@ from .. import (
     redact,
     targetlookup,
     tooldefs,
+    toolstats,
     trafficcrypto,
 )
 from ..hosts import InvalidHost, dns_subject, normalise_host, validate_host
@@ -384,11 +385,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
           allow_writes: bool, scope_ids: list[int] | None = None,
           role: str | None = None, focus: Focus | None = None,
           supplied: set[int] | None = None,
-          touched: set[int] | None = None) -> list[Tool]:
+          touched: set[int] | None = None, every: bool = False) -> list[Tool]:
     """`_build`, with each tool that touches a host also handing over what
     is recorded about it (app/dossier.py). `supplied` holds the targets whose
     record the model already has this turn; `touched` collects every target a
-    call pointed at."""
+    call pointed at. A tool a site admin switched off is left out, unless
+    `every`."""
     supplied = set() if supplied is None else supplied
     pid = project.id if project else None
 
@@ -402,9 +404,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
     visible = [pid] if pid is not None else scope_ids
     records = (_record_tools(project, user, allow_writes, role, focus)
                if project is not None else [])
-    return records + [_with_record(t, session, visible, tscoped, user, supplied, touched)
-            for t in _build(session, project, user, allow_writes, scope_ids,
-                            role, focus, supplied)]
+    tools = records + [_with_record(t, session, visible, tscoped, user, supplied, touched)
+                       for t in _build(session, project, user, allow_writes, scope_ids,
+                                       role, focus, supplied)]
+    return [t for t in tools if every or not toolstats.is_off(t.name)]
 
 
 def _build(session: AsyncSession, project: Project | None, user: User,
@@ -2128,6 +2131,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 # shape and only this says which is which.
                 **({"address_source": a.outbound_ip_source}
                    if a.outbound_ip_source else {}),
+                # Null is "has not said", which is treated as no.
+                "ipv6": a.ipv6_ok,
+                **({"ipv6_address": a.outbound_ipv6} if a.outbound_ipv6 else {}),
                 # Said plainly: an agent without raw sockets cannot run
                 # masscan and will silently connect-scan with nmap, so
                 # it changes what tasking is worth sending.
@@ -2300,7 +2306,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "One finding in full, by id: the description (the scanner's "
              "evidence, e.g. NSE output), remediation, triage verdict, "
              "lifecycle, proof state, and every other host carrying the "
-             "same issue. Read this before triaging.",
+             "same issue. Read this before triaging. For several findings, "
+             "use get_records with kind vulns.",
              _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
              get_finding,
              title="Get finding",
@@ -2843,6 +2850,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    from .repotools import build_repository_tools
+    reads += build_repository_tools(session, project, user, allow_writes, scope_ids, role)
     # Response headers of captured exchanges (issue #431): read-only.
     from .webheadertools import build_webheader_tools
     reads += build_webheader_tools(session, tscoped)
@@ -4198,7 +4207,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _tag_schema, untag_items, writes=True,
              title="Remove tags", summary="Takes tags off targets, findings or services."),
         Tool("set_target_flags",
-             "Change a host's own fields: mark it compromised, set its "
+             "Change a host's own fields (update_targets does several hosts): "
+             "mark it compromised, set its "
              "notes, correct its kind, or set its workflow color. Also the "
              "host's WAF conclusion, which is what the WAF view filters on: "
              "`observed_waf` (the product or signature, e.g. 'Example "
@@ -4318,7 +4328,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
              "worked out, and it shows as a suggestion until a person saves "
              "it). `finding_id` is the `id` from "
-             "list_findings or get_host. Only the fields given change.",
+             "list_findings or get_host. Only the fields given change. For the "
+             "same change to several, use update_findings.",
              _obj({"finding_id": {"type": "integer"},
                    "title": {"type": "string"},
                    "description": {"type": "string"},
@@ -4354,7 +4365,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Move a finding's severity off what the scanner reported, with "
              "a `reason` that goes on the host's timeline beside the change. "
              "The severity is then operator-set: later imports of the same "
-             "finding do not move it.",
+             "finding do not move it. For several, use update_findings.",
              _obj({"finding_id": {"type": "integer"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
@@ -4364,7 +4375,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              summary="Changes a finding's severity and records the reason."),
         Tool("edit_service",
              "Edit a service's name, product, version, banner, state or notes. "
-             "`service_id` is the `id` from get_host's services.",
+             "`service_id` is the `id` from get_host's services. For the same "
+             "change to several, use update_services.",
              _obj({"service_id": {"type": "integer"},
                    "name": {"type": "string"},
                    "product": {"type": "string"},
@@ -4494,7 +4506,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         Tool("unpin_ghost_task",
              "Return a queued task that is addressed to one ghost to the "
              "project pool, so any ghost can take it. For work waiting on a "
-             "ghost that is disabled or gone.",
+             "ghost that is disabled or gone. For several, use unpin_ghost_tasks.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              unpin_ghost_task, writes=True,
              title="Release pinned Ghost task",
@@ -4635,7 +4647,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                            "screenshot, nuclei, nuclei_tech, "
                                            "nuclei_confirm, httpx, nslookup, "
                                            "reverse_ip, replay, poc, install, "
-                                           "shell"},
+                                           "shell, params (hidden "
+                                           "parameters), xss (script "
+                                           "injection), graphql, smb_shares "
+                                           "(anonymous share list), jwt "
+                                           "(reads a captured token), "
+                                           "jwt_active (replays it "
+                                           "unsigned)"},
                    "targets": {"type": "string",
                                "description": "hosts or ranges, space or "
                                               "comma separated"},
@@ -4657,7 +4675,12 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                            "aggressive and an extra naming "
                                            "--script, -sC or -A. Use none or "
                                            "banner on a version/banner-only "
-                                           "engagement"},
+                                           "engagement. jwt and jwt_active: "
+                                           "`web_id`, the captured request "
+                                           "holding the token, with its URL "
+                                           "as the one target; never put a "
+                                           "token here. params, xss and "
+                                           "graphql take full URLs"},
                    "priority": {"type": "string",
                                 "enum": ["critical", "high", "normal", "low"],
                                 "description": "default high: someone is "
@@ -4860,6 +4883,9 @@ async def run(tool: Tool, args: dict,
     """
     from . import egress, gate, guard
 
+    ctx = gate.current()
+    agent = ctx.agent if ctx else "assistant"
+
     def wrap(body: str) -> str:
         body = scrub(body) if scrub else body
         if limit is None:
@@ -4867,9 +4893,15 @@ async def run(tool: Tool, args: dict,
         return clip(frame(body), limit,
                     "cut: ask for less, or for one item, to see the rest")
 
-    # First, so a refused argument is not kept in an approval either.
+    toolstats.note(tool.name, agent)
+    # Again here: it may have been switched off since this turn's tools were built.
+    if toolstats.is_off(tool.name):
+        return wrap(json.dumps({"error": toolstats.OFF.format(name=tool.name)}))
+    # Before the gate, so a refused argument is not kept in an approval either.
+    # The count above holds a name and a day, never an argument.
     refused = await guard.refusal(tool.name, args, tool.writes)
     if refused is not None:
+        toolstats.note(tool.name, agent, failed=True, called=False)
         return wrap(json.dumps({"error": refused, "refused": True}))
     # A tool of `app/tooldefs.py` asks the gate itself, after the preview.
     decision = None if tool.op else await gate.decide(tool.name, args or {})
@@ -4897,6 +4929,8 @@ async def run(tool: Tool, args: dict,
     except Exception as e:
         out = {"error": ("Target intel operation failed" if tool.name in LOCAL_INTEL_TOOLS
                          else f"{type(e).__name__}: {e}")}
+    if isinstance(out, dict) and out.get("error") and not out.get("approval_required"):
+        toolstats.note(tool.name, agent, failed=True, called=False)
     try:
         body = json.dumps(out, default=str)
     except Exception:

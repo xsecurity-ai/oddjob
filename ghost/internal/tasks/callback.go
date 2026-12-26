@@ -121,8 +121,10 @@ func openCallback(ctx context.Context, args map[string]any) *callbackRun {
 	// The address a target should be told to reach, which is the one
 	// an external observer sees -- not an interface address, which on
 	// a NATed host names nothing from the other side.
-	addr := recon.OutboundAddress(ctx, str(args, "public_ip_url"))
-	host := addr.IP
+	host := callbackHost6(args)
+	if host == "" {
+		host = recon.OutboundAddress(ctx, str(args, "public_ip_url")).IP
+	}
 	if h := str(args, "callback_host"); h != "" {
 		// An operator override, for the case the Ghost sits behind a
 		// forward you arranged yourself and the address it can see is
@@ -140,8 +142,32 @@ func openCallback(ctx context.Context, args map[string]any) *callbackRun {
 			skipped: "no port could be bound for a callback: " + err.Error()}
 	}
 	r := &callbackRun{l: l, proto: proto, token: randToken(10)}
-	r.substituted = substituteCallback(args, l.Address(), host, l.Port, r.token)
+	// Bracketed on its own too: a payload writes {{callback_host}} into a
+	// URL far more often than anywhere else.
+	r.substituted = substituteCallback(args, l.Address(), bracket6(host), l.Port, r.token)
 	return r
+}
+
+// callbackHost6 is this host's IPv6 address when every subject is an
+// IPv6 address: a target with no IPv4 cannot connect back to one.
+func callbackHost6(args map[string]any) string {
+	v := ipv6State.Load()
+	if v == nil || !v.OK || v.Outbound == "" {
+		return ""
+	}
+	n := 0
+	for _, key := range subjectKeys {
+		for _, s := range list(args, key) {
+			if _, ok := addr6(subjectHost(s)); !ok {
+				return ""
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return v.Outbound
 }
 
 // The placeholders, in one list so substituting and counting cannot
@@ -470,6 +496,25 @@ func Run(ctx context.Context, runner Runner, args map[string]any,
 	// wait out the callback window: WaitFor returns on the dead context,
 	// and report says the test measured nothing rather than `absent`.
 	return settle(withCallback(res, cb.report(ctx, callbackWindow(args))))
+}
+
+// RunKind is Run after the IPv6 targets this host cannot test were taken
+// out -- see ipv6.go. What the agent calls.
+func RunKind(ctx context.Context, kind string, runner Runner, args map[string]any,
+	workDir string) Result {
+
+	note, refused := guardIPv6(ctx, kind, args)
+	if refused != nil {
+		if Cancelled(ctx) {
+			return asCancelled(*refused, 0)
+		}
+		return *refused
+	}
+	res := Run(ctx, runner, args, workDir)
+	if note != "" {
+		res.Summary = joinSummary(res.Summary, note)
+	}
+	return res
 }
 
 // withCallback folds the callback report into a result's JSON output.

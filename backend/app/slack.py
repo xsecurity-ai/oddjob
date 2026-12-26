@@ -133,7 +133,7 @@ async def enabled(session=None) -> bool:
         return bool((await load_all(s)).get("slack.enabled", True))
 
 
-async def _call(token: str, method: str, payload: dict) -> dict:
+async def _call(token: str, method: str, payload: dict, *, form: bool = False) -> dict:
     # The one chokepoint every Slack API request goes through -- site
     # bot and engagement tokens alike -- so the off switch is enforced
     # here and cannot be missed by a caller that forgot to ask.
@@ -141,9 +141,10 @@ async def _call(token: str, method: str, payload: dict) -> dict:
         return {"ok": False, "error": DISABLED}
     async with httpx.AsyncClient(timeout=TIMEOUT) as c:
         r = await c.post(f"{API}/{method}",
-                         headers={"Authorization": f"Bearer {token}",
-                                  "Content-Type": "application/json; charset=utf-8"},
-                         json=payload)
+                         headers={"Authorization": f"Bearer {token}"} | (
+                             {} if form else
+                             {"Content-Type": "application/json; charset=utf-8"}),
+                         **({"data": payload} if form else {"json": payload}))
         # Slack answers 200 with {"ok": false, "error": "..."} for most
         # failures, so the status code alone proves nothing.
         try:
@@ -205,6 +206,84 @@ async def post(token: str | None, channel: str | None, text: str,
     # client's host, and every site admin can read the health page.
     await servicehealth.note("slack", True, f"post to {where}")
     return Posted(ok=True, ts=d.get("ts"), channel=d.get("channel"))
+
+
+#: What a workspace admin has to do before a file can be sent.
+NEEDS_FILES = ("the Slack app may not send files yet: a workspace admin adds the "
+               "`files:write` bot scope to it and reinstalls it")
+
+
+async def owns_channel(session, project, token: str, channel: str) -> bool:
+    """Is this channel, in this token's workspace, where the project's own
+    messages go? Read as stored now, so a switch thrown or a channel changed
+    while a report was being written counts."""
+    from .slackchat import channel_name, project_for_channel
+    if token not in {t for t, _ in await destinations_now(session, project)}:
+        return False
+    # Asked of Slack: a private channel's name is not in a slash command.
+    found, _why = await project_for_channel(session, channel,
+                                            await channel_name(token, channel))
+    return found is not None and found.id == project.id
+
+
+def _upload_host_ok(url: str) -> bool:
+    """Slack says where to send the bytes; only Slack's own host is believed."""
+    from urllib.parse import urlsplit
+    u, api = urlsplit(url), urlsplit(API)
+    if u.scheme == api.scheme and u.netloc == api.netloc:
+        return True
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and u.port in (None, 443) and (
+        host == "slack.com" or host.endswith(".slack.com"))
+
+
+async def upload(token: str, channel: str, thread_ts: str | None, filename: str,
+                 data: bytes, comment: str = "") -> Posted:
+    """Send one file into a thread. Never raises, and never logs its name.
+
+    The caller has checked the channel with `owns_channel`. Three requests: ask
+    for an address, send the bytes there, then share the file. Nothing is
+    visible in Slack until the last one.
+    """
+    if not token or not channel:
+        return Posted(ok=False, error="slack is not configured")
+
+    def refused(answer: dict) -> Posted:
+        error = str(answer.get("error"))[:300]
+        return Posted(ok=False, error=NEEDS_FILES if error == "missing_scope" else error)
+
+    try:
+        # This method reads a form, not JSON.
+        where = await _call(token, "files.getUploadURLExternal",
+                            {"filename": filename, "length": str(len(data))}, form=True)
+        if not where.get("ok"):
+            return refused(where)
+        url = str(where.get("upload_url") or "")
+        if not _upload_host_ok(url):
+            return Posted(ok=False, error="Slack gave an upload address that is not Slack's")
+        # Asked again: the switch may have been thrown since the first request.
+        if not await enabled():
+            return Posted(ok=False, error=DISABLED)
+        async with httpx.AsyncClient(timeout=60) as c:
+            sent = await c.post(url, content=data,
+                                headers={"Content-Type": "application/octet-stream"})
+        if sent.status_code != 200:
+            return Posted(ok=False, error=f"the upload was refused ({sent.status_code})")
+        payload: dict[str, Any] = {
+            "files": [{"id": where.get("file_id"), "title": filename}],
+            "channel_id": channel}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
+        if comment:
+            payload["initial_comment"] = comment
+        done = await _call(token, "files.completeUploadExternal", payload)
+        if not done.get("ok"):
+            return refused(done)
+    except Exception as e:                       # noqa: BLE001
+        # Its type only: the text can carry the upload address.
+        log.warning("slack upload failed: %s", type(e).__name__)
+        return Posted(ok=False, error=type(e).__name__)
+    return Posted(ok=True, channel=channel)
 
 
 #: One page is 1000 channels and a busy workspace has more. Bounded so

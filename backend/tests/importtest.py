@@ -641,6 +641,53 @@ pk = call(f"/api/web/{rows[0]['id']}/packet", token=admin)[1] if rows else {}
 check("a truncated exchange is flagged as truncated", pk.get("truncated") is True, str(pk)[:160])
 
 # ================================================================== masscan
+print("\n== bbot ==")
+from app.importers import detect  # noqa: E402
+from app.importers.bbot import parse as _bbot  # noqa: E402
+
+
+def _event(kind, host, data, distance=0, **kw):
+    return json.dumps({"type": kind, "id": f"{kind}:0", "host": host, "module": "demo",
+                       "scope_distance": distance, "scan": "SCAN:0", "tags": [],
+                       ("data_json" if isinstance(data, dict) else "data"): data, **kw})
+
+
+events = "\n".join([
+    _event("DNS_NAME", "www.acme.example", "www.acme.example",
+           resolved_hosts=["203.0.113.40", "2001:db8::40"]),
+    _event("OPEN_TCP_PORT", "www.acme.example", "www.acme.example:8443", port=8443),
+    _event("URL", "www.acme.example", "https://www.acme.example:8443/",
+           tags=["status-200"]),
+    _event("URL_UNVERIFIED", "www.acme.example", "https://www.acme.example:8443/old"),
+    _event("TECHNOLOGY", "www.acme.example",
+           {"host": "www.acme.example", "technology": "nginx",
+            "url": "https://www.acme.example:8443/"}),
+    _event("FINDING", "www.acme.example",
+           {"host": "www.acme.example", "description": "Directory listing is on",
+            "url": "https://www.acme.example:8443/files/"}),
+    _event("VULNERABILITY", "www.acme.example",
+           {"host": "www.acme.example", "severity": "HIGH", "description": "Old build"}),
+    _event("DNS_NAME", "mail.elsewhere.example", "mail.elsewhere.example", 1),
+    _event("SCAN", None, {"name": "demo"}),
+])
+check("detected as bbot", detect(events) == "bbot", detect(events))
+b = _bbot(events)
+h = b.hosts[0]
+check("only what is in BBOT's scope is read", [x.host for x in b.hosts] == ["www.acme.example"])
+check("addresses of both families", (h.ip_address, h.ipv6_address)
+      == ("203.0.113.40", "2001:db8::40"))
+check("one service, with its name and technology", [(s.port, s.name, s.extrainfo)
+      for s in h.services] == [(8443, "https", "nginx")], h.services)
+check("a link nobody fetched is not a page", [(w.crawled, w.status_code) for w in b.web]
+      == [(True, 200), (False, None)], b.web)
+check("a finding is info and unverified; a vulnerability keeps its severity",
+      [v.severity for v in b.vulns] == ["info", "high"]
+      and all("Not verified" in v.description for v in b.vulns))
+name_only = _bbot(_event("DNS_NAME", "a.acme.example", "a.acme.example"))
+check("a name that only resolved is not called alive", name_only.hosts[0].alive is None)
+r = imp("BBOT", events)
+check("imported over HTTP", r[0] == 200, r)
+
 print("\n== masscan ==")
 MASS_LIST = """#masscan
 open tcp 443 10.70.0.8 1760000000

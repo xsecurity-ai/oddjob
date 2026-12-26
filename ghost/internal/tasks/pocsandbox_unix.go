@@ -129,12 +129,19 @@ var (
 )
 
 // probeCage installs the whole rule set for a uid no run uses, unhooked
-// from OUTPUT, and removes it: a missing match module shows here, not as a
+// from OUTPUT, and removes it, in each address family the host has: a missing match module shows here, not as a
 // script that could not be caged.
 func probeCage(ctx context.Context) error {
 	probeMu.Lock()
 	defer probeMu.Unlock()
-	install, remove := cageRules("iptables", pocUIDMax+1, []string{"192.0.2.1"}, "9")
+	if err := probeRules(ctx, "iptables", "192.0.2.1"); err != nil || !haveIPv6() {
+		return err
+	}
+	return probeRules(ctx, "ip6tables", "2001:db8::1")
+}
+
+func probeRules(ctx context.Context, cmd, target string) error {
+	install, remove := cageRules(cmd, pocUIDMax+1, []string{target}, "9")
 	undo := func() {
 		for _, argv := range remove[1:] {
 			_ = ipt(context.Background(), argv)

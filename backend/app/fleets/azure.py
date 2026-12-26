@@ -212,6 +212,31 @@ class AzureFleet(Fleet):
                              "properties": {"addressPrefix": "10.77.0.0/20"}}]}})
         return url + "/subnets/ghosts"
 
+    def prepare_ipv6(self, *, subnet_id: str | None, security_group_id: str | None,
+                     instance_type: str, reserved: int = 0) -> dict:
+        """A dual-stack subnet: the operator's if it is one, else in a VNet
+        next to the usual one, which is left as it is. The security group is
+        on the interface and its rule covers both families."""
+        # An IPv6 address counts against the same quota as IPv4 ones, and
+        # must not take what a launch in progress was promised.
+        free = self.eip_headroom()["free"]
+        if free is not None and free - reserved < 1:
+            raise CloudApiError("no public IP left in the quota for an IPv6 address")
+        if subnet_id:
+            props = (self.http.call("GET", subnet_id, params={"api-version": _NET})
+                     .get("properties") or {})
+            if not any(":" in p for p in props.get("addressPrefixes") or []):
+                raise CloudApiError("the account's subnet has no IPv6 range")
+            return {"subnet_id": subnet_id}
+        self._ensure_group()
+        url = self._url("virtualNetworks", f"{self._vnet_name()}-v6")
+        if self._get(url) is None:
+            self._put(url, {"location": self.region, "tags": self.tags, "properties": {
+                "addressSpace": {"addressPrefixes": ["10.78.0.0/16", "fd77:6f6a::/48"]},
+                "subnets": [{"name": "ghosts", "properties": {
+                    "addressPrefixes": ["10.78.0.0/20", "fd77:6f6a::/64"]}}]}})
+        return {"subnet_id": url + "/subnets/ghosts"}
+
     def ensure_ghost_sg(self, ports, *, subnet_id: str | None = None) -> str:
         self._ensure_group()
         url = self._url("networkSecurityGroups", f"{self._vnet_name()}-nsg")
@@ -242,26 +267,36 @@ class AzureFleet(Fleet):
         return url
 
     # ------------------------------------------------------------ addresses
-    def _create_ip(self) -> str:
+    def _create_ip(self, version: str = "IPv4") -> str:
         name = f"{self.prefix}-ip-{secrets.token_hex(4)}"
         self._put(self._url("publicIPAddresses", name), {
             "location": self.region, "sku": {"name": "Standard"},
             "tags": {**self.tags, "oddjob:allocated": now_stamp()},
             "properties": {"publicIPAllocationMethod": "Static",
-                           "publicIPAddressVersion": "IPv4"}})
+                           "publicIPAddressVersion": version}})
         return name
 
     def _ip_of(self, name: str) -> str | None:
         r = self._get(self._url("publicIPAddresses", name))
         return ((r or {}).get("properties") or {}).get("ipAddress")
 
-    def _point_nic(self, nic_url: str, ip_name: str | None) -> None:
+    @staticmethod
+    def _conf(nic: dict | None, version: str = "IPv4") -> dict:
+        """The properties of the interface's configuration for this family."""
+        for c in ((nic or {}).get("properties") or {}).get("ipConfigurations") or []:
+            p = c.get("properties") or {}
+            if (p.get("privateIPAddressVersion") or "IPv4") == version:
+                return p
+        return {}
+
+    def _point_nic(self, nic_url: str, ip_name: str | None,
+                   version: str = "IPv4") -> None:
         nic = self._get(nic_url)
         if nic is None:
             raise not_found("the network interface is gone")
         if not self._mine(nic):
             raise CloudApiError("that network interface is not ours")
-        conf = nic["properties"]["ipConfigurations"][0]["properties"]
+        conf = self._conf(nic, version)
         if ip_name is None:
             conf.pop("publicIPAddress", None)
         else:
@@ -273,10 +308,9 @@ class AzureFleet(Fleet):
     def _nic_of(self, vm_name: str) -> str:
         return f"{vm_name}-nic"
 
-    def _nic_ip_name(self, instance_id: str) -> str | None:
+    def _nic_ip_name(self, instance_id: str, version: str = "IPv4") -> str | None:
         nic = self._get(self._url("networkInterfaces", self._nic_of(instance_id)))
-        confs = ((nic or {}).get("properties") or {}).get("ipConfigurations") or []
-        pip = (confs[0].get("properties") or {}).get("publicIPAddress") if confs else None
+        pip = self._conf(nic, version).get("publicIPAddress")
         return pip["id"].rsplit("/", 1)[-1] if pip else None
 
     def public_ip(self, instance_id: str) -> str | None:
@@ -341,7 +375,8 @@ class AzureFleet(Fleet):
                 nic_url = conf["id"].split("/ipConfigurations/")[0]
                 if not nic_url.lower().startswith(self.rg.lower() + "/"):
                     return False
-                self._point_nic(nic_url, None)
+                self._point_nic(nic_url, None,
+                                pip["properties"].get("publicIPAddressVersion") or "IPv4")
             self._delete(url)
             return True
         except CloudApiError as e:
@@ -368,7 +403,7 @@ class AzureFleet(Fleet):
     # ------------------------------------------------------------ instances
     def launch(self, *, ami: str, instance_type: str, user_data: str,
                name: str, subnet_id: str | None, security_group_id: str | None,
-               key_name: str | None) -> str:
+               key_name: str | None, ipv6: dict | None = None) -> str:
         vm = name_slug(name)
         self._ensure_group()
         subnet = subnet_id or self._ensure_vnet()
@@ -382,12 +417,20 @@ class AzureFleet(Fleet):
             raise CloudApiError("image must be publisher:offer:sku:version or a "
                                 "resource id")
         ip_name = self._create_ip()
+        ip6_name: str | None = None
         nic_url = self._url("networkInterfaces", self._nic_of(vm))
         try:
             nic_props: dict = {"ipConfigurations": [{"name": "ip1", "properties": {
                 "subnet": {"id": subnet},
                 "publicIPAddress": {
                     "id": self._url("publicIPAddresses", ip_name)}}}]}
+            if ipv6:
+                ip6_name = self._create_ip("IPv6")
+                nic_props["ipConfigurations"][0]["properties"]["primary"] = True
+                nic_props["ipConfigurations"].append({"name": "ip6", "properties": {
+                    "subnet": {"id": subnet}, "privateIPAddressVersion": "IPv6",
+                    "publicIPAddress": {
+                        "id": self._url("publicIPAddresses", ip6_name)}}})
             if security_group_id:
                 nic_props["networkSecurityGroup"] = {"id": security_group_id}
             self._put(nic_url, {
@@ -419,7 +462,8 @@ class AzureFleet(Fleet):
             for i, step in enumerate((
                     lambda: self._delete(self._url("virtualMachines", vm)),
                     lambda: self._delete(nic_url),
-                    lambda: self.release(ip_name))):
+                    lambda: self.release(ip_name),
+                    lambda: ip6_name and self.release(ip6_name))):
                 try:
                     step()
                 except CloudApiError as e:
@@ -451,13 +495,13 @@ class AzureFleet(Fleet):
             raise CloudApiError(f"VM {instance_id} is not tagged as ours; "
                                 f"not deleting it")
         # Read before deleting: the interface goes with the VM.
-        ip_name = self._nic_ip_name(instance_id)
+        ip_names = [self._nic_ip_name(instance_id, v) for v in ("IPv4", "IPv6")]
         if vm is not None:
             self._delete(url)
         nic_url = self._url("networkInterfaces", self._nic_of(instance_id))
         if self._mine(self._get(nic_url)):
             self._delete(nic_url)
-        if ip_name:
+        for ip_name in filter(None, ip_names):
             self.release(ip_name)
 
     def instance_enis(self, instance_id: str) -> list[str]:

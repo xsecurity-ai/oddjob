@@ -1,4 +1,4 @@
-"""The exploration graph, read side: the coverage ledger.
+"""The exploration graph: what was looked at, what was not, and why.
 
 The lineage nodes are written at the choke points in `app/lineage.py`;
 this reads them back. The first slice serves one endpoint -- the coverage
@@ -16,13 +16,15 @@ never stored, the same discipline as the Targets grid's vuln counts.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import distinct, func, or_, select
-from sqlalchemy.dialects.postgresql import INT4MULTIRANGE
+from sqlalchemy.dialects.postgresql import INT4MULTIRANGE, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import redact
+from .. import lineage, redact
 from ..db import get_session
 from ..models import (
     LOGBOOK_OUTCOMES,
@@ -33,6 +35,7 @@ from ..models import (
     IntelFile,
     LogbookEntry,
     PortScanCoverage,
+    Project,
     Service,
     Target,
     User,
@@ -52,7 +55,7 @@ from ..schemas import (
     NodeOut,
 )
 from ..scopegate import index_for
-from ..security import get_current_user, visible_project_ids
+from ..security import get_current_user, require_project, visible_project_ids
 from ..targetshare import in_projects
 from .projects import resolve_project
 
@@ -502,8 +505,8 @@ async def lineage_graph(
     nodes = nodes[:limit]
     node_ids = [n.id for n in nodes]
 
+    anchors, shown = await _shown(session, nodes)
     edges: list[EdgeOut] = []
-    anchors: list[AnchorOut] = []
     if node_ids:
         edge_rows = (await session.execute(
             select(ExplorationEdge).where(
@@ -511,10 +514,19 @@ async def lineage_graph(
                 ExplorationEdge.src_id.in_(node_ids),
                 ExplorationEdge.dst_id.in_(node_ids)))).scalars().all()
         edges = [EdgeOut.model_validate(e) for e in edge_rows]
+    return LineageOut(
+        nodes=shown,
+        edges=edges, anchors=anchors, truncated=truncated)
+
+
+async def _shown(session: AsyncSession, nodes) -> tuple[list[AnchorOut], list[NodeOut]]:
+    """Nodes and their assets as a person or a model may see them."""
+    anchors: list[AnchorOut] = []
+    if nodes:
         anchor_rows = (await session.execute(
             select(ExplorationAnchor, Target.host)
             .join(Target, Target.id == ExplorationAnchor.target_id)
-            .where(ExplorationAnchor.node_id.in_(node_ids)))).all()
+            .where(ExplorationAnchor.node_id.in_([n.id for n in nodes])))).all()
         anchors = [AnchorOut(id=a.id, node_id=a.node_id, target_id=a.target_id,
                              host=h, service_id=a.service_id, web_id=a.web_id,
                              endpoint=a.endpoint) for a, h in anchor_rows]
@@ -526,10 +538,117 @@ async def lineage_graph(
                 anchor.endpoint = None
             elif anchor.endpoint and key.startswith("replay-task:"):
                 anchor.endpoint = redact.cut_urls(anchor.endpoint)
-
     shown = [NodeOut.model_validate(n) for n in nodes]
     for node in shown:
         node.title = redact.replayed(node.title)
-    return LineageOut(
-        nodes=shown,
-        edges=edges, anchors=anchors, truncated=truncated)
+    return anchors, shown
+
+
+#: The most links one step is shown with.
+LINKS = 200
+
+
+@router.get("/nodes/{node_id}")
+async def node_detail(
+    node_id: int,
+    project: str = Query(..., description="the engagement to read the graph in"),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """One step of the graph, the assets it touched, and what it is linked to
+    in each direction. The log book entry or finding it stands for is named by
+    id, and read with its own tool."""
+    pids = await _scope(session, user, project)
+    node = await session.get(ExplorationNode, node_id)
+    if not pids or node is None or node.project_id != pids[0]:
+        raise HTTPException(404, f"no step {node_id} in {project}")
+    edges = (await session.execute(
+        select(ExplorationEdge).where(
+            ExplorationEdge.project_id == node.project_id,
+            or_(ExplorationEdge.src_id == node_id, ExplorationEdge.dst_id == node_id))
+        .order_by(ExplorationEdge.id).limit(LINKS + 1))).scalars().all()
+    truncated = len(edges) > LINKS
+    edges = edges[:LINKS]
+    others = {e.dst_id if e.src_id == node_id else e.src_id for e in edges}
+    near = (await session.execute(
+        select(ExplorationNode).where(ExplorationNode.id.in_(others)))).scalars().all()
+    anchors, shown = await _shown(session, [node, *near])
+    by_id = {n.id: n for n in shown}
+
+    def linked(edge, other: int) -> dict:
+        n = by_id[other]
+        return {"edge": edge.edge_type, "id": n.id, "node_type": n.node_type,
+                "title": n.title, "outcome": n.outcome}
+
+    return {"node": by_id[node_id],
+            "assets": [a for a in anchors if a.node_id == node_id],
+            "from": [linked(e, e.src_id) for e in edges if e.dst_id == node_id],
+            "to": [linked(e, e.dst_id) for e in edges if e.src_id == node_id],
+            "truncated": truncated}
+
+
+class StepIn(BaseModel):
+    kind: Literal["goal", "intent"]
+    title: str = Field(min_length=1, max_length=1000)
+    detail: str = Field(default="", max_length=20_000)
+    host: str = Field(default="", max_length=255)
+    parent_id: int | None = Field(default=None, ge=1, lt=2**31)
+    edge: Literal["spawns", "derived_from", "yields", "proves", "refutes"] = "spawns"
+
+
+@router.post("/steps", status_code=201)
+async def add_step(body: StepIn, request: Request,
+                   pr: Project = Depends(require_project("user")),
+                   user: User = Depends(get_current_user),
+                   session: AsyncSession = Depends(get_session)):
+    """Record a goal, or something worth trying next. Facts and findings come
+    from the log book and the findings themselves."""
+    anchors = []
+    if body.host:
+        tid = (await session.execute(select(Target.id).where(
+            in_projects([pr.id]), Target.host == body.host.strip().lower()))
+        ).scalars().first()
+        if tid is None:
+            raise HTTPException(404, f"no target {body.host!r} in {pr.code}")
+        anchors.append({"target_id": tid})
+    if body.parent_id is not None and not await lineage.in_project(
+            session, pr.id, [body.parent_id]):
+        raise HTTPException(404, f"no step {body.parent_id} in {pr.code}")
+    key = getattr(request.state, "api_key_name", None)
+    node = await lineage.emit(
+        session, pr.id, node_type=body.kind, title=body.title, detail=body.detail or None,
+        source="mcp" if key else "manual", actor=f"{user.username} ({key})" if key
+        else user.username, anchors=anchors,
+        edges=[(body.parent_id, body.edge)] if body.parent_id is not None else [])
+    if node is None:
+        raise HTTPException(409, "the step was not written")
+    await session.commit()
+    return {"ok": True, "id": node.id, "kind": body.kind, "title": node.title,
+            "host": body.host or None, "linked_from": body.parent_id}
+
+
+class LinkIn(BaseModel):
+    from_id: int = Field(ge=1, lt=2**31)
+    to_id: int = Field(ge=1, lt=2**31)
+    edge: Literal["spawns", "derived_from", "yields", "proves", "refutes"]
+
+
+@router.post("/links")
+async def link_steps(body: LinkIn,
+                     pr: Project = Depends(require_project("user")),
+                     session: AsyncSession = Depends(get_session)):
+    """Link two steps that exist: what an idea led to, and what a fact proves.
+    An idea with nothing concluded under it stays on the list of what to try."""
+    if body.from_id == body.to_id:
+        raise HTTPException(422, "a step cannot be linked to itself")
+    if not await lineage.in_project(session, pr.id, [body.from_id, body.to_id]):
+        raise HTTPException(404, f"no such pair of steps in {pr.code}")
+    made = (await session.execute(
+        insert(ExplorationEdge).values(
+            project_id=pr.id, src_id=body.from_id, dst_id=body.to_id,
+            edge_type=body.edge, created_at=datetime.now(UTC))
+        .on_conflict_do_nothing(constraint="uq_expl_edge")
+        .returning(ExplorationEdge.id))).scalar_one_or_none()
+    await session.commit()
+    return {"ok": True, "from_id": body.from_id, "to_id": body.to_id, "edge": body.edge,
+            "already_linked": made is None}

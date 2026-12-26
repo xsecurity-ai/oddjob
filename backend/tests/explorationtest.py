@@ -515,5 +515,55 @@ check("shared target surface and intel follow the target, not the local work log
       shared_row["intel_files"] == 1 and shared_row["http_captures"] == 2
       and shared_row["open_services"] == 1, shared_row)
 
+print("\n== steps and links over HTTP ==")
+writer = user("writer", "EXPA", "user")
+other = user("elsewhere", "EXPB", "user")
+P = "?project=EXPA"
+st, goal = call("/api/exploration/steps" + P, "POST",
+                {"kind": "goal", "title": "Reach the billing data"}, token=writer)
+check("a goal is recorded", st == 201 and goal["kind"] == "goal", goal)
+st, idea = call("/api/exploration/steps" + P, "POST", {
+    "kind": "intent", "title": "Try the export route", "host": DARK,
+    "parent_id": goal["id"]}, token=writer)
+check("an idea follows from it", st == 201 and idea["linked_from"] == goal["id"], idea)
+st, _ = call("/api/exploration/steps" + P, "POST", {"kind": "fact", "title": "x"}, token=writer)
+check("a fact is not written here", st == 422, st)
+st, foreign = call("/api/exploration/steps?project=EXPB", "POST",
+                   {"kind": "goal", "title": "Theirs"}, token=other)
+for label, path, body in (
+        ("a parent", "steps", {"kind": "intent", "title": "x", "parent_id": foreign["id"]}),
+        ("a link", "links", {"from_id": idea["id"], "to_id": foreign["id"], "edge": "yields"})):
+    st, r = call(f"/api/exploration/{path}{P}", "POST", body, token=writer)
+    check(f"{label} on another engagement's graph is refused", st == 404, f"{st} {r}")
+st, _ = call(f"/api/exploration/nodes/{foreign['id']}{P}", token=writer)
+check("...and so is reading it", st == 404, st)
+reader = user("onlyreads", "EXPA", "readonly")
+st, _ = call("/api/exploration/steps" + P, "POST", {"kind": "goal", "title": "x"}, token=reader)
+check("readonly records nothing", st == 403, st)
+
+
+def open_ideas():
+    return {x["node_id"] for x in call("/api/exploration/frontier" + P,
+                                       token=reader)[1]["open_intents"]}
+
+
+check("the idea is waiting to be tried", idea["id"] in open_ideas())
+st, _ = call(f"/api/targets/EXPA/{DARK}/logbook", "POST", {
+    "action": "Export needs a session", "technique": "export route", "outcome": "failure"},
+    token=writer)
+graph = call("/api/exploration/lineage" + qs(project="EXPA", host=DARK), token=reader)[1]
+fact = next((n["id"] for n in graph["nodes"] if n["node_type"] == "fact"), None)
+check("set up: an attempt became a fact", fact is not None, graph)
+link = {"from_id": idea["id"], "to_id": fact, "edge": "derived_from"}
+st, r = call("/api/exploration/links" + P, "POST", link, token=writer)
+check("the attempt is linked to the idea", st == 200 and not r["already_linked"], r)
+check("linking twice says so", call("/api/exploration/links" + P, "POST", link,
+                                    token=writer)[1]["already_linked"])
+check("...which concludes the idea", idea["id"] not in open_ideas())
+st, step = call(f"/api/exploration/nodes/{idea['id']}{P}", token=reader)
+check("a step shows both directions and its asset",
+      [x["id"] for x in step["from"]] == [goal["id"]]
+      and [x["id"] for x in step["to"]] == [fact] and step["assets"][0]["host"] == DARK, step)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

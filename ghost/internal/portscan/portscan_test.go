@@ -249,7 +249,8 @@ func TestRunStopsOnCancellation(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("a cancelled scan ran for %s", time.Since(start))
 	}
-	if res.Probes >= res.Addrs*res.Ports {
+	// Addrs 0: stopped before any address answered, so none was tested.
+	if res.Addrs > 0 && res.Probes >= res.Addrs*res.Ports {
 		t.Errorf("cancellation did not stop it: %d of %d probes sent",
 			res.Probes, res.Addrs*res.Ports)
 	}

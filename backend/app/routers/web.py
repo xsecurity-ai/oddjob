@@ -1011,7 +1011,7 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
         raise HTTPException(403, f"refused: {why}")
 
     ghost, where = await pick_ghost(session, target.project_id,
-                                    only=body.agent_id)
+                                    only=body.agent_id, host=known.host)
     if ghost is None and body.agent_id is not None:
         raise HTTPException(
             409,

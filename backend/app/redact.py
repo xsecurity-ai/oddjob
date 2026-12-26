@@ -180,7 +180,8 @@ def _is_network(value: str) -> bool:
 #: neither is a kind added later until somebody puts it here.
 _PLAIN_KINDS = {"nmap", "masscan", "portscan", "gobuster", "vhost", "katana",
                 "screenshot", "nuclei", "nuclei_tech", "nuclei_confirm",
-                "nuclei_dast", "httpx", "dnsx", "testssl", "nslookup", "reverse_ip"}
+                "nuclei_dast", "httpx", "dnsx", "testssl", "nslookup", "reverse_ip",
+                "params", "xss", "graphql", "smb_shares"}
 #: A bare name or address, or an http(s) origin. No userinfo, path or query.
 _ORIGIN = re.compile(
     r"(?i)(?P<scheme>https?://)?(?P<host>\[[0-9a-f:.]+\]|[a-z0-9_][a-z0-9_.-]*)"
@@ -189,11 +190,12 @@ _PORTS = re.compile(r"(?:[TUS]:)?\d{1,5}(?:-\d{1,5})?(?:,(?:[TUS]:)?\d{1,5}(?:-\
 #: Switches and counts: the scanner defaults stored on a task.
 _NUMBERS = set(katanaargs.DEFAULTS) | {
     "aggressive", "scheme_inferred", "host_discovery", "headless", "max_domain_pages",
-    "max_spec_endpoints", "rate", "timeout_seconds", "addressed_to"}
+    "max_spec_endpoints", "rate", "timeout_seconds", "addressed_to",
+    "rps", "max_requests"}
 #: Numbers that are shown. A number under any other name may be a PIN or a code.
 _SHOWN_NUMBERS = _NUMBERS | {
     "account_id", "recording_id", "step_count", "poc_id", "vuln_id", "callback_wait_s",
-    "timeout", "concurrency", "threads", "depth"}
+    "timeout", "concurrency", "threads", "depth", "web_id"}
 #: Arguments that pick from a fixed list.
 _WORDS = {
     "scripts": set(nmapscripts.MODES),

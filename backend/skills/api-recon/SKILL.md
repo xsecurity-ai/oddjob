@@ -10,6 +10,7 @@ roe_tier: active
 ghost_tasks:
   - httpx
   - katana
+  - graphql
 version: "1.0.0"
 ---
 

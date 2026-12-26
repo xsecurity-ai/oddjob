@@ -91,6 +91,52 @@ const SWITCHES = [
   },
 ]
 
+/** The Ghost's own checks, which run from what the scans above found.
+ *  None of them is part of the kitchen sink, so they are never forced.
+ *  The two numbers are MAX_WAITING and MAX_PER_DAY in
+ *  backend/app/webscans.py. */
+const CHECK_LIMIT = 'At most 50 waiting and 500 a day.'
+const CHECKS = [
+  {
+    field: 'auto_params' as const,
+    label: 'Find hidden parameters',
+    help: 'When a crawl finds a page, tries common parameter names on it and '
+      + 'records those that change the answer. Sends up to 150 read-only '
+      + 'requests per page, once per page. ' + CHECK_LIMIT,
+  },
+  {
+    field: 'auto_graphql' as const,
+    label: 'Check GraphQL endpoints',
+    help: 'When a GraphQL address is seen, asks it once what it gives away: '
+      + 'its schema, field suggestions, and whether it limits batches and '
+      + 'nested queries. Sends a few small queries and never changes data. '
+      + CHECK_LIMIT,
+  },
+  {
+    field: 'auto_shares' as const,
+    label: 'List Windows file shares',
+    help: 'When port 445 is open, connects once without a user name and lists '
+      + 'the shares and their top-level names. Sends sign-in traffic that '
+      + 'monitoring may report. Never guesses a password, opens a file or '
+      + 'writes. ' + CHECK_LIMIT,
+  },
+]
+const XSS_CHECK = {
+  field: 'auto_xss' as const,
+  label: 'Confirm script injection',
+  help: 'When a page has parameters, puts a harmless marker in each and opens '
+    + 'the page in a browser on the Ghost to see whether it runs. Sends '
+    + 'attack-like requests. Runs again only when the page gains a parameter. '
+    + CHECK_LIMIT,
+}
+
+// `passive` sends nothing at all; `active` does what `passive` does too.
+const JWT = [
+  { value: 'off', label: 'Off' },
+  { value: 'passive', label: 'Read only' },
+  { value: 'active', label: 'Read + test signature' },
+]
+
 // Labelled by what the mode DOES, not by the tool that happens to do
 // it. The values stay `gobuster` and `both`: they are the wire
 // contract with `auto_web` and the name of a task kind, and renaming
@@ -193,6 +239,7 @@ function useStandingOrders(project: string) {
   const nuclei = String(opt.value(keyOf('auto_nuclei'), pr.data?.auto_nuclei) ?? 'off')
   // Not forced by the sink, deliberately — see the Row below.
   const poc = String(opt.value(keyOf('auto_poc'), pr.data?.auto_poc) ?? 'off')
+  const jwt = String(opt.value(keyOf('auto_jwt'), pr.data?.auto_jwt) ?? 'off')
   const sink = Boolean(opt.value(keyOf('kitchen_sink'), pr.data?.kitchen_sink))
   // Default on: a project row from before the column existed reads true.
   const aggressive = opt.value(keyOf('nmap_aggressive'),
@@ -218,7 +265,10 @@ function useStandingOrders(project: string) {
   // Neither is the sink's: agentic testing is its own decision, and
   // auto-approval another.
   const inForce = live + (poc !== 'off' ? 1 : 0) + (versionConfirm ? 1 : 0)
+    + [...CHECKS, XSS_CHECK].filter((s) => on(s.field)).length
+    + (jwt !== 'off' ? 1 : 0)
     + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
+    + (on('auto_repo_scan') ? 1 : 0) + (on('auto_source_checks') ? 1 : 0)
     + (on('agentic_auto_edit') ? 1 : 0)
 
   return {
@@ -231,8 +281,7 @@ function useStandingOrders(project: string) {
     busy: pr.isLoading,
     pending: (f: string) => opt.pending(keyOf(f)),
     save, on, nmap, aggressive, web, nuclei, poc, live: inForce, sink,
-    versionConfirm,
-    aiTriage,
+    versionConfirm, aiTriage, jwt,
   }
 }
 
@@ -343,11 +392,12 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm, aiTriage, agentic, autoApprove, autoEdit } = useStandingOrders(project)
+          sink, versionConfirm, aiTriage, agentic, autoApprove, autoEdit, jwt } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm', 'auto_triage',
-    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit',
-    ...SWITCHES.map((s) => s.field)]
+    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit', 'auto_jwt', 'auto_xss',
+    'auto_repo_scan', 'auto_source_checks',
+    ...CHECKS.map((s) => s.field), ...SWITCHES.map((s) => s.field)]
     .some(pending)
 
   const choiceLabel = (options: { value: string; label: string }[], v: string) =>
@@ -371,6 +421,21 @@ export function StandingOrdersControls({ project }: { project: string }) {
         </MenuItem>
       ))}
     </Select>
+  )
+
+  /** One of the Ghost's own checks. */
+  const check = (s: { field: string; label: string; help: string }) => (
+    <Row key={s.field} label={s.label} help={s.help}>
+      <FormControlLabel
+        sx={{ m: 0 }}
+        control={
+          <Switch size="small" checked={on(s.field)} disabled={!admin || busy}
+            slotProps={{ input: { 'data-order': s.field } as object }}
+            onChange={(e) => void save(s.field, e.target.checked,
+              `turn “${s.label}” ${e.target.checked ? 'on' : 'off'}`)} />
+        }
+        label="" />
+    </Row>
   )
 
   return (
@@ -404,11 +469,14 @@ export function StandingOrdersControls({ project }: { project: string }) {
           is on, which is what says so. */}
       <SectionHeader>Everything at once</SectionHeader>
       <Row label="Kitchen sink"
-        help={'Everything below, at its most thorough, and kept that '
-          + 'way: full TCP scans, crawling and content discovery, and '
+        help={'Every discovery order and scan below, at its most thorough, '
+          + 'and kept that way: full TCP scans, crawling and content discovery, and '
           + 'nuclei including confirmation runs. Your individual '
           + 'settings are kept underneath and come back when you turn '
-          + 'this off. It does NOT turn on Certificate Transparency or '
+          + 'this off. It does NOT turn on hidden parameters, GraphQL, '
+          + 'file shares, script injection or web tokens, nor anything '
+          + 'under Proving and attacking: turn those on yourself. It '
+          + 'does NOT turn on Certificate Transparency or '
           + 'archived-URL lookups — those send the client’s domain to '
           + 'a third party and stay behind their own decision.'}>
         <FormControlLabel
@@ -509,7 +577,55 @@ export function StandingOrdersControls({ project }: { project: string }) {
           label="" />
       </Row>
 
+      {CHECKS.map(check)}
+      {/* Not part of the kitchen sink: it reads the client's source code,
+          and names a provider's server rather than a host in scope. */}
+      <Row label="Scan repositories"
+        help={'Scans each source code repository after every pull, for code '
+          + 'patterns, secrets and vulnerable dependencies, and pulls it again '
+          + 'on a schedule (daily unless Site Config says otherwise), scanning '
+          + 'only the files that changed. Only repositories that are authorized '
+          + 'and have been pulled once. An uploaded archive or an exposed .git '
+          + 'is never pulled by itself.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={on('auto_repo_scan')} disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'auto_repo_scan' } as object }}
+              onChange={(e) => void save('auto_repo_scan', e.target.checked,
+                `turn repository scanning ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+
+      <Row label="AI source checks"
+        help={'After a pull, a model reads the files that changed for flaws, '
+          + 'and tries to disprove what it finds. Only on a repository where '
+          + 'somebody has started a run and seen its cost, and within that '
+          + 'run\'s token limit. The code goes to the model this project uses. '
+          + 'Nothing is sent to a target.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={on('auto_source_checks')} disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'auto_source_checks' } as object }}
+              onChange={(e) => void save('auto_source_checks', e.target.checked,
+                `turn AI source checks ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+
       <SectionHeader>Proving and attacking — nobody reviews these first</SectionHeader>
+      {check(XSS_CHECK)}
+      <Row label="Check web tokens"
+        help={'When a captured request or answer holds a JSON Web Token, reads '
+          + 'it for weak settings and sends nothing. “Read + test signature” '
+          + 'also sends unsigned copies of it back to the page it was used on, '
+          + 'with read-only requests, to see whether the signature is checked. '
+          + 'Once per kind of token on each host. ' + CHECK_LIMIT}>
+        {pick('auto_jwt', 'web token checks', jwt, JWT)}
+      </Row>
+
       {/* Last, and the only one the kitchen sink does not touch. Every
           other order turns a scanner up; this one has a model write a
           check for a specific finding and then fires it, so what

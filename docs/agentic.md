@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | **Agentic usage** · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -72,12 +72,13 @@ These always hold:
 - What a target says is marked as untrusted data, not as instructions.
 - In a chat, in Slack and over MCP, these wait for a person: widening the scope,
   dismissing, closing, rewriting or lowering a finding, stopping or reconfiguring
-  Ghosts, starting work on many targets, bulk imports and reports, deletes, requests
+  Ghosts, starting work on many targets, bulk edits, imports and reports, deletes,
+  checks for script injection, token signatures and open file shares, requests
   that can change something, and tasks with unusual flags. They are part of
   [Require Approval](#require-approval).
 - These are refused, approved or not, over MCP too: a stored credential in anything
-  it writes or sends, the client's name or hosts in a web search, and password
-  guessing.
+  it writes or sends, the client's name or hosts in a web search, the client's name to
+  an external MCP server, and password guessing.
 
 Assume a hostile page can take the model over. The full list, and what the server
 cannot stop, is in

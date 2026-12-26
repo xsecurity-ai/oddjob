@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -48,6 +48,56 @@ book, findings and proofs, services, tasks, working memory, notes, web and intel
 It has a size limit, credentials are withheld, and it is marked as data from the
 target. MCP clients read it with `target_dossier`, or from
 `GET /api/targets/{project}/{host}/dossier`.
+
+### Tools and agents at a glance
+
+**AI → Tools** has three tabs.
+
+- **Tools**: every tool, who can use it, and a switch to turn it off for the whole
+  site. A tool that is off is offered to no agent and refused to MCP clients. The
+  page and the HTTP API keep working. Site admins also see how often each was called
+  in the last 30 days, and by which agent. Only daily counts are kept: no arguments,
+  projects or people. Errors are counted for the built-in agents, not for MCP.
+- **Agents**: the assistant, the unattended runs and the background writers, with
+  what each is for, its model and limits, whether it is on and where that is set.
+  Site admins see its model calls and tokens too.
+
+- **MCP servers**: tools of servers outside Oddjob. See
+  [External MCP servers](#external-mcp-servers).
+
+A tool cannot be written in the page: that would run code on the server. Add a
+[skill](reference.md) for a way of working, or a script PoC for something to run
+from a Ghost.
+
+### External MCP servers
+
+An agent can be given the tools of somebody else's MCP server. What it passes to
+them leaves Oddjob, so several people's decisions stand in between:
+
+1. A site admin adds the server under **AI → Tools → MCP servers**: a name, an
+   `https://` address and, if it needs one, a key. It starts off. Oddjob never starts
+   a server from a command.
+2. **Read tools** connects and lists what it offers. Oddjob keeps that list. A tool
+   that is new or changed at a later read waits for approval again.
+3. The site admin switches the server on, and chooses who may use it: the assistant,
+   the Slack assistant or AI Tasks. Agentic testing sessions never can.
+4. An admin of each project allows it for that project. Until then none of the
+   project's data goes there.
+
+Every call waits for a person unless a site admin turns **Require Approval** off for
+that tool, or auto-approve is on for the chat. A call that names a host outside the
+project's scope is refused, and so is one that holds a stored credential or the name of
+the client or engagement, whoever approved it. With **Require Approval** off, a call
+that names any of the project's hosts is refused too. Each call is audited by tool and server, without its
+arguments. What a server answers is marked as untrusted, and only its text is kept.
+
+The key is stored like the other secrets, encrypted when `ODDJOB_SECRET_ENC_KEY` is
+set, and is never shown again. Moving a server to another host removes its key, its
+tools and every project's permission.
+
+A server on an internal address is refused. To allow one, set its network in the
+environment, for example `ODDJOB_MCP_NETWORKS=192.0.2.0/28`. A server given by an
+address in such a network may also use `http://`.
 
 ### Writing remediation automatically
 
@@ -165,7 +215,12 @@ rest of this section is for a model that obeys it anyway.
 | Anything in another engagement, whatever the caller's roles | not found |
 | A stored credential in a note, finding, report, task, URL or search, also as base64, hex or URL-encoded | refused, and not kept in an approval |
 | A search naming the client, the engagement, its hosts or an address | refused |
-| Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person |
+| Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person, also for one row through a bulk tool |
+| `xss`, `jwt_active` and `smb_shares` tasks, a session from source code | waits for a person |
+| A repository's first copy | waits for a person; one outside the scope needs a signed-in person to confirm it |
+| A stored credential, or the client's or engagement's name, to an external MCP server | refused |
+| A host's name or address to an external MCP server | waits for a person; refused if **Require Approval** is off for that tool |
+| A tool that is switched off | refused, and nobody is asked |
 | Accounts, access, cloud, site settings, standing orders | needs the caller's admin role, and waits for a person |
 | Moving hosts to or from Collateral Damage, restoring from the trash | waits for a person |
 | Approving itself, auto-approve switches, settings that limit a model, the audit log, emptying the trash or changing how long it keeps things | no tool or API key can |
@@ -222,6 +277,10 @@ session or MCP (`X-Oddjob-Origin: agent`):
   check for one vulnerability.
 - **Standing orders and a person's scans** run nmap's curated set with its login
   checks. Use `scripts=none` or `banner` where that is not allowed.
+  `NMAP_LOGIN_CHECKS` in `backend/app/automation.py` decides it for all standing
+  orders.
+- **An external MCP server** describes its own tools, and the model reads that
+  description as part of the tool. Add only servers you trust.
 - **A credential** in a form Oddjob does not recognize gets through, and so does
   engagement data that is none of a name, host or address.
 - **Requests to a target in scope** are allowed, and one that only reads can still
@@ -289,3 +348,28 @@ The rules:
 `pause_operations`, `resume_operations`, `verbosity` and `add_user`. Reading needs
 `readonly`; pausing and verbosity need `user`; autoscaling and `add_user` need
 `admin`. The Slack app needs the `commands` scope and a registered `/oddjob`.
+
+### Reports from Slack
+
+`/oddjob report` lists the report types. `/oddjob report <type> tp` drafts one from
+the confirmed findings; `all`, `severity>=high` or a list of ids picks others. The
+draft and its PDF arrive in a thread, where a reply in plain words saves a new
+revision and posts its PDF. Reply `file` for the PDF again, or `final` to mark the
+report for review. A person approves it in Oddjob: Slack cannot.
+`/oddjob report file <number>` posts a report that already exists.
+
+A report is only posted in the project's own channel, by the bot of the project's
+own workspace. A project with Slack off sends nothing. A revision with lint errors
+is not sent, as it cannot be downloaded.
+
+The PDF needs the `files:write` scope. Until the app has it, the draft still arrives
+and the thread says what is missing. A Slack workspace admin adds it once:
+
+1. Open the app at `api.slack.com/apps`, then **OAuth & Permissions**.
+2. Under **Bot Token Scopes**, add `files:write`.
+3. Select **Reinstall to Workspace** and allow it.
+4. If the **Bot User OAuth Token** changed, save the new one under **Site Config →
+   Slack**. People then confirm their Slack handle again.
+5. In a project's channel, run `/oddjob report file <number>`.
+
+Do the same for the app of each project that has its own Slack token.

@@ -52,8 +52,7 @@ export async function invalidateTriage(qc: QueryClient): Promise<void> {
   }
 }
 
-/** The bulk route stops at 2,000 ids and says nothing about the rest
- *  (`_set_triage`'s `ids[:2000]`). A group bigger than that is sent in
+/** The bulk route refuses more than 5,000 ids. A big group is sent in
  *  slices, so every id it showed flipped was actually asked for. */
 const BULK_MAX = 2000
 
