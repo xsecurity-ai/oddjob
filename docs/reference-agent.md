@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -167,7 +167,8 @@ rest of this section is for a model that obeys it anyway.
 | A search naming the client, the engagement, its hosts or an address | refused |
 | Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person |
 | Accounts, access, cloud, site settings, standing orders | needs the caller's admin role, and waits for a person |
-| Approving itself, auto-approve switches, settings that limit a model, the audit log | no tool or API key can |
+| Moving hosts to or from Collateral Damage, restoring from the trash | waits for a person |
+| Approving itself, auto-approve switches, settings that limit a model, the audit log, emptying the trash or changing how long it keeps things | no tool or API key can |
 | Endless work | step, turn, token and queue limits |
 | A proof script nobody approved that calls a finding false | the finding stays listed, `could_not_validate`, with that reason |
 | Password guessing | refused; see below |

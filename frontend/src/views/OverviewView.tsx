@@ -88,7 +88,8 @@ export function OverviewView({ project }: { project: string | null }) {
 
   const cards: { key: string; title: string; value: ReactNode; sub: string; body: ReactNode }[] = [
     { key: 'tasks', title: 'Active tasks', value: active,
-      sub: `${d.tasks.queued ?? 0} queued · ${d.tasks.done ?? 0} done · ${d.tasks.failed ?? 0} failed`,
+      sub: `${d.tasks.queued ?? 0} queued · ${d.tasks.done ?? 0} done · ${d.tasks.failed ?? 0} failed`
+        + (d.tasks.not_tested ? ` · ${d.tasks.not_tested} not tested` : ''),
       body: <Grid empty="Nothing is running."
         head={['Task', 'Kind', 'Subject', 'Ghost', 'Started']}
         rows={d.running.map((r) => [r.id, r.kind, r.subject, r.ghost ?? '—', when(r.started_at)])} /> },

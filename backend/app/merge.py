@@ -516,6 +516,10 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
     await session.execute(select(TargetShare.id).where(TargetShare.target_id.in_(ids))
                           .order_by(TargetShare.id).with_for_update(nowait=nowait))
     p = await plan(session, src, dst)
+    from .trash import busy
+    if await busy(session, ids):
+        p.warnings.append("these targets are not both available: one is on its way "
+                          "to or from the trash")
     if refused(p):
         return p
 
@@ -623,6 +627,9 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
         await session.execute(
             update(model).where(model.target_id == src.id)
             .values(target_id=dst.id))
+
+    from .trash import moved
+    await moved(session, src.id, dst.id)
 
     await _merge_intel(session, src, dst, actor, p, duplicate_web)
 

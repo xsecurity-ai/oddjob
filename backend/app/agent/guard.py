@@ -60,10 +60,15 @@ ALWAYS = {
     "edit_timeline_entry": "rewriting the timeline",
     "enroll_ghost": "enrolling a Ghost",
     "kill_ghost": "stopping Ghosts",
+    # Hides a target, or takes back the exclusion a person added.
+    "move_from_collateral": "changes to the scope",
+    "move_to_collateral": "changes to the scope",
     "pack_delete": "deletes",
     "pause_ghost": "stopping Ghosts",
     "report_bulk_create": "creating many reports",
     "reset_finding_severity": "changing back a severity",
+    # It undoes a person's delete, or folds one record into another.
+    "restore_from_trash": "restoring what was deleted",
     "revoke_proxy_grant": "deletes",
     "set_cloud_ghost_memory_limit": "changes to how much runs at once",
     "set_ghost_kind_limit": "changes to how much runs at once",

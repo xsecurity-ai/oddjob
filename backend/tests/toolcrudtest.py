@@ -162,6 +162,8 @@ async def seed(s, entity, pid):
         row = {
             "service": lambda: m.Service(port=n, **on),
             "finding": lambda: m.Vuln(title=f"Finding {n}", severity="low", **on),
+            "trash item": lambda: m.TrashItem(kind="target", root_id=n, name=host, state="trashed",
+                                              via="person", deleted_at=m.utcnow(), **own),
             "poc": lambda: m.Poc(title=f"PoC {n}", **on),
             "log book entry": lambda: m.LogbookEntry(action="tried", outcome="failed", **on, **own),
             "timeline entry": lambda: m.Event(kind="note", summary=f"note {n}", **on),
@@ -820,6 +822,7 @@ for method, path, body, query in (
         ("PATCH", "/api/projects/TOOLA", {"agentic_auto_approve": True}, None),
         ("POST", "/api/approval-rules", {"name": "x", "pattern_type": "string", "pattern": "x"},
          {"project": "TOOLA"}),
+        ("PATCH", "/api/approval-rules/1", {"enabled": False}, {}),
         ("DELETE", "/api/approval-rules/1", None, {"project": "TOOLA"})):
     status = LOOP.run_until_complete(as_tool(method, path, body, query))
     check(f"{method} {path.replace(str(pending), 'N')} from a tool", status == 403, status)

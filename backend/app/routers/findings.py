@@ -34,8 +34,10 @@ from .. import (
     secretdetector,
     secretvalidate,
     slack,
+    targetlookup,
     timeline,
     trafficcrypto,
+    trash,
 )
 from ..db import get_session
 from ..events import broker
@@ -62,6 +64,7 @@ from ..models import (
 )
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import (
+    DeletedOut,
     Page,
     PocCreate,
     PocOut,
@@ -363,11 +366,10 @@ def _poc_out(row) -> PocOut:
 
 async def _target_for(session, project: str, host: str) -> Target:
     pr = await resolve_project(session, project)
-    t = (await session.execute(
-        select(Target).where(in_project(pr.id),
-                             Target.host == normalise_host(host)))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(pr.id), host)
     if not t:
-        raise HTTPException(404, f"no target {host!r} in {pr.code} — create it, or use /api/bulk")
+        raise HTTPException(404, targetlookup.missing(host, pr.code, why)
+                            + " — create it, or use /api/bulk")
     return t
 
 
@@ -2034,7 +2036,11 @@ async def secret_source(vuln_id: int,
 
     asset = (await session.execute(select(WebAsset).where(
         WebAsset.project_id == target.project_id,
-        WebAsset.url == sec.asset_url))).scalar_one_or_none()
+        or_(WebAsset.url == sec.asset_url, WebAsset.final_url == sec.asset_url))
+        # Two pages may ask for it by two addresses; the finding says which.
+        .order_by((WebAsset.id == row.asset_id).desc().nulls_last(),
+                  (WebAsset.url == sec.asset_url).desc(), WebAsset.id)
+        .limit(1))).scalar_one_or_none()
 
     # A finding from a PAGE, not from an asset file.
     #
@@ -2615,16 +2621,23 @@ async def create_secret_finding(body: SecretFindingCreate,
             detector=secretdetector.canonical_detector(sec.detector)))
 
 
-@router.delete("/vulns/{vuln_id}", status_code=204)
-async def delete_vuln(vuln_id: int, user: User = Depends(get_current_user),
+@router.delete("/vulns/{vuln_id}", response_model=DeletedOut)
+async def delete_vuln(vuln_id: int, request: Request,
+                      reason: str | None = Query(None, max_length=1000),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
+    """Delete a finding: into the project's trash, if it keeps one."""
     v = await session.get(Vuln, vuln_id)
     if not v:
         raise HTTPException(404, f"no vuln {vuln_id}")
     code = await assert_role_for_target(session, user, v.target_id, "user")
-    await session.delete(v)
+    pr = await resolve_project(session, code)
+    done = (await trash.delete(session, "finding", {v.id: pr.id}, user=user,
+                               via=trash.channel(request), reason=reason))[pr.id]
     await session.commit()
     await broker.publish("vulns", action="delete", project=code)
+    await broker.publish("trash", action="put", project=code)
+    return done.out()
 
 
 @router.get("/pocs", response_model=Page[PocOut])

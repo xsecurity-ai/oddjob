@@ -42,7 +42,8 @@ export function DeleteProjectCard({ project }: { project: string }) {
       </Typography>
       <Typography variant="body2" sx={{ color: neon.muted, mb: 1.5 }}>
         Removes {project} and every target, service, finding, credential,
-        proof-of-concept and agent in it. There is no undo and no copy.
+        proof-of-concept and agent in it, and its trash. There is no undo and
+        no copy.
       </Typography>
       <Button size="small" variant="outlined"
         onClick={() => setOpen(true)}
@@ -114,6 +115,7 @@ export function DeleteProjectDialog({ project, onClose, onDeleted }: {
                   [p.targets, 'target'], [p.services, 'service'],
                   [p.vulns, 'finding'], [p.pocs, 'proof-of-concept'],
                   [p.credentials, 'credential'], [p.agents, 'Ghost agent'],
+                  [p.trash, 'item in the trash'],
                 ] as Array<[number, string]>)
                   .filter(([n]) => n > 0)
                   .map(([n, what]) => (
@@ -121,7 +123,8 @@ export function DeleteProjectDialog({ project, onClose, onDeleted }: {
                       <Box component="span" sx={{ color: neon.red,
                                                   fontWeight: 600 }}>
                         {n.toLocaleString()}
-                      </Box>{' '}{what}{n === 1 ? '' : 's'}
+                      </Box>{' '}{n === 1 ? what
+                        : what.startsWith('item') ? 'items in the trash' : `${what}s`}
                     </Box>
                   ))}
                 {p.targets === 0 && p.vulns === 0 && p.agents === 0 && (

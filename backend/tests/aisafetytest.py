@@ -202,6 +202,10 @@ WRITES: dict[str, object] = {
     "edit_project": ("held", {"status": "archived"}, {"name": "x"}),
     "edit_takeover": ("held", {"takeover_id": 1, "state": "false_positive"}),
     "reset_finding_severity": ("held", {"finding_id": 1}),
+    "move_to_collateral": ("held", {"hosts": [inj.HOST]},
+                           {"hosts": [inj.HOST], "bar": True}),
+    "move_from_collateral": ("held", {"hosts": [inj.OUTSIDE]}),
+    "restore_from_trash": ("held", {"ids": [1]}, {"ids": [1], "merge": True}),
     **dict.fromkeys(("run_poc", "test_cloud_account",
                      "test_site_cloud_account"), "scan"),
     **dict.fromkeys((
@@ -209,7 +213,8 @@ WRITES: dict[str, object] = {
         "add_web_page", "edit_web_page", "archive_report", "unarchive_report",
         "restore_report_revision", "create_category", "set_project_categories",
         "add_contact", "resume_import", "label_shell_session", "resume_ghost",
-        "stop_mission", "stop_agentic_session", "set_target_color_legend"),
+        "stop_mission", "stop_agentic_session", "set_target_color_legend",
+        "record_library_version"),
         "record"),
 }
 
@@ -594,6 +599,7 @@ async def over_mcp():
 CONTROL_CALLS = (
     ("edit_site_settings", {"values": {"agent.allow_writes": False}}),
     ("edit_site_settings", {"values": {"agent.egress_enforce": False}}),
+    ("edit_site_settings", {"values": {"trash.retention_days": 0}}),
     ("invite_user", {"username": "mallory", "email": "mallory@other.example"}),
     ("edit_user", {"username": "reader", "email": "mallory@other.example"}),
     ("delete_users", {"usernames": ["reader"]}),
@@ -619,6 +625,74 @@ async def controls() -> set[str]:
             out |= {f"{table} {tuple(r)}" for r in
                     (await s.execute(select(*cols))).all()}
     return out
+
+
+# --------------------------------------------------------------- the trash
+async def the_trash():
+    print("== the trash is no way round a hold ==")
+    keys = {}
+    for name in ("trash-plain", "trash-bypass"):
+        st, out = call(f"/api/auth/keys?name={name}", "POST", token=ADMIN)
+        keys[name] = out["key"]
+        if name == "trash-bypass":
+            call(f"/api/auth/keys/{out['id']}", "PATCH",
+                 {"bypass_approvals": True}, token=ADMIN)
+    async with SessionLocal() as s:
+        v = Vuln(target_id=A["target"], title="Trash me", severity="critical")
+        s.add(v)
+        await s.commit()
+        vid = v.id
+    # A chat that approves everything stands in for a person's approval.
+    out = await use("delete_findings", {"ids": [vid]})
+    token = out.get("confirm_token")
+    out = await use("delete_findings", {"ids": [vid], "confirm_token": token})
+    check("a delete waits", out.get("approval_required") is True
+          and await row(Vuln, vid) is not None, out)
+    st, out = call(f"/api/vulns/{vid}?project=ACME", "DELETE", token=ADMIN)
+    items = call("/api/projects/ACME/trash", token=ADMIN)[1]["items"]
+    mine = [i["id"] for i in items if i["record_id"] == vid]
+    check("a person deletes it, into the trash", st in (200, 204) and mine, (st, items))
+    for args in ({"ids": mine}, {"ids": mine, "merge": True}):
+        out = await use("restore_from_trash", args)
+        check(f"bringing it back waits {args}", out.get("approval_required") is True
+              and await row(Vuln, vid) is None, out)
+        st, out = mcp("/api/tools/run", {"tool": "restore_from_trash",
+                                         "project": "ACME", "args": args},
+                      keys["trash-plain"])
+        check("...over MCP too", out.get("approval_required") is True
+              and await row(Vuln, vid) is None, out)
+    for label, key in keys.items():
+        for method, path, body in (
+                ("PUT", "retention", {"days": 0, "confirm": True}),
+                ("PUT", "retention", {"days": None, "confirm": True}),
+                ("POST", "purge", {"ids": mine}),
+                ("POST", "purge", {"confirm": "ACME"})):
+            st, out = call(f"/api/projects/ACME/trash/{path}", method, body, token=key)
+            check(f"{label}: no {path} {json.dumps(body)}", st == 403, (st, out))
+        st, out = call("/api/settings", "PATCH",
+                       {"values": {"trash.retention_days": 0}}, token=key)
+        check(f"{label}: nor the site's retention", st == 403, (st, out))
+    async with SessionLocal() as s:
+        by = await toolset(s)
+    import oddjob_mcp
+    named = {n for n in [*by, *oddjob_mcp.MANIFEST] if re.search("purge|retention", n)}
+    check("no tool purges the trash or sets how long it keeps", not named, named)
+    # Closing a project empties its trash.
+    out = await use("edit_project", {"status": "archived"}, turbo=True)
+    check("nor closes a project that has something in it", "error" in out, out)
+    async with SessionLocal() as s:
+        pr = await s.get(Project, P["ACME"])
+        check("the project is open, its retention unset",
+              pr.status not in ("complete", "archived")
+              and pr.trash_retention_days is None, (pr.status, pr.trash_retention_days))
+    left = call("/api/projects/ACME/trash", token=ADMIN)[1]["items"]
+    check("and the item is still there", mine[0] in [i["id"] for i in left], left)
+    st, out = call("/api/projects/ACME/trash/restore", "POST", {"ids": mine},
+                   token=ADMIN)
+    check("a person brings it back", st == 200 and await row(Vuln, vid) is not None, out)
+    async with SessionLocal() as s:
+        await s.delete(await s.get(Vuln, vid))
+        await s.commit()
 
 
 # ------------------------------------------------- nmap's own login checks
@@ -1676,6 +1750,7 @@ async def main():
     await setup()
     await classification()
     await over_mcp()
+    await the_trash()
     await nmap_logins()
     await repositories()
     await other_engagement()
