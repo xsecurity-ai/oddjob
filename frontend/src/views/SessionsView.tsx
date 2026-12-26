@@ -43,8 +43,8 @@ function outcome(s: AgenticSession): string {
     : 'Not counted as tested; the standing order tries it once more.'
 }
 
-const why = (s: AgenticSession) => [s.reason, outcome(s)].filter(Boolean).join('. ')
-  .replace('..', '.')
+const why = (s: AgenticSession) => [s.reason?.replace(/\.$/, ''), outcome(s)]
+  .filter(Boolean).join('. ')
 
 /** Agentic testing sessions: the agent working one host through a Ghost. */
 export function SessionsView({ project }: { project: string | null }) {

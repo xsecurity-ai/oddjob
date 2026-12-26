@@ -322,8 +322,10 @@ async def main():
     check("with no cache reported, a session still gets every turn",
           len(rows) == sessions.MAX_TURNS, (len(rows), rows[-1]))
     check("and ends by its turns", "turn budget" in (rows[-1]["reason"] or ""), rows[-1])
-    check("no turn passes its share",
-          max(r["sent"] for r in rows) <= turnbudget.TURN_TOKENS, rows)
+    # Judged by its last call, so by one more result at most.
+    check("no turn passes its share by more than a result", max(
+        r["sent"] for r in rows) <= turnbudget.TURN_TOKENS
+          + turnbudget.RESULT_CHARS // 4, rows)
     check("nor the session its ceiling", rows[-1]["used"] <= sessions.MAX_TOKENS,
           rows[-1])
     check("a call stays small, whatever was read before",
