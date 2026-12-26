@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, cloudaws, cloudcrypto, fleets
+from .. import audit, autoscale_policy, cloudaws, cloudcrypto, fleets
 from ..db import get_session
 from ..events import broker
 from ..models import Agent, CloudAccount, Project, User
@@ -207,6 +207,9 @@ class EffectiveOut(BaseModel):
     autoscale_min: int = 1
     autoscale_max: int | None = None
     autoscale_regions: list[str] = Field(default_factory=list)
+    #: Where those four come from: "project" or "site" (a policy over every
+    #: cloud, see GET autoscale-policy) or "accounts" (this account's own).
+    autoscale_source: str = "accounts"
 
 
 class AutoscaleIn(BaseModel):
@@ -756,6 +759,23 @@ async def effective(request: Request, project: str = Query(...),
         return EffectiveOut(configured=False, providers=listed)
     out = _effective_out(acct, request, await _live_count(session, acct.id))
     out.providers = listed
+    return await _with_policy(session, pr, out)
+
+
+async def _with_policy(session: AsyncSession, pr: Project,
+                       out: EffectiveOut) -> EffectiveOut:
+    """The autoscaling fields as the project's policy has them, when one
+    applies: the account's own are not used then."""
+    policy, source = await autoscale_policy.resolve(session, pr.id)
+    out.autoscale_source = source
+    if policy is None or out.provider is None:
+        return out
+    cloud = next((c for c in await autoscale_policy.clouds_of(session, pr.id, policy)
+                  if c.provider == out.provider), None)
+    out.autoscale_enabled = bool(policy.enabled and cloud and cloud.enabled)
+    out.autoscale_min, out.autoscale_max = policy.min_ghosts, policy.max_ghosts
+    out.autoscale_regions = cloud.regions if cloud else []
+    out.instance_type = (cloud.instance_type if cloud else None) or out.instance_type
     return out
 
 
@@ -873,7 +893,16 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     first change here CLONES the site account into a project override (the
     sealed secret carried over, never re-typed) and edits that -- a project
     needs an account of its own to carry an autoscaling setting, and one
-    project's autoscaling must not change another's."""
+    project's autoscaling must not change another's.
+
+    With an autoscaling policy in force this edits the policy instead (see
+    PUT autoscale-policy, which covers every cloud): min and max are then the
+    whole fleet's, the rest is about `provider`, and no account is cloned and
+    no cap is raised."""
+    policy, _source = await autoscale_policy.resolve(session, pr.id)
+    if policy is not None:
+        return await _simple_policy_change(session, request, pr, user, body,
+                                           provider)
     eff = await cloudaws.effective_account(session, pr.id, provider)
     if eff is None:
         raise HTTPException(409, _no_account(provider))
@@ -945,6 +974,129 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
         from .. import autoscale
         autoscale.wake()
     return _effective_out(own, request, await _live_count(session, own.id))
+
+
+async def _simple_policy_change(session: AsyncSession, request: Request,
+                                pr: Project, user: User, body: AutoscaleIn,
+                                provider: str | None) -> EffectiveOut:
+    acct = await cloudaws.effective_account(session, pr.id, provider)
+    if acct is None:
+        raise HTTPException(409, _no_account(provider))
+    try:
+        policy, detail = await autoscale_policy.simple_change(
+            session, pr.id, enabled=body.enabled, amin=body.min, amax=body.max,
+            provider=provider, regions=body.regions,
+            instance_type=body.instance_type,
+            server_url=_request_url(request))
+    except autoscale_policy.PolicyError as e:
+        await session.rollback()
+        raise HTTPException(422, str(e)) from e
+    await _policy_saved(session, user, pr, detail, policy.enabled)
+    out = _effective_out(acct, request, await _live_count(session, acct.id))
+    return await _with_policy(session, pr, out)
+
+
+# ------------------------------------------------- one policy, every cloud
+def _request_url(request: Request) -> str | None:
+    """Where this request reached us, if a Ghost could be sent there."""
+    url, explicit = effective_server_url(CloudAccount(server_url=None), request)
+    return None if server_url_problem(url, explicit) else url
+
+
+async def _policy_saved(session: AsyncSession, user: User, pr: Project | None,
+                        detail: str, enabled: bool) -> None:
+    from .. import autoscale
+    await audit.record(session, "ui", "cloud.autoscale_policy", user=user,
+                       project_code=pr.code if pr else None, detail=detail)
+    await session.commit()
+    if pr is None:
+        await broker.publish("agents", action="cloud")
+    else:
+        await broker.publish("agents", action="cloud", project=pr.code)
+    if enabled:
+        autoscale.wake()
+
+
+async def _save_policy(session: AsyncSession, request: Request, user: User,
+                       pr: Project | None,
+                       body: autoscale_policy.PolicyIn) -> dict:
+    try:
+        policy, detail = await autoscale_policy.save(
+            session, pr.id if pr else None, body, server_url=_request_url(request))
+    except autoscale_policy.PolicyError as e:
+        await session.rollback()
+        raise HTTPException(422, str(e)) from e
+    await _policy_saved(session, user, pr, detail, policy.enabled)
+    return await autoscale_policy.view(session, pr, _request_url(request))
+
+
+@router.get("/autoscale-policy", response_model=dict)
+async def get_policy(request: Request, project: str = Query(...),
+                     pr: Project = Depends(require_project("user")),
+                     session: AsyncSession = Depends(get_session)):
+    """How this project's fleet is autoscaled over all its clouds: the
+    settings in force and where they come from (`source`), and per cloud its
+    target and actual Ghosts, why it is behind, and the recent decisions with
+    their reasons. Reads no cloud and carries no credential."""
+    return await autoscale_policy.view(session, pr, _request_url(request))
+
+
+@router.put("/autoscale-policy", response_model=dict)
+async def set_policy(body: autoscale_policy.PolicyIn, request: Request,
+                     project: str = Query(...),
+                     pr: Project = Depends(require_project("admin")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Set it. What is left out keeps its value. `mode` "auto" picks a cloud
+    for each launch; "manual" follows the clouds' `share`, whole percentages
+    that must sum to 100 over the enabled ones (422 otherwise). An account's
+    `max_instances` always applies and is never changed here."""
+    return await _save_policy(session, request, user, pr, body)
+
+
+@router.delete("/autoscale-policy", response_model=dict)
+async def follow_site_policy(request: Request, project: str = Query(...),
+                             pr: Project = Depends(require_project("admin")),
+                             user: User = Depends(get_current_user),
+                             session: AsyncSession = Depends(get_session)):
+    """Drop this project's policy and follow the site default. 409 if the
+    site has none."""
+    try:
+        detail = await autoscale_policy.follow_site(session, pr.id)
+    except autoscale_policy.PolicyError as e:
+        raise HTTPException(409, str(e)) from e
+    await _policy_saved(session, user, pr, detail, True)
+    return await autoscale_policy.view(session, pr, _request_url(request))
+
+
+@site_router.get("/autoscale-policy", response_model=dict)
+async def get_site_policy(request: Request, _: User = Depends(require_site_admin),
+                          session: AsyncSession = Depends(get_session)):
+    """The site default: for every project with neither a policy nor a cloud
+    account of its own, and any that chose to follow it."""
+    return await autoscale_policy.view(session, None, _request_url(request))
+
+
+@site_router.put("/autoscale-policy", response_model=dict)
+async def set_site_policy(body: autoscale_policy.PolicyIn, request: Request,
+                          user: User = Depends(require_site_admin),
+                          session: AsyncSession = Depends(get_session)):
+    """Set the site default. Each project gets its own fleet of this size."""
+    return await _save_policy(session, request, user, None, body)
+
+
+@site_router.delete("/autoscale-policy", response_model=dict)
+async def delete_site_policy(request: Request,
+                             user: User = Depends(require_site_admin),
+                             session: AsyncSession = Depends(get_session)):
+    """Remove the site default. Projects that followed it by default go back
+    to the site accounts' own autoscale settings; those that chose to follow
+    it are off."""
+    policy = await autoscale_policy.stored(session, None)
+    if policy is not None:
+        await session.delete(policy)
+        await _policy_saved(session, user, None, "removed the site default", False)
+    return await autoscale_policy.view(session, None, _request_url(request))
 
 
 @router.get("/instance-types", response_model=dict)

@@ -1,5 +1,10 @@
 """Autoscaling: grow and shrink a cloud account's Ghost fleet to fit the work.
 
+This module sizes a project from ONE account's own settings, as it always
+did, and runs the sweep. A project with an autoscaling policy
+(`autoscale_policy`) is sized over all its clouds by `fleetscale`, which
+reuses the arithmetic and the drain rules here.
+
 Off by default, per cloud account (`CloudAccount.autoscale_enabled`). When on,
 `autoscale_sweep` — driven once a minute from main.py's cloud loop — sizes each
 account's fleet to the queue:
@@ -415,7 +420,8 @@ async def _scale_up_one(session: AsyncSession, pr: Project,
         try:
             agents = await cloudaws.provision(
                 session, pr, account, 1,
-                server_url=account.server_url, region=region)
+                server_url=account.server_url, region=region,
+                autoscaled=True)
         except cloudaws.CapacityError as e:
             last_err = str(e)           # region full of EIPs; try the next
             continue
@@ -423,9 +429,6 @@ async def _scale_up_one(session: AsyncSession, pr: Project,
             # Ceiling reached, or the account cannot launch at all: stop.
             print(f"autoscale: {pr.code}: scale-up refused: {e}")
             return None
-        for a in agents:
-            a.autoscaled = True
-        await session.commit()
         a = agents[0]
         print(f"autoscale: {pr.code}: launched {a.name} in {region} "
               f"(eta over {account.autoscale_hours}h)")
@@ -507,9 +510,14 @@ async def _terminate_dead(session: AsyncSession, agent: Agent,
 
 async def _projects_for_account(session: AsyncSession, account: CloudAccount
                                ) -> list[Project]:
+    from . import autoscale_policy
+    # A project with a policy is sized as one fleet by `fleetscale` instead.
+    governed = await autoscale_policy.governed_ids(session)
     if account.project_id is not None:
         pr = await session.get(Project, account.project_id)
-        return [pr] if pr else []
+        return [pr] if pr and pr.id not in governed else []
+    if await autoscale_policy.stored(session, None) is not None:
+        return []           # the site default policy replaces this setting
     # Site account: every project that has no account of its own.
     # "Of its own" for THIS provider: a project's DigitalOcean account does
     # not take it off the site's AWS one.
@@ -518,7 +526,7 @@ async def _projects_for_account(session: AsyncSession, account: CloudAccount
             CloudAccount.project_id.is_not(None),
             CloudAccount.provider == account.provider))).scalars())
     projects = (await session.execute(select(Project))).scalars().all()
-    return [p for p in projects if p.id not in own]
+    return [p for p in projects if p.id not in own and p.id not in governed]
 
 
 async def _account_tick(session: AsyncSession, account: CloudAccount,
@@ -676,21 +684,86 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
                 summary["up"] += 1
 
 
+#: How long a sweep waits for its units before returning without them. Under
+#: main.py's AUTOSCALE_SWEEP_TIMEOUT, so that never has to cancel a sweep.
+SWEEP_WAIT = 150.0
+#: Policy units run at once. Each holds a database connection now and then.
+SWEEP_PARALLEL = 6
+#: A unit's claim on its account outlives any launch it can be in.
+ACCOUNT_LEASE = timedelta(minutes=20)
+
+#: Units still running, by key. A unit is never cancelled: cutting off a
+#: launch in a worker thread would leave an instance nobody recorded.
+_units: dict[tuple[str, int], asyncio.Task] = {}
+
+
+async def _account_unit(account_id: int, now: datetime) -> dict:
+    """One account's own autoscale settings, for projects with no policy."""
+    from . import fleetscale
+    from .db import SessionLocal
+    summary = {"up": 0, "drained": 0, "terminated": 0}
+    async with SessionLocal() as session:
+        key = f"account:{account_id}"
+        token = await fleetscale.take_lease(session, key, ACCOUNT_LEASE)
+        if token is None:
+            return summary
+        try:
+            account = await session.get(CloudAccount, account_id)
+            if account is not None and account.autoscale_enabled:
+                await _account_tick(session, account, now, summary)
+        except Exception as e:                           # noqa: BLE001
+            print(f"autoscale: account {account_id} failed: {e}")
+            await session.rollback()
+        finally:
+            await fleetscale.drop_lease(session, key, token)
+    return summary
+
+
 async def autoscale_sweep(session: AsyncSession,
                           now: datetime | None = None) -> dict:
-    """One pass over every account with autoscaling on. Returns a small summary
-    (`up`, `drained`, `terminated`) for the loop's log. One account's failure
-    never stops the next."""
+    """One pass over everything with autoscaling on. Returns a small summary
+    (`up`, `drained`, `terminated`) for the loop's log.
+
+    Each project with a policy, and each account still on its own settings,
+    is a unit with its own session. A unit that fails or hangs holds up only
+    itself: the sweep returns after SWEEP_WAIT, and the next one leaves a
+    unit that is still running alone."""
+    from . import autoscale_policy, fleetscale
     now = now or datetime.now(UTC)
-    summary = {"up": 0, "drained": 0, "terminated": 0}
+    await cloudaws.recover_interrupted_launches(session)
     accounts = (await session.execute(
-        select(CloudAccount).where(
+        select(CloudAccount.id).where(
             CloudAccount.autoscale_enabled.is_(True)))).scalars().all()
-    for account in accounts:
-        try:
-            await _account_tick(session, account, now, summary)
-        except cloudaws.CloudError as e:
-            print(f"autoscale: account {account.id}: {e}")
-        except Exception as e:                           # noqa: BLE001
-            print(f"autoscale: account {account.id} failed: {e}")
+    projects = await autoscale_policy.enabled_projects(session)
+    await session.commit()          # nothing below uses this connection
+
+    slots = asyncio.Semaphore(SWEEP_PARALLEL)
+
+    async def project_unit(pid: int) -> dict:
+        async with slots:
+            return await fleetscale.project_unit(pid, now)
+
+    loop = asyncio.get_running_loop()
+    started = []
+    for key, make in ([(("project", i), project_unit) for i in projects]
+                      + [(("account", i), lambda i: _account_unit(i, now))
+                         for i in accounts]):
+        old = _units.get(key)
+        if old is not None and not old.done() and old.get_loop() is loop:
+            continue
+        _units[key] = task = asyncio.create_task(make(key[1]))
+        started.append(task)
+    summary = {"up": 0, "drained": 0, "terminated": 0}
+    if not started:
+        return summary
+    done, slow = await asyncio.wait(started, timeout=SWEEP_WAIT)
+    for task in done:
+        if task.exception() is not None:
+            print(f"autoscale: unit failed: {task.exception()}")
+            continue
+        for k in summary:
+            summary[k] += task.result()[k]
+    if slow:
+        print(f"autoscale: {len(slow)} unit(s) still running after "
+              f"{SWEEP_WAIT:g}s; left to finish")
     return summary

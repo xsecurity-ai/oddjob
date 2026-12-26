@@ -38,6 +38,10 @@ import { renderToString } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TableGrid, EmptyRows } from '../src/components/TableGrid'
 import { DataTable } from '../src/components/DataTable'
+import {
+  PolicyPanel, bodyOf, draftOf, problemsOf, toggleAll, toggleCloud,
+} from '../src/components/AutoscalingPanel'
+import type { AutoscaleCloud, AutoscalePolicy } from '../src/lib/api'
 import { TableToolbar } from '../src/components/TableToolbar'
 import { AgentView } from '../src/components/AgentPanel'
 import { SoftwareIntelligence } from '../src/components/SoftwareIntelligence'
@@ -842,6 +846,72 @@ console.log('\n== the recorder and the TLS state it shows ==')
         during.includes('nuclei_dast ≤ 2/ghost'))
   check('routing: a removed kind limit disappears before the server answers',
         !during.includes('katana ≤ 3/ghost'))
+}
+
+{
+  const cloud = (over: Partial<AutoscaleCloud>): AutoscaleCloud => ({
+    provider: 'aws', name: 'AWS', scope: 'project', configured: true, usable: true,
+    enabled: true, note: null, share: 0, cap: null, regions: [], region: 'us-east-1',
+    instance_type: 't3.small', own_instance_type: null, account_cap: 10, account_live: 0,
+    actual: 0, target: 0, draining: 0, launching: false, by_hand: 0, blocked: null,
+    behind: null, retry_at: null, usd_per_hour: 0.0209, ...over,
+  })
+  const names = { aws: 'AWS', digitalocean: 'DigitalOcean', gcp: 'Google Cloud', azure: 'Azure' }
+  const policy = (list: Partial<AutoscaleCloud>[], over: Partial<AutoscalePolicy> = {}) => ({
+    source: 'project', site_default: false, separate_fleets: 0, enabled: true, mode: 'manual',
+    min: 1, max: 6, hours: 4, recycle_stale: true, size: 3, server_url_problem: null,
+    warning: null, prices: { as_of: '2026-12-26', reference: {}, note: '' }, decisions: [],
+    clouds: list.map((c) => cloud({ name: names[c.provider ?? 'aws'], ...c })), ...over,
+  }) as AutoscalePolicy
+  const show = (p: AutoscalePolicy, d = draftOf(p)) => renderToString(
+    <QueryClientProvider client={new QueryClient()}>
+      <PolicyPanel policy={p} draft={d} dirty={false} site={false} canEdit open busy={false}
+        onOpen={() => {}} onChange={() => {}} onReset={() => {}} onSave={() => {}}
+        onDrop={() => {}} />
+    </QueryClientProvider>).replace(/<!-- -->/g, '')
+  const sliders = (m: string) => m.split('role="slider"').length - 1
+
+  const two = policy([
+    { provider: 'aws', share: 50, actual: 2, target: 2 },
+    { provider: 'digitalocean', share: 50, actual: 1, target: 1 }])
+  const m = show(two)
+  check('split: two clouds have one labelled marker', sliders(m) === 1
+    && m.includes('aria-label="Split between AWS and DigitalOcean"')
+    && m.includes('aria-valuetext="AWS 50%, DigitalOcean 50%"'))
+  check('split: whole Ghosts are explained', m.includes('at 3 Ghosts: AWS 2, DigitalOcean 1'))
+  check('split: target and actual, and the estimate, are shown',
+    m.includes('2 running, target 2') && m.includes('about $0.021/h each'))
+  const one = show(policy([{ provider: 'aws', share: 100, actual: 3 }]))
+  check('split: one cloud has no marker and 100%', sliders(one) === 0
+    && one.includes('data-share="aws:100"'))
+  const four = show(policy([{ provider: 'aws', share: 40 }, { provider: 'digitalocean', share: 30 },
+    { provider: 'gcp', share: 0 }, { provider: 'azure', share: 30 }]))
+  check('split: four clouds have three markers', sliders(four) === 3)
+  const auto = show(policy([{ provider: 'aws', actual: 3, target: null },
+    { provider: 'digitalocean', actual: 1, target: null }], { mode: 'auto', size: 4 }))
+  check('automatic: the bar is read only and shows where Ghosts are', sliders(auto) === 0
+    && auto.includes('data-share="aws:75"') && auto.includes('data-share="digitalocean:25"'))
+  check('a cloud that is behind says why', show(policy([
+    { provider: 'aws', share: 100, actual: 0, target: 1, behind: 'no address room' }]))
+    .includes('Behind: no address room'))
+
+  const added = policy([{ provider: 'aws', share: 100 },
+    { provider: 'digitalocean', enabled: false, note: 'available, not enabled' }])
+  check('an account added later is offered, not used',
+    show(added).includes('available, not enabled') && draftOf(added).shares.digitalocean === undefined)
+  const on = toggleCloud(added, draftOf(added), 'digitalocean', true)
+  check('enabling it splits evenly', on.shares.aws === 50 && on.shares.digitalocean === 50)
+  const fresh = policy([{ provider: 'aws', enabled: false }, { provider: 'gcp', enabled: false },
+    { provider: 'azure', enabled: false, usable: false }], { enabled: false, mode: 'auto' })
+  const proposed = toggleAll(fresh, draftOf(fresh), true)
+  check('turning autoscaling on proposes every usable cloud',
+    bodyOf(fresh, proposed).clouds?.filter((c) => c.enabled).map((c) => c.provider).join() === 'aws,gcp')
+  check('...and refuses to save with none', !!problemsOf(fresh, {
+    ...draftOf(fresh), enabled: true }).clouds)
+  check('an empty maximum is no maximum, not zero',
+    bodyOf(two, { ...draftOf(two), max: '' }).max === null
+    && !problemsOf(two, { ...draftOf(two), max: '' }).max
+    && !!problemsOf(two, { ...draftOf(two), max: '1' }).max)
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

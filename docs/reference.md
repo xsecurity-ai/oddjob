@@ -1315,7 +1315,7 @@ The HTTP routes behind some of them, all with the same bearer key:
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `POST /api/vulns` and `PATCH /api/vulns/{id}`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud); `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `GET`/`PUT`/`DELETE /api/site/cloud/autoscale-policy` |
 
 Cloud credentials are write-only over HTTP and absent from MCP.
 

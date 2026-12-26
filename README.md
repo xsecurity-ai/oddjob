@@ -460,8 +460,8 @@ These work like AWS: an account per provider, site-wide or per project,
 pick the provider and region when deploying, cycle a Ghost's address on
 demand, on a block or on a schedule, terminate, autoscale between a floor
 and a ceiling under the account's instance cap, and a post-install hook. A
-project can use several at once; each has its own autoscaling settings,
-floor and cap. Deploys use AWS first when no provider is named. In the API
+project can use several at once, as one autoscaled fleet (below). Deploys
+use AWS first when no provider is named. In the API
 and MCP tools this is the `provider` argument (`aws`, `digitalocean`,
 `gcp`, `azure`).
 
@@ -471,6 +471,29 @@ like the AWS secret key. No read returns it.
 **They have been tested against fake APIs only, not against real
 accounts.** Try one Ghost, one IP cycle and one terminate, and check the
 provider's console, before relying on a provider.
+
+**Autoscaling over several clouds.** The Ghosts page (and Site config, for
+a default) has one policy for the whole fleet: minimum, maximum, hours of
+work, and which clouds to use. Each cloud can have its own cap, regions and
+instance type, and uses the project's account, else the site's.
+
+- *Automatic* picks a cloud for each launch: one that serves a region the
+  queued work names (region routing only), else the one with the fewest
+  Ghosts, then the lower estimated price, then the most address room. A cloud
+  whose launch failed is left alone for 5 minutes, doubling to an hour.
+- *Manual split* follows percentages that sum to 100, set with the markers on
+  one bar. What a cloud cannot take goes to the others in proportion, and
+  returns as Ghosts are launched and replaced. No Ghost is stopped to match a
+  new split; scale-down and recycling take idle Ghosts of the cloud that is
+  furthest over its share first.
+
+Every decision is listed with its reason. An account's instance cap and its
+address quota always apply and are never raised by a policy. Prices are
+estimates from a table in `backend/app/fleets/prices.py`.
+
+Until a policy is saved, each account keeps its own autoscale settings as in
+earlier versions. A cloud account added later shows as "available, not
+enabled" and launches nothing until it is enabled.
 
 **What Oddjob will touch.** Each install derives an 8-character id from
 `ODDJOB_SECRET`. Everything it creates on these three carries it, and it
@@ -996,7 +1019,8 @@ automatic sizing. This does not modify an inherited site account.
 `deploy_cloud_ghosts`, `cycle_ghost_ip` and `set_cloud_autoscale` work on the
 account a person configured; `kill_ghost` terminates a cloud Ghost. Cloud
 credentials are never read or written over MCP, and `set_cloud_autoscale`
-will not raise the account's instance cap. AI Tasks can be listed, read and
+will not raise the account's instance cap. Its `clouds`, `mode` and `split`
+arguments set the policy over several clouds. AI Tasks can be listed, read and
 stopped over MCP; starting one is left to a person (the UI or the HTTP API).
 The same operations are under `/api/ghosts/cloud`, `/api/agent/missions` and
 `/api/overview`.
