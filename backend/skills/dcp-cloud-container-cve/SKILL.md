@@ -1,13 +1,15 @@
 ---
-name: "Container-Runtime CVE Catalog"
-description: "High-impact container-runtime CVE catalog — runC Leaky Vessels (CVE-2024-21626/-23651/-23652/-23653), CVE-2022-0185 (FUSE/legacy-fs), CVE-2019-5736 (runC binary replace), CRI-O Dirty COW analogs, Kubernetes API server CVE-2019-11247 (custom-resource RBAC bypass). Fingerprint → match → exploit."
+name: Container runtime CVEs
+description: Matches runC, Docker, containerd, BuildKit, CRI-O and Kubernetes versions to known escape and bypass flaws. Use once you know the runtime version.
+category: Cloud and containers
+keywords: [Leaky Vessels, CVE-2024-21626, CVE-2024-23651, CVE-2024-23652, CVE-2024-23653, CVE-2022-0185, CVE-2019-5736, CVE-2019-11247, container escape]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Container-Runtime CVE Catalog
+# Container runtime CVEs
 
 When you've identified a container target, fingerprint the runtime stack, then check this catalog for a working exploit. Newest first.
 

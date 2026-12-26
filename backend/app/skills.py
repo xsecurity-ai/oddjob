@@ -36,8 +36,18 @@ SKILLS_DIR = pathlib.Path(__file__).resolve().parent.parent / "skills"
 ROE_TIERS = ("recon", "active", "operator-go")
 
 REQUIRED = ("name", "description")
-OPTIONAL = ("triggers", "roe_tier", "ghost_tasks", "version")
+OPTIONAL = ("category", "keywords", "triggers", "roe_tier", "ghost_tasks", "version")
 ALLOWED = set(REQUIRED) | set(OPTIONAL)
+
+#: The labels a shipped skill may carry (docs/reference.md, "Naming a skill").
+#: A custom skill may use its own.
+CATEGORIES = (
+    "Active Directory", "AI and LLM", "API", "CI/CD", "Cloud and containers",
+    "Exploitation", "Forensics", "Industrial control systems", "IoT and hardware",
+    "Mobile", "Planning", "Platforms and frameworks", "Post-exploitation",
+    "Product guides", "Reconnaissance", "Reporting", "Reverse engineering",
+    "Smart contracts", "Social engineering", "Source code review", "Supply chain",
+    "Threat actors", "Threat intelligence", "Web", "Wireless")
 
 MAX_SKILL = 100_000
 
@@ -60,6 +70,11 @@ class Skill:
     roe_tier: str | None = None
     ghost_tasks: list[str] = field(default_factory=list)
     version: str = "0.0.0"
+    #: What the page groups it under.
+    category: str = ""
+    #: Search terms the name and description leave out. They only help a search
+    #: find the skill: unlike `triggers`, they never match it to a host.
+    keywords: list[str] = field(default_factory=list)
 
 
 def _split(text: str) -> tuple[dict, str]:
@@ -100,12 +115,19 @@ def parse(slug: str, text: str) -> Skill:
     tasks = meta.get("ghost_tasks") or []
     if not isinstance(tasks, list) or not all(isinstance(x, str) for x in tasks):
         raise SkillRejected("ghost_tasks must be a list of strings")
+    keywords = meta.get("keywords") or []
+    if not isinstance(keywords, list) or not all(isinstance(x, str) for x in keywords):
+        raise SkillRejected("keywords must be a list of strings")
+    category = meta.get("category") or ""
+    if not isinstance(category, str):
+        raise SkillRejected("category must be text")
     if not body:
         raise SkillRejected("the skill body is empty")
     return Skill(slug=slug, name=str(meta["name"]),
                  description=str(meta["description"]), body=body,
                  triggers=list(triggers), roe_tier=tier, ghost_tasks=list(tasks),
-                 version=str(meta.get("version") or "0.0.0"))
+                 version=str(meta.get("version") or "0.0.0"),
+                 category=category, keywords=list(keywords))
 
 
 def load_one(path: pathlib.Path) -> Skill:

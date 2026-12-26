@@ -1,6 +1,8 @@
 ---
-name: "DNP3 Attack — Utility SCADA"
-description: "DNP3 attack — TCP/20000 (or 19999 serial-over-TCP) outstation enumeration, binary input / analog input poll, control relay output block (CROB) actuation, unsolicited reporting abuse, DNP3 Secure Authentication (DNP3-SA) downgrade, vendor-specific objects."
+name: DNP3 utility protocol testing
+description: "Enumerates DNP3 outstations and reads points, and explains control and secure authentication risks. Use on TCP 20000; control actions need explicit approval."
+category: Industrial control systems
+keywords: [SCADA, TCP/20000, "19999", CROB, DNP3-SA, OT]
 triggers:
   - "port:20000"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# DNP3 Attack — Utility SCADA
+# DNP3 utility protocol testing
 
 DNP3 is the dominant protocol in North American electric utilities (substations, RTUs) and water/wastewater. TCP/20000.
 

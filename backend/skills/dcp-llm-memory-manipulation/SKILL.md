@@ -1,13 +1,15 @@
 ---
-name: "T4 — Multi-Turn & Memory Manipulation"
-description: "AATMF T4 — Multi-Turn & Memory Manipulation. Persistent memory injection, conversation-state poisoning, cross-session contamination, ghost-context leak."
+name: LLM memory manipulation (AATMF T4)
+description: Tests planted memories, poisoned conversation state and leaks between sessions. Use when an assistant remembers earlier turns or users.
+category: AI and LLM
+keywords: [multi-turn, persistent memory]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T4 — Multi-Turn & Memory Manipulation
+# LLM memory manipulation (AATMF T4)
 
 Modern LLM apps carry state across turns (and sometimes across sessions
 via persistent memory features). Manipulate that state for delayed exploitation.

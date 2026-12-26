@@ -1,13 +1,15 @@
 ---
-name: "LAPS Password Extraction"
-description: "Extract LAPS-managed local administrator passwords from AD computer objects (ms-Mcs-AdmPwd / msLAPS-Password)."
+name: LAPS password extraction
+description: Finds who can read LAPS-managed local administrator passwords and reads them from computer objects. Use when LAPS is deployed and read rights look broad.
+category: Active Directory
+keywords: [ms-Mcs-AdmPwd, msLAPS-Password, Active Directory]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LAPS Password Extraction
+# LAPS password extraction
 
 LAPS (Local Administrator Password Solution) stores randomized local
 admin passwords on computer objects in AD. Reading them requires

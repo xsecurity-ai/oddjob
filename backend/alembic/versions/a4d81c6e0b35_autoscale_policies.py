@@ -5,14 +5,14 @@ its accounts' own autoscale settings, so the upgrade changes no fleet. Those
 columns are left as they are, which also makes the downgrade a return to them.
 
 Revision ID: a4d81c6e0b35
-Revises: 43e99600bb1a
+Revises: d946bb31294f
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "a4d81c6e0b35"
-down_revision = "43e99600bb1a"
+down_revision = "d946bb31294f"
 branch_labels = None
 depends_on = None
 

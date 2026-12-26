@@ -438,6 +438,15 @@ async def _scale_up_one(session: AsyncSession, pr: Project,
     return None
 
 
+async def _release(session: AsyncSession, agent: Agent) -> None:
+    """Put back what a terminated Ghost was holding. Disabling it takes it out
+    of `reap_lost`'s sight, so without this its work stays `running` for good."""
+    from .routers.agents import release_held
+    await release_held(session, agent,
+                       f"{agent.name} was terminated by autoscaling while "
+                       "holding this", requeue=True)
+
+
 async def _terminate_drained(session: AsyncSession, agent: Agent,
                              account: CloudAccount) -> bool:
     """Finish a drained Ghost: deactivate a live terminal first (a tick before
@@ -468,6 +477,7 @@ async def _terminate_drained(session: AsyncSession, agent: Agent,
         agent.retired_reason = "autoscaled down (fleet larger than the work)"
     if agent.status != "disabled":
         agent.status = "disabled"
+    await _release(session, agent)
     await session.commit()
     print(f"autoscale: terminated {agent.name} ({agent.retired_reason})")
     return True
@@ -503,6 +513,7 @@ async def _terminate_dead(session: AsyncSession, agent: Agent,
     agent.retired_reason = reason
     if agent.status != "disabled":
         agent.status = "disabled"
+    await _release(session, agent)
     await session.commit()
     print(f"autoscale: terminated {agent.name} ({agent.retired_reason})")
     return True

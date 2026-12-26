@@ -1,5 +1,17 @@
 # Native desktop recorder and trace contract
 
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
+| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · **Recorder contract** · [Observability](observability.md) · [Performance](performance.md) |
+
+<!-- /toc -->
+
 The frontend embeds noVNC, the server relays the desktop over the sealed Ghost
 BROWSER stream, and the Linux Ghost runs headed Chromium on a private Xvfb
 display with x11vnc over a local socketpair. Chrome's normal address bar, tabs,

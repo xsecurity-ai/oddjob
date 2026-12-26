@@ -351,6 +351,43 @@ async def upgrade():
         await off(s, pr)
 
 
+async def second_cloud_on_site():
+    print("\n== upgrade: autoscaling on AWS, a second site account that is off ==")
+    async with SessionLocal() as s:
+        site_do = account("digitalocean")           # autoscale off
+        s.add(site_do)
+        pr, _ = await project(s, "FS-UPOWN", ["aws"], autoscale_enabled=True,
+                              autoscale_max=3)
+        inherits, _ = await project(s, "FS-UPSITE")
+        s.add(account("aws", autoscale_enabled=True, autoscale_max=2))
+        await s.commit()
+        for p in (pr, inherits):
+            await queue(s, p)
+        await sweep(5)
+        check("a project on its own AWS account stays on AWS, at its own maximum",
+              await split_now(s, pr) == {"aws": 3})
+        check("...and so does one on the site's AWS account",
+              await split_now(s, inherits) == {"aws": 2})
+        check("...nothing was launched on the other cloud, which is offered",
+              {x[0] for x in W.launched} == {"aws"} and all([
+                  cloud(await view(p), "digitalocean")["note"] == "available, not enabled"
+                  for p in (pr, inherits)]), str(W.launched))
+        # A person edits the limits: still not a yes to the other cloud.
+        await setp(s, pr, max=5)
+        await sweep(3)
+        check("...nor after a save that does not name it",
+              await split_now(s, pr) == {"aws": 5}
+              and {x[0] for x in W.launched} == {"aws"})
+        await setp(s, pr, max=7, mode="auto",
+                   clouds=[{"provider": "digitalocean", "enabled": True}])
+        await sweep(2)
+        check("...only once a person turns it on",
+              await split_now(s, pr) == {"aws": 5, "digitalocean": 2})
+        await off(s, pr)
+        await s.execute(text("DELETE FROM cloud_accounts WHERE project_id IS NULL"))
+        await s.commit()
+
+
 async def automatic():
     print("\n== automatic ==")
     async with SessionLocal() as s:
@@ -826,7 +863,7 @@ async def slack():
 
 
 async def main():
-    for part in (upgrade, automatic, failover, caps, drains, accounts, overlap, geo,
+    for part in (upgrade, second_cloud_on_site, automatic, failover, caps, drains, accounts, overlap, geo,
                  slack):
         await part()
 

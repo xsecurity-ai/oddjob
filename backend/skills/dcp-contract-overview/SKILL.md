@@ -1,13 +1,15 @@
 ---
-name: "Smart Contract Audit Catalog"
-description: "Smart contract audit lane — Solidity/EVM pattern scanner, Slither ingestion, Foundry PoC generation, DeFi attack playbooks."
+name: Smart contract skill index
+description: Lists the Solidity audit skills and gives a Slither and Foundry workflow with a severity guide. Use first on any EVM contract review.
+category: Smart contracts
+keywords: [DeFi, Ethereum]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Smart Contract Audit Catalog
+# Smart contract skill index
 
 ## Playbooks
 | Skill | Use for |

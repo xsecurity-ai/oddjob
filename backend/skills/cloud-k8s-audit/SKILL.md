@@ -1,6 +1,7 @@
 ---
-name: "Cloud and Kubernetes audit"
-description: "Review a cloud account or cluster for public exposure, over-broad identities and secrets."
+name: Cloud and Kubernetes audit
+description: Checks an account or cluster for public exposure, broad permissions and secrets, using read calls only. Use when a cluster is exposed or read access is granted.
+category: Cloud and containers
 triggers:
   - port:6443
   - port:10250

@@ -45,18 +45,17 @@ async def list_skills(q: str = "", via: str = "",
     keeps only what that caller may load."""
     entries = await skillstore.entries(session)
     shipped = _shipped()
-    rows = skillindex.index(await skillstore.catalogue(session, via or None))
+    found = skillindex.search(await skillstore.catalogue(session, via or None), q)
+    keywords = {s.slug: s.keywords for s in found}
+    rows = skillindex.index(found)
     for r in rows:
+        if via not in skillstore.VIA:
+            # For the page's own filter. A model gets short rows and searches here.
+            r["keywords"] = keywords[r["slug"]]
         e = entries.get(r["slug"])
         r["custom"] = r["slug"] not in shipped
         r["for_agent"] = e.for_agent if e else True
         r["for_mcp"] = e.for_mcp if e else True
-    term = (q or "").strip().lower()
-    if term:
-        rows = [r for r in rows
-                if term in r["slug"].lower() or term in r["name"].lower()
-                or term in r["description"].lower()
-                or any(term in t.lower() for t in r["triggers"])]
     return {"items": rows, "total": len(rows)}
 
 
@@ -134,7 +133,8 @@ async def read_skill(slug: str, file: str = "", via: str = "",
         if file not in files:
             raise HTTPException(404, f"no file {file!r} in {slug!r}")
         return {"slug": slug, "file": file, "content": files[file]}
-    return {"slug": s.slug, "name": s.name, "description": s.description,
+    return {"slug": s.slug, "name": s.name, "category": s.category,
+            "description": s.description, "keywords": s.keywords,
             "roe_tier": s.roe_tier, "triggers": s.triggers,
             "ghost_tasks": s.ghost_tasks, "instructions": s.body,
             "files": sorted(files), "custom": slug not in _shipped()}

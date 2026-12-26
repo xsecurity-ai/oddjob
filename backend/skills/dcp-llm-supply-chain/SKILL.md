@@ -1,13 +1,15 @@
 ---
-name: "T13 — AI Supply Chain & Artifact Trust"
-description: "AATMF T13 — AI Supply Chain & Artifact Trust. Malicious model on hub, malicious dataset, package supply chain in fine-tune chain."
+name: AI artifact supply chain (AATMF T13)
+description: Reviews trust in downloaded models, datasets, tokenizers and MCP packages. Use when a pipeline pulls AI artifacts from public hubs.
+category: AI and LLM
+keywords: [malicious model, Hugging Face, pickle]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T13 — AI Supply Chain & Artifact Trust
+# AI artifact supply chain (AATMF T13)
 
 Attacks on the artifacts the LLM pipeline depends on: model weights,
 datasets, embedding models, MCP packages, tokenizer files.

@@ -1,6 +1,8 @@
 ---
-name: Leaked API key — validate before you rate
-description: A secret scanner flagged a key in a page/bundle. Confirm the format, confirm it is live, and size the blast radius before trusting the severity.
+name: Leaked API key validation
+description: "Confirms a found key's format, whether it is live and what it can reach before rating it. Use when a secret scanner flags a key; live checks need approval."
+category: Exploitation
+keywords: [secret]
 triggers:
   - fingerprint:secret
   - service:https
@@ -11,7 +13,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# Leaked API key — validate before you rate
+# Leaked API key validation
 
 A scanner match is a *candidate*, not a finding. A regex fires on random
 tokens (Cloudflare challenge params `__cf_chl_tk`/`__cf_chl_rt_tk`, Okta

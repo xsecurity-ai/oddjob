@@ -1,13 +1,15 @@
 ---
-name: "Web Cache Poisoning Playbook"
-description: "Unkeyed-input cache poisoning — X-Forwarded-Host/Scheme/Port, X-Original-URL, fat-GET, parameter cloaking, oversized-header DoS, and chains to stored-XSS / open redirect via shared caches."
+name: Web cache poisoning
+description: "Finds inputs a cache ignores and tests whether they change the page served to others. Use when a shared cache is present; take care with live users."
+category: Web
+keywords: [unkeyed input, X-Forwarded-Host, X-Original-URL, fat GET, parameter cloaking]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Web Cache Poisoning Playbook
+# Web cache poisoning
 
 Distinct from *cache deception* (tricking the cache into storing a victim's
 private response). Here, the attacker poisons the **shared** cache so every

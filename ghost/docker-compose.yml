@@ -83,8 +83,8 @@ services:
       GHOST_ENROLL_TOKEN: ${GHOST_ENROLL_TOKEN:-}
       GHOST_WORKDIR: /var/lib/ghost/work
       # How many tasks at once. Unset (or 0) sizes from the host, which
-      # is right almost always -- see "How many tasks at once" in the
-      # README before raising it.
+      # is right almost always -- see "How many tasks at once" in
+      # docs/ghosts.md before raising it.
       #
       # In a container the sizing reads this container's cgroup limit
       # as well as /proc/meminfo (which is the HOST's) and takes the
@@ -94,7 +94,7 @@ services:
       # Consent to carry Oddjob's SOCKS proxy. Off unless set to 1; the
       # tunnel also needs proxying switched on for this Ghost in Oddjob.
       # Both are required, so the server alone cannot make this host a
-      # proxy -- see "Carrying the SOCKS proxy" in the README.
+      # proxy -- see docs/ghost-proxy.md.
       GHOST_PROXY: ${GHOST_PROXY:-0}
 
     command:

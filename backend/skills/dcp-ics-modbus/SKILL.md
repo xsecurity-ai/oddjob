@@ -1,6 +1,8 @@
 ---
-name: "Modbus TCP Attack"
-description: "Modbus TCP attack — port 502 enumeration, coil/holding-register read/write without auth, function-code abuse (FC8 diagnostic, FC43 read-device-id), Modbus-over-Serial via TCP gateway, write-with-no-confirm DoS, value tampering against PLCs."
+name: Modbus TCP testing
+description: "Identifies Modbus devices, reads coils and registers, and covers unauthenticated writes. Use on TCP 502; writes need explicit approval."
+category: Industrial control systems
+keywords: [coil, holding register, FC8, FC43, PLC, OT]
 triggers:
   - "port:502"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Modbus TCP Attack
+# Modbus TCP testing
 
 Modbus has no authentication and no transport encryption. Port 502 → full PLC control if reachable.
 

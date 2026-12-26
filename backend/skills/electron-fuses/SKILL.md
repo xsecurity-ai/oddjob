@@ -1,6 +1,7 @@
 ---
-name: "Electron application review"
-description: "Check an Electron desktop app for unsafe fuses, renderer privileges and update handling."
+name: Electron desktop app review
+description: Checks fuses, context isolation, preload bridges, IPC and update handling. Use when an Electron client is in scope.
+category: Reverse engineering
 triggers:
   - fingerprint:electron
   - fingerprint:asar
@@ -8,7 +9,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Electron application review
+# Electron desktop app review
 
 ## When to use
 A desktop client built on Electron is in scope.

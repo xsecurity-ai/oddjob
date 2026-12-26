@@ -1,13 +1,15 @@
 ---
-name: "LoRaWAN OTAA / ABP Security Assessment"
-description: "LoRaWAN OTAA join-procedure analysis (DevEUI/AppEUI/AppKey extraction), frame-counter replay on ABP devices, downlink injection via rogue gateway, bit-flipping on unprotected FRMPayload, and network enumeration with ChirpStack and the LoRaWAN Auditing Framework."
+name: LoRaWAN security testing
+description: Analyzes OTAA joins, ABP frame counters, replay and rogue gateway risks. Use when LoRaWAN sensors, meters or gateways are in scope.
+category: IoT and hardware
+keywords: [DevEUI, AppEUI, AppKey, FRMPayload, ChirpStack, IoT]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LoRaWAN OTAA / ABP Security Assessment
+# LoRaWAN security testing
 
 > LoRaWAN is deployed globally for smart meters, asset tracking, agriculture,
 > and industrial sensors. OTAA (Over-The-Air Activation) derives session keys

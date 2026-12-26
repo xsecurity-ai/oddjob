@@ -1,13 +1,15 @@
 ---
-name: "LLM Unbounded Consumption (LLM10:2025)"
-description: "Hunt LLM unbounded consumption (OWASP LLM10:2025) — denial-of-wallet and denial-of-service against LLM endpoints via unrestricted prompt size, runaway tool loops, expensive model selection, and unauthenticated fan-out."
+name: LLM resource exhaustion (OWASP LLM10)
+description: "Checks limits on prompt size, tool loops, model choice and fan-out that could run up cost. Use when an LLM endpoint is exposed; agree on load limits first."
+category: AI and LLM
+keywords: ["LLM10:2025", denial of wallet, denial of service]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Unbounded Consumption (LLM10:2025)
+# LLM resource exhaustion (OWASP LLM10)
 
 LLM inference is metered in dollars-per-token at the provider, and
 those tokens stack quickly: a context window full of attacker

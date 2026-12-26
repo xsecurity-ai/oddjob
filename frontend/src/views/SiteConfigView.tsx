@@ -341,8 +341,9 @@ export function SiteConfigView() {
                     the connection string cannot be read until after the connection
                     it describes is already open — the switch is a startup
                     decision. Once Test passes, copy the data across with
-                    <code> uv run python pgcopy.py --from-settings</code>, set
-                    <code> ODDJOB_DATABASE_URL</code> and restart.
+                    <code> pg_dump</code> and <code>pg_restore</code> (see
+                    docs/postgresql.md), set <code>ODDJOB_DATABASE_URL</code> and
+                    restart.
                   </Alert>
                   {gateBar('postgres')}
                 </>

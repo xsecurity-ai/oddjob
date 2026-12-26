@@ -1,13 +1,15 @@
 ---
-name: "Flutter App Reversing Playbook"
-description: "Flutter app reversing and SSL pinning bypass — reFlutter Dart-AOT patching, BoringSSL bypass, libapp.so static analysis in Ghidra/radare2, Dart snapshot dump, and iOS Flutter.framework notes."
+name: Flutter app reversing
+description: Patches Flutter's certificate pinning and analyzes the compiled Dart code. Use when an app ships libapp.so or Flutter.framework.
+category: Mobile
+keywords: [reFlutter, SSL pinning, BoringSSL, Ghidra, radare2, iOS, Android]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Flutter App Reversing Playbook
+# Flutter app reversing
 
 > Flutter compiles Dart AOT to a native shared library (`libapp.so` /
 > `Flutter.framework`). `jadx` / `apktool` show only the thin Java/ObjC

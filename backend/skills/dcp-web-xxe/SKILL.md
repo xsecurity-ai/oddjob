@@ -1,13 +1,15 @@
 ---
-name: "XML External Entity (XXE) Injection"
-description: "XML External Entity (XXE) injection — local file reading via XML parsers, SOAP/WSDL API exploitation, blind out-of-band exfiltration, SVG/DOCX/XLSX upload XXE. Use for any challenge involving XML processing, SOAP endpoints, WSDL services, or XML-based file upload parsing."
+name: XXE (web)
+description: Tests XML bodies, SOAP calls and SVG or Office uploads for file reads and out-of-band callbacks. Use when a live endpoint accepts XML.
+category: Web
+keywords: [XML external entity, WSDL, DOCX, XLSX, SSRF]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# XML External Entity (XXE) Injection
+# XXE (web)
 
 Exploits XML parsers that process external entity definitions, enabling local file reading, SSRF, or denial of service. Common in SOAP APIs, XML file uploads, SVG processing, and any endpoint accepting XML input.
 

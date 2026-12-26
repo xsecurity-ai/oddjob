@@ -1,13 +1,15 @@
 ---
-name: "SQL Injection Hunting Playbook"
-description: "Hunt SQL injection (CWE-89) via source-level taint tracking. Covers string concat, format-string, ORM raw queries, second-order injection, and NoSQL injection in MongoDB/DynamoDB."
+name: SQL injection (source code)
+description: Traces user input into raw queries, ORM escape hatches, dynamic identifiers and second-order use. Use when you have source that builds SQL or NoSQL queries.
+category: Source code review
+keywords: [CWE-89, MongoDB, DynamoDB]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SQL Injection Hunting Playbook
+# SQL injection (source code)
 
 Classic, still the king. Modern ORMs reduce the surface area but every
 codebase has escape hatches (raw queries, dynamic table names, LIKE

@@ -1,6 +1,7 @@
 ---
-name: "File inclusion to code execution"
-description: "Assess whether a local file inclusion can be taken to code execution, safely."
+name: File inclusion to code execution
+description: Assesses whether a confirmed local file read can lead to code execution, using harmless markers. Use after LFI is proven.
+category: Web
 triggers:
   - fingerprint:php
 roe_tier: active

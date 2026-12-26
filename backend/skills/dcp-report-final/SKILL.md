@@ -1,13 +1,15 @@
 ---
-name: "Final Engagement Report Generation"
-description: "Final engagement report generation — executive summary, technical report, findings aggregation, attack path narrative, detection gap matrix, remediation roadmap."
+name: Final engagement report templates
+description: Gives executive summary, technical report and finding roll-up templates with a quality check. Use when assembling results at the end of a test.
+category: Reporting
+keywords: [remediation roadmap, detection gap]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Final Engagement Report Generation
+# Final engagement report templates
 
 The selected workflow defines when a report is needed, its audience and artifact
 paths. This skill provides optional writing templates and evidence interpretation;

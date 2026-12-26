@@ -1,13 +1,15 @@
 ---
-name: "Linux Privilege Escalation — Systematic Enumeration Methodology"
-description: "Systematic Linux privilege-escalation enumeration methodology — ordered phases covering sudo, SUID/SGID, capabilities, cron, writable paths, NFS, kernel CVEs, and GTFOBins lookup, grounded in LLM-assisted autonomous privesc research (hackingBuddyGPT/ipa-lab)."
+name: Linux privilege escalation checks
+description: Works through sudo, SUID, capabilities, cron, writable paths, NFS and kernel issues in order. Use when you have a low-privilege Linux shell.
+category: Post-exploitation
+keywords: [privesc, SGID, GTFOBins, enumeration]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Linux Privilege Escalation — Systematic Enumeration Methodology
+# Linux privilege escalation checks
 
 Grounded in autonomous privesc research (Happe & Cito, ESEC/FSE 2023 — hackingBuddyGPT) which empirically validated that ordered, phase-driven enumeration with state tracking outperforms ad hoc command execution. Follow phases in priority order; stop at first exploitable finding and validate before moving to the next phase.
 

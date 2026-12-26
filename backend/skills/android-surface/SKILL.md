@@ -1,6 +1,7 @@
 ---
-name: "Android app attack surface"
-description: "Read an APK for exported components, deep links, embedded secrets, endpoints and unsafe settings."
+name: Android app static review
+description: Reads an APK for exported components, deep links, embedded secrets, endpoints and unsafe settings. Use when a mobile target or APK is in scope.
+category: Mobile
 triggers:
   - fingerprint:apk
   - fingerprint:android
@@ -8,7 +9,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Android app attack surface
+# Android app static review
 
 ## When to use
 A mobile target or an APK file is in scope.

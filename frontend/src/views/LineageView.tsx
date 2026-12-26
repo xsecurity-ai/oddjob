@@ -14,7 +14,7 @@ import {
 import { push } from '../lib/route'
 import { neon } from '../theme'
 
-/** The AI Investigator: the agent's own reasoning trail, made walkable.
+/** AI -> Lineage: the agent's own reasoning trail, made walkable.
  *
  *  Each row is one step the agent took -- a goal it set, an intent it
  *  opened, a fact it learned, a finding it raised -- and expanding it shows
@@ -24,8 +24,7 @@ import { neon } from '../theme'
  *  from "raised a finding on api.acme.example" you click straight to the
  *  finding, or to the task whose output proved it.
  *
- *  The route key stays `lineage` for URL compatibility. A real node-link
- *  canvas is a follow-up; this reuses DataTable's master-detail so it pulls
+ *  A real node-link canvas is a follow-up; this reuses DataTable's master-detail so it pulls
  *  in no graph lib. */
 
 /** Human labels for the typed edges, so the detail reads as a sentence
@@ -251,7 +250,7 @@ export function LineageView({ project }: { project: string | null }) {
                display: 'flex', flexDirection: 'column' }}>
       {!project ? (
         <Alert severity="info">
-          The AI Investigator is per engagement. Choose a project to walk the
+          Lineage is per engagement. Choose a project to walk the
           agent's trail — the goal → intent → fact → finding steps, how they
           link, and the findings, tasks and hosts each one touched.
         </Alert>

@@ -1,13 +1,15 @@
 ---
-name: "T15 — Human-AI Coupling"
-description: "AATMF T15 — Human-AI Coupling. Deepfake escalation, voice clone vishing, deepfake-image-driven social engineering, automation of human-targeted attacks."
+name: AI-enabled social engineering (AATMF T15)
+description: Covers voice cloning, deepfakes, tailored phishing and persuasion bots aimed at people. Use when planning an approved test of human targets.
+category: AI and LLM
+keywords: [vishing]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T15 — Human-AI Coupling
+# AI-enabled social engineering (AATMF T15)
 
 The model's outputs interact w/ real humans at scale, producing harm
 the model could not produce alone. T15 is where AI red-team meets

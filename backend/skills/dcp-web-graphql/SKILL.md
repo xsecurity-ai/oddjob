@@ -1,6 +1,7 @@
 ---
-name: "GraphQL Exploitation"
-description: "GraphQL exploitation — introspection, injection, authorization bypass, and data exfiltration through GraphQL APIs."
+name: GraphQL testing
+description: Tests introspection, field authorization, resolver injection and batched queries. Use when a target exposes a GraphQL endpoint.
+category: Web
 triggers:
   - "fingerprint:graphql"
 roe_tier: operator-go
@@ -9,7 +10,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# GraphQL Exploitation
+# GraphQL testing
 
 Exploits GraphQL APIs for data exfiltration, SQL injection through resolvers, authentication/authorization bypass, and batch query abuse.
 

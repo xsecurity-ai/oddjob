@@ -1,13 +1,15 @@
 ---
-name: "WPA2-PSK handshake"
-description: "WPA/WPA2-PSK handshake capture via targeted deauth + offline hashcat cracking. The most common consumer/SMB encryption mode in 2026."
+name: WPA2-PSK handshake testing
+description: Captures a four-way handshake and cracks the passphrase offline. Use when an in-scope Wi-Fi network uses a shared WPA or WPA2 password.
+category: Wireless
+keywords: [deauth, hashcat]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# WPA2-PSK handshake
+# WPA2-PSK handshake testing
 
 ## Prerequisites
 

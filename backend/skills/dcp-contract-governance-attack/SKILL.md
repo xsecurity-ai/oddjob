@@ -1,13 +1,15 @@
 ---
-name: "DAO Governance Attack"
-description: "DAO governance attack — flash-loan-backed vote manipulation, delegation hijack, quorum dilution, proposal-spam DoS, time-lock bypass via emergency multisig, snapshot vs. on-chain vote desync, Compound/Aave/Uniswap-style GovernorBravo abuse."
+name: DAO governance flaws
+description: Reviews voting for flash-loaned votes, delegation hijack, low quorum and timelock bypass. Use when token holders control a protocol.
+category: Smart contracts
+keywords: [GovernorBravo, Compound, Aave, Uniswap]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# DAO Governance Attack
+# DAO governance flaws
 
 ## Attack classes
 

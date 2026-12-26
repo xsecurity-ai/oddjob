@@ -2777,6 +2777,33 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
 }
 
 // ---------------------------------------------------------------
+// The open session and the open task are in the URL
+// ---------------------------------------------------------------
+{
+  for (const [key, view, path] of [
+    ['agenticSession', 'sessions', '/projects/ACME/sessions'],
+    ['agenticSession', 'sessions', '/sessions'],
+    ['aitask', 'aitasks', '/projects/ACME/aitasks'],
+  ] as const) {
+    const link = `${path}?${key}=12`
+    const r = parseRoute(path, `?${key}=12`)
+    check(`${link} opens it`, r.view === view && r[key] === 12, r)
+    check(`${link} is written back the same`, buildRoute(r, '') === link, buildRoute(r, ''))
+    check(`closing ${link} drops the key`,
+          buildRoute({ ...r, [key]: undefined }, `?${key}=12`) === path)
+    check(`${key}= with no id opens nothing`,
+          parseRoute(path, `?${key}=x`)[key] === undefined)
+    check(`${key} does not follow to another page`,
+          buildRoute({ view: 'targets', project: 'ACME' }, `?${key}=12`)
+            === '/projects/ACME/targets')
+    check(`nor to another project`, !(key in switchProject(r, 'OTHER')))
+  }
+  check('a terminal session is not an agentic one',
+        parseRoute('/projects/ACME/sessions', '?session=12').agenticSession === undefined
+        && parseRoute('/projects/ACME/targets', '?jail=3&session=12').session === 12)
+}
+
+// ---------------------------------------------------------------
 // Columns dragged into another order
 // ---------------------------------------------------------------
 {
