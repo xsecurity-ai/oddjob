@@ -137,3 +137,9 @@ LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
+
+Natural Earth
+-------------
+`frontend/src/assets/geo/states.json` and `cities.json` are simplified from the
+Natural Earth 1:10m state/province lines and populated places (v5.1.2,
+https://www.naturalearthdata.com), which are in the public domain.
