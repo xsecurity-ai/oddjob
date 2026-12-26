@@ -1,4 +1,4 @@
-"""The README's IAM policy allows every EC2 and quota call the code makes."""
+"""The documented IAM policy allows every EC2 and quota call the code makes."""
 import json
 import pathlib
 import re
@@ -6,9 +6,9 @@ import re
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-def test_readme_policy_covers_the_calls():
-    readme = (ROOT / "README.md").read_text()
-    block = readme.split("Create an IAM user for Oddjob")[1].split("```json")[1].split("```")[0]
+def test_documented_policy_covers_the_calls():
+    doc = (ROOT / "docs/cloud-permissions.md").read_text()
+    block = doc.split("Create an IAM user for Oddjob")[1].split("```json")[1].split("```")[0]
     allowed = set()
     for s in json.loads(block)["Statement"]:
         allowed |= set([s["Action"]] if isinstance(s["Action"], str) else s["Action"])
