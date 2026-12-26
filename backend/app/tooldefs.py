@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-#: At most this many rows go in one delete.
+#: At most this many rows go in one delete, or in one bulk update.
 MAX_IDS = 50
 TOKEN = "confirm_token"
 MASK = "[withheld]"
@@ -30,7 +30,8 @@ class P:
     required: bool = False
     enum: tuple[str, ...] = ()
     where: str = "body"          # body | query | path
-    field: str = ""              # its name on the API, when different
+    #: Its name on the API, when different. `fields.status` goes inside `fields`.
+    field: str = ""
     secret: bool = False
 
 
@@ -59,6 +60,10 @@ class Op:
     #: The route replaces the whole record: read it first, and send back what
     #: the caller did not mention.
     merge: bool = False
+    #: One change to many rows, named by `key` or chosen by conditions. A
+    #: `dry_run` of it changes nothing, so it waits for nobody; the real call
+    #: shows the person who approves it what that preview said.
+    bulk: bool = False
 
     @property
     def two_step(self) -> bool:
@@ -94,6 +99,12 @@ class Op:
             text += (f" Two steps: the first call deletes nothing and returns "
                      f"what would go, with a {TOKEN}; call again with the same "
                      f"arguments and that token to delete.")
+        if self.bulk:
+            text += (f" Give `ids`, or the `where_` conditions. With conditions, call "
+                     f"with dry_run=true first: it returns how many match and the first "
+                     f"few. Then call again with that number as confirm_count. At most "
+                     f"{MAX_IDS} at a time. `results` says what became of each row; pass "
+                     f"`expected` to leave alone a row somebody changed since you read it.")
         if self.role in ("admin", "site"):
             text += (" Site admins only." if self.role == "site"
                      else " Needs admin on the project.")
@@ -110,7 +121,7 @@ class Op:
             spec: dict = {"type": p.type}
             if p.type.startswith("["):
                 spec = {"type": "array", "items": {"type": p.type[1:-1]}}
-                if self.two_step and p.name == self.key:
+                if (self.two_step or self.bulk) and p.name == self.key:
                     spec["maxItems"] = MAX_IDS
             if p.enum:
                 spec["enum"] = list(p.enum)
@@ -148,6 +159,27 @@ def _agent_read(name: str, title: str, summary: str, path: str,
     """A read MCP already has and the agent did not."""
     return _read(name, title, summary, path, params, role, mcp=False,
                  mcp_name=mcp_name or name, **kw)
+
+
+def _where(*names: str, **desc: str) -> tuple[P, ...]:
+    types = {"port": "integer", "status_code": "integer", "alive": "boolean",
+             "hacked": "boolean", "included": "boolean"}
+    return tuple(P(f"where_{n}", types.get(n, "string"), desc.get(n, ""),
+                   field=f"where.{n}") for n in names)
+
+
+def _update(name: str, title: str, summary: str, kind: str, entity: str,
+            where: tuple[P, ...], change: tuple[P, ...], role: str = "user") -> Op:
+    """The same change to many rows, over `POST /api/bulk/patch`."""
+    return Op(name, title, summary, "update", "POST", "/api/bulk/patch", (
+        P("ids", "[integer]", f"Row ids, at most {MAX_IDS}"), *where,
+        *(P(p.name, p.type, p.desc, enum=p.enum, field=f"fields.{p.field or p.name}")
+          for p in change),
+        P("dry_run", "boolean", "true changes nothing and says what would happen"),
+        P("confirm_count", "integer", "How many rows the conditions match, from dry_run"),
+        P("expected", "object", "id -> updated_at as you last read it")),
+        entity=entity, key="ids", role=role, bulk=True,
+        fixed={"kind": kind, "max_rows": MAX_IDS})
 
 
 HOST = P("host", desc="The target's host name", required=True, where="path")
@@ -814,6 +846,82 @@ OPS += (
                 f"Remove {where} cloud account. Ghosts already running on it keep "
                 "running and keep costing money.", path,
                 f"{scope.replace('_', ' ')}cloud account", role=role, key=PROVIDER))),
+    # --------------------------------------------------------------- bulk
+    Op("get_records", "Get many records",
+       "Full details of many records of one kind in one call. Use it instead of "
+       "a loop over a single-record tool. Name `ids`, or give `where_` "
+       "conditions, or neither for every one. While has_more, pass next_cursor "
+       "back as cursor. An id that is not on the project is in `missing`; a "
+       "text that was cut is named in the row's `cut`. Credential values are "
+       "never returned.",
+       "read", "POST", "/api/bulk/read", (
+           P("kind", desc="vulns are findings, pocs are proofs of concept, web is "
+                          "web pages", required=True,
+             enum=("targets", "services", "vulns", "pocs", "credentials", "web",
+                   "reports", "logbook", "software", "scope")),
+           P("ids", "[integer]"),
+           *_where("host", "host_contains", "title_contains", "severity", "status",
+                   "triage", "scanner", "external_id", "color", "alive", "hacked", "port",
+                   "state", "name", "status_code", "validated", "outcome", "technique",
+                   "included", "updated_since",
+                   updated_since="Changed at or after this time, ISO 8601"),
+           P("cursor", desc="next_cursor of the last page"),
+           P("limit", "integer", "Rows on a page, default 100, at most 1000"),
+           P("max_chars", "integer", "Most characters of one long text, default 4000"),
+           P("headers", "boolean", "web only: each exchange's headers, with "
+                                   "credential values withheld")),
+       role="readonly", fixed={"max_bytes": 200_000}),
+    _update("update_findings", "Update many findings",
+            "Set severity, status, triage or text on many findings at once.",
+            "vulns", "finding",
+            _where("host", "host_contains", "title_contains", "severity", "status",
+                   "triage", "scanner", "external_id", "port"),
+            (P("severity", enum=("critical", "high", "medium", "low", "info")),
+             P("severity_reason"), P("status"),
+             P("triage", enum=("needs_investigating", "true_positive",
+                               "false_positive", "verified_benign")),
+             P("triage_note", desc="Why. Kept on each finding"),
+             P("description"), P("remediation"))),
+    _update("update_targets", "Update many targets",
+            "Set flags, color, operating system or notes on many targets at once.",
+            "targets", "target",
+            _where("host_contains", "color", "alive", "hacked"),
+            (P("alive", "boolean"), P("hacked", "boolean"),
+             P("color", desc="An empty text clears it"), P("os"),
+             P("notes", desc="Replaces what each target says now"))),
+    _update("update_services", "Update many services",
+            "Set the state, name, product, version or notes of many services at once.",
+            "services", "service", _where("host", "host_contains", "port", "state", "name"),
+            (P("state"), P("name"), P("product"), P("version"), P("notes"))),
+    _update("update_credentials", "Update many credentials",
+            "Set the kind, source, notes or check result of many credentials at "
+            "once. Values cannot be set here.",
+            "credentials", "credential", _where("host", "host_contains", "validated", "port"),
+            (P("validated", desc="none, works or failed"), P("kind"), P("service"),
+             P("source"), P("notes"))),
+    _update("update_web_pages", "Update many web pages",
+            "Set the notes on many recorded web pages at once.",
+            "web", "web page",
+            _where("host", "host_contains", "title_contains", "status_code"),
+            (P("notes"),)),
+    _update("update_logbook_entries", "Update many log book entries",
+            "Set the tags, outcome or technique of many log book entries at once. "
+            "Only an entry's author or a project admin may change it.",
+            "logbook", "log book entry",
+            _where("host", "host_contains", "outcome", "technique"),
+            (P("tags", "[string]", "Replaces the tags each entry has"),
+             P("outcome"), P("technique"))),
+    _update("update_scope_entries", "Update many scope entries",
+            "Include or exclude many scope entries at once, or set their country, "
+            "subdomains or notes. This changes what may be tested.",
+            "scope", "scope entry", _where("included"),
+            (P("included", "boolean", "false makes them exclusions"),
+             P("include_subdomains", "boolean"), P("country"), P("notes")), role="admin"),
+    Op("unpin_ghost_tasks", "Release several Ghost tasks",
+       "Give many queued tasks back to the pool at once, so any Ghost can take "
+       "them. For work waiting on a Ghost that is gone.",
+       "update", "POST", "/api/ghosts/tasks/unpin",
+       (P("ids", "[integer]", "Task ids", True),)),
 )
 
 BY_NAME: dict[str, Op] = {op.name: op for op in OPS}
@@ -833,6 +941,11 @@ def _several(args: dict) -> bool:
     return not isinstance(ids, (list, tuple)) or len(ids) > 1
 
 
+def _bulk_edit(args: dict) -> bool:
+    ids = args.get("ids")
+    return _not_dry(args) and not (isinstance(ids, (list, tuple)) and len(ids) == 1)
+
+
 def _always(args: dict) -> bool:
     return True
 
@@ -844,8 +957,12 @@ DANGEROUS = {
     # Bulk changes.
     "bulk_import": _always, "triage_findings": _several,
     "cancel_ghost_tasks": _always, "merge_targets": _confirmed,
+    **dict.fromkeys(("update_targets", "update_services", "update_findings",
+                     "update_credentials", "update_web_pages",
+                     "update_logbook_entries"), _bulk_edit),
     # What may be tested.
     "add_scope": _always, "edit_scope_entry": _always,
+    "update_scope_entries": _not_dry,
     # Ghosts.
     "kill_ghost": _always, "kill_ghosts": _not_dry, "enroll_ghost": _always,
     "terminate_cloud_ghost": _always, "deploy_cloud_ghosts": _always,

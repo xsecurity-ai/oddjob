@@ -9,16 +9,21 @@ existence of a credential would make the finding count misleading.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import audit, bulkops
+from ..bulkrecords import usable
 from ..db import get_session
 from ..events import broker
+from ..hosts import normalise_host
 from ..models import ROLE_ORDER, Credential, Project, Target, TargetCredential, User
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import CredentialCreate, CredentialOut, CredentialUpdate, Page, TargetAssignCreds
 from ..security import effective_role, get_current_user, require_project, visible_project_ids
 from ..targetshare import in_project
+from ..timeline import record
 
 router = APIRouter(prefix="/api/credentials", tags=["credentials"])
 
@@ -130,6 +135,89 @@ async def delete_credential(cred_id: int, user: User = Depends(get_current_user)
     await broker.publish("credentials", action="delete", project=code)
 
 
+async def _assign(session: AsyncSession, target_id: int, have: set[int], want: set[int],
+                  user: User) -> bool:
+    """Make `want` the credentials assigned to a target. The caller commits."""
+    if gone := have - want:
+        await session.execute(delete(TargetCredential).where(
+            TargetCredential.target_id == target_id,
+            TargetCredential.credential_id.in_(gone)))
+    session.add_all(TargetCredential(target_id=target_id, credential_id=c)
+                    for c in sorted(want - have))
+    for said, ids in (("assigned to", want - have), ("unassigned from", gone)):
+        if ids:
+            await record(session, target_id, "credential", f"{said} this target: "
+                         + ", ".join(f"credential {c}" for c in sorted(ids)), actor=user)
+    return have != want
+
+
+class BulkAssignIn(BaseModel):
+    #: Host names, as the targets list has them.
+    hosts: list[str] = Field(min_length=1, max_length=bulkops.MAX_IDS)
+    credential_ids: list[int] = Field(max_length=100)
+
+
+class BulkAssignItem(BaseModel):
+    host: str
+    #: changed | unchanged | missing | refused
+    result: str
+    error: str | None = None
+
+
+class BulkAssignOut(BaseModel):
+    changed: int
+    results: list[BulkAssignItem]
+
+
+@router.put("/targets", response_model=BulkAssignOut)
+async def assign_many(body: BulkAssignIn, pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Replace the credentials assigned to each of many targets.
+
+    What the one-target route does, for each host on its own: `results` says
+    what became of each, and one that is refused does not stop the others.
+    """
+    want = set(body.credential_ids)
+    homes = dict((await session.execute(select(Credential.id, Credential.project_id).where(
+        Credential.id.in_(usable(want)), Credential.project_id == pr.id))).all())
+    if stray := sorted(want - set(homes)):
+        raise HTTPException(404, f"no credential {stray[0]} in this project")
+    hosts = list(dict.fromkeys(normalise_host(h) for h in body.hosts))
+    found = {t.host: t for t in (await session.execute(
+        select(Target).where(in_project(pr.id), Target.host.in_(hosts))
+        .order_by(Target.id))).scalars()}
+    have: dict[int, set[int]] = {t.id: set() for t in found.values()}
+    for tid, cid in await session.execute(
+            select(TargetCredential.target_id, TargetCredential.credential_id)
+            .where(TargetCredential.target_id.in_(have))):
+        have[tid].add(cid)
+    results = []
+    for host in hosts:
+        t = found.get(host)
+        if t is None:
+            results.append(BulkAssignItem(host=host, result="missing"))
+        elif want and t.project_id != pr.id:
+            results.append(BulkAssignItem(
+                host=host, result="refused",
+                error="another project holds this target, and its credentials are used"))
+        elif have[t.id] == want:
+            results.append(BulkAssignItem(host=host, result="unchanged"))
+        else:
+            await _assign(session, t.id, have[t.id], want, user)
+            results.append(BulkAssignItem(host=host, result="changed"))
+    changed = sum(r.result == "changed" for r in results)
+    if changed:
+        await audit.record(
+            session, "ui", "credentials.assign", user=user, project_code=pr.code,
+            detail=f"credentials {', '.join(map(str, sorted(want))) or 'none'} assigned to "
+                   f"{changed} target(s)")
+    await session.commit()
+    if changed:
+        await broker.publish("credentials", action="update", project=pr.code)
+    return BulkAssignOut(changed=changed, results=results)
+
+
 @router.put("/targets/{project}/{host}", response_model=list[CredentialOut])
 async def assign_target_credentials(project: str, host: str, body: TargetAssignCreds,
                                     _: Project = Depends(require_project("user")),
@@ -146,7 +234,6 @@ async def assign_target_credentials(project: str, host: str, body: TargetAssignC
     apply without a row here — see `app/credauth.py` — so this only ever
     ADDS coverage, never removes what the importers recorded.
     """
-    from ..hosts import normalise_host
     t = (await session.execute(
         select(Target).where(in_project(_.id),
                              Target.host == normalise_host(host)))).scalar_one_or_none()
@@ -160,25 +247,7 @@ async def assign_target_credentials(project: str, host: str, body: TargetAssignC
         c = await session.get(Credential, cid)
         if c is None or c.project_id != t.project_id:
             raise HTTPException(404, f"no credential {cid} in this project")
-    for cid in have - want:
-        row = (await session.execute(
-            select(TargetCredential).where(
-                TargetCredential.target_id == t.id,
-                TargetCredential.credential_id == cid))).scalar_one()
-        await session.delete(row)
-    for cid in want - have:
-        session.add(TargetCredential(target_id=t.id, credential_id=cid))
-    await session.flush()
-    from ..timeline import record
-    if want - have:
-        await record(session, t.id, "credential",
-                     "assigned to this target: " + ", ".join(
-                         f"credential {c}" for c in sorted(want - have)), actor=user)
-    if have - want:
-        await record(session, t.id, "credential",
-                     "unassigned from this target: " + ", ".join(
-                         f"credential {c}" for c in sorted(have - want)),
-                     actor=user)
+    await _assign(session, t.id, have, want, user)
     await session.commit()
     await broker.publish("credentials", action="update", project=_.code)
     rows = (await session.execute(

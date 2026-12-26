@@ -1614,41 +1614,9 @@ async def create_target(body: TargetCreate, project: str = Query(..., descriptio
     return await _one(session, t.id)
 
 
-@router.patch("/{project}/{host}", response_model=TargetOut)
-async def update_target(project: str, host: str, body: TargetUpdate,
-                        _: Project = Depends(require_project("user")),
-                        user: User = Depends(get_current_user),
-                        session: AsyncSession = Depends(get_session)):
-    t = await _find(session, project, host)
-    patch = body.model_dump(exclude_unset=True)
-    # Addresses are not a column and `Target.ip_address` is read-only,
-    # so they come out of the patch before the setattr loop and go
-    # through `addresses.replace`. Folded into one key for the diff
-    # below, because "ip_addresses: 203.0.113.9 → 203.0.113.9,
-    # 203.0.113.10" is the change somebody wants to read; two near-
-    # identical lines because the caller happened to send both spellings
-    # is not.
-    wants = patch.pop("ip_addresses", None)
-    one = patch.pop("ip_address", _UNSET)
-    if wants is None and one is not _UNSET:
-        wants = [one] if one else []
-    before = {k: getattr(t, k) for k in patch}
-    for k, v in patch.items():
-        setattr(t, k, v)
-    if wants is not None:
-        was = list(t.ip_addresses)
-        added, removed, invalid = await addresses.replace(session, t, wants)
-        if added or removed:
-            patch["ip_addresses"] = ", ".join(t.ip_addresses) or None
-            before["ip_addresses"] = ", ".join(was) or None
-        if invalid:
-            # Said out loud rather than silently dropped. "I pasted four
-            # addresses and three arrived" is the kind of thing that is
-            # only noticed weeks later, if at all.
-            await record(session, t.id, "note",
-                         "not recorded, not an IP address: "
-                         + ", ".join(invalid), actor=user)
-
+async def note_changes(session: AsyncSession, t: Target, before: dict, patch: dict,
+                       user: User) -> None:
+    """Put an edit of a target on its timeline. The caller commits."""
     # A note is the thing people most want to find later, so it gets its own
     # entry carrying the text rather than being flattened into a field diff.
     if "notes" in patch and patch["notes"] != before.get("notes"):
@@ -1689,6 +1657,44 @@ async def update_target(project: str, host: str, body: TargetUpdate,
             project_code=code,
             path=f"/api/targets/{code}/{t.host}",
             detail=f"{t.host} changed {', '.join(moved)}")
+
+
+@router.patch("/{project}/{host}", response_model=TargetOut)
+async def update_target(project: str, host: str, body: TargetUpdate,
+                        _: Project = Depends(require_project("user")),
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    t = await _find(session, project, host)
+    patch = body.model_dump(exclude_unset=True)
+    # Addresses are not a column and `Target.ip_address` is read-only,
+    # so they come out of the patch before the setattr loop and go
+    # through `addresses.replace`. Folded into one key for the diff
+    # below, because "ip_addresses: 203.0.113.9 → 203.0.113.9,
+    # 203.0.113.10" is the change somebody wants to read; two near-
+    # identical lines because the caller happened to send both spellings
+    # is not.
+    wants = patch.pop("ip_addresses", None)
+    one = patch.pop("ip_address", _UNSET)
+    if wants is None and one is not _UNSET:
+        wants = [one] if one else []
+    before = {k: getattr(t, k) for k in patch}
+    for k, v in patch.items():
+        setattr(t, k, v)
+    if wants is not None:
+        was = list(t.ip_addresses)
+        added, removed, invalid = await addresses.replace(session, t, wants)
+        if added or removed:
+            patch["ip_addresses"] = ", ".join(t.ip_addresses) or None
+            before["ip_addresses"] = ", ".join(was) or None
+        if invalid:
+            # Said out loud rather than silently dropped. "I pasted four
+            # addresses and three arrived" is the kind of thing that is
+            # only noticed weeks later, if at all.
+            await record(session, t.id, "note",
+                         "not recorded, not an IP address: "
+                         + ", ".join(invalid), actor=user)
+
+    await note_changes(session, t, before, patch, user)
     await session.commit()
     await broker.publish("targets", action="update", host=t.host, project=project)
     return await _one(session, t.id)

@@ -1238,11 +1238,13 @@ export function TargetsView({ project }: { project: string | null }) {
 
 /* --------------------------------------------------------------------------
    Bulk credential assignment: pick the targets (the selected rows, or every
-   target in scope) and the credentials they should carry. The endpoint is
-   per-host — it REPLACES a target's assignment set — so each chosen host gets
-   its own PUT with the full list. A named-to-credential still applies after
+   target in scope) and the credentials they should carry. One request
+   takes every chosen host and REPLACES each one's assignment set. A named-to-credential still applies after
    the call; this only adds rows on top of what the importers recorded.
 -------------------------------------------------------------------------- */
+
+/** The most hosts one assignment request takes. */
+const ASSIGN_MAX = 5000
 
 function AssignCredsDialog({ project, rows, selectedIds, onClose }: {
   project: string
@@ -1297,11 +1299,14 @@ function AssignCredsDialog({ project, rows, selectedIds, onClose }: {
     if (targetList.length === 0 || credSel.size === 0) return
     setBusy(true)
     let ok = 0, failed = 0
-    for (const h of targetList) {
+    for (let i = 0; i < targetList.length; i += ASSIGN_MAX) {
+      const part = targetList.slice(i, i + ASSIGN_MAX)
       try {
-        await api.assignTargetCredentials(project, h, Array.from(credSel))
-        ok++
-      } catch { failed++ }
+        const r = await api.assignManyTargetCredentials(project, part, Array.from(credSel))
+        const bad = r.results.filter((x) => x.result === 'missing' || x.result === 'refused').length
+        ok += part.length - bad
+        failed += bad
+      } catch { failed += part.length }
     }
     setBusy(false)
     setDone(`Assigned ${credSel.size} credential${credSel.size === 1 ? '' : 's'} to ${ok} target${ok === 1 ? '' : 's'}${failed ? ` (${failed} failed)` : ''}`)

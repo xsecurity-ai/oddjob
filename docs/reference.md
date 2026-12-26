@@ -235,6 +235,85 @@ reason is withheld from read-only users and models.
 file. It continues where it stopped, backs off when asked to, and lists tasks
 that changed after they were read.
 
+### Reading many records
+
+`POST /api/bulk/read?project=` (tool `get_records`) does the same for the other
+records. It needs read access.
+
+```bash
+curl -s "$ODDJOB_URL/api/bulk/read?project=ACME" \
+  -H "Authorization: Bearer $ODDJOB_API_KEY" -H "Content-Type: application/json" \
+  -d '{"kind": "vulns", "where": {"severity": "critical"}, "limit": 1000}'
+```
+
+| In the body | |
+|---|---|
+| `kind` | `targets`, `services`, `vulns`, `pocs`, `credentials`, `web`, `reports`, `logbook`, `software` or `scope` |
+| `ids` | up to 5,000 |
+| `where` | conditions a row must all meet. Without `ids` or `where` you get every row |
+| `limit`, `cursor`, `max_bytes` | as above. Rows come in id order |
+| `max_chars` | the most of one long text, 16 KB by default. A row lists what was cut in `cut` |
+| `headers` | `web` only: each exchange's headers, with credential values withheld |
+
+| Kind | `where` takes, beside `updated_since` |
+|---|---|
+| `targets` | `host`, `host_contains`, `color`, `alive`, `hacked` |
+| `services` | `host`, `host_contains`, `port`, `state`, `name` |
+| `vulns` | `host`, `host_contains`, `title_contains`, `severity`, `status`, `triage`, `scanner`, `external_id`, `port` |
+| `pocs` | `host`, `host_contains`, `title_contains`, `status` |
+| `credentials` | `host`, `host_contains`, `validated`, `port` |
+| `web` | `host`, `host_contains`, `title_contains`, `status_code` |
+| `reports` | `title_contains` |
+| `logbook` | `host`, `host_contains`, `outcome`, `technique` |
+| `software` | `name` |
+| `scope` | `included` |
+
+The answer has the same shape as for tasks. A credential's value is never in it,
+for any role; `secret_set` says there is one. `reports` gives the current
+revision's text; review state, sharing and files are in `GET /api/reports`.
+
+### Changing many records
+
+`POST /api/bulk/patch` makes one change to many rows. Each row is checked and
+written the way its own route does it. Name rows by `ids` (up to 10,000), or by
+`where` with a `project` (up to 5,000).
+
+```json
+{"project": "ACME", "kind": "vulns", "where": {"scanner": "nuclei", "severity": "info"},
+ "fields": {"triage": "verified_benign", "triage_note": "expected on this estate"},
+ "dry_run": true}
+```
+
+| Kind | `fields` |
+|---|---|
+| `targets` | `alive`, `hacked`, `color`, `os`, `notes`, `tags` |
+| `services` | `state`, `name`, `product`, `version`, `banner`, `notes` |
+| `vulns` | `severity`, `severity_reason`, `status`, `triage`, `triage_note`, `description`, `remediation` |
+| `pocs` | `status`, `exit_code`, `path`, `notes` |
+| `credentials` | `kind`, `validated`, `source`, `service`, `port`, `notes` |
+| `web` | `notes` |
+| `logbook` | `outcome`, `technique`, `tags`, `hands_on_minutes`; the entry's author or a project admin |
+| `scope` | `included`, `include_subdomains`, `country`, `notes`; project admins |
+
+- **`dry_run`** changes nothing. It returns `matched`, `changed`, a `sample` and
+  what would become of each row.
+- **`confirm_count`** must equal the number a `where` matches when that is above
+  10, or the answer is `409` and nothing changes.
+- **`expected`** maps ids to the `updated_at` you last read. A row that has moved
+  on is a `conflict` and is left alone.
+- **`results`** has each row as `changed`, `unchanged`, `missing`, `refused` or
+  `conflict`. One that is refused does not stop the others. A row on a project
+  you cannot see is `missing`.
+- Sending the same change twice changes nothing the second time, so there is no
+  idempotency key.
+- The audit log gets one entry a project, with the first 50 ids.
+
+`PUT /api/credentials/targets?project=` takes `hosts` (up to 5,000) and
+`credential_ids`, and replaces what is assigned to each host.
+
+Tags on records are `POST /api/tags` and `/api/tags/remove`. Tasks have
+`/api/ghosts/tasks/retry`, `/cancel`, `/priority` and `/unpin`, each with `ids`.
+
 #### How fast you can go
 
 Send one request after another, with no pause, and 500 to 1,000 tasks a page.
@@ -344,18 +423,18 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\* | `delete_scope_entries`\* |
-| Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
-| Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
-| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\* | `delete_scope_entries`\* |
+| Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `update_targets`\*, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
+| Services | `list_services` |  | `add_service` | `edit_service`, `update_services`\* | `delete_services`\* |
+| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `update_findings`\*, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
 | Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry` | `delete_timeline_entries`\* |
-| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry` | `delete_logbook_entries`\* |
+| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry`, `update_logbook_entries`\* | `delete_logbook_entries`\* |
 | Working memory | `read_facts` |  | `record_fact` | `edit_fact` | `delete_facts`\* |
-| Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `mark_login_page` | `delete_web_pages`\* |
+| Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `update_web_pages`\*, `mark_login_page` | `delete_web_pages`\* |
 | Takeovers | `list_takeovers` |  |  | `edit_takeover` |  |
 | WAF observations | `get_waf_observations` |  | `add_waf_observation` | `edit_waf_observation` | `delete_waf_observation`\* |
-| Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `set_target_credentials`\* | `delete_credentials`\* |
+| Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `update_credentials`\*, `set_target_credentials`\* | `delete_credentials`\* |
 | Test accounts | `list_test_accounts` |  |  | `retire_test_account`\* | `delete_test_accounts`\* |
 | Known Software | `list_known_software` | `get_software_intel` | `register_software` | `update_software_intel` | `delete_software`\* |
 | Target intel | `intel_ls` | `intel_read` | `intel_change` | `intel_change` | `delete_intel_files`\* |
@@ -389,7 +468,8 @@ No model has a tool for these routes:
 | Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result` |
 | Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
-| Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/bulk/patch`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| Which credentials are tried on many hosts at once; `set_target_credentials` does one | `PUT /api/credentials/targets` |
 | Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
 | Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |

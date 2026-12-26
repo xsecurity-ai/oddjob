@@ -61,6 +61,7 @@ from .. import (
     amassargs,
     audit,
     browserkinds,
+    bulkops,
     cloudaws,
     cloudblock,
     clouds,
@@ -5510,6 +5511,76 @@ PINNED_KINDS = (*NO_REQUEUE_KINDS, "install", "shell", "browser_record",
                 "browser_replay")
 
 
+def _unpin(t: AgentTask) -> str | None:
+    """Give a locked task back to the pool, or say why it cannot be."""
+    if t.status != "queued":
+        return _not_queued(t, "unpinned").detail
+    if t.kind in PINNED_KINDS:
+        return (f"a {t.kind} task belongs to the ghost it was addressed to. "
+                f"Cancel it and queue it again on another one.")
+    t.agent_id = None
+    # Its place was among that Ghost's tasks, not the pool's.
+    t.queue_pos = None
+    args = _task_args(t)
+    if args.pop("addressed_to", None) is not None:
+        t.args = json.dumps(args)
+    return None
+
+
+class UnpinIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=bulkops.MAX_IDS)
+
+
+class UnpinItem(BaseModel):
+    id: int
+    #: unpinned | already in the pool | refused | missing
+    result: str
+    error: str | None = None
+
+
+class UnpinOut(BaseModel):
+    unpinned: int
+    results: list[UnpinItem]
+
+
+@router.post("/tasks/unpin", response_model=UnpinOut)
+async def unpin_tasks(body: UnpinIn,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Give many queued tasks back to the pool, so any Ghost can take them.
+
+    The rules are the one-task route's, for each task on its own: one that is
+    refused does not stop the others, and `results` says what became of each.
+    """
+    ids = list(dict.fromkeys(body.ids))
+    rows = {t.id: t for t in (await session.execute(
+        select(AgentTask).where(AgentTask.project_id == pr.id,
+                                AgentTask.id.in_([i for i in ids if 0 < i <= bulkops.MAX_ID]))
+        .order_by(AgentTask.id).with_for_update())).scalars()}
+    results = []
+    for i in ids:
+        t = rows.get(i)
+        if t is None:
+            results.append(UnpinItem(id=i, result="missing"))
+        elif t.status == "queued" and t.agent_id is None:
+            results.append(UnpinItem(id=i, result="already in the pool"))
+        elif why := _unpin(t):
+            results.append(UnpinItem(id=i, result="refused", error=why))
+        else:
+            results.append(UnpinItem(id=i, result="unpinned"))
+    done = [r.id for r in results if r.result == "unpinned"]
+    if done:
+        more = f" and {len(done) - 50} more" if len(done) > 50 else ""
+        await audit.record(session, "ui", "ghost.task.unpin", user=user, project_code=pr.code,
+                           detail=f"returned {len(done)} task(s) to the pool: "
+                                  f"{', '.join(map(str, done[:50]))}{more}")
+    await session.commit()
+    if done:
+        await broker.publish("agents", action="task", project=pr.code)
+    return UnpinOut(unpinned=len(done), results=results)
+
+
 @router.post("/tasks/{task_id}/unpin")
 async def unpin_task(task_id: int,
                      pr: Project = Depends(require_project("user")),
@@ -5528,22 +5599,12 @@ async def unpin_task(task_id: int,
         .with_for_update())
     if t is None:
         raise HTTPException(404, "no such task")
-    if t.status != "queued":
-        raise _not_queued(t, "unpinned")
-    if t.kind in PINNED_KINDS:
-        raise HTTPException(
-            409, f"a {t.kind} task belongs to the ghost it was addressed to. "
-                 f"Cancel it and queue it again on another one.")
-    if t.agent_id is None:
+    if t.status == "queued" and t.agent_id is None and t.kind not in PINNED_KINDS:
         return {"ok": True, "id": t.id, "unpinned": False,
                 "note": "already in the pool"}
-    was = await session.get(Agent, t.agent_id)
-    t.agent_id = None
-    # Its place was among that Ghost's tasks, not the pool's.
-    t.queue_pos = None
-    args = _task_args(t)
-    if args.pop("addressed_to", None) is not None:
-        t.args = json.dumps(args)
+    was = await session.get(Agent, t.agent_id) if t.agent_id else None
+    if why := _unpin(t):
+        raise HTTPException(409, why)
     await session.commit()
     await audit.record(session, "ui", "ghost.task.unpin", user=user,
                        project_code=pr.code,

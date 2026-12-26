@@ -21,6 +21,8 @@ from .. import (
     assetfetch,
     assetwork,
     audit,
+    bulkops,
+    bulkrecords,
     cvss,
     lifecycle,
     lineage,
@@ -1075,7 +1077,7 @@ class TriageIn(BaseModel):
     """A verdict, for one finding or for many."""
     triage: str
     #: Bulk form. Empty means "just the one in the path".
-    ids: list[int] = []
+    ids: list[int] = Field(default=[], max_length=bulkops.MAX_IDS)
     #: Why. "Catch-all 200s from a load balancer" is the difference
     #: between a false positive somebody can check and one they have
     #: to take on trust. Stored on each finding as `triage_note` (with
@@ -1131,6 +1133,56 @@ async def _record_judgement(session: AsyncSession, user: User, action: str,
                            project_code=code, detail=detail[:4000])
 
 
+async def _projects_holding(session: AsyncSession, vulns) -> dict[int, int]:
+    """target_id -> the project that holds it, for these findings."""
+    return dict((await session.execute(
+        select(Target.id, Target.project_id).where(
+            Target.id.in_({v.target_id for v in vulns})))).all())
+
+
+async def judge(session: AsyncSession, v: Vuln, triage: str, note: str | None,
+                user: User, now: datetime) -> tuple[bool, bool, bool]:
+    """Put a person's verdict on one finding, and on its host's timeline.
+    -> (verdict moved, note recorded, a channel may want to hear of it).
+    The caller has checked the role, and commits."""
+    before = v.triage
+    moved, noted = record_triage(v, triage, note, user.username, now)
+    if moved or noted:
+        # A note alone gets its own entry, so the timeline still holds every
+        # rationale in order once a later one has overwritten the column.
+        said = (f"triage {before} → {triage}" if moved else f"triage note ({triage})")
+        await timeline.record(
+            session, v.target_id, "vuln", f"{v.title}: {said}"[:400],
+            detail=note, actor=user, source=f"vuln:{v.id}")
+    return moved, noted, (moved and triage == "true_positive"
+                          and v.slack_tp_announced_at is None)
+
+
+async def choose_severity(session: AsyncSession, v: Vuln, sev: str,
+                          reason: str | None, user: User) -> tuple[bool, bool]:
+    """A person set this severity. -> (value moved, newly theirs).
+    The caller has checked the role, and commits."""
+    # Marked operator-set even when the value does not move: "I looked,
+    # and medium is right" is a judgement the next import must not undo
+    # either. Before #526 only the value was written, and the next scan
+    # of the same finding put the tool's severity straight back.
+    moved = v.severity != sev
+    newly = v.severity_source != SEVERITY_OPERATOR
+    if moved:
+        await timeline.record(
+            session, v.target_id, "vuln",
+            f"{v.title}: severity {v.severity} → {sev}"[:400],
+            detail=reason, actor=user, source=f"vuln:{v.id}")
+    operator_sets(v, sev, reason)
+    return moved, newly
+
+
+def wrote_remediation(v: Vuln) -> None:
+    """A person wrote it, so the automatic writer leaves it alone."""
+    v.remediation_source = "manual" if v.remediation else None
+    v.remediation_error = None
+
+
 async def _set_triage(session: AsyncSession, user: User, ids: list[int],
                       triage: str, note: str | None = None) -> TriageOut:
     """Apply one verdict to many findings, checking each.
@@ -1160,7 +1212,6 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
         # built the arguments some other way.
         raise HTTPException(
             422, f"note is at most {TRIAGE_NOTE_MAX} characters")
-    vis = await visible_project_ids(session, user)
     changed, noted, refused = 0, 0, []
     per_project: dict[str, list[int]] = {}
     noted_per_project: dict[str, list[int]] = {}
@@ -1168,41 +1219,24 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     #: validated_only channel has been told about yet (#11).
     confirmed_now: list[tuple[int, int]] = []
     now = datetime.now(UTC)
-    for vid in ids[:2000]:
-        v = (await session.execute(
-            select(Vuln).where(Vuln.id == vid))).scalar_one_or_none()
-        if v is None:
+    rows = {v.id: v for v in (await session.execute(
+        select(Vuln).where(Vuln.id.in_(bulkrecords.usable(ids))))).scalars()}
+    held = await bulkrecords.access(session, user, rows.values())
+    homes = await _projects_holding(session, rows.values())
+    for vid in dict.fromkeys(ids):
+        v, may = rows.get(vid), held.get(vid)
+        if v is None or may is None or not may.at_least("user"):
             refused.append(vid)
             continue
-        t = await session.get(Target, v.target_id)
-        if t is None or (vis is not None and not await visible_to(session, t, vis)):
-            refused.append(vid)
-            continue
-        try:
-            code = await assert_role_for_target(session, user, t.id, "user")
-        except HTTPException:
-            refused.append(vid)
-            continue
-        before = v.triage
-        moved, was_noted = record_triage(v, triage, note, user.username, now)
-        if moved and triage == "true_positive" and v.slack_tp_announced_at is None:
-            confirmed_now.append((t.project_id, v.id))
+        moved, was_noted, tell = await judge(session, v, triage, note, user, now)
+        if tell:
+            confirmed_now.append((homes[v.target_id], v.id))
         if moved:
-            await timeline.record(
-                session, t.id, "vuln",
-                f"{v.title}: triage {before} → {triage}"[:400],
-                detail=note, actor=user, source=f"vuln:{v.id}")
             changed += 1
-            per_project.setdefault(code, []).append(v.id)
+            per_project.setdefault(may.code, []).append(v.id)
         elif was_noted:
-            # Its own entry, so the timeline still holds every rationale
-            # in order once the column has been overwritten by a later one.
-            await timeline.record(
-                session, t.id, "vuln",
-                f"{v.title}: triage note ({triage})"[:400],
-                detail=note, actor=user, source=f"vuln:{v.id}")
             noted += 1
-            noted_per_project.setdefault(code, []).append(v.id)
+            noted_per_project.setdefault(may.code, []).append(v.id)
     await session.commit()
     await _record_judgement(session, user, "vuln.triage", f"triaged {triage}",
                             per_project, note)
@@ -1212,6 +1246,13 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     if confirmed_now:
         await _announce_confirmed(session, confirmed_now)
     return TriageOut(changed=changed, noted=noted, refused=refused)
+
+
+async def announce_confirmed(session: AsyncSession, vuln_ids: list[int]) -> None:
+    """`_announce_confirmed` for a caller that has only the findings' ids."""
+    await _announce_confirmed(session, [(p, v) for v, p in await session.execute(
+        select(Vuln.id, Target.project_id).join(Target, Target.id == Vuln.target_id)
+        .where(Vuln.id.in_(vuln_ids)).order_by(Vuln.id))])
 
 
 async def _announce_confirmed(session: AsyncSession,
@@ -1337,18 +1378,8 @@ async def set_severity(vuln_id: int, body: SeverityIn,
     except HTTPException:
         raise HTTPException(403, "no write access to this finding") from None
     reason = (body.reason or "").strip() or None
-    # Marked operator-set even when the value does not move: "I looked,
-    # and medium is right" is a judgement the next import must not undo
-    # either. Before #526 only the value was written, and the next scan
-    # of the same finding put the tool's severity straight back.
-    changed = 1 if v.severity != sev else 0
-    newly_locked = v.severity_source != SEVERITY_OPERATOR
-    if changed:
-        await timeline.record(
-            session, t.id, "vuln",
-            f"{v.title}: severity {v.severity} → {sev}"[:400],
-            detail=reason, actor=user, source=f"vuln:{v.id}")
-    operator_sets(v, sev, reason)
+    moved, newly_locked = await choose_severity(session, v, sev, reason, user)
+    changed = int(moved)
     await session.commit()
     if changed or newly_locked:
         what = (f"severity set to {sev}" if changed
@@ -1529,8 +1560,7 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
         v.cvss_attempts = 0
         v.cvss_error = None
     if "remediation" in changed:
-        v.remediation_source = "manual" if v.remediation else None
-        v.remediation_error = None
+        wrote_remediation(v)
     if changed:
         await session.commit()
         await audit.record(session, "ui", "vuln.edit", user=user, commit=True,

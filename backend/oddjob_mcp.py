@@ -733,6 +733,8 @@ async def poc_status(project: str, poc_id: int) -> Any:
     URL is the evidence, and the exchange is in the web tables.
 
     Example: poc_status("ACME", 87)
+
+    For several proofs, use `get_records` with kind `pocs`.
     """
     r = await _req("GET", f"/api/pocs/{int(poc_id)}", params={"project": project})
     if _failed(r):
@@ -814,7 +816,10 @@ async def reports_list(project: str | None = None,
 async def report_read(report_id: int) -> Any:
     """One report in full: the current revision's markdown, the report type
     and revision it is pinned to, its attachments and the lint findings with
-    line numbers."""
+    line numbers.
+
+    For the text of several, use `get_records` with kind `reports`.
+    """
     result = await _req("GET", f"/api/reports/{report_id}")
     if isinstance(result, dict) and not _failed(result):
         for f in result.get("files_detail", []):
@@ -1609,6 +1614,8 @@ async def set_target_flags(project: str, host: str,
     changes, so setting a flag never resets a conclusion. 'unknown' is not
     'no WAF': it means insufficient evidence. Record WHAT was seen with
     add_waf_observation, and read it with list_waf_observations.
+
+    For the same change to several, use `update_targets`.
     """
     body = {k: v for k, v in (("hacked", hacked), ("alive", alive),
                               ("notes", notes), ("color", color),
@@ -2187,6 +2194,8 @@ async def get_vuln(vuln_id: int, max_occurrences: int = 200) -> Any:
     `has_secret` says whether a credential is stored against the finding.
     Its VALUE is never returned here or by any tool on this server: read it
     in the UI, which audits the reveal.
+
+    For several findings, `get_records("vulns", ids=...)` is one call.
     """
     d = await _req("GET", f"/api/vulns/{int(vuln_id)}")
     if _failed(d):
@@ -2216,7 +2225,7 @@ async def triage_vulns(ids: list[int], triage: str,
     Checked per finding: `refused` names every id that was not found or
     that the key cannot write to, `changed` counts the ones whose verdict
     actually moved, and `noted` the ones whose verdict was already right
-    and took the new note. Up to 2000 ids per call.
+    and took the new note. Up to 5000 ids per call.
     """
     clean = [int(i) for i in ids or []]
     if not clean:
@@ -2236,6 +2245,8 @@ async def set_vuln_severity(vuln_id: int, severity: str,
     later imports refresh it but no longer move its severity; the scanner's
     own reading stays visible as `scanner_severity`. (edit_finding can also
     set severity, but records no reason -- use this for a judgement.)
+
+    For several findings, use `update_findings`.
     """
     return await _req("PATCH", f"/api/vulns/{int(vuln_id)}/severity",
                       json={"severity": severity, "reason": reason})
@@ -2280,6 +2291,8 @@ async def edit_finding(finding_id: int, title: str | None = None,
     `cvss_vector` is a CVSS 3.1 base vector (the score is worked out, never
     sent); it shows as a suggestion until a person saves it, and is refused
     where a person has already saved one.
+
+    For the same change to several, use `update_findings`.
     """
     body = {k: v for k, v in (("title", title), ("description", description),
                               ("remediation", remediation), ("severity", severity),
@@ -2302,6 +2315,8 @@ async def edit_service(service_id: int, name: str | None = None,
     """Edit a service. Only the fields given change. Needs `user`.
 
     `service_id` is the `id` from get_target's services.
+
+    For the same change to several, use `update_services`.
     """
     body = {k: v for k, v in (("name", name), ("product", product),
                               ("version", version), ("banner", banner),
@@ -2453,6 +2468,8 @@ async def get_web_headers(web_id: int) -> Any:
     the auth scheme and the cookie's name and flags (HttpOnly, Secure,
     SameSite) are kept, since those are the finding. `response_headers`
     null means no response head was recorded, not that none were sent.
+
+    For several, use `get_records` with kind `web` and headers=true.
     """
     return await _req("GET", f"/api/web/{web_id}/headers")
 
@@ -3896,6 +3913,8 @@ async def unpin_ghost_task(project: str, task_id: int) -> Any:
     that Ghost alone: `site_health` lists it under `waiting_work`. A replay,
     an install, a shell command and browser work answer 409, because which
     Ghost runs them is part of the task.
+
+    For several, use `unpin_ghost_tasks`.
     """
     return await _req("POST", f"/api/ghosts/tasks/{int(task_id)}/unpin",
                       params={"project": project})

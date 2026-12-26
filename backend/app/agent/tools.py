@@ -2280,7 +2280,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "One finding in full, by id: the description (the scanner's "
              "evidence, e.g. NSE output), remediation, triage verdict, "
              "lifecycle, proof state, and every other host carrying the "
-             "same issue. Read this before triaging.",
+             "same issue. Read this before triaging. For several findings, "
+             "use get_records with kind vulns.",
              _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
              get_finding,
              title="Get finding",
@@ -4170,7 +4171,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _tag_schema, untag_items, writes=True,
              title="Remove tags", summary="Takes tags off targets, findings or services."),
         Tool("set_target_flags",
-             "Change a host's own fields: mark it compromised, set its "
+             "Change a host's own fields (update_targets does several hosts): "
+             "mark it compromised, set its "
              "notes, correct its kind, or set its workflow color. Also the "
              "host's WAF conclusion, which is what the WAF view filters on: "
              "`observed_waf` (the product or signature, e.g. 'Example "
@@ -4290,7 +4292,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
              "worked out, and it shows as a suggestion until a person saves "
              "it). `finding_id` is the `id` from "
-             "list_findings or get_host. Only the fields given change.",
+             "list_findings or get_host. Only the fields given change. For the "
+             "same change to several, use update_findings.",
              _obj({"finding_id": {"type": "integer"},
                    "title": {"type": "string"},
                    "description": {"type": "string"},
@@ -4326,7 +4329,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Move a finding's severity off what the scanner reported, with "
              "a `reason` that goes on the host's timeline beside the change. "
              "The severity is then operator-set: later imports of the same "
-             "finding do not move it.",
+             "finding do not move it. For several, use update_findings.",
              _obj({"finding_id": {"type": "integer"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
@@ -4336,7 +4339,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              summary="Changes a finding's severity and records the reason."),
         Tool("edit_service",
              "Edit a service's name, product, version, banner, state or notes. "
-             "`service_id` is the `id` from get_host's services.",
+             "`service_id` is the `id` from get_host's services. For the same "
+             "change to several, use update_services.",
              _obj({"service_id": {"type": "integer"},
                    "name": {"type": "string"},
                    "product": {"type": "string"},
@@ -4465,7 +4469,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         Tool("unpin_ghost_task",
              "Return a queued task that is addressed to one ghost to the "
              "project pool, so any ghost can take it. For work waiting on a "
-             "ghost that is disabled or gone.",
+             "ghost that is disabled or gone. For several, use unpin_ghost_tasks.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              unpin_ghost_task, writes=True,
              title="Release pinned Ghost task",

@@ -3230,6 +3230,12 @@ export const api = {
       `/api/credentials/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`,
       { method: 'PUT', body: JSON.stringify({ credential_ids: credentialIds }) }),
 
+  /** The same set of credentials for many targets, in one request. */
+  assignManyTargetCredentials: (project: string, hosts: string[], credentialIds: number[]) =>
+    req<{ changed: number; results: { host: string; result: string; error?: string | null }[] }>(
+      `/api/credentials/targets?project=${encodeURIComponent(project)}`,
+      { method: 'PUT', body: JSON.stringify({ hosts, credential_ids: credentialIds }) }),
+
   createTarget: (project: string, body: Record<string, unknown>) =>
     req<Target>('/api/targets' + qs({ project }), { method: 'POST', body: JSON.stringify(body) }),
   createService: (project: string, body: Record<string, unknown>) =>
