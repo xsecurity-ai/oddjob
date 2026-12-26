@@ -5,7 +5,8 @@ import {
 } from '@mui/material'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type CloudEffective } from '../lib/api'
+import { api, type CloudEffective, type CloudProvider } from '../lib/api'
+import { providerName } from '../lib/cloudProviders'
 import { useAuth } from '../lib/auth'
 import { effectiveKey } from './CloudAccountPanel'
 import { neon } from '../theme'
@@ -14,22 +15,50 @@ import { neon } from '../theme'
  *  Stored as an EMPTY list; this value only ever appears in the picker. */
 const ALL = '__all__'
 
-/** Autoscaling for the project's effective AWS account, on the Ghosts page
- *  below Routing.
+/** Autoscaling on the Ghosts page below Routing, one cloud at a time: a
+ *  project with accounts in several picks which it is setting. */
+export function AutoscalingPanel({ project, effective }:
+  { project: string; effective: CloudEffective | undefined }) {
+  const first = effective?.provider ?? undefined
+  const [picked, setPicked] = useState<CloudProvider>()
+  const other = picked && picked !== first ? picked : undefined
+  const { data } = useQuery({
+    queryKey: effectiveKey(project, other),
+    queryFn: () => api.cloudEffective(project, other),
+    enabled: !!other,
+  })
+  const provider = other ?? first
+  const list = effective?.providers ?? []
+  return (
+    <ProviderAutoscaling key={provider ?? 'none'} project={project}
+      effective={other ? data : effective} provider={provider}
+      picker={list.length > 1 && (
+        <TextField select size="small" label="Cloud" value={provider ?? ''}
+          sx={{ width: 170 }}
+          onChange={(e) => setPicked(e.target.value as CloudProvider)}>
+          {list.map((p) => <MenuItem key={p.provider} value={p.provider}>{p.name}</MenuItem>)}
+        </TextField>
+      )} />
+  )
+}
+
+/** Autoscaling for one provider's effective account.
  *
- *  Greyed out when the project has no AWS account anywhere
+ *  Greyed out when the project has no cloud account anywhere
  *  (`effective.configured === false`) -- an SSM- or hand-deployed fleet has
  *  nothing to autoscale. When the project only inherits the SITE account,
  *  enabling here clones it into a project override server-side, so the
  *  operator never has to re-enter a credential they cannot see.
  *
  *  The Max ceiling is not a number the operator invents: it is the live
- *  total of FREE Elastic IPs across the selected regions, because a ghost
+ *  total of FREE addresses (Elastic/reserved/public IPs) across the selected regions, because a ghost
  *  cannot launch without one. That headroom IS the max, and the field is
  *  held to it.
  */
-export function AutoscalingPanel({ project, effective }:
-  { project: string; effective: CloudEffective | undefined }) {
+function ProviderAutoscaling({ project, effective, provider, picker }: {
+  project: string; effective: CloudEffective | undefined
+  provider: CloudProvider | undefined; picker: React.ReactNode
+}) {
   const qc = useQueryClient()
   const { canWrite } = useAuth()
   const admin = canWrite(project)
@@ -59,8 +88,8 @@ export function AutoscalingPanel({ project, effective }:
   // Per-region Elastic-IP headroom: admin-only, and only worth reading once
   // there is an account to read it from. The free IPs are the true ceiling.
   const { data: regionsData } = useQuery({
-    queryKey: ['ghost-cloud-regions', project],
-    queryFn: () => api.cloudRegions(project),
+    queryKey: ['ghost-cloud-regions', project, provider],
+    queryFn: () => api.cloudRegions(project, provider),
     enabled: admin && configured,
     staleTime: 60_000,
   })
@@ -68,8 +97,8 @@ export function AutoscalingPanel({ project, effective }:
   // Recommended sizes that every selected region can actually launch.
   // Refetches when the region selection changes (the key carries it).
   const { data: typesData } = useQuery({
-    queryKey: ['ghost-cloud-instance-types', project, regions.join(',')],
-    queryFn: () => api.cloudInstanceTypes(project, regions),
+    queryKey: ['ghost-cloud-instance-types', project, provider, regions.join(',')],
+    queryFn: () => api.cloudInstanceTypes(project, regions, provider),
     enabled: admin && configured && enabled,
     staleTime: 60_000,
   })
@@ -96,16 +125,15 @@ export function AutoscalingPanel({ project, effective }:
   } else if (!minErr && mx <= mn) {
     maxErr = 'Must be greater than the minimum.'
   } else if (headroom != null && mx > headroom) {
-    maxErr = `Only ${headroom} free Elastic IP(s) across the selected region(s).`
+    maxErr = `Only ${headroom} free address(es) across the selected region(s).`
   }
   const valid = !minErr && !maxErr && !!instanceType.trim()
 
   const save = useMutation({
     mutationFn: () => api.setAutoscale(project, {
       enabled, min: mn, max: mx, regions, instance_type: instanceType,
-    }),
-    onSuccess: (eff) => {
-      qc.setQueryData(effectiveKey(project), eff)
+    }, provider),
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: effectiveKey(project) })
       qc.invalidateQueries({ queryKey: ['ghost-cloud-regions', project] })
       setDirty(false)
@@ -139,8 +167,9 @@ export function AutoscalingPanel({ project, effective }:
       <Stack direction="row" spacing={1.5} useFlexGap
         sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Tooltip title={configured
-          ? 'Grow and shrink this engagement’s AWS fleet to fit the queued work.'
-          : 'This engagement was not deployed through AWS, so there is no fleet to autoscale.'}>
+          ? `Grow and shrink this engagement’s ${providerName(provider)} fleet to fit `
+            + 'the queued work.'
+          : 'No cloud account is configured, so there is no fleet to autoscale.'}>
           <FormControlLabel
             sx={{ m: 0 }}
             control={<Switch size="small" checked={enabled} disabled={!canEdit}
@@ -149,6 +178,7 @@ export function AutoscalingPanel({ project, effective }:
               Autoscaling
             </Typography>} />
         </Tooltip>
+        {picker}
         <Chip size="small" label={enabled ? 'Enabled' : 'Disabled'}
           sx={{ height: 21, fontSize: 11,
             color: enabled ? neon.green : neon.muted,
@@ -156,11 +186,11 @@ export function AutoscalingPanel({ project, effective }:
           variant="outlined" />
         {!configured && (
           <Typography sx={{ fontSize: 11, color: neon.muted }}>
-            Deploy through AWS to enable autoscaling.
+            Configure a cloud account to enable autoscaling.
           </Typography>
         )}
         {effective?.scope === 'site' && configured && (
-          <Tooltip title="This engagement inherits the site-wide AWS account. Enabling autoscaling here creates a project override and edits that — the site account is left alone.">
+          <Tooltip title="This engagement inherits the site-wide cloud account. Enabling autoscaling here creates a project override and edits that — the site account is left alone.">
             <Chip size="small" label="inherits site account" variant="outlined"
               sx={{ height: 21, fontSize: 11, color: neon.muted,
                 borderColor: alpha(neon.muted, 0.5) }} />

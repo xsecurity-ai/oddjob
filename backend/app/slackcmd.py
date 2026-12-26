@@ -576,6 +576,7 @@ async def _ghosts_autoscale_detail(session, authz, base) -> str:
     mx = acct.autoscale_max if acct.autoscale_max is not None \
         else "account ceiling"
     lines = [f"*Autoscale for {pr.code}* (account scope: _{scope}_)",
+             *([] if acct.provider == "aws" else [f"*Provider:* {acct.provider}"]),
              f"*Enabled:* {'yes' if on else 'no'}",
              f"*Min:* {acct.autoscale_min} · *Max:* {mx}",
              f"*Live instances:* {int(live or 0)}",
@@ -592,6 +593,16 @@ async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool) -> str:
     own, err = await _apply_autoscale(session, authz, cfg, enabled=enabled)
     if err:
         return err
+    if not enabled:
+        # "Off" means off: every other provider still scaling this project
+        # is turned off too, not only the one edited above.
+        from . import cloudaws
+        for other in await cloudaws.effective_accounts(session, authz.project.id):
+            if other.provider != own.provider and other.autoscale_enabled:
+                _, err = await _apply_autoscale(
+                    session, authz, cfg, enabled=False, provider=other.provider)
+                if err:
+                    return err
     return (f"Autoscaling *{'enabled' if enabled else 'disabled'}* for "
             f"*{authz.project.code}* (min={own.autoscale_min}, "
             f"max={own.autoscale_max if own.autoscale_max is not None else 'account ceiling'})."
@@ -618,7 +629,7 @@ async def _ghosts_autoscale_bound(session, authz, cfg, which, arg) -> str:
 
 
 async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
-                           amax=None):
+                           amax=None, provider: str | None = None):
     """Turn autoscaling on/off or set a bound for THIS project. -> (own, err).
 
     Mirrors `routers/cloud.set_autoscale`: it clones the site account into
@@ -634,10 +645,10 @@ async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
     from .routers.cloud import _clone_account
 
     pr = authz.project
-    eff = await cloudaws.effective_account(session, pr.id)
+    eff = await cloudaws.effective_account(session, pr.id, provider)
     if eff is None:
         return None, f"*{pr.code}* has no cloud account configured."
-    own = await cloudaws.project_account(session, pr.id)
+    own = await cloudaws.project_account(session, pr.id, eff.provider)
     cloned = own is None
     if own is None:
         own = _clone_account(eff, pr.id)

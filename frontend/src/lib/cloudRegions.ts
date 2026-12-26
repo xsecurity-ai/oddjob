@@ -24,22 +24,23 @@ export interface RegionChoice {
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-export function regionChoice(r: CloudRegionHeadroom): RegionChoice {
+export function regionChoice(r: CloudRegionHeadroom,
+                             noun = 'Elastic IP'): RegionChoice {
   const assumed = r.quota_source === 'assumed'
   if (r.error || r.free === null || r.free === undefined) {
     return {
       region: r.region, free: null, available: false, assumed,
       label: 'unavailable',
-      reason: r.error || r.note || 'Elastic IPs could not be counted',
+      reason: r.error || r.note || `${noun}s could not be counted`,
     }
   }
   const free = r.free
   return {
     region: r.region, free, available: free > 0, assumed,
-    label: `${plural(free, 'free Elastic IP')}${assumed ? ' (quota assumed)' : ''}`,
+    label: `${plural(free, `free ${noun}`)}${assumed ? ' (quota assumed)' : ''}`,
     reason: free > 0 ? null
-      : `No free Elastic IPs: ${r.in_use ?? '?'} of ${r.quota ?? '?'} in use`
-        + (assumed ? ' (quota assumed: the AWS default; it could not be read)' : '')
+      : `No free ${noun}s: ${r.in_use ?? '?'} of ${r.quota ?? '?'} in use`
+        + (assumed ? ' (quota assumed: the default; it could not be read)' : '')
         + '. Release some or raise the quota.',
   }
 }
@@ -52,10 +53,10 @@ export function countFits(count: number, free: number | null): boolean {
 
 /** The count field's helper text. */
 export function countHelper(region: string, choice: RegionChoice | undefined,
-                            loading: boolean): string {
-  if (loading) return `Reading Elastic IPs in ${region}…`
+                            loading: boolean, noun = 'Elastic IP'): string {
+  if (loading) return `Reading ${noun}s in ${region}…`
   if (!choice) return `${region} is not in the account's region list`
-  if (choice.free === null) return `Elastic IPs in ${region} could not be counted`
-  return `${plural(choice.free, 'Elastic IP')} available in ${region}`
+  if (choice.free === null) return `${noun}s in ${region} could not be counted`
+  return `${plural(choice.free, noun)} available in ${region}`
     + (choice.assumed ? ' (quota assumed)' : '')
 }
