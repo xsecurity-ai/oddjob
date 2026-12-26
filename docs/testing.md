@@ -86,7 +86,7 @@ the [AWS policy](cloud-permissions.md#aws) with the calls Oddjob makes.
 All of the above on every pull request, except that Ghost jobs run only when
 `ghost/` changed. It also:
 
-- applies every migration, checks for drift, then downgrades to nothing and back;
+- applies every migration and checks for drift;
 - builds the images and starts the stack;
 - scans for secrets.
 

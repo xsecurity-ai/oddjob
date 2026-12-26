@@ -11,30 +11,23 @@ fix:
   * `app.vulnquery.upsert_vuln` turns the loser's IntegrityError back
     into an amend, so the caller gets one row and no exception, which is
     the acceptance test on the issue ("import the same result twice
-    concurrently; exactly one finding must exist");
-
-and that the migration's clean-up merges a legacy duplicate pair into
-the oldest row, carrying its evidence and proofs across.
+    concurrently; exactly one finding must exist").
 
 DB-only: it drives `app` in-process with one asyncio.run() per section
 (the server the harness starts beside it is not used), so a pooled
 connection never crosses loops.
 """
 import asyncio
-import importlib.util
 import os
-import pathlib
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import func, select, text  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
-    FindingEvidenceQuote,
-    Poc,
     Project,
     Target,
     Vuln,
@@ -52,15 +45,6 @@ def check(label, cond, extra=""):
     else:
         fail += 1
         print(f"  FAIL  {label} {extra}")
-
-
-# The migration under test, loaded by path -- `alembic/versions` is not a
-# package, so it cannot simply be imported.
-_MIG = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions" / \
-    "791305112fc6_vuln_external_id_unique_index_and_dedupe.py"
-_spec = importlib.util.spec_from_file_location("_mig_dedupe", _MIG)
-mig = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mig)
 
 
 async def _mk_target() -> int:
@@ -195,48 +179,6 @@ async def _race():
 
 check("neither insert duplicated; one finding survives the race",
       asyncio.run(_race()) == 1)
-
-
-# -- the migration merges a legacy duplicate pair ----------------------
-print("\n== migration _dedupe folds a legacy pair into the oldest ==")
-
-
-async def _legacy_dedupe():
-    async with SessionLocal() as s:
-        # Make a pair the index would now refuse, by dropping it inside
-        # this transaction; the rollback at the end restores it.
-        await s.execute(text("DROP INDEX uq_vulns_target_external_id"))
-        eid = "legacy:dup"
-        a, b = _vuln(TID, eid, "A"), _vuln(TID, eid, "B")
-        s.add_all([a, b])
-        await s.flush()
-        keep, lose = min(a.id, b.id), max(a.id, b.id)
-        # Children on the LOSER, to prove they carry across to the keeper.
-        s.add(FindingEvidenceQuote(vuln_id=lose, quote="evidence"))
-        s.add(Poc(target_id=TID, vuln_id=lose, title="a proof"))
-        await s.flush()
-
-        # Run the real migration routine against this transaction.
-        await s.run_sync(lambda ss: mig._dedupe(ss.connection()))
-        s.expire_all()
-
-        survivors = (await s.execute(select(Vuln.id).where(
-            Vuln.target_id == TID, Vuln.external_id == eid))).scalars().all()
-        quote_vid = (await s.execute(select(FindingEvidenceQuote.vuln_id)
-                     .where(FindingEvidenceQuote.quote == "evidence"))).scalar()
-        poc_vid = (await s.execute(select(Poc.vuln_id)
-                   .where(Poc.title == "a proof"))).scalar()
-        await s.rollback()   # restores the index, discards the fixture
-        return survivors, keep, lose, quote_vid, poc_vid
-
-
-_surv, _keep, _lose, _qvid, _pvid = asyncio.run(_legacy_dedupe())
-check("exactly one of the pair survives", len(_surv) == 1, _surv)
-check("...and it is the OLDEST (lowest id)", _surv == [_keep], (_surv, _keep))
-check("the loser's evidence quote is reassigned to the keeper",
-      _qvid == _keep, (_qvid, _keep, _lose))
-check("the loser's proof is reassigned, not orphaned by SET NULL",
-      _pvid == _keep, (_pvid, _keep, _lose))
 
 
 print(f"\n{'='*56}\n  {ok} passed, {fail} failed\n{'='*56}")

@@ -40,7 +40,7 @@ Set `ODDJOB_DATABASE_URL` for the app and restart it. In Compose, use an
 export ODDJOB_DATABASE_URL='postgresql://oddjob:PASSWORD@db.example.com:5432/oddjob'
 ```
 
-The app applies its migrations at startup. One of them creates the `pg_trgm`
+The app applies its migrations at startup. The first one creates the `pg_trgm`
 extension. The owner of the database may do that, provided the server has the
 standard contrib package; if not, have an administrator run
 `CREATE EXTENSION pg_trgm` first.

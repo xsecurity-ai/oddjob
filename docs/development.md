@@ -109,8 +109,30 @@ The Docker image upgrades the database before it starts the app. From source, ru
 `alembic upgrade head` yourself, or let the app do it at startup.
 
 After that the app refuses to start if a table or column in the models is missing.
-A database that has the tables but no Alembic version is marked as current, not
-rebuilt.
+
+**The first migration is a baseline**: the whole schema, generated from the
+migrations it replaced, whose revisions are in `backend/alembic/squashed.txt`. A
+database at one of those, or with tables and no recorded revision, is refused and
+left as it is. To upgrade it, start the last image from before the baseline once.
+
+To list what a live database has that the baseline lacks, such as a column added by
+hand, compare a dump of its schema. The script reads the file and connects to
+nothing:
+
+```bash
+pg_dump --schema-only --no-owner --no-privileges -d "$URL" > live.sql
+scripts/compare_schema.py live.sql
+```
+
+To replace the migrations with a new baseline, first make sure every database is at
+the current head:
+
+```bash
+cd backend && uv run python ../scripts/squash_migrations.py --from origin/main
+```
+
+It checks that both ways build the same database, and that upgrading one at the
+current head changes nothing.
 
 **Alembic owns the transaction, at startup too.** A migration that builds an
 index `CONCURRENTLY` steps outside its transaction with `autocommit_block()`,

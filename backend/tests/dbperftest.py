@@ -170,26 +170,6 @@ async def bulk():
 
 asyncio.run(bulk())
 
-print("\n--- the migration leaves no drift ---")
-import re  # noqa: E402
-
-mig = (_pathlib.Path(__file__).resolve().parents[1]
-       / "alembic" / "versions" / "e7a3f92c81d4_trigram_indexes.py").read_text()
-up = mig[mig.index("def upgrade"):mig.index("def downgrade")]
-# The gin creation is guarded; the drops must not be.
-gin = up[up.index("if _pg():"):up.index("for name, table in _DROP:")]
-check("the trigram creation is Postgres-only",
-      "gin_trgm_ops" in gin and "_pg()" in gin)
-after = up[up.index("for name, table in _DROP:"):]
-check("the drops are unconditional",
-      "_pg()" not in after, after[:60])
-check("and so do the foreign-key indexes", "_FK" in after)
-# A unique index enforces a constraint; "never scanned" says nothing
-# about whether it is needed.
-names = re.findall(r'"(ix_[a-z_]+)"', mig[mig.index("_DROP = ["):mig.index("_FK = [")])
-check("no UNIQUE index is dropped",
-      not any(n.startswith("uq_") for n in names), names)
-
 print("\n--- task output retention keeps what is still evidence ---")
 # 13 GB of scanner stdout, one row at 94 MB. The sweep has to free
 # that without throwing away the two things that are still evidence:

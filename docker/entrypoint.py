@@ -37,11 +37,17 @@ def main() -> None:
     # In-process rather than spawning `alembic`: there is no shell to
     # resolve it on PATH, and a non-zero exit has to stop the
     # container rather than be swallowed. A raised exception does
-    # exactly that, with the traceback in the logs.
+    # exactly that, with the traceback in the logs. A CommandError is
+    # already a sentence that says what is wrong, so it needs none.
     from alembic import command
     from alembic.config import Config
+    from alembic.util import CommandError
 
-    command.upgrade(Config("alembic.ini"), "head")
+    try:
+        command.upgrade(Config("alembic.ini"), "head")
+    except CommandError as e:
+        say(f"oddjob: {e}")
+        sys.exit(1)
 
     # execv, not subprocess: uvicorn replaces this process so it is
     # pid 1 and receives SIGTERM from `docker stop` directly. Behind a

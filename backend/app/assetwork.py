@@ -1068,12 +1068,6 @@ async def prune_shared_secrets(session: AsyncSession,
 def origin_block(asset_url: str, path: str, line: int | None) -> str:
     """Where a finding came from, as the tail of its description.
 
-    A named function and not an f-string inline, because the
-    `c5a2d83f61e4` migration parses this exact shape back out of
-    descriptions written before the origin had columns. Two places
-    that must agree about a format should be able to be tested
-    against each other, which an f-string buried in a function
-    body cannot be.
     """
     out = f"{asset_url}\n\nFile: {path}"
     return (out + f":{line}") if line else out

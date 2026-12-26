@@ -1,8 +1,7 @@
 """A credential the agent read must not be left in a stored thread.
 
 Threads are readable by `readonly`; the credential is not. Covers both
-provider shapes, a model that quotes the value, and the cleanup of rows
-written before the fix.
+provider shapes and a model that quotes the value.
 """
 
 # Run from anywhere: the suites import `app`, which lives one level up.
@@ -13,9 +12,7 @@ _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
 import json
 
-from sqlalchemy import create_engine, text
-
-from app.agent import historyscrub, untrusted
+from app.agent import untrusted
 from app.agent.providers import Reply, Step
 from app.routers import agent as ag
 
@@ -94,36 +91,6 @@ _, hist, _, _ = ag.shareable(
     Reply(text="x", history=openai(), steps=[]), [], threaded=True)
 check("a reused call id does not withhold another tool's result",
       hist[3]["content"] == "three findings", hist[3])
-
-# Rows written before the fix.
-db = create_engine("sqlite://")
-with db.begin() as c:
-    c.execute(text("CREATE TABLE agent_turns (id INTEGER PRIMARY KEY, "
-                   "session_id INT, seq INT, content TEXT, text TEXT, steps TEXT)"))
-    c.execute(text("CREATE TABLE agent_missions (id INTEGER PRIMARY KEY, "
-                   "session_id INT, report TEXT)"))
-    add = text("INSERT INTO agent_turns (session_id, seq, content, text, steps) "
-               "VALUES (:s, :q, :c, :t, :p)")
-    for seq, content in enumerate([anthropic(),
-                                   {"role": "user", "content": f"is {VALUE} live?"}]):
-        c.execute(add, {"s": 1, "q": seq, "c": json.dumps(content),
-                        "t": f"about {VALUE}",
-                        "p": json.dumps([{"args": {"n": VALUE}}])})
-    plain = json.dumps({"role": "user", "content": "hello"})
-    c.execute(add, {"s": 2, "q": 0, "c": plain, "t": "hello", "p": None})
-    c.execute(text("INSERT INTO agent_missions (session_id, report) VALUES (1, :r)"),
-              {"r": f"found {VALUE}"})
-    first = historyscrub.scrub_stored(c)
-    rows = c.execute(text("SELECT session_id, content, text, steps FROM agent_turns")).all()
-    report = c.execute(text("SELECT report FROM agent_missions")).scalar_one()
-    check("stored threads are cleaned, later turns included",
-          first == 3 and all(clean(f"{r.content} {r.text} {r.steps}")
-                             for r in rows if r.session_id == 1), (first, rows))
-    check("...and the mission report", clean(report), report)
-    check("...leaving other threads alone", rows[-1].content == plain)
-    check("...and running again changes nothing", historyscrub.scrub_stored(c) == 0)
-check("the migration writes the words the live path does",
-      historyscrub.STORED_NOTE == ag.WITHHELD)
 
 print(f"\n{'=' * 56}\n  {ok} passed, {fail} failed\n{'=' * 56}")
 _sys.exit(1 if fail else 0)

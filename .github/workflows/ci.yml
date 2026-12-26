@@ -229,14 +229,6 @@ jobs:
           uv run alembic upgrade head
           uv run alembic check
 
-      - name: Downgrade to base and back
-        working-directory: backend
-        env:
-          ODDJOB_DATABASE_URL: postgresql://oddjob:oddjob@127.0.0.1:5432/oddjob
-        run: |
-          uv run alembic downgrade base
-          uv run alembic upgrade head
-
   frontend:
     name: frontend typecheck and build
     runs-on: ubuntu-latest

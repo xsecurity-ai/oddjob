@@ -67,8 +67,7 @@ Never print a suspected secret.
 
 ## Database
 
-- **PostgreSQL only.** Do not add dialect branches. Old migrations contain dead
-  `if sqlite:` code: leave it.
+- **PostgreSQL only.** Do not add dialect branches.
 - **Remove NUL bytes from captured text** before you store it. PostgreSQL refuses
   them, and HTTP responses contain them.
 - **An index entry is limited to about 2.7 KB.** Longer text fails on insert, not on
@@ -88,6 +87,8 @@ Never print a suspected secret.
   development one, or a column added by hand never reaches a migration. Delete any
   `server_default` changes it invents.
 - **Avoid `batch_alter_table`.** It was for SQLite. Use `op.add_column` and similar.
+- The first migration is a generated baseline that holds the whole schema. A comment
+  that names an older revision means one it replaced: look in the git history.
 - Never edit a revision that is on `main`. Keep one head: after a rebase, point
   `down_revision` at the new one.
 
