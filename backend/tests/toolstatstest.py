@@ -175,6 +175,13 @@ check("a session has fewer tools than the assistant",
 check("which agents may use a tool", "session" in tool("task_ghost")["agents"]
       and tool("delete_users")["agents"] == ["assistant", "slack"], tool("delete_users")["agents"])
 
+before = rows["session"]["skills"]
+slug = call("/api/skills", token=ADMIN).json()["items"][0]["slug"]
+call(f"/api/skills/{slug}/visibility", "PUT", {"for_agent": False, "for_mcp": True}, ADMIN)
+rows = {a["key"]: a for a in call("/api/tools/agents", token=PLAIN).json()["items"]}
+check("skills are those it can load", (rows["session"]["skills"], rows["cvss"]["skills"])
+      == (before - 1, 0), rows["session"]["skills"])
+
 print("== reading AI threads ==")
 r = call(f"/api/agent/transcript?project=TSA&thread={thread}", token=PLAIN).json()
 check("one thread, in order", [i["seq"] for i in r["items"]] == [1, 2]

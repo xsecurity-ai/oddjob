@@ -10,7 +10,7 @@ import { neon } from '../theme'
 interface AgentRow {
   key: string; title: string; role: string; where: string
   enabled: boolean | null; why_off: string; setting: string | null
-  provider: string | null; model: string | null; limits: string[]; tools: number
+  provider: string | null; model: string | null; limits: string[]; tools: number; skills: number
   usage: { calls: number; tokens: number; last: string | null } | null
 }
 
@@ -43,6 +43,7 @@ export function AgentRoster({ siteAdmin }: { siteAdmin: boolean }) {
     { field: 'limit', headerName: 'Limits', flex: 1, minWidth: 240,
       renderCell: ({ value }) => <WrapCell text={value} /> },
     { field: 'tools', headerName: 'Tools', width: 90, type: 'number' as const },
+    { field: 'skills', headerName: 'Skills', width: 90, type: 'number' as const },
     ...(siteAdmin ? [
       { field: 'calls', headerName: `Model calls, ${days} days`, width: 210,
         type: 'number' as const },

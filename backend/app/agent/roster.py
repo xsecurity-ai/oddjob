@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import tooldefs, toolstats
+from .. import skillstore, tooldefs, toolstats
 from ..models import AgentMission, LlmCall, utcnow
 from . import missions, modelroute, sessions, turnbudget
 
@@ -106,6 +106,7 @@ async def roster(session: AsyncSession, names: set[str], *, usage: bool) -> list
     ready = bool(base_url if provider == "local" else token)
     used = await _used(session, utcnow() - timedelta(days=DAYS)) if usage else {}
     sets = tool_sets({n for n in names if not toolstats.is_off(n)})
+    skills = len(await skillstore.catalogue(session, "agent"))
     out = []
     for a in AGENTS:
         on = bool(cfg.get(a.setting, a.default_on)) if a.setting else True
@@ -121,12 +122,14 @@ async def roster(session: AsyncSession, names: set[str], *, usage: bool) -> list
             "model": (modelroute.route(cfg, a.task, model) if a.task else model)
             if ready else None,
             "limits": _limits(a.key, cfg), "tools": len(sets.get(a.key, ())),
+            # Those it can load, which takes the tool that loads them.
+            "skills": skills if "get_skill" in sets.get(a.key, ()) else 0,
             "usage": _sum(mine) if usage else None})
     if used:
         out.append({"key": "other", "title": "Other", "role": "Model calls recorded as: "
                     + ", ".join(sorted(used)) + ".", "where": "", "enabled": None,
                     "why_off": "", "setting": None, "provider": None, "model": None,
-                    "limits": [], "tools": 0, "usage": _sum(list(used.values()))})
+                    "limits": [], "tools": 0, "skills": 0, "usage": _sum(list(used.values()))})
     return out
 
 
