@@ -92,26 +92,50 @@ NOT_READ = frozenset({"web_research"})
 EXTRA_READ = frozenset({"get_web_packet"})
 EXTRA_WRITE = frozenset({"replay_request"})
 
-SESSION_ON = """
+def session_on(host: str, service: str | None = None) -> str:
+    """The system-prompt reminder a turn is given: ONE host, or with
+    `service`, one service on it and nothing else."""
+    where = host if not service else f"{host}, and only {service}, on it"
+    confine = "" if not service else (
+        "\nEverything else on this host is out of scope for this session: do "
+        "not queue work, replay a request, or report a finding against any "
+        "other port or address on it.")
+    return (f"""
 
 ## You are running an agentic testing session
 
-Nobody is reading along. You are testing ONE host, {host}, and nothing else;
+Nobody is reading along. You are testing {where}, and nothing else;
 its port scan, web scan and template scans have already finished. Everything
 you send goes through a Ghost on the engagement: queue it with the tools and
 end your turn while you wait. Some requests are held until a person approves
 them; a held call is run for you once approved, so do not repeat it, and if it
 is denied do not attempt it another way. Never guess, spray or try default
 passwords, never try to deny service, and change or delete nothing. Record
-findings with the least intrusive evidence that shows them, and what you tried.
-When the goal is met or nothing more can be done, call `mission_complete`."""
+findings with the least intrusive evidence that shows them, and what you tried.{confine}
+When the goal is met or nothing more can be done, call `mission_complete`.""")
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def goal_for(host: str) -> str:
+def service_label(s: Service) -> str:
+    """How one service reads in a goal, a title or a system prompt."""
+    named = f" ({s.name})" if s.name else ""
+    return f"port {s.port}/{s.protocol}{named}"
+
+
+def goal_for(host: str, service: str | None = None) -> str:
+    if service:
+        return (f"Agentic testing of {host}, {service} ONLY. Its deterministic "
+                "testing has finished. Everything else on this host is out "
+                "of scope: do not queue work, replay a request, or report a "
+                "finding against any other port or address on it. Start from "
+                "that service's record, look for what those scans could not "
+                "find (access-control and authentication flaws, injection, "
+                "exposed functions, misconfiguration), prove each finding "
+                "with the least intrusive request that shows it, and record "
+                "the findings and what you tried.")
     return (f"Agentic testing of {host}. Its deterministic testing has "
             "finished. Start from the host's record, look for what those scans "
             "could not find (access-control and authentication flaws, "
@@ -120,10 +144,12 @@ def goal_for(host: str) -> str:
             "record the findings and what you tried.")
 
 
-def start_subject(host: str, generation: int | None) -> str:
+def start_subject(host: str, generation: int | None, service: str | None = None) -> str:
     """How starting a session reads to an approval rule and in the queue."""
-    return f"{START_TOOL} " + json.dumps(
-        {"target": host, "scan_generation": generation}, sort_keys=True)
+    body: dict = {"target": host, "scan_generation": generation}
+    if service:
+        body["service"] = service
+    return f"{START_TOOL} " + json.dumps(body, sort_keys=True)
 
 
 def holds(tool_name: str, args: dict) -> str | None:
@@ -182,10 +208,15 @@ class _Seen:
 
 async def ready(session: AsyncSession, pr: Project,
                 snapshot=None, limit: int = MAX_OPEN,
-                only: int | None = None) -> list[tuple[int, str, int]]:
+                only: int | None = None,
+                only_service: int | None = None) -> list[tuple[int, str, int]]:
     """Targets whose deterministic testing has finished and that have no
     session for this generation: [(target_id, host, generation)]. With
-    `only`, that one target, whether or not it has had one already."""
+    `only`, that one target, whether or not it has had one already.
+    `only_service` narrows what "already has a session open" means for that
+    target: a host-wide session and one scoped to each of its services may
+    all be open at once, so only an existing session of the SAME scope
+    blocks a new one."""
     seen: dict[str, _Seen] = {}
     ranged: list[tuple] = []           # tasks that name a network
     slicer = Slicer()
@@ -222,10 +253,10 @@ async def ready(session: AsyncSession, pr: Project,
         select(AgentMission.target_id, AgentMission.scan_gen)
         .where(AgentMission.project_id == pr.id,
                AgentMission.kind == "session"))).all())
-    going = set((await session.execute(
-        select(AgentMission.target_id).where(
+    going = {(tid, sid) for tid, sid in (await session.execute(
+        select(AgentMission.target_id, AgentMission.service_id).where(
             AgentMission.project_id == pr.id, AgentMission.kind == "session",
-            AgentMission.status.in_(OPEN)))).scalars())
+            AgentMission.status.in_(OPEN)))).all()}
     idx = await index_for(session, pr.id)
     held = await missionctx.hold(session, pr.id)
     settled = _now() - SETTLE
@@ -234,7 +265,8 @@ async def ready(session: AsyncSession, pr: Project,
     names_of: dict[str, int] = {}
     for tid, host, hostnames in targets:
         await slicer.tick()
-        if tid in going or host.lower() in held.found or only not in (None, tid):
+        if (tid, only_service) in going or host.lower() in held.found \
+                or only not in (None, tid):
             continue
         names = _names(host, hostnames)
         state = _Seen()
@@ -350,24 +382,29 @@ async def propose(session: AsyncSession, pr: Project, snapshot=None) -> int:
 
 
 async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
-                generation: int | None, owner: int) -> int | None:
+                generation: int | None, owner: int, *,
+                service_id: int | None = None,
+                service: str | None = None) -> int | None:
     """One session and the approval for its start. Commits. None when
-    another pass got there first."""
+    another pass got there first. `service_id`/`service` narrow it to one
+    service on the host (its id, and how it reads in text)."""
     now = _now()
-    subject = start_subject(host, generation)
+    subject = start_subject(host, generation, service)
     deny = await _start_denied(session, pid, subject)
     approver = None if deny else await auto_approver(session, pid, target_id)
     shared = await is_shared(session, target_id)
+    title = f"Session: {host}" + (f" ({service})" if service else "")
     thread = AgentSession(project_id=pid, opened_by_id=owner, last_at=now,
-                          title=f"Session: {host}"[:200])
+                          title=title[:200])
     session.add(thread)
     try:
         await session.flush()
         status = "denied" if deny else "queued" if approver else "proposed"
         m = AgentMission(
             project_id=pid, session_id=thread.id, owner_id=owner,
-            kind="session", target_id=target_id, scan_gen=generation,
-            goal=goal_for(host), status=status, max_turns=MAX_TURNS,
+            kind="session", target_id=target_id, service_id=service_id,
+            scan_gen=generation,
+            goal=goal_for(host, service), status=status, max_turns=MAX_TURNS,
             max_tokens=MAX_TOKENS, deadline=now + timedelta(minutes=MAX_MINUTES),
             next_run_at=now,
             reason=(f"denied by approval rule '{deny.name}'" if deny else
@@ -393,11 +430,14 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
 
 
 async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
-                        user: User) -> int:
-    """Open a session somebody asked for, on one host. Everything the standing
-    order checks still applies, including that the host's scans are over; a
-    host that has had one may have another. It waits for approval exactly as
-    an automatic one does. -> its id. Raises ValueError with why not."""
+                        user: User, *, service: Service | None = None) -> int:
+    """Open a session somebody asked for, on one host, or on one service of
+    it. Everything the standing order checks still applies, including that
+    the host's scans are over; a host (or a service) that has had one may
+    have another, and -- unlike the standing order's own proposals -- one
+    scoped to a service does not wait for the whole host to have none open.
+    It waits for approval exactly as an automatic one does. -> its id.
+    Raises ValueError with why not."""
     pid, code, target_id, host = pr.id, pr.code, target.id, target.host
     if not pr.agentic_testing:
         raise ValueError("agentic testing is off for this project; an admin "
@@ -406,27 +446,41 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
         raise ValueError("the engagement is not active")
     if why := roe.window_refusal(pr.engagement_starts_at, pr.engagement_ends_at):
         raise ValueError(why)
+    if service is not None:
+        if service.target_id != target_id:
+            raise ValueError("that service is not on this host")
+        if service.state != "open":
+            raise ValueError(
+                f"port {service.port}/{service.protocol} is not open")
     open_now = (await session.execute(
         select(func.count(AgentMission.id)).where(
             AgentMission.project_id == pid, AgentMission.kind == "session",
             AgentMission.status.in_(OPEN)))).scalar_one()
     if open_now >= MAX_OPEN:
         raise ValueError(f"{MAX_OPEN} sessions are already open on this project")
-    found = await ready(session, pr, only=target_id)
+    found = await ready(session, pr, only=target_id,
+                        only_service=service.id if service else None)
     if not found:
+        where = f"{host} ({service_label(service)})" if service else host
         raise ValueError(
-            f"{host} is not ready: it has a session open, is out of scope or "
-            "held, or its deterministic testing has not finished")
+            f"{where} is not ready: it has a session open, is out of scope "
+            "or held, or its deterministic testing has not finished")
     generation: int | None = found[0][2]
+    svc_match = (AgentMission.service_id == service.id if service
+                else AgentMission.service_id.is_(None))
     used = (await session.execute(
         select(AgentMission.id).where(
             AgentMission.project_id == pid, AgentMission.kind == "session",
             AgentMission.target_id == target_id,
-            AgentMission.scan_gen == generation).limit(1))).first()
+            AgentMission.scan_gen == generation, svc_match).limit(1))).first()
     made = await _open(session, pid, target_id, host,
-                       None if used else generation, user.id)
+                       None if used else generation, user.id,
+                       service_id=service.id if service else None,
+                       service=service_label(service) if service else None)
     if made is None:
-        raise ValueError(f"{host} already has a session open")
+        raise ValueError(
+            f"{host} already has a session open" +
+            (f" for {service_label(service)}" if service else ""))
     await broker.publish("approvals", action="create", project=code)
     return made
 

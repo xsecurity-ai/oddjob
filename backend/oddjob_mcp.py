@@ -1252,12 +1252,17 @@ async def list_waiting_approvals(project: str | None = None, limit: int = 200) -
 
 
 @tool(writes=True)
-async def start_agentic_session(project: str, host: str) -> Any:
+async def start_agentic_session(project: str, host: str, port: int | None = None,
+                                protocol: str = "tcp") -> Any:
     """Ask for an agentic testing session on one host whose scans have
-    finished. Agentic testing must be on for the project. It waits for
-    approval as an automatic one would."""
+    finished. Agentic testing must be on for the project. With `port`, the
+    session is confined to that one service instead of the whole host: it
+    will not queue Ghost work, replay a request, or report a finding against
+    any other port or address on the host. It waits for approval as an
+    automatic one would."""
     return await _req("POST", "/api/agentic-sessions",
-                      params={"project": project}, json={"host": host})
+                      params={"project": project},
+                      json={"host": host, "port": port, "protocol": protocol})
 
 
 @tool(writes=True, destructive=True)

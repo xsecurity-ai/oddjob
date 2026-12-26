@@ -131,6 +131,12 @@ export interface Route {
    *  what lets a pasted link reopen the exact session a teammate was on,
    *  not just the host. Absent means "the newest / a fresh one". */
   session?: number
+  /** An agentic testing session opened for detail, by its id, on the
+   *  Sessions view. The same shape as `shell` -- presence is the whole
+   *  signal -- and the same reason: the launch icon on Targets and
+   *  Services opens a PARTICULAR session, and a link carrying it lands
+   *  on Sessions with that one already open rather than the list. */
+  agenticSession?: number
 }
 
 /**
@@ -300,6 +306,8 @@ export function parse(pathname: string, search?: string): Route {
   if (Number.isInteger(jail) && jail > 0) r.jail = jail
   const sessionId = Number(q.get('session'))
   if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
+  const agenticSession = Number(q.get('agenticSession'))
+  if (Number.isInteger(agenticSession) && agenticSession > 0) r.agenticSession = agenticSession
   if (r.view === 'reports') {
     const report = Number(q.get('report'))
     if (Number.isInteger(report) && report > 0) {
@@ -503,6 +511,8 @@ function query(r: Route, base?: string): string {
   else q.delete('jail')
   if (r.session) q.set('session', String(r.session))
   else q.delete('session')
+  if (r.agenticSession) q.set('agenticSession', String(r.agenticSession))
+  else q.delete('agenticSession')
   if (r.view === 'reports' && r.report) {
     q.set('report', String(r.report))
     if (r.pane) q.set('pane', r.pane)
@@ -732,7 +742,7 @@ export function useRouteFinding(): number | null {
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
     | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine'
-    | 'poc' | 'secret' | 'filter' | 'logic',
+    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]

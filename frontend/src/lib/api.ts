@@ -1321,6 +1321,11 @@ export interface AgenticSession {
   project_code: string
   thread: number
   target: string | null
+  /** Set when this session is confined to one service on the target,
+   *  rather than the whole host. */
+  service_id: number | null
+  service_port: number | null
+  service_protocol: string | null
   status: string
   reason: string | null
   report: string | null
@@ -3558,6 +3563,14 @@ export const api = {
     req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
   agenticSession: (project: string, id: number) =>
     req<AgenticSessionDetail>(`/api/agentic-sessions/${id}` + qs({ project })),
+  /** Ask for a session on one host, or (with `port`) on one service of it.
+   *  Goes through the same approval gate as an automatic one -- a 409 means
+   *  it was refused outright (off, out of scope, scans not finished, one
+   *  of this scope already open), never that it is waiting. */
+  startAgenticSession: (project: string, host: string, port?: number, protocol?: string) =>
+    req<AgenticSession>('/api/agentic-sessions' + qs({ project }), {
+      method: 'POST', body: JSON.stringify({ host, port: port ?? null, protocol: protocol ?? 'tcp' }),
+    }),
   stopAgenticSession: (project: string, id: number) =>
     req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
       { method: 'POST', body: '{}' }),

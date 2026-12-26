@@ -34,6 +34,7 @@ from ..models import (
     AgentTurn,
     Approval,
     Project,
+    Service,
     Target,
     User,
     WebAddress,
@@ -326,7 +327,7 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id = m.target_id
+        target_id, service_id = m.target_id, m.service_id
         await s.commit()
 
     done: dict[str, str] = {}
@@ -343,11 +344,14 @@ async def _turn(mission_id: int, token: str) -> None:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        reads, writes, focus = READ_TOOLS, WRITE_TOOLS, None
+        reads, writes, focus, service = READ_TOOLS, WRITE_TOOLS, None, None
         if is_session:
             from ..routers.agent import _focus
             focus = await _focus(ts, await ts.get(Target, target_id))
-            turn = missionctx.Turn(mission_id, token, thread, focus.names)
+            if service_id is not None:
+                service = await ts.get(Service, service_id)
+            turn = missionctx.Turn(mission_id, token, thread, focus.names,
+                                   service.port if service else None)
             reads = (READ_TOOLS - sessions.NOT_READ) | sessions.EXTRA_READ
             writes = WRITE_TOOLS | sessions.EXTRA_WRITE
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
@@ -366,8 +370,9 @@ async def _turn(mission_id: int, token: str) -> None:
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
             writes=WRITES_ON if allow else WRITES_OFF) + (
-                sessions.SESSION_ON.format(host=focus.host) if focus is not None
-                else MISSION_ON) + records
+                sessions.session_on(focus.host, sessions.service_label(service)
+                                    if service else None)
+                if focus is not None else MISSION_ON) + records
 
         async def _reload():
             await ts.refresh(user)

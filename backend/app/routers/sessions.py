@@ -24,6 +24,7 @@ from ..models import (
     AgentTask,
     Approval,
     Project,
+    Service,
     Target,
     User,
     Vuln,
@@ -44,6 +45,11 @@ class AgenticSessionOut(BaseModel):
     project_code: str
     thread: int
     target: str | None = None
+    #: Set when this session is confined to one service on the target,
+    #: rather than the whole host.
+    service_id: int | None = None
+    service_port: int | None = None
+    service_protocol: str | None = None
     status: str
     reason: str | None = None
     report: str | None = None
@@ -88,6 +94,9 @@ async def _out(session: AsyncSession,
         Project.id.in_({m.project_id for m in rows})))).all())
     hosts = dict((await session.execute(select(Target.id, Target.host).where(
         Target.id.in_({m.target_id for m in rows if m.target_id})))).all())
+    services = {r.id: r for r in (await session.execute(
+        select(Service.id, Service.port, Service.protocol).where(
+            Service.id.in_({m.service_id for m in rows if m.service_id})))).all()}
     starts = {a.session_id: a for a in (await session.execute(
         select(Approval).where(Approval.session_id.in_(threads),
                                Approval.tool_name == core.START_TOOL))).scalars()}
@@ -108,9 +117,13 @@ async def _out(session: AsyncSession,
     out = []
     for m in rows:
         start = starts.get(m.session_id)
+        svc = services.get(m.service_id) if m.service_id else None
         out.append(AgenticSessionOut(
             id=m.id, project_code=codes[m.project_id], thread=m.session_id,
-            target=hosts.get(m.target_id), status=m.status, reason=m.reason,
+            target=hosts.get(m.target_id), service_id=m.service_id,
+            service_port=svc.port if svc else None,
+            service_protocol=svc.protocol if svc else None,
+            status=m.status, reason=m.reason,
             report=m.report, open=m.status in core.OPEN,
             start_decided_by=start.decided_by if start else None,
             start_decided_by_user=(who.get(start.decided_by_user_id)
@@ -168,6 +181,10 @@ async def waiting_approvals(project: str | None = Query(None),
 
 class StartIn(BaseModel):
     host: str
+    #: With `port`, confine the session to that one service rather than the
+    #: whole host. Left out, it is a host-wide session.
+    port: int | None = None
+    protocol: str = "tcp"
 
 
 @router.post("", response_model=AgenticSessionOut, status_code=201)
@@ -175,7 +192,8 @@ async def start(body: StartIn,
                 pr: Project = Depends(require_project("user")),
                 user: User = Depends(get_current_user),
                 session: AsyncSession = Depends(get_session)):
-    """Ask for a session on one host. It waits for approval like any other."""
+    """Ask for a session on one host, or (with `port`) on one service of it.
+    It waits for approval like any other."""
     host = body.host.strip().lower()
     target = (await session.execute(
         select(Target).where(targetshare.in_project(pr.id),
@@ -184,13 +202,25 @@ async def start(body: StartIn,
         .limit(1))).scalars().first()
     if target is None:
         raise HTTPException(404, f"no host {host!r} on {pr.code}")
+    proto = (body.protocol or "tcp").strip().lower()
+    service = None
+    if body.port is not None:
+        service = (await session.execute(
+            select(Service).where(Service.target_id == target.id,
+                                  Service.port == body.port,
+                                  Service.protocol == proto)
+            .limit(1))).scalars().first()
+        if service is None:
+            raise HTTPException(
+                404, f"no {proto} service at {host}:{body.port} on {pr.code}")
     code = pr.code
     try:
-        made = await core.start_by_hand(session, pr, target, user)
+        made = await core.start_by_hand(session, pr, target, user, service=service)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
+    detail = f"session {made} on {host}" + (f":{body.port}/{proto}" if service else "")
     await audit.record(session, "ui", "agentic.start", user=user,
-                       project_code=code, detail=f"session {made} on {host}")
+                       project_code=code, detail=detail)
     await session.commit()
     m = await session.get(AgentMission, made, populate_existing=True)
     return (await _out(session, [m]))[0]
