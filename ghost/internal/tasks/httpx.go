@@ -697,7 +697,7 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 		}
 	}
 	if silent > 0 && stopped == "" {
-		sum += fmt.Sprintf(", %s: %d target(s) httpx returned nothing for", notTestedMark, silent)
+		sum += fmt.Sprintf(", %s: %d target(s) httpx returned nothing for", noIPv6Mark, silent)
 	}
 	if bad > 0 {
 		sum += fmt.Sprintf(", %d result(s) could not be encoded", bad)

@@ -289,6 +289,63 @@ def _launch_stalled(fleet: list[Agent], now: datetime) -> list[Agent]:
     return [a for a in fleet if _is_launch_stalled(a, now)]
 
 
+#: A cloud whose launch failed is left alone for this long, doubling with each
+#: failure in a row, and then tried again. A try can cost money even when it
+#: fails: an instance that never enrolls bills until it is reaped.
+BACKOFF = timedelta(minutes=5)
+BACKOFF_MAX = timedelta(minutes=60)
+
+
+def backoff(failures: int) -> timedelta:
+    # The exponent is bounded too: the count is not.
+    return min(BACKOFF * 2 ** min(max(failures - 1, 0), 10), BACKOFF_MAX)
+
+
+#: How `retired_reason` starts on a launch that never became a Ghost.
+LAUNCH_FAILED = "launch failed: "
+NEVER_ENROLLED = "never enrolled within "
+
+
+def _launch_failed(agent: Agent) -> bool:
+    """A launch that failed before the Ghost ever checked in. Its row is not a
+    Ghost, though its instance may still exist if terminating it failed too."""
+    return agent.last_seen is None and agent.cloud_state == "error"
+
+
+async def launch_hold(session: AsyncSession, account: CloudAccount, project_id: int
+                      ) -> tuple[datetime, str] | None:
+    """(when to try again, why) after launches that failed in a row, or None.
+
+    Read from the rows of the launches, so a restart does not forget it, and by
+    provider, so that replacing the account does not either. A Ghost that
+    enrolled ends the run, and so does a person who fixed or tested the
+    account. One still starting says nothing yet."""
+    since = account.failures_cleared_at
+    rows = (await session.execute(
+        select(Agent).where(
+            func.coalesce(Agent.cloud_provider, "aws") == (account.provider or "aws"),
+            Agent.project_id == project_id, Agent.autoscaled.is_(True),
+            *([] if since is None else [Agent.created_at > since]))
+        .order_by(Agent.id.desc()).limit(50))).scalars()
+    failed: list[Agent] = []
+    for a in rows:
+        if a.last_seen is not None:
+            break
+        if _launch_failed(a) or (a.retired_reason or "").startswith(
+                (LAUNCH_FAILED, NEVER_ENROLLED)):
+            failed.append(a)
+    if not failed:
+        return None
+    # A row is retired by the tick after it failed, so that is about when.
+    # Not while its instance will not go: each retry must not move the time.
+    at = max(a.retired_at or a.created_at for a in failed)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    why = (failed[0].retired_reason or failed[0].cloud_note
+           or "launch failed").removeprefix(LAUNCH_FAILED)
+    return at + backoff(len(failed)), why[:200]
+
+
 # ----------------------------------------------------------- database readings
 async def _remaining_by_kind(session: AsyncSession, project_id: int
                              ) -> dict[str, int]:
@@ -435,6 +492,10 @@ async def _scale_up_one(session: AsyncSession, pr: Project,
             print(f"autoscale: {pr.code}: scale-up refused: {e}")
             return None
         a = agents[0]
+        if a.cloud_state == "error":
+            print(f"autoscale: {pr.code}: {a.name} did not launch in {region}: "
+                  f"{a.cloud_note}")
+            return None                 # `launch_hold` spaces the next try
         print(f"autoscale: {pr.code}: launched {a.name} in {region} "
               f"(eta over {account.autoscale_hours}h)")
         return a
@@ -549,9 +610,27 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
                         now: datetime, summary: dict) -> None:
     min_n = max(1, account.autoscale_min)        # floor is never below 1
     max_n = account.autoscale_max                # None == no limit of its own
+    from . import fleetscale
     for pr in await _projects_for_account(session, account):
         eta = await project_eta_seconds(session, pr.id, now)
+        # "Try now" skips the wait once. Used up here, needed or not.
+        tried = await fleetscale.take_tries(session, pr.id, now,
+                                            account.provider or "aws")
         fleet = await _autoscaled_fleet(session, account, pr.id)
+        # REAP FAILED LAUNCHES before counting anything. Such a row is not a
+        # Ghost: counted as one it would hold the fleet below its floor for
+        # ever. Terminated first where an instance may exist; one that will
+        # not go is no Ghost either, but still counts against the ceiling.
+        leaked = 0
+        for a in [a for a in fleet if _launch_failed(a)]:
+            fleet.remove(a)
+            if await _terminate_dead(
+                    session, a, account,
+                    reason=(LAUNCH_FAILED + (a.cloud_note or "no reason given")
+                            .removeprefix(LAUNCH_FAILED))[:200]):
+                summary["terminated"] += bool(a.cloud_instance_id)
+            else:
+                leaked += 1
         active = [a for a in fleet if a.drain_requested_at is None]
 
         # REAP DEAD GHOSTS first. A Ghost silent past DEAD_AFTER is gone, not
@@ -573,13 +652,13 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
         # the floor as met and never launches a real replacement, while the
         # dead-on-arrival box burns an instance and an Elastic IP. `_is_dead`
         # leaves it alone (it never beat); this is the launch timeout it defers
-        # to. Reaped here, before the sizing decisions, so the floor/SCALE UP
-        # below replaces it this same tick -- the one that mends the pin.
+        # to. Reaped here, before the sizing decisions, so it no longer counts;
+        # SCALE UP replaces it once `launch_hold` allows another try.
         mins = int(ENROLL_DEADLINE.total_seconds() // 60)
         for a in _launch_stalled(fleet, now):
             if await _terminate_dead(
                     session, a, account,
-                    reason=f"never enrolled within {mins} minutes of launch"):
+                    reason=f"{NEVER_ENROLLED}{mins} minutes of launch"):
                 summary["terminated"] += 1
                 fleet.remove(a)
                 if a in active:
@@ -692,7 +771,13 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
         over_cap = max_n is not None and len(active) >= max_n
         want_work = wants_scale_up(eta, account.autoscale_hours) and not over_cap
         if need_floor or want_work:
-            running = await cloudaws._running_count(session, account.id)
+            # Launches that keep failing are spaced out, up to an hour apart.
+            hold = await launch_hold(session, account, pr.id)
+            if hold is not None and hold[0] > now and not tried:
+                print(f"autoscale: {pr.code}: not launching before "
+                      f"{hold[0]:%H:%M} UTC, after a failed launch: {hold[1]}")
+                continue
+            running = await cloudaws._running_count(session, account.id) + leaked
             ceiling = (account.max_instances if max_n is None
                        else min(account.max_instances, max_n))
             if running < ceiling and \

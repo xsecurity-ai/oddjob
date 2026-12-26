@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · **MCP setup and usage** |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -109,7 +109,7 @@ replay_status("ACME", 4211)
 | **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
 | **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` `check_approval` (no tool approves or denies, or turns an approval off) |
-| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `edit_scope_entry` `delete_scope_entries` |
+| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `move_to_collateral` `move_from_collateral` `edit_scope_entry` `delete_scope_entries` |
 | **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` `edit_target` `merge_targets` `delete_targets` `edit_timeline_entry` `delete_timeline_entries` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` `edit_logbook_entry` `delete_logbook_entries` |
@@ -118,13 +118,13 @@ replay_status("ACME", 4211)
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` `reset_finding_severity` `set_finding_secret` `delete_findings` `add_web_page` `edit_web_page` `delete_web_pages` `list_takeovers` `edit_takeover` `add_credential` `edit_credential` `set_target_credentials` `delete_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` `retire_test_account` `delete_test_accounts` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
-| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` `request_poc` `run_poc` `delete_pocs` |
+| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `request_poc` `run_poc` `delete_pocs` `validation_status` `triage_untriaged` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_bulk_preview` `report_bulk_create` `report_bulk_status` `report_lint` `report_save` `report_attach` `reports_guide` `archive_report` `unarchive_report` `restore_report_revision` `delete_reports` `delete_report_file` |
 | **Skills** | `list_skills` `get_skill` `run_skill` `create_skill` `edit_skill` `set_skill_visibility` `delete_skill` |
 | **Working memory** | `read_facts` `record_fact` `edit_fact` `delete_facts` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
 | **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` `delete_software` |
-| **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
+| **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` `record_library_version` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` `resume_import` `discard_held_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` `edit_ghost` `pause_ghost` `resume_ghost` `delete_ghosts` |
 | **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
@@ -133,6 +133,7 @@ replay_status("ACME", 4211)
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
+| **Trash** | `list_trash` `restore_from_trash` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
@@ -162,13 +163,19 @@ a file, use [`scripts/collect_tasks.py`](../scripts/collect_tasks.py).
   the rules of engagement. `callback` opens a listener on the Ghost, and
   `{{callback_url}}` in the request becomes its address. `replay_status` returns
   the first 4,000 characters of the body and says if there was more.
-- **Proofs.** `run_poc_template` records a nuclei template and runs it. A Python
-  or Bash proof waits for a person to approve its text in the UI.
+- **Proofs.** `run_poc` runs a bash or Python proof a person has approved;
+  `poc_status` reads the verdict. No tool approves a script or publishes over a
+  false-positive verdict. A finding a model files is held until validated when
+  a model and a capable Ghost are available (see [Proofs, validation and AI
+  triage](reference.md#proofs-validation-and-ai-triage)).
 - **CVE and exploit lookups** use Oddjob's own copy, so nobody learns what the
   client runs. Read `version_match` before you believe a result, and
   `feed_status` before you believe an empty one.
 - **`get_test_session`** submits a real sign-in. See
   [Test accounts](credentials-recorder.md).
+- **Deletes** of targets, findings and reports go to the project's
+  [trash](trash.md), or are permanent where it keeps none; the preview says which.
+  `restore_from_trash` undoes one. Deleting from the trash is for a person.
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its

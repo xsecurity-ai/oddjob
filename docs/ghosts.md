@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · **Advanced Ghost configuration** · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -158,11 +158,18 @@ Without `--network host`, a container normally has no IPv6.
 |---|---|
 | `NET_RAW`, `NET_ADMIN` | SYN scans, OS detection, masscan |
 | `NET_BIND_SERVICE` | Callback listeners on low ports |
-| `SETUID`, `SETGID` | The jailed terminal, which drops to an unprivileged user |
+| `SETUID`, `SETGID` | The jailed terminal, which drops to an unprivileged user; proof scripts, which each run as a throwaway user |
 
 Without raw sockets, nmap falls back to a connect scan without OS detection, and
 the Ghost is not offered masscan. `ghost check` tells you what a host has. On
 Windows, raw sockets need Npcap.
+
+Proof scripts also need `NET_ADMIN` and a writable `/etc/hosts`: a read-only
+script that runs without approval is confined by iptables to the finding's host
+and port, with capped connections and bytes and no DNS. A Ghost without these
+does not report `script_sandbox`, and findings are published without
+validation. See [what the sandbox does and does
+not do](reference.md#what-the-sandbox-does-and-does-not-do).
 
 ### Which address is which
 

@@ -62,7 +62,7 @@ func TestGuardWithoutIPv6(t *testing.T) {
 			called = true
 			return Result{Status: "done"}
 		}, map[string]any{"targets": []any{target}}, "")
-		if called || res.Status != "failed" || !strings.Contains(res.Error, notTestedMark) || !strings.Contains(res.Error, target) {
+		if called || res.Status != "failed" || !strings.Contains(res.Error, noIPv6Mark) || !strings.Contains(res.Error, target) {
 			t.Errorf("%s: ran=%v %+v", target, called, res)
 		}
 	}
@@ -142,7 +142,7 @@ func TestMasscanSweepsIPv6ItCannot(t *testing.T) {
 		"udp ports":       {"2001:db8::1", "U:53", ""},
 	} {
 		got := sweep6(t.Context(), map[string]any{"extra": a[2]}, []string{a[0]}, a[1], "1000")
-		if !got.untested || !strings.Contains(got.note, notTestedMark) || got.doc != "" {
+		if !got.untested || !strings.Contains(got.note, noIPv6Mark) || got.doc != "" {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}

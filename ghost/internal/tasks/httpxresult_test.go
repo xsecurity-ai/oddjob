@@ -146,7 +146,7 @@ func TestHTTPXTargetForms(t *testing.T) {
 	res := runHTTPX(t.Context(), map[string]any{"fingerprint": false,
 		"targets": []any{srv.URL, "http://%zz/"}}, t.TempDir())
 	if res.Status != "done" || res.Output == "" || !strings.Contains(res.Summary, "not probed: not a usable URL (x1)") ||
-		strings.Contains(res.Summary, notTestedMark) {
+		strings.Contains(res.Summary, noIPv6Mark) {
 		t.Errorf("mixed list: %+v", res)
 	}
 }

@@ -21,7 +21,7 @@
 import { useMemo, useState } from 'react'
 import {
   Alert, Box, Button, Checkbox, Chip, DialogActions, DialogContent,
-  FormControlLabel, MenuItem, Stack, TextField, Typography, alpha,
+  FormControlLabel, MenuItem, Stack, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
@@ -226,6 +226,23 @@ export function WebDiscoveryDialog({ project, onClose, onQueued }: {
                   + 'repeats every one of them against the client.'
                 : `${repeats} of ${tasksOffered} have been run before and `
                   + 'will be run again against the client.'}
+            </Alert>
+          )}
+
+          {!!pending.data?.not_tested?.length && (
+            <Alert severity="info" variant="outlined"
+              sx={{ fontSize: 12, mt: -0.5 }}>
+              {`${pending.data.not_tested.length} URL`
+                + `${pending.data.not_tested.length === 1 ? '' : 's'} could not `
+                + 'be tested by brute force: the site answers a page that does '
+                + 'not exist as it does a real one. Not covered, and not in this '
+                + 'list until 7 days after the run. '}
+              <Tooltip title={<Box sx={{ whiteSpace: 'pre-line' }}>
+                {pending.data.not_tested.slice(0, 20)
+                  .map((r) => `${r.subject}: ${r.reason}`).join('\n')}</Box>}>
+                <Box component="span" tabIndex={0}
+                  sx={{ textDecoration: 'underline dotted' }}>Which, and why</Box>
+              </Tooltip>
             </Alert>
           )}
 

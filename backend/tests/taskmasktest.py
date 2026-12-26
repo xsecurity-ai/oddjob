@@ -212,14 +212,16 @@ for label, stored in (
     check(f"{label}: not shown", "synthetic" not in shown and "abc" not in shown, shown)
 
 # A proof's verdict and reported target are what its task said.
-TPL = ("id: banner\ninfo:\n  name: banner\n  severity: info\n"
-       "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
-       "    matchers:\n      - type: status\n        status:\n          - 200\n")
+TPL = "#!/usr/bin/env bash\nexit 0\n"
 call("/api/ghosts/register", "POST", {**BEAT, "tools": {"nuclei": "3.0.0"}}, key=KEY)
 _, poc = call("/api/pocs?project=MASK", "POST",
               {"host": "app.acme.example", "title": "check", "template": TPL},
               token=admin)
 PID = (poc or {}).get("id")
+# A script runs only once a person has approved its text.
+_, shown = call(f"/api/pocs/{PID}?project=MASK", token=admin)
+call(f"/api/pocs/{PID}/approve?project=MASK", "POST",
+     {"sha256": shown["script_sha256"]}, token=admin)
 st, run = call(f"/api/pocs/{PID}/run?project=MASK", "POST", {}, token=admin)
 call("/api/ghosts/heartbeat", "POST", BEAT, key=KEY)
 _, listed = call("/api/ghosts/tasks?project=MASK", token=admin)

@@ -54,7 +54,8 @@ from typing import Any
 
 import httpx
 
-from . import timeline
+from . import holding, timeline
+from .models import Vuln
 from .targetshare import in_project
 
 log = logging.getLogger("oddjob.slack")
@@ -1476,6 +1477,11 @@ async def announce_finding(session, project, *, severity: str, host: str,
 
 
     """
+    # A candidate is not a finding yet: it is announced when published.
+    if vuln_id is not None:
+        v = await session.get(Vuln, vuln_id, execution_options=holding.SEE)
+        if v is not None and holding.is_held(v):
+            return []
     # One settings read, used for both the gate's site default and the
     # link's base URL.
     cfg: dict = {}

@@ -858,7 +858,7 @@ console.log('\n== the recorder and the TLS state it shows ==')
     enabled: true, note: null, share: 0, cap: null, regions: [], region: 'us-east-1',
     instance_type: 't3.small', own_instance_type: null, account_cap: 10, account_live: 0,
     actual: 0, target: 0, draining: 0, launching: false, by_hand: 0, blocked: null,
-    behind: null, retry_at: null, usd_per_hour: 0.0209, ...over,
+    behind: null, waiting: false, retry_at: null, usd_per_hour: 0.0209, ...over,
   })
   const names = { aws: 'AWS', digitalocean: 'DigitalOcean', gcp: 'Google Cloud', azure: 'Azure' }
   const policy = (list: Partial<AutoscaleCloud>[], over: Partial<AutoscalePolicy> = {}) => ({
@@ -867,11 +867,11 @@ console.log('\n== the recorder and the TLS state it shows ==')
     warning: null, prices: { as_of: '2026-12-26', reference: {}, note: '' }, decisions: [],
     clouds: list.map((c) => cloud({ name: names[c.provider ?? 'aws'], ...c })), ...over,
   }) as AutoscalePolicy
-  const show = (p: AutoscalePolicy, d = draftOf(p)) => renderToString(
+  const show = (p: AutoscalePolicy, d = draftOf(p), onTry?: () => void) => renderToString(
     <QueryClientProvider client={new QueryClient()}>
       <PolicyPanel policy={p} draft={d} dirty={false} site={false} canEdit open busy={false}
         onOpen={() => {}} onChange={() => {}} onReset={() => {}} onSave={() => {}}
-        onDrop={() => {}} />
+        onDrop={() => {}} onTry={onTry} />
     </QueryClientProvider>).replace(/<!-- -->/g, '')
   const sliders = (m: string) => m.split('role="slider"').length - 1
 
@@ -898,6 +898,14 @@ console.log('\n== the recorder and the TLS state it shows ==')
   check('a cloud that is behind says why', show(policy([
     { provider: 'aws', share: 100, actual: 0, target: 1, behind: 'no address room' }]))
     .includes('Behind: no address room'))
+
+  const held = policy([{ provider: 'aws', share: 100, blocked: 'backing off', waiting: true,
+    retry_at: '2026-12-26T12:00:00Z' }])
+  check('a cloud that waits after a failure can be tried now',
+    show(held, draftOf(held), () => {}).includes('aria-label="Try AWS now"'))
+  check('...but not by somebody who may not, or a cloud that is only full',
+    !show(held).includes('Try now') && !show(policy([{ provider: 'aws', share: 100,
+      blocked: 'no address room' }]), undefined, () => {}).includes('Try now'))
 
   const added = policy([{ provider: 'aws', share: 100 },
     { provider: 'digitalocean', enabled: false, note: 'available, not enabled' }])

@@ -10,12 +10,12 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/OJ/gobuster/v3/gobusterdir"
 	"github.com/OJ/gobuster/v3/libgobuster"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
@@ -187,146 +187,106 @@ func runGobuster(ctx context.Context, args map[string]any, workDir string) Resul
 		return failed("%v", err)
 	}
 
-	global := &libgobuster.Options{
-		Threads:    intArg(args, "threads", 10),
-		Wordlist:   list,
-		NoProgress: true,
-		Quiet:      true,
-		Delay:      time.Duration(intArg(args, "delay_ms", 0)) * time.Millisecond,
-	}
 	parsed, err := neturl.Parse(url)
 	if err != nil || parsed.Host == "" {
 		return failed("%q is not a usable url", url)
 	}
-	ua := userAgent(args)
-	// Set through the embedded structs by name rather than as promoted
-	// fields: promoted fields in a struct literal need go1.27 and this
-	// module is go1.26.
-	// Started from the library's own initialiser, which allocates the
-	// parsed Sets. Building the struct literally leaves them nil and
-	// gobuster refuses with "StatusCodes and StatusCodesBlacklist are
-	// both not set" -- it checks the SET, not the string.
-	dirOpts := gobusterdir.NewOptions()
-	*dirOpts = gobusterdir.OptionsDir{
-		StatusCodesParsed:          dirOpts.StatusCodesParsed,
-		StatusCodesBlacklistParsed: dirOpts.StatusCodesBlacklistParsed,
-		ExtensionsParsed:           dirOpts.ExtensionsParsed,
-		ExcludeLengthParsed:        dirOpts.ExcludeLengthParsed,
-		HTTPOptions: libgobuster.HTTPOptions{
-			BasicHTTPOptions: libgobuster.BasicHTTPOptions{
-				UserAgent: ua,
-				Timeout:   time.Duration(intArg(args, "timeout_s", 10)) * time.Second,
-				// A client's estate, not a lab. Certificates inside an
-				// internal network are routinely self-signed or expired,
-				// and refusing them means discovering nothing on the
-				// hosts most worth looking at.
-				NoTLSValidation: true,
-			},
-			URL:            parsed,
-			FollowRedirect: true,
-			Method:         http.MethodGet,
-			// Authenticated discovery, when the task carries credentials.
-			// Empty strings leave gobuster's own defaults alone.
-			Username: str(args, "username"),
-			Password: str(args, "password"),
-			Cookies:  str(args, "cookies"),
-		},
-		Extensions: str(args, "extensions"),
-		// Everything except 404. A blacklist rather than an allowlist
-		// because the interesting answers are the unexpected ones: a 401
-		// or a 403 on /admin says it exists, and gobuster's own default
-		// allowlist of 200,204,301,302,307 hides exactly those.
-		StatusCodesBlacklist: "404",
-	}
-	black, err := libgobuster.ParseCommaSeparatedInt(dirOpts.StatusCodesBlacklist)
-	if err != nil {
-		return failed("status blacklist: %v", err)
-	}
-	dirOpts.StatusCodesBlacklistParsed = black
-	if dirOpts.Extensions != "" {
-		ext, err := libgobuster.ParseExtensions(dirOpts.Extensions)
-		if err != nil {
-			return failed("extensions: %v", err)
-		}
-		dirOpts.ExtensionsParsed = ext
-	}
-
-	logger := libgobuster.NewLogger(false)
-	plugin, err := gobusterdir.New(global, dirOpts, logger)
-	if err != nil {
-		return failed("gobuster setup: %v", err)
-	}
-	g, err := libgobuster.NewGobuster(global, plugin, logger)
-	if err != nil {
-		return failed("gobuster setup: %v", err)
-	}
-
-	// Drained in the background. The channels are unbuffered, so a
-	// reader that is not running blocks the scan rather than merely
-	// losing output.
-	// Structured, not the formatted line. `ResultToString` renders
-	// "/admin (Status: 200) [Size: 1234]" and that is what used to be
-	// stored -- the status and the size were present, as prose, in a
-	// text blob nothing could query. The Web view's Status column was
-	// empty for every path content discovery found, and "show me the
-	// 403s" was not a question the inventory could answer.
-	found := make(chan gobusterdir.Result, 256)
-	errs := make(chan string, 64)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case r, ok := <-g.Progress.ResultChan:
-				if !ok {
-					return
-				}
-				if res, ok2 := r.(gobusterdir.Result); ok2 {
-					select {
-					case found <- res:
-					default: // full: the summary is a count, not a log
-					}
-				}
-			case e, ok := <-g.Progress.ErrorChan:
-				if !ok {
-					return
-				}
-				select {
-				case errs <- e.Error():
-				default:
-				}
-			case <-g.Progress.MessageChan:
-				// Progress chatter. Drained so it cannot block.
-			case <-ctx.Done():
-				return
+	extensions := extensionList(args)
+	cl := siteClient(args, true)
+	delay := time.Duration(intArg(args, "delay_ms", 0)) * time.Millisecond
+	threads := intArg(args, "threads", 10)
+	g := &guard{
+		// Everything except 404. The interesting answers are the unexpected
+		// ones: a 401 or a 403 on /admin says it exists, and gobuster's own
+		// default list of 200,204,301,302,307 hides exactly those.
+		absent:  func(status int) bool { return status == http.StatusNotFound },
+		delay:   delay,
+		threads: threads,
+		fetch: func(ctx context.Context, name string) (*answer, error) {
+			name = strings.TrimPrefix(name, "/")
+			u := *parsed
+			u.Path = strings.TrimSuffix(u.Path, "/") + "/" + name
+			a, err := ask(ctx, cl, args, u, "")
+			if err != nil {
+				return nil, err
 			}
-		}
-	}()
+			a.name, a.full, a.stem = name, name, stemOf(name)
+			return a, nil
+		},
+	}
 
-	runErr := g.Run(ctx)
-	// Run closes ResultChan itself on the way out. Closing it here as
-	// well panics with "close of closed channel" -- which the live
-	// test caught and no amount of reading the signature would have.
-	// The drain goroutine exits on that close; `done` is how we know
-	// it has finished writing before the slices are read.
-	<-done
-	close(found)
-	close(errs)
+	which := list
+	kind := map[bool]string{true: "built-in", false: "host"}[builtin]
+	if builtin {
+		which = "built-in (SecLists common.txt)"
+	}
+	// `found` stays: it is the shape the summary and any older reader
+	// expect, and dropping it would strand results already delivered.
+	out := map[string]any{"url": url, "wordlist": which,
+		"found": []string{}, "hits": []hit{}}
+	notTested := func(why string) Result {
+		out["not_found_filter"] = g.report()
+		out["not_tested"] = why
+		return Result{Status: "done", Output: recon.JSON(out),
+			Summary: "gobuster: " + url + " could not be tested",
+			Error:   notTestedMark + why}
+	}
 
-	paths := make([]string, 0, len(found))
-	hits := make([]hit, 0, len(found))
-	for r := range found {
-		p := strings.TrimSpace(r.Path)
+	root, err := g.probe(ctx, "")
+	if err != nil {
+		return failed("gobuster: unable to connect to %s: %v", url, plainError(err))
+	}
+	forms := []string{"/"}
+	sample := extensions
+	if len(sample) == 0 {
+		sample = commonExtensions(list, 3)
+	}
+	for _, e := range sample[:min(maxExtensions, len(sample))] {
+		forms = append(forms, "."+e)
+	}
+	why, err := g.calibrate(ctx, forms)
+	if err != nil {
+		return failed("gobuster: %v", plainError(err))
+	}
+	if why != "" {
+		return notTested(why)
+	}
+	// The front page answering as a nonexistent one does is ordinary for a
+	// single-page app or an API, whose other paths still differ. It settles
+	// the matter only for the answers no path is served behind.
+	var blank *missRule
+	if !g.absent(root.status) {
+		blank = g.known(root)
+	}
+	if blank != nil && refusesAll(root) {
+		return notTested(fmt.Sprintf("every path, the front page included, "+
+			"gets the same answer (%s)", blank))
+	}
+
+	total, stderr, runErr := (&sweep{name: "directory enumeration",
+		extensions: extensions, guard: g}).run(ctx, &libgobuster.Options{
+		Threads: threads, Wordlist: list, NoProgress: true, Quiet: true,
+		Delay: delay})
+	if blank != nil && runErr == nil && ctx.Err() == nil && g.stopped == nil &&
+		g.filtered > 0 && g.filtered == g.answered {
+		return notTested(fmt.Sprintf("all %d paths tried, and the front page, "+
+			"got the same answer as one that does not exist (%s)",
+			g.answered, blank))
+	}
+
+	// Structured, not gobuster's formatted line: "show me the 403s" has to be
+	// a question the inventory can answer.
+	paths := make([]string, 0, len(g.hits))
+	hits := make([]hit, 0, len(g.hits))
+	for _, r := range g.hits {
+		p := strings.TrimSpace(r.name)
 		if p == "" {
 			continue
 		}
-		h := hit{Path: p, Status: r.StatusCode, Size: r.Size, Method: "GET"}
-		if r.Header != nil {
-			h.Server = r.Header.Get("Server")
-			h.ContentType = r.Header.Get("Content-Type")
-			h.Redirect = r.Header.Get("Location")
-		}
-		hits = append(hits, h)
+		hits = append(hits, hit{Path: p, Status: r.status, Size: r.size,
+			Method: "GET", Server: r.header.Get("Server"),
+			ContentType: r.header.Get("Content-Type"),
+			Redirect:    r.header.Get("Location")})
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
@@ -336,33 +296,64 @@ func runGobuster(ctx context.Context, args map[string]any, workDir string) Resul
 	// packet pane has an exchange to draw. gobuster reports the status
 	// and size but never the bytes; without this the row's packet is
 	// empty. Bounded by `capture_limit` so a catch-all host answering
-	// every word cannot turn one task into thousands of requests.
-	captureHits(ctx, hits, parsed, args)
-	var stderr []string
-	for s := range errs {
-		stderr = append(stderr, s)
+	// every word cannot turn one task into thousands of requests. Not
+	// after an early stop: the site now answers everything alike, so what
+	// it would send back is not what was found.
+	if g.stopped == nil {
+		captureHits(ctx, hits, parsed, args)
 	}
 
 	if runErr != nil && len(paths) == 0 {
 		return failed("gobuster: %v", runErr)
 	}
 
-	which := list
-	kind := map[bool]string{true: "built-in", false: "host"}[builtin]
-	if builtin {
-		which = "built-in (SecLists common.txt)"
+	out["found"], out["hits"] = paths, hits
+	if len(g.rules) > 0 || g.stopped != nil {
+		out["not_found_filter"] = g.report()
 	}
-	return Result{
+	res := Result{
 		Status: "done",
-		Output: recon.JSON(map[string]any{
-			// `found` stays: it is the shape the summary and any
-			// older reader expect, and dropping it would strand
-			// results already delivered under it.
-			"url": url, "wordlist": which, "found": paths, "hits": hits}),
 		Stderr: tail(strings.Join(stderr, "\n"), 4000),
-		Summary: fmt.Sprintf("gobuster: %d path(s) on %s, %s wordlist",
-			len(paths), url, kind),
+		Summary: fmt.Sprintf("gobuster: %d path(s) on %s, %s wordlist%s",
+			len(paths), url, kind, g.left()),
 	}
+	if g.stopped != nil {
+		res.Error = g.partly(total, len(paths), "paths")
+		out["stopped_early"] = res.Error
+	}
+	res.Output = recon.JSON(out)
+	return res
+}
+
+// refusesAll says this answer means no path at all is served here: another
+// host does it, a password comes first, or the server is not coping.
+func refusesAll(a *answer) bool {
+	return a.target != "" && !a.followed || a.status >= 500 ||
+		a.status == http.StatusUnauthorized ||
+		a.status == http.StatusTooManyRequests
+}
+
+// stemOf is a path without its extension or trailing slash, which is how a
+// page often names what it could not find.
+func stemOf(name string) string {
+	name = strings.TrimSuffix(name, "/")
+	if i := strings.LastIndexByte(name, '.'); i > strings.LastIndexByte(name, '/')+1 {
+		return name[:i]
+	}
+	return name
+}
+
+// extensionList reads the task's extensions in the order given, which is the
+// order they are sampled in.
+func extensionList(args map[string]any) []string {
+	var out []string
+	for _, e := range strings.Split(str(args, "extensions"), ",") {
+		e = strings.TrimPrefix(strings.TrimSpace(e), ".")
+		if e != "" && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // hit is one path content discovery found, and what the server said
@@ -481,9 +472,8 @@ func captureHits(ctx context.Context, hits []hit, parsed *neturl.URL, args map[s
 		raw := rawRequest(method, host, port, scheme, hits[i].Path, ua, cookies, user, pass)
 		_, body, _, err := sendRaw(ctx, rawDest{
 			host: host, port: port, tls: scheme == "https", sni: host,
-			// Off on purpose, as above; the whole engagement's tooling
-			// talks to self-signed certificates.
-			verify:  false,
+			// Off unless the task asks; see sweepTransport.
+			verify:  boolArg(args, "verify_tls", false),
 			timeout: timeout, cap: gobusterRespCap,
 		}, raw)
 		if err != nil {

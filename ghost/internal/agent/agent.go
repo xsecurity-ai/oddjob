@@ -150,6 +150,12 @@ type Agent struct {
 }
 
 func New(cfg *config.Config) *Agent {
+	// Proof scripts run as another user on this box: close the work
+	// directory (identity, spool) to them. Root only, which is when they
+	// do; a developer's own directory is left as it is.
+	if os.Geteuid() == 0 {
+		_ = os.Chmod(cfg.WorkDir, 0o700) // #nosec G302 -- a directory needs x
+	}
 	// A spool that cannot be opened is not fatal: an agent that still
 	// runs scans and reports them live is far better than one that
 	// refuses to start. What is lost is the crash-safety, so it is
@@ -365,7 +371,7 @@ func (a *Agent) Register(ctx context.Context) error {
 			Version:      config.Version,
 			Hostname:     host,
 			Privileged:   priv,
-			Tools:        tools.Installed(ctx),
+			Tools:        capabilities(ctx),
 			MissingTools: missing,
 			RunnerKinds:  tasks.Kinds(),
 			CallInURL:    a.cfg.Advertise,
@@ -2003,6 +2009,16 @@ func toInstallReports(in []retire.Entry) []tools.InstallReport {
 		out = append(out, tools.InstallReport{
 			Tool: e.Tool, Action: e.Action, Version: e.Version,
 			Via: e.Via, Pkg: e.Pkg, Path: e.Path})
+	}
+	return out
+}
+
+// capabilities is what this agent reports it has: the installed tools, and
+// whether it can cage a proof script nobody has read.
+func capabilities(ctx context.Context) map[string]string {
+	out := tools.Installed(ctx)
+	if v, ok := tasks.Sandbox(ctx); ok {
+		out[tasks.SandboxCapability] = v
 	}
 	return out
 }

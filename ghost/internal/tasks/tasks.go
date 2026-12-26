@@ -1264,7 +1264,7 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	if v := ipv6State.Load(); len(both) > 0 && (v == nil || v.OK) {
 		// Without working IPv6 the guard in ipv6.go has said it already.
 		sum += fmt.Sprintf(" — %s: the IPv6 side of %d name(s), scanned over IPv4 only; "+
-			"scan their IPv6 addresses to cover it: %s", notTestedMark, len(both), someOf(both))
+			"scan their IPv6 addresses to cover it: %s", noIPv6Mark, len(both), someOf(both))
 	}
 	if !priv {
 		sum += " — unprivileged, connect scan: " + advice

@@ -5,7 +5,7 @@
 somebody turns it on.
 
 Revision ID: c40e7d2b9a16
-Revises: b21f21e08e03
+Revises: c70151ec0eb1
 """
 from collections.abc import Sequence
 
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c40e7d2b9a16"
-down_revision: str | Sequence[str] | None = "b21f21e08e03"
+down_revision: str | Sequence[str] | None = "c70151ec0eb1"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

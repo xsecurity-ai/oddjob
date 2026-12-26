@@ -88,6 +88,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .cooperate import Slicer
 from .db import SessionLocal, release
 from .models import (
@@ -421,7 +422,8 @@ async def _match(session: AsyncSession, project_id: int) -> dict:
                 select(Vuln, VersionMatch)
                 .outerjoin(VersionMatch, VersionMatch.vuln_id == Vuln.id)
                 .where(Vuln.target_id.in_(chunk),
-                       Vuln.external_id.like(f"{PREFIX}%")))).all():
+                       Vuln.external_id.like(f"{PREFIX}%"))
+                .execution_options(**holding.SEE))).all():
             ours[(v.target_id, v.external_id)] = (v, st)
         for vid, tid, title, eid, scanner in (await session.execute(
                 select(Vuln.id, Vuln.target_id, Vuln.title, Vuln.external_id, Vuln.scanner)
@@ -430,7 +432,8 @@ async def _match(session: AsyncSession, project_id: int) -> dict:
                            ~Vuln.external_id.like(f"{PREFIX}%")),
                        or_(Vuln.title.ilike("%cve-%"),
                            Vuln.external_id.ilike("%cve-%")))
-                .order_by(Vuln.id))).all():
+                .order_by(Vuln.id)
+                .execution_options(**holding.SEE))).all():
             await slicer.tick()
             for c in cves_named(title, eid):
                 others.setdefault((tid, c), (vid, scanner))
@@ -577,7 +580,8 @@ async def adopt(session: AsyncSession, target_id: int, title: str | None,
         .where(Vuln.target_id == target_id, VersionMatch.cve_id.in_(sorted(cves)),
                VersionMatch.adopted_by.is_(None),
                Vuln.external_id.like(f"{PREFIX}%"))
-        .order_by((Vuln.status != "open"), Vuln.id).limit(1))).first()
+        .order_by((Vuln.status != "open"), Vuln.id).limit(1)
+        .execution_options(**holding.SEE))).first()
     if row is None:
         return None
     v, st = row
@@ -651,7 +655,8 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
                    (VersionMatch.confirm_state == "no_match")
                    & (VersionMatch.confirm_at < now - RECHECK_AFTER),
                    (VersionMatch.confirm_state == "untested")
-                   & (VersionMatch.confirm_at < now - RETRY_UNTESTED))))).all()
+                   & (VersionMatch.confirm_at < now - RETRY_UNTESTED)))
+        .execution_options(**holding.SEE))).all()
     if not rows:
         return out
 
@@ -673,7 +678,8 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
                 st.confirm_state = "no_template"
                 st.confirm_at = now
                 st.confirm_detail = None
-                v = await session.get(Vuln, st.vuln_id)
+                v = await session.get(Vuln, st.vuln_id,
+                                      execution_options=holding.SEE)
                 if v is not None:
                     v.description = _replace_confirm(v.description, st)
             out["no_template"] += 1
@@ -696,7 +702,8 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
                 if st.confirm_state != "refused":
                     st.confirm_state, st.confirm_at = "refused", now
                     st.confirm_detail = "the endpoint is outside the project's scope"
-                    v = await session.get(Vuln, st.vuln_id)
+                    v = await session.get(Vuln, st.vuln_id,
+                                      execution_options=holding.SEE)
                     if v is not None:
                         v.description = _replace_confirm(v.description, st)
             out["refused"] += len(sts)
@@ -721,7 +728,8 @@ async def queue_confirms(session: AsyncSession, project_id: int) -> dict:
             if st.cve_id in ids:
                 st.confirm_state, st.confirm_task_id = "queued", t.id
                 st.confirm_at, st.confirm_detail = now, None
-                v = await session.get(Vuln, st.vuln_id)
+                v = await session.get(Vuln, st.vuln_id,
+                                      execution_options=holding.SEE)
                 if v is not None:
                     v.description = _replace_confirm(v.description, st)
                 out["queued_findings"] += 1
@@ -752,7 +760,8 @@ async def on_confirm_result(session: AsyncSession, task: AgentTask) -> int:
     for st in sts:
         st.confirm_state = "no_match" if task.status == "done" else "untested"
         st.confirm_at = now
-        v = await session.get(Vuln, st.vuln_id)
+        v = await session.get(Vuln, st.vuln_id,
+                                      execution_options=holding.SEE)
         if v is not None and not st.adopted_by:
             v.description = _replace_confirm(v.description, st)
     if sts:

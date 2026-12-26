@@ -21,8 +21,8 @@ import (
 // taken out before the tool starts and named as NOT TESTED, and a task
 // with nothing else left fails instead of finishing clean.
 
-// notTestedMark is what the server and a reader look for.
-const notTestedMark = "NOT TESTED"
+// noIPv6Mark is what the server and a reader look for.
+const noIPv6Mark = "NOT TESTED"
 
 var ipv6State atomic.Pointer[recon.IPv6]
 
@@ -202,7 +202,7 @@ func guardIPv6(ctx context.Context, kind string, args map[string]any) (string, *
 	}
 	if kept == 0 {
 		r := failed("%s: %s over IPv6: %s. Nothing is known about: %s",
-			kind, notTestedMark, why, someOf(dropped))
+			kind, noIPv6Mark, why, someOf(dropped))
 		return "", &r
 	}
 	var bits []string
@@ -213,7 +213,7 @@ func guardIPv6(ctx context.Context, kind string, args map[string]any) (string, *
 		bits = append(bits, fmt.Sprintf("the IPv6 side of %d name(s), tested over IPv4 only: %s",
 			len(partial), someOf(partial)))
 	}
-	note := notTestedMark + ": " + strings.Join(bits, "; ") + " — " + why
+	note := noIPv6Mark + ": " + strings.Join(bits, "; ") + " — " + why
 	if skipped > 0 {
 		note += fmt.Sprintf("; %d more name(s) were not checked for IPv6", skipped)
 	}

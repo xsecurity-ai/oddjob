@@ -6,11 +6,11 @@ The exit contract is `Poc.exit_code`, which predates all of this:
     1  not reproduced    it ran and matched nothing: fixed, or moved
     2  could not test    no answer, so this proves nothing either way
 
-**One and two are the distinction the feature turns on.** A template
-that could not reach the host also matches nothing, and reporting
+**One and two are the distinction the feature turns on.** A script
+that could not reach the host also finds nothing, and reporting
 that as "fixed" would close a live finding on the strength of a
 network error. The runner establishes reachability separately for
-exactly this reason -- nuclei exits 0 when it cannot connect -- and
+exactly this reason, and
 this module must not undo that by treating a missing verdict as a
 clean one.
 
@@ -26,7 +26,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Poc
+from . import holding
+from .models import Poc, Vuln
 
 #: What each exit code means, in the words the UI shows.
 VERDICTS = {
@@ -99,7 +100,7 @@ async def apply_result(session: AsyncSession, poc_id: int,
     An unreadable verdict is recorded as "could not test", which is
     the honest reading of it.
     """
-    poc = await session.get(Poc, poc_id)
+    poc = await session.get(Poc, poc_id, execution_options=holding.SEE)
     if poc is None:
         return None
     try:
@@ -138,6 +139,18 @@ async def apply_result(session: AsyncSession, poc_id: int,
     # today" and "this is fixed" are different claims.
     poc.status = {0: "confirmed", 1: "not_reproduced",
                   2: "unconfirmed"}[code]
+
+    # A finding published because it could not be checked, and now
+    # reproduced, has been validated. Only ever upwards: a later failure to
+    # reproduce changes nothing about a published finding.
+    if code == 0 and poc.vuln_id and not poc.held:
+        v = await session.get(Vuln, poc.vuln_id)
+        if v is not None and v.validation_state in (holding.COULD_NOT,
+                                                    holding.NOT_VALIDATED):
+            v.validation_state = holding.VALIDATED
+            v.validation_reason = None
+            v.validation_evidence = poc.verdict
+            v.validation_finished_at = datetime.now(UTC)
 
     # The log book: one entry per RUN (keyed on the task that ran it),
     # because a proof run is exactly the kind of attempt the next person

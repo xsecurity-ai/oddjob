@@ -89,19 +89,7 @@ OLDER_THAN = 1.0
 
 REMEDIATION = ("Upgrade the affected component to a supported release and "
                "restrict access to the interface to the management network.")
-TEMPLATE = """id: poc-worker-tx
-info:
-  name: Worker transaction test
-  severity: high
-http:
-  - method: GET
-    path:
-      - "{{BaseURL}}/admin"
-    matchers:
-      - type: status
-        status:
-          - 200
-"""
+TEMPLATE = "#!/usr/bin/env bash\ncurl -s \"$POC_URL/admin\" || exit 2\nexit 0\n"
 
 
 def fake_model(text: str):
@@ -216,7 +204,7 @@ async def main():
         pocs = (await s.execute(select(Poc).where(
             Poc.vuln_id == prove))).scalars().all()
         check("one proof is stored, with the template",
-              len(pocs) == 1 and pocs[0].template == TEMPLATE.strip(),
+              len(pocs) == 1 and pocs[0].template == TEMPLATE,
               [p.template for p in pocs])
         tasks = (await s.execute(select(AgentTask).where(
             AgentTask.kind == "poc"))).scalars().all()
@@ -230,8 +218,9 @@ async def main():
     def prove_by_hand(con):
         tid = con.execute("SELECT target_id FROM vulns WHERE id = %s",
                           (other,)).fetchone()[0]
-        con.execute("INSERT INTO pocs (target_id, vuln_id, title, status, created_at, updated_at) "
-                    "VALUES (%s, %s, 'by hand', 'unconfirmed', now(), now())", (tid, other))
+        con.execute("INSERT INTO pocs (target_id, vuln_id, title, status, language, "
+                    "created_at, updated_at) "
+                    "VALUES (%s, %s, 'by hand', 'unconfirmed', 'bash', now(), now())", (tid, other))
 
     outcome, leaked, _ = await during(pocworker._one(pid, sev), prove_by_hand)
     check("the iteration reports skipped", outcome == "skipped", outcome)

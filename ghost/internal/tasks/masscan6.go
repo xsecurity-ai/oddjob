@@ -30,7 +30,7 @@ func sweep6(ctx context.Context, args map[string]any, addrs []string, ports, rat
 	none := func(why string) v6Sweep {
 		return v6Sweep{untested: true, note: fmt.Sprintf(
 			"; %s: %d IPv6 target(s), their ports are unknown: %s: %s",
-			notTestedMark, len(addrs), why, someOf(addrs))}
+			noIPv6Mark, len(addrs), why, someOf(addrs))}
 	}
 	for _, a := range extraArgs(args) {
 		// An exclusion only masscan would read. Scanning past it is not
@@ -61,7 +61,7 @@ func sweep6(ctx context.Context, args map[string]any, addrs []string, ports, rat
 			names[i] = a.String()
 		}
 		out.note += fmt.Sprintf("; %s: %d IPv6 address(es), their ports are unknown: %s",
-			notTestedMark, len(names), someOf(names))
+			noIPv6Mark, len(names), someOf(names))
 	}
 	if res.Unsent > 0 {
 		out.note += fmt.Sprintf("; %d IPv6 probe(s) could not be sent, those ports are unknown", res.Unsent)
