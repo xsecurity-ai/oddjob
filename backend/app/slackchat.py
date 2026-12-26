@@ -1266,11 +1266,24 @@ async def report_thread(inc: Incoming, bot_token: str, cfg: dict) -> str | None:
             # The channel's project is final: a link to another project's
             # report is never followed.
             return None
-        from .slack import stored_off
-        project_id = authz.project.id
-        answer = await report_thread_reply(session, authz, link.report_id, inc.text,
-                                           cfg.get("site.base_url"))
-        return None if await stored_off(session, project_id) else answer
+        from .slack import owns_channel, stored_off
+        from .slackcmd import NOT_OURS, no_file, send_report_file
+        if not await owns_channel(session, authz.project, bot_token, inc.channel):
+            return NOT_OURS
+        project, user_id, before = authz.project, authz.user.id, report.revision
+        project_id, report_id = project.id, link.report_id
+        only_file = strip_mentions(inc.text).lower().strip(" .!`*_") == "file"
+        answer = (f"Revision {before}" if only_file else await report_thread_reply(
+            session, authz, report_id, inc.text, cfg.get("site.base_url")))
+        await session.refresh(report)
+        if only_file or report.revision > before:
+            why = await send_report_file(
+                session, project, user_id, report_id, bot_token=bot_token,
+                channel=inc.channel, thread=inc.thread_ts,
+                comment=sanitise_outgoing(answer))
+            answer = "" if why is None else answer + no_file(why)
+        # Said nowhere, rather than None: that would ask the agent instead.
+        return "" if await stored_off(session, project_id) else answer
 
 
 async def on_event(event: dict, bot_token: str, bot_user_id: str | None,
