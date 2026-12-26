@@ -1762,8 +1762,6 @@ NEVER_EXPOSED = {
                          "agent-initiated starts and intents are a follow-up "
                          "routed through the feat-03 gate, so there is nothing "
                          "to reach yet",
-    "/repositories": "the tools for source code repositories, and which models "
-                     "may read source, come in the pull request after this one",
 }
 
 _mcp_text = (_pathlib.Path(__file__).resolve().parents[1] / "oddjob_mcp.py").read_text()
