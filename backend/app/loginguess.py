@@ -154,11 +154,11 @@ _PAIR = re.compile(
     r"""["']?([A-Za-z_][\w.$:\[\]-]{0,80})["']?[ \t]*[:=][ \t]*"""
     r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^"'&;,\s<>}\])]*))""")
 _XML = re.compile(r"<(?:\w+:)?(\w{1,80})(?:\s[^<>]*)?>([^<>]*)</")
-_PART = re.compile(r"""(?i)name="([^"\r\n]+)"[^\n]*\n(?:[^\n]+\n)*\n([^\n]*)""")
+_PART = re.compile(r'(?i)\bname="([^"\r\n]{1,80})"')
 _BASIC = re.compile(
     r"(?im)\b(?:proxy-)?authorization[\"']?[ \t]*[:=][ \t]*[\"']?basic[ \t]+"
     r"([A-Za-z0-9+/=_-]*)")
-_USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s@:]+:[^/\s@]*@")
+_USERINFO = re.compile(r"://[^/\s@:]{1,256}:[^/\s@]{0,256}@")
 #: Command line tools whose purpose is guessing, and the usual lists.
 _TOOLS = re.compile(
     r"(?i)\b(?:hydra|medusa|ncrack|patator|crowbar|crackmapexec|netexec|nxc|"
@@ -186,7 +186,7 @@ def _pairs(body: str):
     """(name, value) for whatever shape the login was written in."""
     try:
         doc = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         doc = None
     if isinstance(doc, (dict, list)):
         for name, value in _json_leaves(doc):
@@ -195,8 +195,11 @@ def _pairs(body: str):
                 yield from ((m[1], m[2] or m[3] or m[4] or "")
                             for m in _PAIR.finditer(value))
         return
-    for m in _PART.finditer(body):
-        yield m[1], m[2]
+    # A multipart field: its name, then a blank line, then its value.
+    blocks = body.split("\n\n")
+    for head, value in zip(blocks, blocks[1:], strict=False):
+        if named := _PART.findall(head):
+            yield named[-1], value.split("\n", 1)[0]
     for m in _XML.finditer(body):
         yield m[1], m[2]
     for chunk in body.split("&"):
@@ -317,8 +320,9 @@ async def replay_refusal(session: AsyncSession, project_id: int, host: str,
 
 
 _SCRIPT_LOGIN = re.compile(
-    r"(?i)authorization[\"']?\s*[:,\]=]+\s*[bf]?[\"']*\s*basic|basicauth|\bauth\s*=\s*\("
-    r"|\bcurl\b[^\n]*\s(?:-[a-z]*u|--user|--digest|--ntlm)\b")
+    r"(?i)authorization[\"'\]]{0,2}[ ]{0,4}[:,=][ ]{0,4}[bf]?[\"']{0,3}[ ]{0,4}basic"
+    r"|basicauth|\bauth[ ]{0,4}=[ ]{0,4}\("
+    r"|\bcurl\b[^\n]{0,400}?\s(?:-[a-z]{0,8}u|--user|--digest|--ntlm)\b")
 
 
 def in_script(script: str) -> bool:

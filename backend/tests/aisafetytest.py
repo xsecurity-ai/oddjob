@@ -12,12 +12,14 @@ Synthetic only: *.acme.example, *.other.example, documentation addresses.
 """
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import json
 import os
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -672,6 +674,19 @@ async def guessing():
               "curl -s -u admin:admin $POC_URL", "requests.get(u, auth=('a', 'b'))",
               "h = {'Authorization': 'Basic ' + x}")))
           and not loginguess.in_script("curl -s $POC_URL | grep -q hydrated"))
+    began = time.monotonic()
+    for piece in ('name="!"', "a", "a-", "a+", "<a ", "a=", "a: ", "curl ", "--",
+                  "authorization ", "authorization: ", "://a:", "\n", "POST / HTTP/1\n",
+                  "[", '{"a":', "(", "not "):
+        text = piece * (120_000 // len(piece))
+        loginguess.attempts(f"POST /l HTTP/1.1\r\n\r\n{text}")
+        loginguess.in_script(text)
+        with gate.active(context()):
+            for kind in ("nmap", "nuclei", "httpx", "shell"):
+                with contextlib.suppress(loginguess.LoginGuess):
+                    loginguess.task_args(kind, {"extra": text, "cmd": text})
+    took = time.monotonic() - began
+    check("no text is slow to check", took < 30, took)
     from app.agent import missionctx as ctx
     check("a session's nuclei runs leave the same templates out",
           all(t in ctx.SESSION_NUCLEI_EXTRA for t in loginguess.NUCLEI_TAGS)
