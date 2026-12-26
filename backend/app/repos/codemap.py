@@ -123,7 +123,8 @@ def _spec(path: str, body: str) -> str | None:
         if re.search(r"""^\s{0,8}["']?(openapi|swagger)["']?\s{0,4}:\s{0,4}["']?[23]\.""",
                      head, re.M) or re.search(r"""\{\s{0,8}"(openapi|swagger)"\s{0,4}:""", head):
             return "OpenAPI"
-        if '"_postman_id"' in head or "schema.getpostman.com" in head:
+        if '"_postman_id"' in head or re.search(
+                r""""schema"\s{0,4}:\s{0,4}"https://schema\.getpostman\.com/""", head):
             return "Postman"
         if re.search(r"""^\s{0,4}["']?asyncapi["']?\s{0,4}:""", head, re.M):
             return "AsyncAPI"

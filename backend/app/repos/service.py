@@ -107,7 +107,7 @@ async def refusal(session: AsyncSession, project: Project,
     try:
         loc = urls.parse(repo.url, repo.access)
     except urls.BadLocation as e:
-        return str(e)
+        return e.sentence
     st = await standing(session, project, loc)
     if st.ok or (st.confirmable and repo.authorized_basis == "confirmed"):
         return None
