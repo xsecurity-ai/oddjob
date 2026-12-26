@@ -987,6 +987,39 @@ async def many(http, admin):
           and await count(Vuln, Vuln.target_id == tid) == 200, r["failed"][:2])
 
 
+async def held(http, admin):
+    """A finding still waiting to be validated goes and comes back waiting."""
+    print("\n== a held finding ==")
+    await http("POST", "/api/projects", admin, {"code": "HELD", "name": "Held"})
+    ids = await fixture(http, admin, "HELD", host="held.acme.example", word="zebrafinch")
+    async with SessionLocal() as s:
+        await s.execute(text("UPDATE vulns SET validation_state='candidate' WHERE id=:i"),
+                        {"i": ids["finding"]})
+        await s.execute(text("UPDATE pocs SET held=true WHERE id=:i"), {"i": ids["poc"]})
+        await s.commit()
+
+    async def state():
+        async with SessionLocal() as s:
+            return (await s.execute(text(
+                "SELECT v.validation_state, p.held FROM vulns v JOIN pocs p ON p.vuln_id=v.id "
+                "WHERE v.id=:i"), {"i": ids["finding"]})).one_or_none()
+
+    async def listed():
+        _, v = await http("GET", "/api/vulns", admin, project="HELD")
+        return ids["finding"] in [x["id"] for x in (v if isinstance(v, list) else v["items"])]
+
+    check("it is not listed while it waits", not await listed())
+    st, gone = await http("DELETE", "/api/targets/HELD/held.acme.example", admin)
+    check("it goes with its host", st == 200 and await state() is None, gone)
+    st, page = await http("GET", "/api/projects/HELD/trash", admin)
+    check("the trash does not name it", st == 200 and "zebrafinch finding" not in json.dumps(page))
+    st, r = await http("POST", "/api/projects/HELD/trash/restore", admin,
+                       {"ids": gone["trash_ids"]})
+    check("it comes back still held, with its proof",
+          tuple(await state() or ()) == ("candidate", True), r)
+    check("and restoring did not publish it", not await listed())
+
+
 async def main():
     logging.getLogger("httpx").setLevel(logging.WARNING)
     events.broker.publish = _quiet
@@ -1015,6 +1048,7 @@ async def main():
         assert st < 300, r
     await part(findings(http, admin, ids))
     await part(rediscovery(http, admin))
+    await part(held(http, admin))
     await part(keeping(http, admin, people["member"]))
     await part(reports(http, admin))
     await part(who(http, admin, people["member"], people["reader"], people["stranger"], key))
