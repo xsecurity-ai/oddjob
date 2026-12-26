@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import { Box, ButtonBase, Stack } from '@mui/material'
+import type * as Detail from './mapDetail'
 import { feature } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import atlas from 'world-atlas/land-110m.json'
@@ -33,6 +35,9 @@ const RINGS: [number, number][][] = (() => {
 // Ghosts working and idle, then targets with nothing and something found.
 const GHOST = '#ffe13d', IDLE = '#ffffff', CLEAR = '#39ff14', FOUND = '#ff3b4e'
 
+// How far in each layer appears, and how far in one can go.
+const BORDERS_AT = 1.6, STATES_AT = 2.5, CAPITALS_AT = 3.5, CITIES_AT = 6, MAX_ZOOM = 40
+
 // The part of the world drawn, widened if something is located beyond it.
 const NORTH = 84, SOUTH = -58
 
@@ -44,6 +49,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
   const data = useRef({ arcs, points, ghosts, onPick })
+  const zoomBy = useRef<(factor: number | null) => void>(() => {})
   // The draw loop reads the newest data without being torn down for it.
   useEffect(() => { data.current = { arcs, points, ghosts, onPick } })
 
@@ -54,6 +60,27 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     let frame = 0
     let drawn: unknown = null
+    // Zoom 1 is the whole world; `lon`/`lat` is what sits in the middle.
+    const view = { zoom: 1, lon: 0, lat: (NORTH + SOUTH) / 2 }
+    let moved = true, detail: typeof Detail | null = null, loading = false, gone = false
+    /** Degrees to pixels, and the size, as last drawn. */
+    let k = 1, size = { w: 1, h: 1 }
+    let home = (NORTH + SOUTH) / 2
+    const zoomAt = (factor: number, x = size.w / 2, y = size.h / 2) => {
+      const zoom = Math.min(MAX_ZOOM, Math.max(1, view.zoom * factor))
+      // What is under the pointer stays under it.
+      const fit = k / view.zoom
+      view.lon += (x - size.w / 2) * (1 / k - 1 / (fit * zoom))
+      view.lat -= (y - size.h / 2) * (1 / k - 1 / (fit * zoom))
+      view.zoom = zoom; k = fit * zoom; moved = true
+      if (zoom === 1) { view.lon = 0; view.lat = home }
+      if (zoom >= BORDERS_AT && !detail && !loading) {
+        loading = true
+        import('./mapDetail').then((m) => { if (!gone) { detail = m; moved = true } })
+          .catch(() => { loading = false })
+      }
+    }
+    zoomBy.current = (factor) => (factor === null ? zoomAt(1 / MAX_ZOOM) : zoomAt(factor))
     let hits: { x: number; y: number; p: Point }[] = []
 
     const draw = (now: number) => {
@@ -64,8 +91,9 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
         || canvas.height !== Math.round(h * ratio)
       // A still map is only drawn again when its data or its size changes.
       const moving = !still && data.current.arcs.some((a) => a.live)
-      if (!resized && !moving && drawn === data.current) return
+      if (!resized && !moving && !moved && drawn === data.current) return
       drawn = data.current
+      moved = false
       if (resized) {
         canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
       }
@@ -78,10 +106,33 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
                     ...data.current.ghosts.flatMap((g) => g.lat ?? [])]
       const north = Math.max(NORTH, ...lats.map((lat) => lat + 3))
       const south = Math.min(SOUTH, ...lats.map((lat) => lat - 3))
-      const k = Math.min(w / 360, h / (north - south))
-      const left = (w - 360 * k) / 2, top = (h - (north - south) * k) / 2
+      home = (north + south) / 2
+      size = { w, h }
+      k = Math.min(w / 360, h / (north - south)) * view.zoom
+      if (view.zoom === 1) view.lat = home
+      view.lon = Math.max(-180, Math.min(180, view.lon))
+      view.lat = Math.max(south, Math.min(north, view.lat))
       const see = ([lat, lon]: [number, number]): [number, number] =>
-        [left + (lon + 180) * k, top + (north - lat) * k]
+        [w / 2 + (lon - view.lon) * k, h / 2 - (lat - view.lat) * k]
+      const [left, top] = see([north, -180])
+      /** Whether any of a box, shifted by `turn` degrees, is on screen. */
+      const shows = (box: Detail.Path['box'], turn: number) => {
+        const [x0, y1] = see([box[1], box[0] + turn]), [x1, y0] = see([box[3], box[2] + turn])
+        return x1 >= 0 && x0 <= w && y1 >= 0 && y0 <= h
+      }
+      const trace = (paths: Detail.Path[], close: boolean) => {
+        ctx.beginPath()
+        for (const turn of [-360, 0, 360]) {
+          for (const { at, box } of paths) {
+            if (!shows(box, turn)) continue
+            for (let i = 0; i < at.length; i += 2) {
+              const [x, y] = see([at[i + 1], at[i] + turn])
+              if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y)
+            }
+            if (close) ctx.closePath()
+          }
+        }
+      }
 
       ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(70,110,220,0.14)'
       ctx.beginPath()
@@ -91,19 +142,50 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
 
       ctx.save()
       ctx.beginPath(); ctx.rect(left, top, 360 * k, (north - south) * k); ctx.clip()
-      ctx.beginPath()
-      // Three times over, so what was carried off one edge comes in at the other.
-      for (const turn of [-360, 0, 360]) {
-        for (const ring of RINGS) {
-          ring.forEach(([lat, lon], i) => {
-            const [x, y] = see([lat, lon + turn])
-            if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y)
-          })
-          ctx.closePath()
+      // The finer coastline once zoomed in and loaded; the coarse one until then.
+      if (detail && view.zoom >= BORDERS_AT) {
+        trace(detail.LAND, true)
+      } else {
+        ctx.beginPath()
+        // Three times over, so what was carried off one edge comes in at the other.
+        for (const turn of [-360, 0, 360]) {
+          for (const ring of RINGS) {
+            ring.forEach(([lat, lon], i) => {
+              const [x, y] = see([lat, lon + turn])
+              if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y)
+            })
+            ctx.closePath()
+          }
         }
       }
       ctx.fillStyle = '#10276b'; ctx.fill()
       ctx.strokeStyle = '#4a72d9'; ctx.lineWidth = 0.8; ctx.stroke()
+      if (detail && view.zoom >= STATES_AT) {
+        trace(detail.STATES, false)
+        ctx.strokeStyle = 'rgba(122,156,240,0.45)'; ctx.lineWidth = 0.6; ctx.stroke()
+      }
+      if (detail && view.zoom >= BORDERS_AT) {
+        trace(detail.BORDERS, false)
+        ctx.strokeStyle = '#9db8ff'; ctx.lineWidth = 1; ctx.stroke()
+      }
+      if (detail && view.zoom >= CAPITALS_AT) {
+        ctx.font = "10px 'Share Tech Mono', monospace"
+        const taken: [number, number, number, number][] = []
+        for (const c of detail.CITIES) {
+          // Capitals first; other cities closer in, the biggest first.
+          if (!c.capital && (view.zoom < CITIES_AT || c.rank > (view.zoom < 12 ? 3 : 6))) continue
+          const [x, y] = see([c.lat, c.lon])
+          if (x < 0 || x > w || y < 0 || y > h) continue
+          ctx.fillStyle = c.capital ? '#ffffff' : '#9fb4e8'
+          ctx.beginPath(); ctx.arc(x, y, c.capital ? 2.5 : 1.5, 0, Math.PI * 2); ctx.fill()
+          const box: [number, number, number, number] =
+            [x + 5, y - 6, x + 5 + ctx.measureText(c.name).width, y + 5]
+          // A name that would sit on another is left off; its dot stays.
+          if (taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue
+          taken.push(box)
+          ctx.fillText(c.name, box[0], y + 3)
+        }
+      }
       ctx.restore()
 
       const { arcs: A, points: P, ghosts: G } = data.current
@@ -148,20 +230,92 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     }
     frame = requestAnimationFrame(draw)
 
-    const click = (e: MouseEvent) => {
+    const fingers = new Map<number, { x: number; y: number }>()
+    let travelled = 0
+    const spot = (e: { clientX: number; clientY: number }) => {
       const box = canvas.getBoundingClientRect()
-      const hit = hits.find((q) =>
-        Math.hypot(q.x - (e.clientX - box.left), q.y - (e.clientY - box.top)) < 9)
+      return { x: e.clientX - box.left, y: e.clientY - box.top }
+    }
+    const down = (e: PointerEvent) => {
+      if (!fingers.size) travelled = 0
+      fingers.set(e.pointerId, spot(e))
+      canvas.setPointerCapture(e.pointerId)
+    }
+    const move = (e: PointerEvent) => {
+      const was = fingers.get(e.pointerId)
+      if (!was) return
+      const now = spot(e)
+      const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1]
+      if (other) {
+        const before = Math.hypot(was.x - other.x, was.y - other.y)
+        const after = Math.hypot(now.x - other.x, now.y - other.y)
+        if (before > 0) zoomAt(after / before, (now.x + other.x) / 2, (now.y + other.y) / 2)
+      } else if (view.zoom > 1) {
+        view.lon -= (now.x - was.x) / k
+        view.lat += (now.y - was.y) / k
+        moved = true
+      }
+      travelled += Math.abs(now.x - was.x) + Math.abs(now.y - was.y)
+      fingers.set(e.pointerId, now)
+    }
+    const up = (e: PointerEvent) => {
+      if (!fingers.delete(e.pointerId) || travelled >= 5 || e.type === 'pointercancel') return
+      const at = spot(e)
+      const hit = hits.find((q) => Math.hypot(q.x - at.x, q.y - at.y) < 9)
       if (hit) data.current.onPick(hit.p)
     }
-    canvas.addEventListener('click', click)
+    const wheel = (e: WheelEvent) => {
+      // Scrolling out of the whole world scrolls the page, as anywhere else.
+      if (view.zoom === 1 && e.deltaY > 0) return
+      e.preventDefault()
+      const at = spot(e)
+      zoomAt(Math.exp(-e.deltaY * 0.0015), at.x, at.y)
+    }
+    const key = (e: KeyboardEvent) => {
+      const pan = ({ ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, 60],
+                     ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key]
+      if (pan) { view.lon += pan[0] / k; view.lat += pan[1] / k; moved = true }
+      else if (e.key === '+' || e.key === '=') zoomAt(1.5)
+      else if (e.key === '-') zoomAt(1 / 1.5)
+      else if (e.key === '0') zoomAt(1 / MAX_ZOOM)
+      else return
+      e.preventDefault()
+    }
+    canvas.addEventListener('pointerdown', down)
+    canvas.addEventListener('pointermove', move)
+    canvas.addEventListener('pointerup', up)
+    canvas.addEventListener('pointercancel', up)
+    canvas.addEventListener('wheel', wheel, { passive: false })
+    canvas.addEventListener('keydown', key)
     return () => {
+      gone = true
       cancelAnimationFrame(frame)
-      canvas.removeEventListener('click', click)
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerup', up)
+      canvas.removeEventListener('pointercancel', up)
+      canvas.removeEventListener('wheel', wheel)
+      canvas.removeEventListener('keydown', key)
     }
   }, [])
 
-  return <canvas ref={ref} role="img"
-    aria-label="World map of current activity. Pick a location from the list."
-    style={{ width: '100%', height: '100%', display: 'block', borderRadius: 'inherit' }} />
+  return (
+    <Box sx={{ position: 'relative', width: '100%', height: '100%', borderRadius: 'inherit',
+               overflow: 'hidden' }}>
+      <canvas ref={ref} role="img" tabIndex={0}
+        aria-label="World map of current activity. Plus and minus zoom, arrow keys move; pick a location from the list."
+        style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab',
+                 touchAction: 'none' }} />
+      <Stack sx={{ position: 'absolute', right: 8, bottom: 8, bgcolor: 'rgba(2,10,28,0.85)',
+                   border: '1px solid #4a72d9', borderRadius: 1 }}>
+        {([['Zoom in', '+', 1.7], ['Zoom out', '−', 1 / 1.7], ['Whole world', '⌂', null]] as const)
+          .map(([name, sign, factor]) => (
+            <ButtonBase key={name} aria-label={name} title={name}
+              onClick={() => zoomBy.current(factor)}
+              sx={{ width: 30, height: 30, color: '#cfdcff', fontSize: 18,
+                    '&:focus-visible': { outline: '2px solid #9db8ff' } }}>{sign}</ButtonBase>
+          ))}
+      </Stack>
+    </Box>
+  )
 }

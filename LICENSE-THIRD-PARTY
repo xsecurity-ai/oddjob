@@ -180,3 +180,9 @@ attribution is owed for this content; it is noted here for completeness.
 **not ported** — it is adapted from fivetaku/insane-search (MIT) inside
 Decepticon's own sandbox runtime and has no equivalent surface in
 Oddjob's task model.
+
+Natural Earth
+-------------
+`frontend/src/assets/geo/states.json` and `cities.json` are simplified from the
+Natural Earth 1:10m state/province lines and populated places (v5.1.2,
+https://www.naturalearthdata.com), which are in the public domain.
