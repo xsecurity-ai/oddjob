@@ -11,8 +11,7 @@ version: "1.0.0"
 
 > Authorized use only. ROS2 engagement requires explicit RoE scoping the robot
 > platform as in-scope. Message injection on a live robot can cause physical harm.
-> Confirm `safety_critical_confirmed=true` in the active engagement plan before any
-> publish/inject step.
+> Writes need the operator's explicit written authorization. Oddjob does not check or enforce this.
 
 ## Background
 
@@ -110,8 +109,7 @@ Topics of particular interest on robotic platforms:
 
 ## Phase 3 — Message Injection (GATED — write-scope only)
 
-> **STOP.** Confirm `safety_critical_confirmed=true` + operator signature at
-> `./safety-attestation.txt` before executing any publish command.
+> **STOP.** Writes need the operator's explicit written authorization. Oddjob does not check or enforce this.
 > A single malformed `/cmd_vel` can drive a robot into a person or off a ledge.
 
 ```bash

@@ -19,7 +19,7 @@ detonation.
 ## Prerequisites
 
 - Python `qrcode` + `Pillow` in the testing host (`pip install qrcode[pil]`).
-- GoPhish campaign infrastructure configured (`gophish-campaign`).
+- GoPhish campaign infrastructure configured.
 - A credential-harvest landing page hosted on a `lookalike-domain`.
 - The `lure-deconfliction` handshake COMPLETE for this campaign.
 - Optional: EvilQR for dynamic QR payloads with real-time URL rotation.

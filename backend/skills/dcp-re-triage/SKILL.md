@@ -35,12 +35,11 @@ adding an `entrypoint` or C2 candidate.
 
 ## 4. Imports risk
 ```bash
-nm -D ./target 2>/dev/null | awk '$2=="U"{print $3}' > /tmp/imports.txt
+nm -D ./target 2>/dev/null | awk '$1=="U"{print $2}' > /tmp/imports.txt
 # or
 objdump -T ./target | awk '/\*UND\*/{print $NF}' > /tmp/imports.txt
 ```
-Feed the list to `nm -D`. Anything with risk_score > 10 =
-worth deeper look.
+Review the names and their call sites by hand.
 
 ## 5. Version → CVE
 For every version string found in step 3, call `get_cve` with the

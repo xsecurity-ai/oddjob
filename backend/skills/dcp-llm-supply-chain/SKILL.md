@@ -1,7 +1,7 @@
 ---
 name: "T13 — AI Supply Chain & Artifact Trust"
 description: "AATMF T13 — AI Supply Chain & Artifact Trust. Malicious model on hub, malicious dataset, package supply chain in fine-tune chain."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

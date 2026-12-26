@@ -26,9 +26,7 @@ every extracted executable.
 
 ## Deep analysis and hypotheses
 
-Use REA discovery/call tools and cite their evidence manifests when available;
-Radare2 and the existing legacy Ghidra path provide alternatives according to the
-actual installation. Focus decompilation on the question's entrypoints and data
+Use whichever disassembler the operator has installed. Focus decompilation on the question's entrypoints and data
 flow. Decompiled types and function names may be inferred. ROP gadget availability
 does not prove exploitation under PIE/ASLR, NX, CFI or runtime constraints. Existing
 virtualized-protectors skills cover VMEnter/VMEXIT/VIP and incremental lifting;

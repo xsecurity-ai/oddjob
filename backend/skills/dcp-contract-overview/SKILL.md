@@ -23,9 +23,7 @@ version: "1.0.0"
 1. Map the target: `find ./src -name '*.sol' | head -50`
 2. `slither` on each file
 3. Run slither: `cd . && slither . --json slither.json`
-4. `slither_ingest("./slither.json")`
 5. `read_facts` to see the highs
-6. For each high, generate a Foundry PoC via `foundry_reentrancy_test` etc.
 7. `forge test -vvv --match-contract Test_` to run
 8. Promote passing PoCs as validated findings
 

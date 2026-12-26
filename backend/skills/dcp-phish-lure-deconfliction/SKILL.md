@@ -82,9 +82,7 @@ confirmation before campaign send-time.
 - Ack text: "Acknowledged, send window 14:00-16:00 KST approved."
 ```
 
-Persist as a Finding node in the knowledge graph with
-`finding_type: "deconfliction_ack"`, the ack message id, and the
-timestamp. This is the audit trail for the engagement deliverable.
+Record the ack message id and timestamp with add_logbook_entry.
 
 ## Send authorization constraints
 
@@ -97,9 +95,4 @@ timestamp. This is the audit trail for the engagement deliverable.
 
 ## ZFP
 
-Two-method evidence for the ack:
-
-1. The actual ack message from the channel.
-2. The Finding node with the message id in Neo4j.
-
-Both must exist before the campaign send-step proceeds.
+Keep the actual ack message from the channel before the campaign proceeds.

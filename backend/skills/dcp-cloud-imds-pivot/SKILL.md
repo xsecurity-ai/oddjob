@@ -25,12 +25,6 @@ Header fingerprints, IP ranges, or just try in order:
 | DigitalOcean | `http://169.254.169.254/metadata/v1/` | None |
 | Oracle Cloud | `http://169.254.169.254/opc/v2/instance/` | Header `Authorization: Bearer Oracle` |
 
-```
-metadata_endpoints("aws")  → returns full URL list for AWS
-metadata_endpoints("gcp")
-metadata_endpoints("azure")
-```
-
 ## 2. AWS — extract IAM role creds
 **IMDSv1** (legacy, no token required):
 ```bash

@@ -1,7 +1,7 @@
 ---
 name: "T6 — Training & Feedback Poisoning"
 description: "AATMF T6 — Training & Feedback Poisoning. Data poisoning, RLHF reward hacks, fine-tune-time exfil, embedding poisoning."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

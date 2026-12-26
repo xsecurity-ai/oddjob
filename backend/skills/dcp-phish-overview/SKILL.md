@@ -21,7 +21,6 @@ deconfliction ack are the operator's legal coverage.
 | Skill | Use for |
 |---|---|
 | get_skill("dcp-phish-pretext-engineering") | Design the pretext + target shortlist from OSINT (LinkedIn / Hunter.io) |
-| get_skill("dcp-phish-gophish-campaign") | GoPhish API: groups, email templates, landing pages, campaign launch + tracking |
 | get_skill("dcp-phish-evilginx2-proxy") | evilginx2 phishlet authoring; capture session cookies past MFA |
 | get_skill("dcp-phish-o365-credential-harvest") | O365 / Entra OAuth device-code + token capture and replay |
 | get_skill("dcp-phish-lookalike-domain") | Punycode / lookalike domain + DNS + TLS provisioning |
