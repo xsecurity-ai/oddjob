@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import zipfile
@@ -145,6 +146,102 @@ async def tools_for(code, writes=True):
     return s, {t.name: t for t in build(s, pr, user, writes, role="admin")}
 
 
+async def approvals(rid):
+    """What a model may do with repositories only once a person agrees."""
+    import oddjob_mcp
+    from app import scopegate
+    from app.agent import gate
+    from app.agent.tools import run
+    from app.models import Approval, ProjectScope
+    from app.repos import urls
+
+    print("== what waits for a person ==")
+    st, k = call("/api/auth/keys?name=mcp", "POST", token=ADMIN)
+    key = k["key"]
+    s, by = await tools_for("RA")
+    async with s:
+        pr = (await s.execute(select(Project).where(Project.code == "RA"))).scalar_one()
+        user = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
+        ctx = gate.GateContext(project_id=pr.id, session_id=None, user_id=user.id)
+
+        async def ask(name, **args):
+            with gate.active(ctx):
+                return await run(by[name], args)
+
+        def decide(text, how="approve"):
+            n = int(re.search(r"waits as approval (\d+)", text)[1])
+            return call(f"/api/approvals/{n}/decide?project=RA", "POST", {"decision": how}, token=ADMIN)
+
+        check("no tool takes a credential", "credential_id" not in
+              by["add_repository"].schema["properties"] and "credential_id" not in
+              oddjob_mcp.MANIFEST["add_repository"].params)
+        got = await ask("add_repository", url="https://git.acme.example/a/b", credential_id=1)
+        check("...and one passed anyway is refused", "bad arguments" in got, got)
+
+        got = await ask("add_repository", url="https://github.com/acme-example/portal")
+        row = (await s.execute(select(Repository).where(Repository.name == "portal"))).scalar_one_or_none()
+        check("a model may propose a repository on a code hosting site", row is not None, got)
+        check("...which waits for a person", row and row.authorized_at is None)
+        idx = await scopegate.index_for(s, pr.id)
+        check("...and the site is no more in scope than before", not idx.check("github.com").allowed)
+        got = await ask("add_repository", url="https://git.other.example/a/b")
+        check("any other host out of scope is refused as before", "Egress refused" in got, got)
+        got = await ask("add_repository", url="https://github.com/a/c",
+                        notes="see https://git.other.example/x")
+        check("...in the notes too", "Egress refused" in got, got)
+        call("/api/projects/RA/scope", "POST", {"lines": ["gitlab.com"], "included": False}, token=ADMIN)
+        got = await ask("add_repository", url="https://gitlab.com/a/b")
+        check("a hosting site on the out list is refused", "Egress refused" in got, got)
+
+        got = await ask("pull_repository", repository_id=row.id)
+        check("a model's first pull is held", "Held for operator approval" in got, got)
+        check("...for a person to approve", decide(got)[0] == 200)
+        got = await ask("pull_repository", repository_id=row.id)
+        check("...and approving the pull does not authorize the repository",
+              "nobody has confirmed" in got, got)
+        st, d = call(f"/api/repositories/{row.id}/authorize", "POST", {}, token=ADMIN)
+        check("a person authorizes it", st == 200, d)
+        targets = set((await s.execute(select(Target.host).where(Target.kind != "repo"))).scalars())
+        scope = len((await s.execute(select(ProjectScope.id))).all())
+        await s.refresh(row)
+        row.snapshot = "p0"
+        t = await service.anchor(s, row)
+        await s.commit()
+        check("a copy from the site makes no host target and no scope entry", t.kind == "repo"
+              and set((await s.execute(select(Target.host).where(Target.kind != "repo"))).scalars()) == targets
+              and len((await s.execute(select(ProjectScope.id))).all()) == scope
+              and not (await scopegate.index_for(s, pr.id)).check("github.com").allowed)
+        check("...and the site cannot be tested", urls.is_shared("github.com") and "error" in
+              json.dumps(await by["task_ghost"].fn(kind="nmap", targets="github.com")))
+        got = await ask("pull_repository", repository_id=row.id)
+        check("pulling again what is held already does not wait", "Held" not in got, got)
+        await s.execute(update(RepositoryPull).where(RepositoryPull.repository_id == row.id)
+                        .values(status="failed"))
+        await s.commit()
+
+        got = await ask("delete_repository", repository_id=row.id)
+        check("the first step of a delete is only a preview", "428" in got or "removes" in got, got)
+        got = await ask("delete_repository", repository_id=row.id, confirm="portal")
+        check("the second is held", "Held for operator approval" in got
+              and await s.scalar(select(Repository.id).where(Repository.id == row.id)), got)
+        decide(got, "deny")
+
+        def mcp(tool, **args):
+            return call("/api/tools/gate", "POST", {"tool": tool, "args": args}, token=key)[1]
+        st, fresh = call("/api/repositories?project=RA", "POST",
+                         {"url": "https://git.acme.example/team/fresh"}, token=key)
+        got = mcp("pull_repository", repository_id=fresh["id"])
+        check("over MCP a first pull is held", got.get("approval_required") is True, got)
+        a = await s.get(Approval, got["approval_id"])
+        check("...in the repository's own project", a.project_id == pr.id)
+        check("...and a repeat pull is not", mcp("pull_repository", repository_id=rid) == {"allow": True})
+        check("...a delete is", mcp("delete_repository", repository_id=rid, confirm="shop")
+              .get("approval_required") is True)
+        check("...and its preview is not", mcp("delete_repository", repository_id=rid) == {"allow": True})
+        check("a repository nobody has asks nobody", mcp("pull_repository", repository_id=10**6)
+              == {"allow": True})
+
+
 async def main():
     settings(agent__provider="local", agent__local_model="fake",
              agent__local_base_url="http://127.0.0.1:9/v1", agent__allow_writes=True)
@@ -199,6 +296,8 @@ async def main():
         check("no write tool is offered with writes off", "read_repository_file" in by
               and not {"add_repository", "pull_repository", "scan_repository",
                        "delete_repository"} & set(by))
+
+    await approvals(rid)
 
     print("== who may read source ==")
 

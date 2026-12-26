@@ -48,6 +48,15 @@ The matcher is a pure function (`rule_matches`) with no database and no
 I/O, so its corners -- prefix exactness, flags ignored, compound commands
 rejected -- are tested directly.
 
+REQUIRE APPROVAL
+----------------
+Beside the rules an operator writes, every tool has a Require Approval
+setting (`app/tooldefs.py` for the defaults, `ToolPolicy` for a site
+admin's change). A call it holds is released for ONE run, not for the rest
+of the thread. Auto-approval -- a chat's turbo, a project's standing order
+for agentic sessions, an API key's switch -- skips it, deletes and admin
+changes included, and the audit says which switch did.
+
 TURBO DOES NOT OVERRIDE DENY
 ----------------------------
 `turbo` auto-approves what a `require` rule held, recording
@@ -65,10 +74,15 @@ import json
 import re
 import shlex
 from collections.abc import Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import timedelta
 
+from .. import tooldefs
 from ..models import Approval, ApprovalRule
 from .inteltools import LOCAL_INTEL_TOOLS
+
+#: How long an approval of a Require Approval call waits to be used.
+APPROVAL_TTL = timedelta(hours=24)
 
 #: Shell metacharacters that make a command NOT a single simple command.
 #: Their mere presence -- even inside quotes -- disqualifies the string
@@ -233,15 +247,29 @@ class GateContext:
     session_id: int | None
     #: The per-thread auto-approve switch.
     turbo: bool = False
+    #: Who switched it on. See `AgentSession.turbo_by_id`.
+    turbo_by_id: int | None = None
     #: Calls this context holds whether or not a rule names them, as
     #: (tool, args) -> why, or None. Agentic sessions use it.
     hold: Callable[[str, dict], str | None] | None = None
     #: Asked when a call would be held: the user an automatic approval is
     #: recorded against, or None to wait for a person. Never reaches a deny.
     auto: Callable[[], Awaitable[int | None]] | None = None
+    #: The same for the create, edit and delete tools of `app/tooldefs.py`,
+    #: which a project lets its sessions use by a switch of their own.
+    auto_edit: Callable[[], Awaitable[int | None]] | None = None
     #: A call a person has refused stays refused, rather than being asked
     #: again. For runs with nobody reading along.
     sticky_denials: bool = False
+    #: Whose model is calling. An approval outside a thread is bound to them.
+    user_id: int | None = None
+    #: The name of an API key whose owner let it skip approvals.
+    key_bypass: str | None = None
+    #: False for a surface the operator's own rules were never written for:
+    #: the MCP server's older tools. Require Approval still applies.
+    rules: bool = True
+    #: Approvals already marked as run, by whoever is about to run them.
+    claimed: set[int] = field(default_factory=set)
 
 
 _ACTIVE: contextvars.ContextVar[GateContext | None] = contextvars.ContextVar(
@@ -279,7 +307,9 @@ class GateDecision:
     decided_by: str | None = None
 
 
-async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
+async def decide(tool_name: str, args: dict | None, *,
+                 preview: str | None = None,
+                 min_role: str | None = None) -> GateDecision | None:
     """Consult the gate for one call. None means "no gate in force".
 
     Reads the contextvar; with no context (the default) the gate is not
@@ -291,6 +321,9 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
     auto-approved when the thread's turbo is on (decided_by=turbo), let
     through when this exact call already has a standing approval in the
     thread, or otherwise HELD -- a pending row, and `allow` False.
+
+    `preview` is what the call would do, for the person deciding, and
+    `min_role` what they must hold at least.
     """
     ctx = current()
     if ctx is None:
@@ -300,10 +333,17 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
 
     from ..db import SessionLocal
     from ..models import utcnow
+    from ..toolrun import requires_approval
 
+    args = args or {}
+    min_role = min_role or tooldefs.min_role(tool_name)
     rendered, commands = call_subjects(tool_name, args)
     key = subject_key(ctx.session_id, tool_name, rendered)
     lookup = [Approval.subject_key == key]
+    if ctx.session_id is None and ctx.user_id is not None:
+        # No thread to tell two callers, or two engagements, apart.
+        lookup += [Approval.requested_by_id == ctx.user_id,
+                   Approval.project_id == ctx.project_id]
     # Keep exact-call binding and matching on the unredacted call. The
     # approval panel is not the conversation: do not put document edits,
     # search text, or other arbitrary strings into a durable approval row.
@@ -311,13 +351,21 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         # Slack has no AgentSession; a standing approval for the exact
         # text in one engagement must not approve it in another.
         lookup.append(Approval.project_id == ctx.project_id)
-        target_id = (args or {}).get("target_id")
+        target_id = args.get("target_id")
         target = f" target_id={target_id}" if type(target_id) is int else ""
         subject = f"{tool_name}{target} [intel arguments withheld]"
         command = None
     else:
-        subject = rendered
-        command = command_for_record(commands)
+        # Everyone on the engagement can read an approval.
+        subject, shown = call_subjects(tool_name, tooldefs.mask_args(tool_name, args))
+        command = command_for_record(shown)
+
+    def row_for(**kw) -> Approval:
+        return Approval(
+            project_id=ctx.project_id, session_id=ctx.session_id,
+            tool_name=tool_name, subject=subject, command=command,
+            subject_key=key, preview=preview, min_role=min_role,
+            requested_by_id=ctx.user_id, **kw)
 
     async with SessionLocal() as s:
         rules = (await s.execute(
@@ -325,7 +373,7 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
                 ApprovalRule.enabled.is_(True),
                 or_(ApprovalRule.project_id.is_(None),
                     ApprovalRule.project_id == ctx.project_id))
-            .order_by(ApprovalRule.id))).scalars().all()
+            .order_by(ApprovalRule.id))).scalars().all() if ctx.rules else []
 
         deny = next((r for r in rules if r.effect == "deny"
                      and rule_matches(r.pattern_type, r.pattern, rendered,
@@ -338,11 +386,8 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
                 select(Approval).where(*lookup, Approval.status == "denied")
                 .limit(1))).scalars().first()
             if existing is None:
-                s.add(Approval(
-                    project_id=ctx.project_id, session_id=ctx.session_id,
-                    tool_name=tool_name, subject=subject, command=command,
-                    subject_key=key, rule_id=deny.id, status="denied",
-                    decided_by="rule", decided_at=utcnow()))
+                s.add(row_for(rule_id=deny.id, status="denied",
+                              decided_by="rule", decided_at=utcnow()))
                 await s.commit()
             return GateDecision(
                 allow=False, decided_by="rule",
@@ -354,10 +399,14 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         need = next((r for r in rules if r.effect == "require"
                      and rule_matches(r.pattern_type, r.pattern, rendered,
                                       commands)), None)
-        builtin = ctx.hold(tool_name, args or {}) if ctx.hold else None
-        if need is None and builtin is None:
+        builtin = ctx.hold(tool_name, args) if ctx.hold else None
+        policy = (tooldefs.dangerous_call(tool_name, args)
+                  and await requires_approval(s, tool_name)
+                  and not await settled(s, ctx.project_id, tool_name, args))
+        if need is None and builtin is None and not policy:
             return GateDecision(allow=True)
-        held_by = f"rule '{need.name}'" if need is not None else builtin
+        held_by = (f"rule '{need.name}'" if need is not None else builtin
+                   or "this tool's Require Approval setting")
         rule_id = need.id if need is not None else None
 
         if ctx.sticky_denials:
@@ -376,23 +425,49 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         # A standing approval for this exact call in this thread lets it
         # through -- this is how "approve in the panel, then the model
         # retries" resolves without re-prompting.
+        # One that Require Approval held is spent by the run it allows.
+        standing = [*lookup, Approval.status == "approved"]
+        if policy:
+            standing.append(or_(
+                Approval.id.in_(ctx.claimed),
+                Approval.ran_at.is_(None)
+                & (Approval.decided_at > utcnow() - APPROVAL_TTL)))
         approved = (await s.execute(
-            select(Approval).where(*lookup, Approval.status == "approved")
-            .order_by(Approval.id.desc()).limit(1))).scalars().first()
+            select(Approval).where(*standing).order_by(Approval.id.desc())
+            .limit(1).with_for_update())).scalars().first()
+        if approved is not None and policy:
+            ctx.claimed.discard(approved.id)
+            approved.ran_at = approved.ran_at or utcnow()
+            await s.commit()
         if approved is not None:
             return GateDecision(allow=True, approval_id=approved.id,
                                 decided_by=approved.decided_by)
 
-        auto_user = await ctx.auto() if ctx.auto else None
-        if ctx.turbo or auto_user is not None:
-            who = "turbo" if ctx.turbo else "auto"
-            row = Approval(
-                project_id=ctx.project_id, session_id=ctx.session_id,
-                tool_name=tool_name, subject=subject, command=command,
-                subject_key=key, rule_id=rule_id, status="approved",
-                decided_by=who, decided_at=utcnow(), ran_at=utcnow(),
-                decided_by_user_id=None if ctx.turbo else auto_user)
+        who = auto_user = None
+        if ctx.key_bypass is not None:
+            who = "key"
+        elif ctx.turbo and (not policy or await _may_release(
+                s, ctx, ctx.turbo_by_id, min_role)):
+            who = "turbo"
+        elif auto := (ctx.auto_edit if policy and tool_name in tooldefs.BY_NAME
+                      else ctx.auto):
+            auto_user = await auto()
+            if auto_user is not None and (not policy or await _may_release(
+                    s, ctx, auto_user, min_role)):
+                who = "auto"
+        if who is not None:
+            row = row_for(
+                rule_id=rule_id, status="approved", decided_by=who,
+                decided_at=utcnow(), ran_at=utcnow(),
+                decided_by_user_id=auto_user)
             s.add(row)
+            if policy:
+                await _record_bypass(
+                    s, ctx, subject, {
+                        "key": f"the switch on API key {ctx.key_bypass!r}",
+                        "turbo": "auto-approve on this chat",
+                        "auto": "the project's auto-approve for agentic "
+                                "sessions"}[who])
             await s.commit()
             return GateDecision(allow=True, approval_id=row.id,
                                 decided_by=who)
@@ -402,16 +477,57 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
             select(Approval).where(*lookup, Approval.status == "pending")
             .limit(1))).scalars().first()
         if pending is None:
-            pending = Approval(
-                project_id=ctx.project_id, session_id=ctx.session_id,
-                tool_name=tool_name, subject=subject, command=command,
-                subject_key=key, rule_id=rule_id, status="pending")
+            pending = row_for(rule_id=rule_id, status="pending")
             s.add(pending)
             await s.commit()
         return GateDecision(
             allow=False, approval_id=pending.id,
             reason=(f"Held for operator approval by {held_by}. This "
-                    f"action has NOT run. It is now pending in the approvals "
-                    f"panel; once an operator approves it (or turns on turbo "
-                    f"for this thread) you may try the same call again. Do not "
-                    f"work around it."))
+                    f"action has NOT run. It waits as approval {pending.id} on "
+                    f"the Waiting Approvals page; once a person approves it, "
+                    f"make the same call again. Do not work around it."))
+
+
+async def settled(s, project_id: int | None, tool_name: str, args: dict) -> bool:
+    """A call Require Approval has nothing to ask about: pulling again a
+    repository this engagement already holds a copy of."""
+    if tool_name != "pull_repository":
+        return False
+    from ..models import Repository
+    try:
+        repo = await s.get(Repository, int(args.get("repository_id")))
+    except (TypeError, ValueError):
+        return False
+    return bool(repo and repo.project_id == project_id and repo.snapshot)
+
+
+async def _may_release(s, ctx: GateContext, user_id: int | None,
+                       min_role: str) -> bool:
+    """Whether whoever threw a switch could have approved this call: it is
+    their own call, or they hold the role it needs."""
+    from ..models import ROLE_ORDER, User
+    from ..security import effective_role, is_site_admin_member
+    if user_id is None:
+        return False
+    if user_id == ctx.user_id:
+        return True
+    user = await s.get(User, user_id)
+    if user is None or not user.is_active:
+        return False
+    if min_role == "site" or ctx.project_id is None:
+        return await is_site_admin_member(s, user_id)
+    role = await effective_role(s, user, ctx.project_id)
+    return ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER[min_role]
+
+
+async def _record_bypass(s, ctx: GateContext, subject: str, switch: str) -> None:
+    from .. import audit
+    from ..models import Project, User
+    code = None
+    if ctx.project_id is not None:
+        code = (await s.get(Project, ctx.project_id)).code
+    user = await s.get(User, ctx.user_id) if ctx.user_id is not None else None
+    await audit.record(
+        s, "mcp" if ctx.key_bypass is not None else "agent",
+        "tool.approval_bypassed", user=user, project_code=code,
+        detail=f"Approval skipped by {switch}: {subject}")

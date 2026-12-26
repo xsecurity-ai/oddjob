@@ -473,6 +473,130 @@ SEEN.clear()
 d = pull("redir-other/team/redirected", cred=BAD)
 check("a redirect to another origin is followed after checking it", d["status"] == "ready", d["status_detail"])
 check("...and the token stays behind", all(not a for p, a in SEEN if not p.startswith("/redir")) and SEEN)
+
+print("\n--- credentials are bound to their host ---")
+OTHER = GIT.replace("127.0.0.1", "localhost")
+CRED = {"kind": "token", "secret": TOKEN}
+
+
+def fetch(rid):
+    """Pull now, whatever the outcome. -> the repository's detail."""
+    st, d = call(f"/api/repositories/{rid}/pull", "POST", {}, token=admin)
+    assert st == 202, (st, d)
+    drain()
+    return call(f"/api/repositories/{rid}", token=admin)[1]
+
+
+def good(d):
+    return d["status"] == "ready" and not d["status_detail"]
+
+
+async def _set(rid, **values):
+    async with SessionLocal() as s:
+        r = await s.get(Repository, rid)
+        r.authorized_basis = "confirmed"         # so that only the binding is left to refuse
+        for k, v in values.items():
+            setattr(r, k, v)
+        await s.commit()
+
+
+build("team/bound", {"a.txt": b"a\n"})
+st, d = call(RP, "POST", {"url": f"{GIT}/private/team/keyed", "credential": CRED}, token=KEY)
+check("an API key cannot give a repository a credential", st == 403
+      and row(Repository, name="keyed") is None, (st, d))
+st, b = call(RP, "POST", {"url": f"{GIT}/private/team/bound", "credential": CRED}, token=admin)
+BID, path = b["id"], f"/api/repositories/{b['id']}"
+check("it is bound to scheme, host and port", row(Repository, id=BID).cred_host == GIT,
+      row(Repository, id=BID).cred_host)
+for body in ({"credential": CRED}, {"credential": None}, {"url": f"{GIT}/private/team/elsewhere"},
+             {"url": f"{OTHER}/private/team/bound"}):
+    st, d = call(path, "PATCH", body, token=KEY)
+    check(f"an API key cannot change its {next(iter(body))}", st == 403, (st, d))
+b = row(Repository, id=BID)
+check("...and nothing changed", (b.url, b.cred_kind, b.cred_host) ==
+      (f"{GIT}/private/team/bound", "token", GIT))
+check("it works on its own host", good(fetch(BID)))
+
+# The address changed under it by some other way than the route.
+SEEN.clear()
+asyncio.run(_set(BID, url=f"{OTHER}/private/team/bound"))
+d = fetch(BID)
+check("it is not sent to another host", "failed" in (d["status_detail"] or "") and "another host" in
+      d["status_detail"] and not SEEN, (d["status_detail"], SEEN))
+asyncio.run(_set(BID, cred_host=OTHER))
+d = fetch(BID)
+check("...nor when the record of its host was changed too", "failed" in (d["status_detail"] or "")
+      and "cannot be opened" in d["status_detail"] and not SEEN, (d["status_detail"], SEEN))
+asyncio.run(_set(BID, url=f"https://127.0.0.1:{PORT + 1}/private/team/bound", cred_host=GIT))
+d = fetch(BID)
+check("another port is another server", "another host" in (d["status_detail"] or ""), d["status_detail"])
+asyncio.run(_set(BID, url=f"{GIT}/private/team/bound"))
+
+
+async def stored():
+    from app.models import Credential
+    async with SessionLocal() as s:
+        c = Credential(project_id=(await s.get(Repository, BID)).project_id,
+                       username="git", secret=TOKEN)
+        s.add(c)
+        await s.commit()
+        return c.id
+cid = asyncio.run(stored())
+st, d = call(path, "PATCH", {"credential": {"kind": "token", "credential_id": cid}}, token=KEY)
+check("an API key cannot attach a stored one either", st == 403, (st, d))
+st, d = call(path, "PATCH", {"credential": {"kind": "token", "credential_id": cid}}, token=admin)
+check("a person can", st == 200 and row(Repository, id=BID).cred_host == GIT
+      and good(fetch(BID)), (st, d))
+SEEN.clear()
+asyncio.run(_set(BID, url=f"{OTHER}/private/team/bound"))
+d = fetch(BID)
+check("a stored one is held to its host as well", "failed" in (d["status_detail"] or "") and not SEEN, d["status_detail"])
+asyncio.run(_set(BID, url=f"{GIT}/private/team/bound"))
+
+
+
+async def unstore():
+    from app.models import Credential
+    async with SessionLocal() as s:
+        await s.delete(await s.get(Credential, cid))
+        await s.commit()
+asyncio.run(unstore())
+call(path, "PATCH", {"credential": CRED}, token=admin)
+build("team/renamed", {"a.txt": b"a\n"})
+st, d = call(path, "PATCH", {"url": f"{GIT}/private/team/renamed"}, token=admin)
+check("a person changes the address; on the same host the credential stays",
+      st == 200 and d["credential"] == "token" and good(fetch(BID)), (st, d))
+st, d = call(path, "PATCH", {"url": f"{OTHER}/private/team/renamed"}, token=admin)
+b = row(Repository, id=BID)
+check("on another host it is forgotten", st == 200 and d["credential"] is None and
+      (b.cred_sealed, b.credential_id, b.cred_username, b.cred_host) == (None,) * 4, (st, d))
+st, _ = call(f"{path}/authorize", "POST", {}, token=admin)
+SEEN.clear()
+d = fetch(BID)
+check("...and nothing is sent there", "failed" in (d["status_detail"] or "") and SEEN
+      and all(not a for _, a in SEEN), d["status_detail"])
+st, d = call(path, "PATCH", {"url": "https://github.com/acme/moved"}, token=admin)
+check("an address out of scope has to be authorized again", st == 200
+      and d["authorized_at"] is None, (st, d))
+st, d = call(f"{path}/pull", "POST", {}, token=admin)
+check("...before it is read", st == 403, (st, d))
+st, d = call(path, "PATCH", {"url": "https://barred.acme.example/a/b"}, token=admin)
+check("...and a barred one is refused", st == 403, (st, d))
+
+SEEN.clear()
+st, r = call(RP, "POST", {"url": f"{GIT}/redir-other/private/team/bound", "credential": CRED}, token=admin)
+d = fetch(r["id"])
+there = [a for p, a in SEEN if not p.startswith("/redir")]
+check("a redirect to another host gets no credential", d["status"] == "failed" and there
+      and not any(there) and any(a for p, a in SEEN if p.startswith("/redir")), (d["status_detail"], SEEN))
+build("team/withsub", {"a.txt": b"a\n", "sub": (SUB, b"1" * 40), ".gitmodules":
+                       f'[submodule "sub"]\n\tpath = sub\n\turl = {OTHER}/team/bound\n'.encode()})
+SEEN.clear()
+st, r = call(RP, "POST", {"url": f"{GIT}/private/team/withsub", "credential": CRED}, token=admin)
+d = fetch(r["id"])
+check("a submodule is not fetched, with a credential or without", d["status"] == "ready"
+      and all(p.startswith("/private/team/withsub") for p, _ in SEEN), (d["status_detail"], SEEN))
+
 d = pull("team/other", ref="nope")
 check("an unknown branch is said", "no branch or tag" in (d["status_detail"] or ""), d["status_detail"])
 

@@ -14,8 +14,13 @@
 
 ## Reporting a vulnerability
 
-Email **security@xsecurity.dev** with enough detail to reproduce it.
-Please do not open a public issue for anything exploitable.
+[Report it privately on GitHub](https://github.com/xsecurity-ai/oddjob/security/advisories/new),
+with enough detail to reproduce it. You can also get there from the
+repository's **Security** tab with **Report a vulnerability**. Only you and
+the maintainers can see the report.
+
+Please do not open a public issue for anything exploitable, and do not put
+client data in a report: use placeholder hosts such as `app.acme.example`.
 
 You can expect an acknowledgement within three working days and an
 assessment within ten. If you want to disclose publicly, tell us when —

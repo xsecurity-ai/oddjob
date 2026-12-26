@@ -115,22 +115,11 @@ SELECT round(100.0 * sum(heap_blks_hit)
 FROM pg_statio_user_tables;
 ```
 
-## Upgrade from PostgreSQL 17
+## Update the database image
 
-Do this **before** you pull a version whose `db` image is PostgreSQL 18.
 PostgreSQL will not start on another major version's files ("database files are
-incompatible with server").
-
-```bash
-./deploy/pg17-to-18.sh            # dry run: dump and verify, change nothing
-./deploy/pg17-to-18.sh --commit   # dump, replace the volume, restore
-```
-
-The script stops if the dump looks incomplete. It leaves the dump in `deploy/`;
-delete it once you have confirmed that the app works.
-
-**Maintainers:** a new digest for the `db` image can be a new major version.
-Check before you merge it:
+incompatible with server"). A new digest for the `db` image can be a new major
+version, so check before you merge it:
 
 ```bash
 docker run --rm --entrypoint /usr/bin/postgres IMAGE@DIGEST --version

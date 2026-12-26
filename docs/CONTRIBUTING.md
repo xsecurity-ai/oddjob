@@ -16,8 +16,9 @@ Open an issue at
 [github.com/xsecurity-ai/oddjob/issues](https://github.com/xsecurity-ai/oddjob/issues).
 Search first, and use one issue for each problem.
 
-**Found a vulnerability in Oddjob?** Do not open an issue. Email
-**security@xsecurity.dev**: see [Security](../SECURITY.md#reporting-a-vulnerability).
+**Found a vulnerability in Oddjob?** Do not open an issue.
+[Report it privately on GitHub](https://github.com/xsecurity-ai/oddjob/security/advisories/new):
+see [Security](../SECURITY.md#reporting-a-vulnerability).
 
 ## Never include client data
 

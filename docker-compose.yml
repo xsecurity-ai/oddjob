@@ -19,8 +19,7 @@ services:
     # A digest is therefore the only way to know which major you are
     # about to run.
     #
-    # THIS IS POSTGRES 18. A deployment whose pgdata was written by 17
-    # must be migrated before it will start: deploy/pg17-to-18.sh.
+    # THIS IS POSTGRES 18.
     #
     # When a Dependabot PR moves this digest, check the major before
     # merging it. Every other digest bump in this repository is safe

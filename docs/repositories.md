@@ -38,7 +38,10 @@ was read at.
 project. They are sealed with the deployment's key, only ever used to read, and
 never put in an address, argument list, log or task. A Ghost asks for one over
 its own channel while its task runs. An ssh host key is remembered on the first
-pull and must match afterwards.
+pull and must match afterwards. Credentials are bound to their host: one is
+sent to the server it was given for and to no other, and is forgotten when the
+repository's address is changed to another host. Only a signed-in person sets a
+credential or changes an address.
 
 **The content is hostile until shown otherwise.** Nothing in a repository is
 run: no git binary, hook, filter, submodule, large-file download, build or
@@ -118,7 +121,11 @@ model wherever it runs (the default, named in the dialog before a session
 starts), local models only, or none. Text from a repository reaches a model
 inside the untrusted-data frame with stored credentials masked. The assistant
 and MCP clients can list, add, pull, scan and delete repositories and read
-files; they cannot confirm that one is authorized, and take no token.
+files; they cannot confirm that one is authorized, and take no credential. The
+first pull of a repository and every delete wait for a person's approval unless
+a site admin turned that off on the Tools page. A model may record a repository
+on a code hosting site such as github.com, which then waits for a person to
+authorize it. The site itself is never added to scope or tested.
 
 Reading files needs write access to the project, because source code contains
 credentials and a reader's view of a finding is redacted for that reason.

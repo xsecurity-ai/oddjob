@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
+from .. import tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
@@ -35,6 +36,7 @@ from ..models import (
     AgentTurn,
     Approval,
     Project,
+    Service,
     Target,
     User,
     WebAddress,
@@ -394,7 +396,8 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id, repo_id = m.target_id, m.repository_id
+        target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
+        turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
 
     done: dict[str, str] = {}
@@ -411,11 +414,14 @@ async def _turn(mission_id: int, token: str) -> None:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        reads, writes, focus = READ_TOOLS, WRITE_TOOLS, None
+        reads, writes, focus, service = READ_TOOLS, WRITE_TOOLS, None, None
         if is_session:
             from ..routers.agent import _focus
             focus = await _focus(ts, await ts.get(Target, target_id))
-            turn = missionctx.Turn(mission_id, token, thread, focus.names)
+            if service_id is not None:
+                service = await ts.get(Service, service_id)
+            turn = missionctx.Turn(mission_id, token, thread, focus.names,
+                                   service.port if service else None)
             reads, writes = sessions.READ, sessions.WRITE
             if repo_id is not None:
                 reads = reads | sessions.REPO_READ
@@ -423,6 +429,13 @@ async def _turn(mission_id: int, token: str) -> None:
                 records += missionscrub.scrub(await sessions.source_block(
                     ts, await ts.get(AgentMission, mission_id), focus.host), secrets)
                 messages[-1] = {"role": "user", "content": prompt + records}
+        # Changing or deleting records is for a run somebody let do so: with
+        # nobody reading along, each would stop it. A chat switched to
+        # auto-approve before that covered deletes has no `turbo_by`.
+        edits = bool(turbo and turbo_by) or (is_session and await sessions.auto_approver(
+            ts, project_id, target_id, edits=True) is not None)
+        if edits:
+            writes = writes | {op.name for op in tooldefs.OPS if op.unattended}
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
@@ -441,8 +454,9 @@ async def _turn(mission_id: int, token: str) -> None:
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
             writes=WRITES_ON if allow else WRITES_OFF) + (
-                sessions.SESSION_ON.format(host=focus.host) if focus is not None
-                else MISSION_ON)
+                sessions.session_on(focus.host, sessions.service_label(service)
+                                    if service else None)
+                if focus is not None else MISSION_ON)
 
         async def _reload():
             await ts.refresh(user)
@@ -478,20 +492,28 @@ async def _turn(mission_id: int, token: str) -> None:
         failures: list[tuple] = []
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
-                                    turbo=False)
+                                    turbo=turbo, turbo_by_id=turbo_by,
+                                    user_id=owner_id)
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
                     return await sessions.auto_approver(s, project_id, target_id)
 
+            async def _auto_edit():
+                async with SessionLocal() as s:
+                    return await sessions.auto_approver(s, project_id, target_id, edits=True)
+
             gate_ctx = gate.GateContext(
                 project_id=project_id, session_id=thread, hold=sessions.holds,
-                auto=_auto, sticky_denials=True)
+                turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
+                auto_edit=_auto_edit,
+                sticky_denials=True, user_id=owner_id)
             # What was approved while it waited is run now, as it was asked.
             approved = []
             if not last:
                 async with SessionLocal() as s:
                     approved = await sessions.take_approved(s, thread)
+            gate_ctx.claimed.update(a[0] for a in approved)
             by_name = {t.name: t for t in tools}
             ran = []
             with gate.active(gate_ctx), missionctx.active(turn):

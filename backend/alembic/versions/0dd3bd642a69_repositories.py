@@ -1,7 +1,7 @@
 """repositories: records, pulls, scans, links, leads, dependencies
 
 Revision ID: 0dd3bd642a69
-Revises: d946bb31294f
+Revises: b21f21e08e03
 Create Date: 2026-12-26 12:36:14.409008
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '0dd3bd642a69'
-down_revision: Union[str, Sequence[str], None] = 'd946bb31294f'
+down_revision: Union[str, Sequence[str], None] = 'b21f21e08e03'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -41,6 +41,7 @@ def upgrade() -> None:
     sa.Column('cred_username', sa.String(length=255), nullable=True),
     sa.Column('cred_sealed', sa.Text(), nullable=True),
     sa.Column('credential_id', sa.Integer(), nullable=True),
+    sa.Column('cred_host', sa.String(length=300), nullable=True),
     sa.Column('ssh_host_key', sa.Text(), nullable=True),
     sa.Column('ref', sa.String(length=255), nullable=True),
     sa.Column('full_history', sa.Boolean(), server_default=sa.text('false'), nullable=False),

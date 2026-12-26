@@ -8,8 +8,29 @@ import { ImportReportButton } from '../components/ImportReportButton'
 import { useHostModal } from '../components/HostModal'
 import { useExplore } from '../components/ExploreModal'
 import { ServiceActions } from '../components/ServiceActions'
+import { SessionLaunchButton, useAgenticSessionIndex } from '../components/SessionLaunchButton'
 import { useAuth } from '../lib/auth'
 import { neon, glow } from '../theme'
+
+/** To the left of the Host column: the same agentic-testing-session icon
+ *  Targets has, but confined to this ONE service -- its port and protocol
+ *  go with every Ghost call the session makes, not just the host. Testing
+ *  a port that is not open has nothing to prove, so a closed/filtered row
+ *  gets no icon at all rather than one that always 409s. */
+const makeAgenticCol = (
+  index: ReturnType<typeof useAgenticSessionIndex>,
+): ColumnDef<Service> => ({
+  field: 'agentic_session', headerName: '', width: 40, minWidth: 40,
+  sortable: false, filterable: false,
+  renderCell: (p) => (
+    p.row.state === 'open' ? (
+      <SessionLaunchButton index={index}
+        label={`${p.row.host}:${p.row.port}/${p.row.protocol}`}
+        scope={{ project: p.row.project_code, host: p.row.host,
+                 port: p.row.port, protocol: p.row.protocol }} />
+    ) : null
+  ),
+})
 
 const makeHostCol = (open: (p: string, h: string) => void): ColumnDef<Service> => ({
   field: 'host',
@@ -152,6 +173,7 @@ export function ServicesView({ project }: { project: string | null }) {
   const { openMenu } = useExplore()
   const { canWrite } = useAuth()
   const writable = canWrite(project)
+  const agenticIndex = useAgenticSessionIndex(project)
   const { data, isLoading, error } = useQuery({
     queryKey: ['services', project],
     queryFn: () => api.services(project ?? undefined),
@@ -192,7 +214,8 @@ export function ServicesView({ project }: { project: string | null }) {
     sortable: false, filterable: false,
     renderCell: (p) => <ServiceActions serviceId={p.row.id} canWrite={writable} />,
   }
-  const columns = [makeHostCol(open), serviceCol, makePortCol(openMenu, project),
+  const columns = [makeAgenticCol(agenticIndex), makeHostCol(open), serviceCol,
+                   makePortCol(openMenu, project),
                    protoCol, stateCol, bannerCol, notesCol, projectCol, actionsCol]
   return (
     <DataTable

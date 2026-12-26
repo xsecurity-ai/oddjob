@@ -186,6 +186,8 @@ class ProjectUpdate(BaseModel):
     agentic_auto_approve: bool | None = None
     auto_repo_scan: bool | None = None
     auto_source_checks: bool | None = None
+    #: Whether sessions may also edit and delete recorded target data.
+    agentic_auto_edit: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -447,6 +449,7 @@ class ProjectOut(ProjectBase):
     agentic_auto_approve: bool = False
     auto_repo_scan: bool = False
     auto_source_checks: bool = False
+    agentic_auto_edit: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
     #: Reported so the checkbox shows the state the server holds. When
@@ -1516,6 +1519,8 @@ class ApiKeyOut(BaseModel):
     name: str
     prefix: str
     revoked: bool
+    #: Tools called with it skip Require Approval.
+    bypass_approvals: bool = False
     last_used_at: datetime | None = None
     created_at: datetime
 
@@ -2138,6 +2143,10 @@ class ActionOut(BaseModel):
     error: str | None = None
     created_at: datetime
     finished_at: datetime | None = None
+    #: In a listing.
+    host: str | None = None
+    port: int | None = None
+    project_code: str | None = None
 
 
 class ActionRequest(BaseModel):
@@ -2264,6 +2273,16 @@ class ContactIn(BaseModel):
     phone: str | None = None
     title: str | None = None
     primary_contact: bool = False
+    notes: str | None = None
+
+
+class ContactPatch(BaseModel):
+    """Only the keys sent are changed."""
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    title: str | None = Field(default=None, max_length=255)
+    primary_contact: bool | None = None
     notes: str | None = None
 
 

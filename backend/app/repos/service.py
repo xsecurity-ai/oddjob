@@ -204,9 +204,6 @@ async def request_pull(session: AsyncSession, project: Project, repo: Repository
                        full_history: bool = False,
                        then_scan: tuple[str, ...] = ()) -> RepositoryPull:
     """Queue a fetch. Caller commits."""
-    # Serialises two clicks on one repository.
-    await session.execute(select(Repository.id).where(
-        Repository.id == repo.id).with_for_update())
     if repo.provider == "upload":
         raise Refused("this repository was uploaded; upload a newer archive "
                       "to update it")
@@ -214,11 +211,12 @@ async def request_pull(session: AsyncSession, project: Project, repo: Repository
         raise Refused(why, 403)
     if why := roe.refusal(project, KIND):
         raise Refused(why, 403)
-    if await live_pull(session, repo.id):
-        raise Refused("a pull of this repository is already running")
     lim = await limits(session)
     if why := await quota_refusal(session, lim):
         raise Refused(why, 507)
+    running = Refused("a pull of this repository is already running")
+    if await live_pull(session, repo.id):
+        raise running
     loc = urls.parse(repo.url, repo.access)
     ref = urls.check_ref(ref) if ref is not None else repo.ref
     pull = RepositoryPull(repository_id=repo.id, via="server", ref=ref,
@@ -247,6 +245,12 @@ async def request_pull(session: AsyncSession, project: Project, repo: Repository
             raise Refused("an exposed .git directory is read by a Ghost, and "
                           "none that can is online")
         pull.source = "Oddjob server"
+    # Serializes two clicks on one repository. Last, because the assistant's
+    # transaction stays open after a refusal and would hold the row with it.
+    await session.execute(select(Repository.id).where(
+        Repository.id == repo.id).with_for_update())
+    if await live_pull(session, repo.id):
+        raise running
     session.add(pull)
     await session.flush()
     if able:

@@ -22,9 +22,6 @@ docker compose up -d --build                    # an image you build yourself
 docker compose pull && docker compose up -d     # a published image
 ```
 
-If your database volume is still PostgreSQL 17,
-[move it to 18](postgresql.md#upgrade-from-postgresql-17) before you pull.
-
 ## Choose an image
 
 CI publishes `cr0n1cx/oddjob` and `cr0n1cx/ghost` to Docker Hub, for

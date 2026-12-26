@@ -425,3 +425,29 @@ func TestSafeRepoPath(t *testing.T) {
 		}
 	}
 }
+
+// A submodule names a server of its own. It is left alone, so the credential
+// goes nowhere but the repository it was given for.
+func TestRepoPullLeavesSubmodules(t *testing.T) {
+	root, _ := synthetic(t)
+	s, seen := serve(t, root)
+	dir := filepath.Join(root, "team", "app")
+	other := strings.Replace(s.URL, "127.0.0.1", "localhost", 1)
+	mods := "[submodule \"sub\"]\n\tpath = sub\n\turl = " + other + "/team/sub\n"
+	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte(mods), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".gitmodules")
+	git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",sub")
+	git(t, dir, "commit", "-q", "-m", "submodule")
+	r, _ := run(t, RepoFetch{URL: s.URL + "/private/team/app", CredKind: "token",
+		Username: "git", Secret: fakeToken})
+	if r.Status != "done" {
+		t.Fatal(r.Error)
+	}
+	for _, q := range *seen {
+		if !strings.HasPrefix(q.RequestURI, "/private/team/app") || strings.HasPrefix(q.Host, "localhost") {
+			t.Errorf("asked for %s%s", q.Host, q.RequestURI)
+		}
+	}
+}

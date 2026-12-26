@@ -304,25 +304,30 @@ export function DeleteRepositoryDialog({ repo, onClose, onDeleted }: {
 
 export function EditRepositoryDialog({ repo, onClose }: { repo: RepositoryDetail; onClose: () => void }) {
   const refresh = useRefresh()
+  const [url, setUrl] = useState(repo.url)
   const [notes, setNotes] = useState(repo.notes ?? '')
   const [visibility, setVisibility] = useState(repo.visibility)
   const [change, setChange] = useState(false)
   const [credential, setCredential] = useState<CredentialIn | null>(null)
   const fetched = repo.provider !== 'upload' && repo.access !== 'exposed_git'
   const save = useMutation({
-    mutationFn: () => repositoriesApi.edit(repo.id, { notes: notes.trim() || null, visibility, ...(change ? { credential } : {}) }),
+    mutationFn: () => repositoriesApi.edit(repo.id, { notes: notes.trim() || null, visibility,
+      ...(url.trim() !== repo.url ? { url: url.trim() } : {}), ...(change ? { credential } : {}) }),
     onSuccess: () => { void refresh(); onClose() },
   })
   return <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
     <DialogTitle>Edit {repo.name}</DialogTitle>
     <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
+      {repo.provider !== 'upload' && <TextField size="small" label="Address" value={url} onChange={(e) => setUrl(e.target.value)}
+        helperText={url.trim() === repo.url ? '' : `Another repository has to be confirmed as authorized again.${
+          repo.credential ? ' On another host, the stored credential is forgotten.' : ''}`} />}
       <TextField select size="small" label="Visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}>
         {['unknown', 'public', 'private', 'internal'].map((v) => <MenuItem key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</MenuItem>)}
       </TextField>
       <TextField size="small" label="Notes" multiline minRows={3} maxRows={10} value={notes} onChange={(e) => setNotes(e.target.value)} />
       {fetched && <FormControlLabel control={<Checkbox size="small" checked={change} onChange={(e) => setChange(e.target.checked)} />}
         label={repo.credential ? 'Replace or forget the stored credential' : 'Add a credential'} />}
-      {fetched && change && <CredentialFields project={repo.project_code} scheme={repo.url.startsWith('ssh') ? 'ssh' : 'https'}
+      {fetched && change && <CredentialFields project={repo.project_code} scheme={/^ssh:|^[^/]+@/.test(url.trim()) ? 'ssh' : 'https'}
         value={credential} onChange={setCredential} />}
       {save.error && <Alert severity="error">{save.error.message}</Alert>}
     </Stack></DialogContent>

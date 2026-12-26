@@ -55,6 +55,11 @@ software. So a destination is only: a URL-shaped value (one containing
 key (`url`, `host`, `target`, ...). A tool whose args carry neither -- the
 web-research tool among them -- names no destination and passes untouched.
 
+`add_repository` sends nothing: it writes down an address for a person to
+authorize. A code hosting site (github.com) in its `url` is therefore not
+refused for being out of scope. It is not a target either, and recording or
+pulling from it adds nothing to scope. The out list still wins.
+
 FAIL CLOSED
 -----------
 The ask is explicit: an unresolvable or ambiguous destination is REFUSED,
@@ -174,6 +179,20 @@ def _verdict(idx, project_id, raw: str) -> tuple[bool, str, str]:
     return False, host, f"out of scope: {ruling.reason}"
 
 
+def _hosting_site(tool_name: str, args: dict, raw: str, idx) -> str | None:
+    """The code hosting site a model proposes a repository on, or None."""
+    if tool_name != "add_repository" or idx is None or raw != args.get("url"):
+        return None
+    from ..repos import urls
+    from ..scope import BARRED
+    try:
+        loc = urls.parse(raw)
+    except urls.BadLocation:
+        return None
+    barred = idx.check(loc.host).verdict == BARRED
+    return loc.host if loc.shared_host and not barred else None
+
+
 async def guard(tool_name: str, args: dict | None) -> EgressDecision | None:
     """Consult the egress guard for one tool call. None = not wired.
 
@@ -214,7 +233,11 @@ async def guard(tool_name: str, args: dict | None) -> EgressDecision | None:
 
         blocked: EgressDecision | None = None
         for raw in dests:
-            allowed, host, reason = _verdict(idx, ctx.project_id, raw)
+            if site := _hosting_site(tool_name, args or {}, raw, idx):
+                allowed, host, reason = True, site, (
+                    "a code hosting site, recorded for a person to authorize")
+            else:
+                allowed, host, reason = _verdict(idx, ctx.project_id, raw)
             if allowed:
                 action = "agent.egress.allow"
             elif enforce:

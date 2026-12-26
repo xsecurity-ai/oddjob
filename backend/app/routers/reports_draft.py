@@ -1,6 +1,7 @@
 """Source-driven creation. Manual creation remains in the report store."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -121,7 +122,7 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
                        session: AsyncSession) -> store.ReportDetail:
     """Use an owned request/tool session; release its read transaction before inference."""
     ids = list(dict.fromkeys(body.finding_ids))
-    notes = drafting.defensive_notes(body.text or "")
+    notes = await asyncio.to_thread(drafting.defensive_notes, body.text or "")
     if not ids and not notes:
         raise HTTPException(422, "select at least one finding or supply defensive notes")
     title = body.title.strip() if body.title is not None else "Draft report"
@@ -134,7 +135,8 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     target_ids = await _draft_target_ids(session, project_id, body, ids)
     await store._target_labels(session, project_id, target_ids)
     digest = pack.sha256
-    structure, omitted = drafting.type_structure(pack.manifest, pack.documents)
+    structure, omitted = await asyncio.to_thread(
+        drafting.type_structure, pack.manifest, pack.documents)
 
     findings = []
     used_ids = []
@@ -182,7 +184,7 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     await _record_usage(
         session, reply, provider=provider, model=model, project_id=project_id,
         user_id=user_id, kind="report_draft", started_at=started, finished_at=finished)
-    markdown = drafting.markdown(reply, omitted)
+    markdown = await asyncio.to_thread(drafting.markdown, reply, omitted)
     if scored:
         # Written here, not by the model, so the numbers are the stored ones.
         markdown += "\n\n## CVSS 3.1\n\n" + "\n".join(scored)
@@ -266,8 +268,9 @@ async def revise_report(report_id: int, edit_request: str, user_id: int,
     omitted: list[str] = []
     if report.pack_revision_id is not None:
         pack = await session.get(ReportPackRevision, report.pack_revision_id)
-        omitted = drafting.type_structure(pack.manifest, pack.documents)[1]
-    draft, held = drafting.hold_sections(draft, omitted)
+        omitted = (await asyncio.to_thread(
+            drafting.type_structure, pack.manifest, pack.documents))[1]
+    draft, held = await asyncio.to_thread(drafting.hold_sections, draft, omitted)
 
     chain = await _resolve_with_failover(session, project)
     configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
@@ -286,7 +289,7 @@ async def revise_report(report_id: int, edit_request: str, user_id: int,
     await _record_usage(
         session, reply, provider=provider, model=model, project_id=project_id,
         user_id=user_id, kind="report_revise", started_at=started, finished_at=finished)
-    markdown = drafting.markdown(reply, omitted, held)
+    markdown = await asyncio.to_thread(drafting.markdown, reply, omitted, held)
 
     user = await session.get(User, user_id)
     if user is None or not user.is_active:

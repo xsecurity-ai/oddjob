@@ -109,6 +109,8 @@ class RepoIn(CheckIn):
 
 class RepoEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    #: Where it moved to. A person's to change, like `credential`.
+    url: str | None = Field(None, max_length=1000)
     visibility: Literal["unknown", "public", "private", "internal"] | None = None
     notes: str | None = Field(None, max_length=20_000)
     ref: str | None = Field(None, max_length=255)
@@ -185,8 +187,9 @@ class RepoOut(BaseModel):
 # -------------------------------------------------------------- helpers
 def _person(request: Request, what: str) -> None:
     """Refuse a key or the assistant: some answers have to be somebody's."""
+    from ..toolrun import IN_TOOL
     if getattr(request.state, "api_key_name", None) is not None or \
-            audit.current_actor() != "ui":
+            audit.current_actor() != "ui" or IN_TOOL.get():
         raise HTTPException(403, f"{what} needs a signed-in person in Oddjob; an "
                                  f"API key or the assistant cannot do it")
 
@@ -229,8 +232,11 @@ def _ref(ref: str | None) -> str | None:
         raise HTTPException(422, str(e)) from None
 
 
-async def _credential(session: AsyncSession, repo: Repository, c: CredIn | None) -> None:
-    """Set or forget the way in. Needs `repo.id`."""
+async def _credential(request: Request, session: AsyncSession, repo: Repository,
+                      c: CredIn | None) -> None:
+    """Set or forget the way in. Needs `repo.id`. A person decides which
+    server a credential is for, so nobody else may."""
+    _person(request, "setting a repository's credential")
     creds.forget(repo)
     if c is None:
         return
@@ -243,6 +249,7 @@ async def _credential(session: AsyncSession, repo: Repository, c: CredIn | None)
     value = c.secret.get_secret_value().strip() if c.secret else ""
     if bool(value) == (c.credential_id is not None):
         raise HTTPException(422, "send either a secret or a stored credential")
+    creds.bind(repo)
     if c.credential_id is not None:
         row = await session.get(Credential, c.credential_id)
         if row is None or row.project_id != repo.project_id:
@@ -358,7 +365,8 @@ async def add_repository(body: RepoIn, request: Request,
     except IntegrityError as e:
         await session.rollback()
         raise HTTPException(409, "this repository is already in the project") from e
-    await _credential(session, repo, body.credential)
+    if body.credential is not None:
+        await _credential(request, session, repo, body.credential)
     await _authorize(request, session, pr, repo, st, body.confirm_authorized, user)
     await audit.record(session, audit.current_actor(), "repository.add", user=user,
                        project_code=pr.code,
@@ -530,7 +538,8 @@ async def test_from_source(repo_id: int, body: TestIn,
         raise HTTPException(409, "link this repository to the host that runs it first")
     rid, code, host, label = repo.id, pr.code, target.host, _label(repo)
     try:
-        made = await sessions.start_by_hand(session, pr, target, user, (rid, label))
+        made = await sessions.start_by_hand(session, pr, target, user,
+                                            repo=(rid, label))
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     await audit.record(session, audit.current_actor(), "agentic.start", user=user,
@@ -540,12 +549,38 @@ async def test_from_source(repo_id: int, body: TestIn,
     return {"session_id": made, "host": host}
 
 
+async def _move(request: Request, session: AsyncSession, pr: Project,
+                repo: Repository, url: str, user: User) -> None:
+    """Point the record at another address. It is authorized afresh, and a
+    credential does not follow it to another host."""
+    _person(request, "changing a repository's address")
+    if repo.provider == "upload":
+        raise HTTPException(422, "an uploaded repository has no address")
+    loc = _parse(url, repo.access)
+    if loc.url == repo.url:
+        return
+    if await service.live_pull(session, repo.id):
+        raise HTTPException(409, "this repository is still being read")
+    st = await service.standing(session, pr, loc)
+    if not st.ok and not st.confirmable:
+        raise HTTPException(403, st.why)
+    if loc.key != repo.url_key:
+        repo.authorized_basis = repo.authorized_by = repo.authorized_at = None
+        await _authorize(request, session, pr, repo, st, False, user)
+    repo.provider, repo.url, repo.url_key = loc.provider, loc.url, loc.key
+    repo.owner, repo.name = loc.owner, loc.name
+    if repo.cred_kind and repo.cred_host != loc.origin:
+        creds.forget(repo)
+
+
 @router.patch("/{repo_id}", response_model=RepoOut)
-async def edit_repository(repo_id: int, body: RepoEdit,
+async def edit_repository(repo_id: int, body: RepoEdit, request: Request,
                           user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_session)):
     repo, pr = await _load(session, user, repo_id, "user")
     sent = body.model_fields_set
+    if body.url is not None:
+        await _move(request, session, pr, repo, body.url, user)
     if body.visibility is not None:
         repo.visibility = body.visibility
     if "notes" in sent:
@@ -555,11 +590,11 @@ async def edit_repository(repo_id: int, body: RepoEdit,
     if "credential" in sent:
         if repo.provider == "upload":
             raise HTTPException(422, "an uploaded repository is not fetched")
-        await _credential(session, repo, body.credential)
+        await _credential(request, session, repo, body.credential)
     await audit.record(session, audit.current_actor(), "repository.edit", user=user,
                        project_code=pr.code,
                        detail=f"edited repository {repo.id}: {', '.join(sorted(sent))}")
-    await session.commit()
+    await _commit(session)
     await service.changed(pr.code)
     return _out(repo, pr.code)
 

@@ -405,6 +405,10 @@ class Project(Base, TimestampMixin):
     #: budgets apply as before. A separate decision from the one above.
     agentic_auto_approve: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
+    #: Let those sessions also edit and delete what is recorded about targets,
+    #: approved the same way. Its own decision, and off once the one above is.
+    agentic_auto_edit: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
     #: Who switched each on. Sessions act with the first one's rights, and
     #: an automatic approval is recorded against the second.
     agentic_by_id: Mapped[int | None] = mapped_column(
@@ -1153,6 +1157,8 @@ class Repository(Base, TimestampMixin):
     cred_sealed: Mapped[str | None] = mapped_column(Text)
     credential_id: Mapped[int | None] = mapped_column(
         ForeignKey("credentials.id", ondelete="SET NULL"), index=True)
+    #: scheme://host:port it was given for. It is sent nowhere else.
+    cred_host: Mapped[str | None] = mapped_column(String(300))
     #: The ssh host key a deploy key may be offered to, `known_hosts` form.
     ssh_host_key: Mapped[str | None] = mapped_column(Text)
 
@@ -2284,6 +2290,10 @@ class ApiKey(Base, TimestampMixin):
     key_hash: Mapped[str] = mapped_column(String(255))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    #: Tools called with this key skip Require Approval, deletes included.
+    #: Off, and only its owner signed in to the UI can turn it on.
+    bypass_approvals: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
 
 
 # =================================================================== actions
@@ -3060,6 +3070,12 @@ class AgentSession(Base, TimestampMixin):
     #: effects. Off by everywhere until someone sets it per thread.
     turbo: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
+    #: Who switched it on. A call with Require Approval skips it only on the
+    #: word of somebody who could have approved it: whoever is calling, or a
+    #: person holding the role the call needs. Null, as on a switch thrown
+    #: before Require Approval existed, covers none of those.
+    turbo_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
     turns: Mapped[list[AgentTurn]] = relationship(
         back_populates="session", cascade="all, delete-orphan",
@@ -5673,6 +5689,101 @@ class CloudAccount(Base, TimestampMixin):
         Boolean, default=True, server_default="true", nullable=False)
 
 
+class AutoscalePolicy(Base, TimestampMixin):
+    """How one project's fleet is sized and spread over its clouds.
+
+    The row with no project is the SITE default. While neither exists a
+    project keeps the older arrangement, where each `CloudAccount` row
+    carries its own autoscale settings and is sized on its own: upgrading
+    creates no policy, so it changes no fleet. `autoscale_policy.resolve`
+    says which applies.
+    """
+    __tablename__ = "autoscale_policies"
+    __table_args__ = (
+        Index("uq_autoscale_policy_project", "project_id", unique=True),
+        # Postgres treats NULLs as distinct, so the site row needs its own.
+        Index("uq_autoscale_policy_site", text("(project_id IS NULL)"),
+              unique=True, postgresql_where=text("project_id IS NULL")),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: A project that chose to follow the site default. Its own row stays, so
+    #: that its older per-account settings do not come back to life.
+    inherit: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
+    #: "auto": pick a cloud for each launch. "manual": the clouds' shares.
+    mode: Mapped[str] = mapped_column(
+        String(8), default="auto", server_default="auto", nullable=False)
+    #: The whole fleet, over every cloud.
+    min_ghosts: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False)
+    max_ghosts: Mapped[int | None] = mapped_column(Integer)
+    hours: Mapped[float] = mapped_column(
+        Float, default=0.25, server_default="0.25", nullable=False)
+    recycle_stale: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False)
+    #: What a Ghost dials when its account names no server URL. Taken from the
+    #: request that enabled autoscaling: a background launch has none to ask.
+    server_url: Mapped[str | None] = mapped_column(String(300))
+
+
+class AutoscaleCloud(Base):
+    """One cloud's part in an `AutoscalePolicy`."""
+    __tablename__ = "autoscale_clouds"
+    __table_args__ = (UniqueConstraint(
+        "policy_id", "provider", name="uq_autoscale_cloud_policy_provider"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    policy_id: Mapped[int] = mapped_column(
+        ForeignKey("autoscale_policies.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
+    #: The account that was in force when somebody enabled this cloud. If a
+    #: different one is in force now, nothing launches on it until somebody
+    #: enables it again: a new account must never start spending by itself.
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("cloud_accounts.id", ondelete="SET NULL"), index=True)
+    #: Percent, used in manual mode. The enabled clouds sum to 100.
+    share: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
+    #: At most this many of the project's autoscaled Ghosts here, or NULL. The
+    #: account's `max_instances` applies either way.
+    cap: Mapped[int | None] = mapped_column(Integer)
+    #: Comma-separated; NULL is every region the account can launch in.
+    regions: Mapped[str | None] = mapped_column(String(600))
+    #: NULL is the account's own.
+    instance_type: Mapped[str | None] = mapped_column(String(64))
+
+
+class AutoscaleState(Base):
+    """What autoscaling last saw and decided for a project. Not settings."""
+    __tablename__ = "autoscale_states"
+
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    #: JSON {provider: {failures, failed_at, retry_at, error, blocked, room}}.
+    clouds: Mapped[str | None] = mapped_column(Text)
+    #: JSON list, newest first, of {at, action, provider, region, reason}.
+    decisions: Mapped[str | None] = mapped_column(Text)
+
+
+class AutoscaleLease(Base):
+    """A short claim on a piece of autoscaling work, so that two sweeps (two
+    processes during a deploy, or a slow one and the next) do not both do it."""
+    __tablename__ = "autoscale_leases"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    token: Mapped[str] = mapped_column(String(32), nullable=False)
+    taken_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+
+
 class GhostBlock(Base, TimestampMixin):
     """A record that one Ghost is being blocked reaching one target host.
 
@@ -5969,13 +6080,20 @@ class AgentMission(Base, TimestampMixin):
         Index("uq_agent_missions_active", "project_id", unique=True,
               postgresql_where=text("status IN ('running', 'waiting', 'paused') "
                                     "AND kind = 'mission'")),
-        # One open session per target, and one per scan generation ever.
-        Index("uq_agent_sessions_open", "project_id", "target_id", unique=True,
+        # One open session per (target, service) -- a host-wide session and
+        # one scoped to each of its services may all be open at once, but
+        # never two of the same scope -- and one per scan generation ever.
+        # `service_id` is NULL for a host-wide session, and NULL = NULL is
+        # never true in a unique index, so both are folded through COALESCE
+        # to a sentinel no real row can have.
+        Index("uq_agent_sessions_open", "project_id", "target_id",
+              text("COALESCE(service_id, -1)"), unique=True,
               postgresql_where=text(
                   "kind = 'session' AND status IN "
                   "('proposed', 'queued', 'running', 'waiting', 'paused')")),
         Index("uq_agent_sessions_generation", "project_id", "target_id",
-              "scan_gen", unique=True, postgresql_where=text("kind = 'session'")),
+              "scan_gen", text("COALESCE(service_id, -1)"), unique=True,
+              postgresql_where=text("kind = 'session'")),
         Index("ix_agent_missions_due", "status", "next_run_at"),
     )
 
@@ -5995,6 +6113,11 @@ class AgentMission(Base, TimestampMixin):
     #: The one host a session is about.
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: Narrows a session to one service on that host; NULL for a host-wide
+    #: one. SET NULL rather than CASCADE: a service dropping out of the
+    #: inventory should not take the record of having tested it along.
+    service_id: Mapped[int | None] = mapped_column(
+        ForeignKey("services.id", ondelete="SET NULL"), index=True)
     #: The port-scan task that began the scan generation a session answers.
     #: Not a foreign key: it is a mark, and outlives the task row.
     scan_gen: Mapped[int | None] = mapped_column(Integer)
@@ -6837,7 +6960,9 @@ class ExplorationAnchor(Base, TimestampMixin):
 #: later deciders (a model self-approval, a system policy) and are not
 #: produced by this first slice -- kept in the set so the column's domain
 #: is the whole vocabulary from the start rather than widened later.
-DECIDERS = ("human", "rule", "model", "system", "turbo", "auto")
+#: `turbo`, `auto` and `key` are auto-approval: a chat's switch, a project's
+#: standing order, and an API key's switch.
+DECIDERS = ("human", "rule", "model", "system", "turbo", "auto", "key")
 
 #: What a rule does when it matches. `require` holds the action for a
 #: human (or turbo) to approve; `deny` refuses it, and NOTHING overrides
@@ -6967,6 +7092,55 @@ class Approval(Base, TimestampMixin):
     #: allowed through. An agentic session runs a call a person approved
     #: itself, once, and this is what stops a restart running it again.
     ran_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: What the call would do, for the person deciding: a delete's preview.
+    #: Null where `subject` says it all.
+    preview: Mapped[str | None] = mapped_column(Text)
+    #: Whose model asked. An approval with no project is theirs to decide, or
+    #: a site admin's. SET NULL like every other person here.
+    requested_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: The role the action itself needs, and so the least its approver holds:
+    #: "user", "admin" or "site".
+    min_role: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="user", default="user")
+
+
+class ToolPolicy(Base, TimestampMixin):
+    """A site admin's answer to "does this tool wait for a person?".
+
+    One row per tool that was changed. Without one the default in
+    `app/tooldefs.py` holds.
+    """
+    __tablename__ = "tool_policies"
+
+    name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    require_approval: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ToolConfirmation(Base):
+    """A delete that was previewed and not yet carried out.
+
+    The caller holds the token; only its hash is here. It is good for one use,
+    by one person, on one project, for exactly the rows it was made for, and
+    only while they still look as they did (`fingerprint`).
+    """
+    __tablename__ = "tool_confirmations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: sha256 of the tool's name and arguments, token left out.
+    call_hash: Mapped[str] = mapped_column(String(64))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    preview: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------- test accounts

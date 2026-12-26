@@ -3,10 +3,10 @@
  * `WebSocket` whose frames the test sends by hand.
  *
  * Imported for its side effects, FIRST, by `recorder.behaviour.test.tsx`.
- * It is not jsdom: there is no layout, no history, no third-party selector
- * engine, and `innerHTML` exists only so a test can read the markup back.
- * What it does provide is exactly what the recorder's behaviour depends
- * on —
+ * It is not jsdom: there is no layout, no real navigation, no third-party
+ * selector engine, and `innerHTML` exists only so a test can read the
+ * markup back. What it does provide is exactly what the recorder's
+ * behaviour, and `lib/route.ts`, depend on —
  *
  *   - elements with attributes, class lists, children and `textContent`,
  *     so a test can find a button by its label and read what the panel says;
@@ -18,7 +18,12 @@
  *   - a `WebSocket` that records what was sent, is closed by the product,
  *     and lets the test deliver `ready`, binary frames and closes;
  *   - a `fetch` with relative URLs, answering the one route the dialog
- *     calls, so "Open browser" resolves without a network.
+ *     calls, so "Open browser" resolves without a network;
+ *   - `location.pathname`/`search` fixed at `/` with no query, and a
+ *     `history` whose `pushState`/`replaceState` do nothing, so a
+ *     component that reads or writes the route on mount (`useRouteParam`,
+ *     `useOrdersDialog`, a plain `push`) does not crash for want of either
+ *     -- there is still no real navigation to assert against here.
  *
  * React 19 keeps its host nodes inside its own tree and does not read them
  * back, so the shape React needs is narrow: a node with `childNodes`,
@@ -516,6 +521,12 @@ class FakeLocation {
   protocol = 'http:'
   host = 'oddjob.acme.example'
   href = 'http://oddjob.acme.example/'
+  // `lib/route.ts` reads these on every mount of anything that calls
+  // `parse()` (directly, or through `useRouteParam`/`useOrdersDialog`), not
+  // only on navigation -- so a component under test need not touch history
+  // at all to need them. Fixed at the root with no query, same as `href`.
+  pathname = '/'
+  search = ''
 }
 
 export const document = new FakeDocument()
@@ -551,6 +562,11 @@ function install() {
     console: globalThis.console,
     isSecureContext: false,
     location: new FakeLocation(),
+    // `lib/route.ts`'s `push`/`replace` call these. There is no real
+    // navigation here -- nothing updates `location` back from a call, and
+    // nothing needs it to: a test that cares what was pushed reads the
+    // argument where it can, not the address bar this DOM does not have.
+    history: { pushState: () => {}, replaceState: () => {} },
     document,
     addEventListener: (t: string, fn: (e: FakeEvent) => void) =>
       document.addEventListener(t, fn),

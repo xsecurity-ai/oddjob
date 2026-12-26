@@ -3,8 +3,8 @@
 Left out on purpose, with the reason in the answer where a model would try it:
 confirming that a repository is authorized, uploading one, and pulling an
 exposed `.git` are a signed-in person's (routers/repositories.py refuses them
-from here), and no tool takes a token or a key, which would put it in the
-conversation. A stored credential can be named by its id.
+from here), and so is giving one a credential: no tool takes a token, a key or
+the id of a stored one.
 """
 from pydantic import ValidationError
 
@@ -140,15 +140,10 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
             return None, {"error": "; ".join(x["msg"] for x in e.errors())[:400],
                           "status": 422}
 
-    async def add_repository(url, access="public", ref=None, notes=None,
-                             credential_id=None):
+    async def add_repository(url, access="public", ref=None, notes=None):
         if bad := need_write():
             return bad
-        cred = None if credential_id is None else {
-            "kind": "deploy_key" if str(url).startswith("ssh") else "token",
-            "credential_id": credential_id}
-        b, bad = await body(api.RepoIn, url=url, access=access, ref=ref, notes=notes,
-                            credential=cred)
+        b, bad = await body(api.RepoIn, url=url, access=access, ref=ref, notes=notes)
         if bad:
             return bad
         return await _via(api.add_repository, body=b, request=_NOBODY,
@@ -188,18 +183,20 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
     return [*reads,
         Tool("add_repository", "Record a source code repository. Fetches nothing. One that "
              "is not in scope stays unreadable until a person confirms in Oddjob that it "
-             "is authorized: finding access is not permission. Never pass a token; name a "
-             "stored credential by id.",
+             "is authorized: finding access is not permission. One on a code hosting site "
+             "(github.com and the like) always waits for that, and the site is never a "
+             "target. Never pass a token: a person sets the credential in Oddjob.",
              _obj({"url": {"type": "string", "description": "https or ssh"},
                    "access": {"type": "string", "enum": ["public", "client_provided",
                               "credential_found", "exposed_git"]},
-                   "ref": {"type": "string"}, "notes": {"type": "string"},
-                   "credential_id": {"type": "integer"}}, ["url"]),
+                   "ref": {"type": "string"}, "notes": {"type": "string"}}, ["url"]),
              add_repository, writes=True,
              title="Add repository",
              summary="Records a repository for a person to confirm as authorized."),
         Tool("pull_repository", "Copy an authorized repository into Oddjob, read-only at "
-             "the provider, and optionally scan it. An exposed .git needs a person's click.",
+             "the provider, and optionally scan it. The first pull of a "
+             "repository waits for a person's approval. An exposed .git needs a person's "
+             "click.",
              _obj({**one, "ref": {"type": "string", "description": "branch, tag or commit"},
                    "full_history": {"type": "boolean"}, "scan": scan}, ["repository_id"]),
              pull_repository, writes=True,

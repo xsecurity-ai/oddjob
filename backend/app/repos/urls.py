@@ -57,6 +57,12 @@ class Location:
         return f"{self.owner}/{self.name}" if self.owner else self.name
 
     @property
+    def origin(self) -> str:
+        """The server itself, which is what a credential is bound to."""
+        port = self.port or {"https": 443, "http": 80, "ssh": 22}[self.scheme]
+        return f"{self.scheme}://{self.host}:{port}"
+
+    @property
     def shared_host(self) -> bool:
         return is_shared(self.host)
 

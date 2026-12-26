@@ -1,8 +1,10 @@
 """A repository's token or deploy key, sealed.
 
 Sealed under the server's own key (`ODDJOB_SECRET`), like a cloud account's
-(`cloudcrypto`), and bound to the row: a sealed value copied to another
-repository does not open.
+(`cloudcrypto`), and bound to the row and to the server it was given for
+(`Repository.cred_host`): a sealed value copied to another repository does not
+open, and `reveal` refuses once the address names another server. The two
+fetchers hold it to that server across redirects.
 
 `reveal` has two callers: the worker's stdin when this server fetches, and
 the sealed Ghost channel when a Ghost does. No route returns it, and it is
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import agentcrypto
 from ..models import Credential, Repository
 from ..security import SECRET
+from . import urls
 
 
 class CredentialError(Exception):
@@ -28,17 +31,23 @@ def _key() -> bytes:
                 info=b"oddjob-repository-credential-v1").derive(SECRET.encode())
 
 
-def _aad(repository_id: int) -> bytes:
-    return f"repository-credential:{repository_id}".encode()
+def _aad(repo: Repository) -> bytes:
+    return f"repository-credential:{repo.id}:{repo.cred_host}".encode()
+
+
+def bind(repo: Repository) -> None:
+    """Tie what is about to be stored to the server the address names now."""
+    repo.cred_host = urls.parse(repo.url, repo.access).origin
 
 
 def seal(repo: Repository, value: str) -> None:
-    repo.cred_sealed = agentcrypto.seal(_key(), value.encode(), _aad(repo.id))
+    """After `bind`."""
+    repo.cred_sealed = agentcrypto.seal(_key(), value.encode(), _aad(repo))
 
 
 def forget(repo: Repository) -> None:
     repo.cred_kind = repo.cred_username = repo.cred_sealed = None
-    repo.credential_id = repo.ssh_host_key = None
+    repo.credential_id = repo.ssh_host_key = repo.cred_host = None
 
 
 async def reveal(session: AsyncSession, repo: Repository
@@ -46,6 +55,9 @@ async def reveal(session: AsyncSession, repo: Repository
     """-> (kind, username, value), or None when it is read without one."""
     if repo.cred_kind is None:
         return None
+    if repo.cred_host != urls.parse(repo.url, repo.access).origin:
+        raise CredentialError("the credential was given for another host and is "
+                              "not sent to this one; set it again")
     if repo.credential_id is not None:
         row = await session.get(Credential, repo.credential_id)
         if row is None or row.project_id != repo.project_id or not row.secret:
@@ -55,7 +67,7 @@ async def reveal(session: AsyncSession, repo: Repository
     if not repo.cred_sealed:
         raise CredentialError("the credential this repository used was "
                               "deleted; set another")
-    raw = agentcrypto.unseal(_key(), repo.cred_sealed, _aad(repo.id))
+    raw = agentcrypto.unseal(_key(), repo.cred_sealed, _aad(repo))
     if raw is None:
         raise CredentialError("the stored credential was sealed under another "
                               "ODDJOB_SECRET and cannot be opened; set it again")

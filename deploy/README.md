@@ -20,7 +20,6 @@ What is in this directory, and which page explains it.
 | [`nginx/oddjob.conf`](nginx/oddjob.conf), [`nginx/oddjob-proxy.conf`](nginx/oddjob-proxy.conf) | TLS, headers and the login rate limit | [Full setup](../docs/setup.md#3-add-tls-and-the-proxy) |
 | [`nginx/oddjob-connect.conf`](nginx/oddjob-connect.conf) | TLS for the Ghost proxy | [Browse through a Ghost](../docs/ghost-proxy.md#straight-at-the-server) |
 | [`docker-compose.autoupdate.yaml`](docker-compose.autoupdate.yaml) | Follows a published image tag | [Upgrading](../docs/upgrading.md#update-automatically) |
-| [`pg17-to-18.sh`](pg17-to-18.sh) | Moves a PostgreSQL 17 volume to 18 | [PostgreSQL setup](../docs/postgresql.md#upgrade-from-postgresql-17) |
 
 nginx's `client_max_body_size` (512 MB in the supplied config) must stay above
 `ODDJOB_MAX_RESULT_BYTES` (256 MB). Otherwise nginx refuses a large Ghost result
