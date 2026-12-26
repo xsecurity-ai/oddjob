@@ -33,6 +33,7 @@ POST /api/scans/import/upload?project=CODE    multipart file
 | `metasploit` | `db_export -f xml` |
 | `burp` | Scanner → Report issues → XML |
 | `burphistory` | Proxy → HTTP history → select all → Save items |
+| `bbot` | BBOT `-om json`. Only events in its scope (`scope_distance` 0) are read. |
 | `nuclei` | `-jsonl` |
 | `httpx` | `-json`. Also reads naabu JSONL. |
 | `sarif` | SARIF 2.1, from semgrep, CodeQL, grype or osv |

@@ -1,19 +1,24 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert, Box, Dialog, DialogContent, DialogTitle, MenuItem, Switch, TextField, Typography,
+  Alert, Box, Dialog, DialogContent, DialogTitle, MenuItem, Switch, Tab, Tabs, TextField,
+  Typography,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AgentRoster } from '../components/AgentRoster'
 import { DataTable } from '../components/DataTable'
 import { NameCell, WrapCell } from '../components/NameCell'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
-import { neon } from '../theme'
+import { neon, TAB_SX } from '../theme'
 
 interface Arg { name: string; type: string; required: boolean; description: string }
 type Kind = 'read' | 'create' | 'update' | 'delete'
 interface ToolRow {
   name: string; title: string; summary: string; description: string; agent: boolean; writes: boolean
   kind: Kind; require_approval: boolean
+  enabled: boolean; agents: string[]
+  /** Null for somebody who may not see them. `by` is keyed by agent. */
+  calls: { total: number; failed: number; by: Record<string, number>; last: string | null } | null
   args: Arg[]; mcp: { name: string; description: string; args: Arg[] }[]
 }
 
@@ -21,8 +26,10 @@ const KIND_COLOR: Record<Kind, string> = {
   read: neon.muted, create: neon.green, update: neon.orange, delete: neon.pink,
 }
 
-const who = (t: ToolRow) => [t.agent && 'agent', t.mcp.length > 0 && 'MCP']
-  .filter(Boolean).join(' + ')
+const AGENTS: Record<string, string> = {
+  assistant: 'Assistant', slack: 'Slack', mission: 'AI Tasks', session: 'Agentic sessions',
+  mcp: 'MCP',
+}
 
 function Args({ title, args }: { title: string; args: Arg[] }) {
   return (
@@ -42,21 +49,38 @@ function Args({ title, args }: { title: string; args: Arg[] }) {
   )
 }
 
-/** Every tool the built-in agent and the MCP server offer, and which of them
- *  wait for a person. A site admin changes that here. */
-export function ToolsView() {
+/** The tools a model can call here, and the agents that call them. */
+export function ToolsView({ siteAdmin }: { siteAdmin: boolean }) {
+  const [tab, setTab] = useState<'tools' | 'agents'>('tools')
+  return (
+    <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
+               flexDirection: 'column' }}>
+      <Tabs value={tab} onChange={(_, v) => setTab(v as 'tools' | 'agents')} sx={TAB_SX}>
+        <Tab value="tools" label="Tools" />
+        <Tab value="agents" label="Agents" />
+      </Tabs>
+      {tab === 'tools' ? <ToolList /> : <AgentRoster siteAdmin={siteAdmin} />}
+    </Box>
+  )
+}
+
+/** Every tool the built-in agent and the MCP server offer, how often each is
+ *  called, whether it is on and whether it waits for a person. */
+function ToolList() {
   const [surface, setSurface] = useState<'all' | 'agent' | 'mcp'>('all')
   const [kind, setKind] = useState<'all' | Kind>('all')
   const [approval, setApproval] = useState<'all' | 'yes' | 'no'>('all')
   const [open, setOpen] = useState<ToolRow | null>(null)
   const qc = useQueryClient()
   const list = useQuery({ queryKey: ['tools'],
-    queryFn: () => req<{ items: ToolRow[]; can_edit: boolean }>('/api/tools') })
+    queryFn: () => req<{ items: ToolRow[]; can_edit: boolean; days: number }>('/api/tools') })
   const canEdit = list.data?.can_edit ?? false
-  const { mutate: require, isPending, error: failed } = useMutation({
-    mutationFn: (v: { name: string; on: boolean }) =>
-      req(`/api/tools/${encodeURIComponent(v.name)}`, {
-        method: 'PATCH', body: JSON.stringify({ require_approval: v.on }) }),
+  const days = list.data?.days ?? 30
+  const { mutate: change, isPending, error: failed } = useMutation({
+    mutationFn: ({ name, ...body }: { name: string; require_approval?: boolean
+      enabled?: boolean }) =>
+      req(`/api/tools/${encodeURIComponent(name)}`, {
+        method: 'PATCH', body: JSON.stringify(body) }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['tools'] }),
   })
   const rows = useMemo(() => (list.data?.items ?? [])
@@ -66,7 +90,10 @@ export function ToolsView() {
     .map((t) => {
       // The agent's arguments where it has the tool; otherwise what MCP asks for.
       const args = t.agent ? t.args : t.mcp[0]?.args ?? []
-      return { ...t, id: t.name, offered: who(t),
+      return { ...t, id: t.name,
+        on: t.enabled ? 'on' : 'off', called: t.calls?.total ?? null,
+        usedBy: [...t.agents, ...(t.mcp.length > 0 ? ['mcp'] : [])]
+          .map((a) => AGENTS[a] ?? a).join(', '),
         approval: t.require_approval ? 'required' : '',
         mcpNames: t.mcp.map((m) => m.name).join(', '),
         arguments: args.map((a) => `${a.name}${a.required ? '*' : ''}`).join(', ') }
@@ -83,7 +110,17 @@ export function ToolsView() {
       // A search still reaches the model's own text, which the dialog shows.
       filterValue: (t) => [t.summary, t.description],
       renderCell: ({ value }) => <WrapCell text={value} /> },
-    { field: 'offered', headerName: 'Offered to', width: 130 },
+    { field: 'usedBy', headerName: 'Who can use it', width: 210,
+      renderCell: ({ value }) => <WrapCell text={value} /> },
+    ...(canEdit ? [{ field: 'called', headerName: `Calls, ${days} days`, width: 160,
+                     type: 'number' as const }] : []),
+    { field: 'on', headerName: 'Enabled', width: 100,
+      renderCell: ({ row: t }) => (canEdit ? (
+        <Switch size="small" checked={t.enabled} disabled={isPending}
+          slotProps={{ input: { 'aria-label': `Enable ${t.name}` } }}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => change({ name: t.name, enabled: e.target.checked })} />
+      ) : t.on) },
     { field: 'kind', headerName: 'Type', width: 90,
       renderCell: ({ row: t }) => (
         <Box component="span" sx={{ color: KIND_COLOR[t.kind as Kind] }}>{t.kind}</Box>
@@ -93,19 +130,19 @@ export function ToolsView() {
         <Switch size="small" checked={t.require_approval} disabled={isPending}
           slotProps={{ input: { 'aria-label': `Require Approval for ${t.name}` } }}
           onClick={(e) => e.stopPropagation()}
-          onChange={(e) => require({ name: t.name, on: e.target.checked })} />
+          onChange={(e) => change({ name: t.name, require_approval: e.target.checked })} />
       ) : t.approval) },
     { field: 'arguments', headerName: 'Arguments (* required)', flex: 1, minWidth: 240 },
     { field: 'mcpNames', headerName: 'MCP name', width: 200 },
-  ], [canEdit, isPending, require])
+  ], [canEdit, days, isPending, change])
 
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
                flexDirection: 'column' }}>
       {failed && <Alert severity="error">{failed.message}</Alert>}
       <Typography sx={{ fontSize: 12, color: neon.muted, px: 1.5, py: 1 }}>
-        A tool with Require Approval waits for a person under AI, Waiting Approvals.
-        Auto-approve on a chat, a project or an API key skips that, deletes and admin changes
+        A tool that is off is offered to no agent and refused to MCP clients. A tool with Require
+        Approval waits for a person under AI, Waiting Approvals. Auto-approve on a chat, a project or an API key skips that, deletes and admin changes
         included.
       </Typography>
       <DataTable rows={rows} columns={columns} tableId="tools" siteWideExport
@@ -144,6 +181,15 @@ export function ToolsView() {
         </DialogTitle>
         <DialogContent>
           <Typography sx={{ mb: 2 }}>{open?.summary}</Typography>
+          {open?.calls && (
+            <Typography variant="body2" sx={{ mb: 2 }}>
+              {open.calls.total === 0 ? `No calls in ${days} days.` : [
+                `${open.calls.total.toLocaleString()} calls in ${days} days`,
+                ...Object.entries(open.calls.by).map(([a, n]) => `${AGENTS[a] ?? a} ${n}`),
+                open.calls.failed > 0 && `${open.calls.failed} answered with an error`,
+                `last on ${open.calls.last}`].filter(Boolean).join(' · ')}
+            </Typography>
+          )}
           <Typography variant="subtitle2">Instructions to the model</Typography>
           <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>
             {open?.description}

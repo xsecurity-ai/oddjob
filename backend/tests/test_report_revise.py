@@ -366,6 +366,7 @@ async def slack_side(setup, monkeypatch):
     monkeypatch.setattr(slackcmd, "SessionLocal", make_session)
     monkeypatch.setattr(slackchat, "SessionLocal", make_session)
     monkeypatch.setattr(slackchat, "budget", slackchat.Budget())
+    monkeypatch.setattr(slack, "API", "https://slack.com/api")
 
     def use(scopes):
         fake = FakeSlack(scopes)

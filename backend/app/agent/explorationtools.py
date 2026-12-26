@@ -7,10 +7,7 @@ operator objective, and a concrete thing worth trying -- so the assistant
 writes them here, through `lineage.emit`, under the same user-role gate
 as `add_logbook_entry`.
 
-Agent-only on purpose: unlike the log book, these nodes have no HTTP
-front door in this slice (`routers/exploration.py` is read-only), so
-`add_exploration_step` is waived in `oddjob_mcp.py`'s `AGENT_ONLY`. The
-planner (feat-06) reads the graph; it does not write it.
+The MCP tool of the same name calls `POST /api/exploration/steps`.
 """
 from __future__ import annotations
 
@@ -61,6 +58,8 @@ def build_exploration_tools(session, project, user, allow_writes, role,
             if et not in EXPLORATION_EDGE_TYPES:
                 return {"error": f"edge must be one of "
                                  f"{', '.join(EXPLORATION_EDGE_TYPES)}"}
+            if not await lineage.in_project(session, project.id, [parent_id]):
+                return {"error": f"no step {parent_id} in {project.code}"}
             edges.append((parent_id, et))
         node = await lineage.emit(
             session, project.id, node_type=k, title=title, detail=detail or None,

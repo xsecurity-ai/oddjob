@@ -47,6 +47,7 @@ from .. import (
     ranking,
     redact,
     tooldefs,
+    toolstats,
     trafficcrypto,
 )
 from ..hosts import InvalidHost, dns_subject, validate_host
@@ -381,11 +382,12 @@ def build(session: AsyncSession, project: Project | None, user: User,
           allow_writes: bool, scope_ids: list[int] | None = None,
           role: str | None = None, focus: Focus | None = None,
           supplied: set[int] | None = None,
-          touched: set[int] | None = None) -> list[Tool]:
+          touched: set[int] | None = None, every: bool = False) -> list[Tool]:
     """`_build`, with each tool that touches a host also handing over what
     is recorded about it (app/dossier.py). `supplied` holds the targets whose
     record the model already has this turn; `touched` collects every target a
-    call pointed at."""
+    call pointed at. A tool a site admin switched off is left out, unless
+    `every`."""
     supplied = set() if supplied is None else supplied
     pid = project.id if project else None
 
@@ -399,9 +401,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
     visible = [pid] if pid is not None else scope_ids
     records = (_record_tools(project, user, allow_writes, role, focus)
                if project is not None else [])
-    return records + [_with_record(t, session, visible, tscoped, user, supplied, touched)
-            for t in _build(session, project, user, allow_writes, scope_ids,
-                            role, focus, supplied)]
+    tools = records + [_with_record(t, session, visible, tscoped, user, supplied, touched)
+                       for t in _build(session, project, user, allow_writes, scope_ids,
+                                       role, focus, supplied)]
+    return [t for t in tools if every or not toolstats.is_off(t.name)]
 
 
 def _build(session: AsyncSession, project: Project | None, user: User,
@@ -4830,6 +4833,9 @@ async def run(tool: Tool, args: dict,
     """
     from . import egress, gate
 
+    ctx = gate.current()
+    agent = ctx.agent if ctx else "assistant"
+
     def wrap(body: str) -> str:
         body = scrub(body) if scrub else body
         if limit is None:
@@ -4837,6 +4843,10 @@ async def run(tool: Tool, args: dict,
         return clip(frame(body), limit,
                     "cut: ask for less, or for one item, to see the rest")
 
+    toolstats.note(tool.name, agent)
+    # Again here: it may have been switched off since this turn's tools were built.
+    if toolstats.is_off(tool.name):
+        return wrap(json.dumps({"error": toolstats.OFF.format(name=tool.name)}))
     # A tool of `app/tooldefs.py` asks the gate itself, after the preview.
     decision = None if tool.op else await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:
@@ -4860,6 +4870,8 @@ async def run(tool: Tool, args: dict,
     except Exception as e:
         out = {"error": ("Target intel operation failed" if tool.name in LOCAL_INTEL_TOOLS
                          else f"{type(e).__name__}: {e}")}
+    if isinstance(out, dict) and out.get("error") and not out.get("approval_required"):
+        toolstats.note(tool.name, agent, failed=True, called=False)
     try:
         body = json.dumps(out, default=str)
     except Exception:

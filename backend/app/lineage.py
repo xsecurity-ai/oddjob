@@ -131,6 +131,16 @@ async def emit(session: AsyncSession, project_id: int, *,
         return None
 
 
+async def in_project(session: AsyncSession, project_id: int, ids: Iterable[int]) -> bool:
+    """Are all of these steps on this project's graph? A caller names a step by
+    number, and numbers are shared by every engagement."""
+    want = set(ids)
+    found = (await session.execute(select(ExplorationNode.id).where(
+        ExplorationNode.project_id == project_id,
+        ExplorationNode.id.in_(want)))).scalars()
+    return set(found) == want
+
+
 async def _fact_node_for_logbook(session: AsyncSession, project_id: int,
                                  logbook_id: int) -> int | None:
     """The id of the `fact` node that reflects a given logbook entry, if

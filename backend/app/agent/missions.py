@@ -486,7 +486,7 @@ async def _turn(mission_id: int, token: str) -> None:
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=turbo, turbo_by_id=turbo_by,
-                                    user_id=owner_id)
+                                    user_id=owner_id, agent="mission")
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
@@ -500,7 +500,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 project_id=project_id, session_id=thread, hold=sessions.holds,
                 turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
                 auto_edit=_auto_edit,
-                sticky_denials=True, user_id=owner_id)
+                sticky_denials=True, user_id=owner_id, agent="session")
             # What was approved while it waited is run now, as it was asked.
             approved = []
             if not last:

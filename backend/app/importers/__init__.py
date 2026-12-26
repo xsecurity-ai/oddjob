@@ -11,6 +11,7 @@ gets pointed at the wrong file.
 from __future__ import annotations
 
 from . import (
+    bbot,
     burp,
     burphistory,
     c2,
@@ -67,6 +68,8 @@ __all__ = [
 #: name -> (label, parse(text) -> ParsedScan)
 REGISTRY = {
     "nmap":        ("nmap XML (-oX)", nmap.parse),
+    #: Asked early: `scope_distance` is in every BBOT event and in nothing else.
+    "bbot":        ("BBOT JSON events (-om json)", bbot.parse),
     "masscan":     ("masscan XML/JSON/list", masscan.parse),
     "nessus":      ("Nessus .nessus (v2)", nessus.parse),
     "metasploit":  ("Metasploit db_export -f xml", metasploit.parse),
@@ -121,6 +124,7 @@ def detect(text: str) -> str | None:
 
 _DETECTORS = {
     "nmap": nmap.looks_like,
+    "bbot": bbot.looks_like,
     "masscan": masscan.looks_like,
     "nessus": nessus.looks_like,
     "metasploit": metasploit.looks_like,

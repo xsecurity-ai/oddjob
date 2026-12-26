@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import contextvars
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
@@ -42,6 +42,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -6751,8 +6752,25 @@ class ToolPolicy(Base, TimestampMixin):
 
     name: Mapped[str] = mapped_column(String(128), primary_key=True)
     require_approval: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    #: False: no agent and no MCP client may call it.
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true")
     updated_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ToolCallDay(Base):
+    """How often one agent called one tool on one day. See app/toolstats.py."""
+    __tablename__ = "tool_call_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    #: Its name in the catalog, whichever surface called it.
+    tool: Mapped[str] = mapped_column(String(128), primary_key=True)
+    #: assistant | slack | mission | session | mcp
+    agent: Mapped[str] = mapped_column(String(16), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Of `calls`, those that answered an error. Not measured for `mcp`.
+    failed: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class ToolConfirmation(Base):

@@ -1770,11 +1770,6 @@ NEVER_EXPOSED = {
                       "first slice ships the endpoint and UI only, with no "
                       "MCP tool (an agent-facing `identity_diff` is a "
                       "follow-up), so there is nothing to reach yet",
-    "/exploration": "the coverage ledger is a computed read model for the "
-                    "UI and the feat-06 planner, filled from the lineage "
-                    "write-back seams; the first slice ships no MCP tool for "
-                    "it (the agent's `add_exploration_step` write is a "
-                    "follow-up), so there is nothing to reach yet",
     "/planner": "the autonomous planner (feat-06) is an engine that drives "
                 "the agent -- an MCP client reaching it would be a model "
                 "steering a model, the same reason `/agent` is withheld -- "

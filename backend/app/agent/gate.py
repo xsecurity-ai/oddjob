@@ -268,6 +268,8 @@ class GateContext:
     #: False for a surface the operator's own rules were never written for:
     #: the MCP server's older tools. Require Approval still applies.
     rules: bool = True
+    #: Which agent this is, for the call counts (app/agent/roster.py).
+    agent: str = "assistant"
     #: Approvals already marked as run, by whoever is about to run them.
     claimed: set[int] = field(default_factory=set)
 

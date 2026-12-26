@@ -108,6 +108,8 @@ replay_status("ACME", 4211)
 | **Site Config** | `get_site_settings` `edit_site_settings` `test_site_settings` `reset_site_settings` |
 | **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
+| **Exploration** | `list_untested_targets` `get_exploration_graph` `get_exploration_step` `add_exploration_step` `link_exploration_steps` |
+| **AI threads** | `list_ai_threads` `read_ai_threads` |
 | **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` `check_approval` (no tool approves or denies, or turns an approval off) |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `edit_scope_entry` `delete_scope_entries` |
 | **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` `edit_target` `merge_targets` `delete_targets` `edit_timeline_entry` `delete_timeline_entries` |

@@ -49,6 +49,23 @@ It has a size limit, credentials are withheld, and it is marked as data from the
 target. MCP clients read it with `target_dossier`, or from
 `GET /api/targets/{project}/{host}/dossier`.
 
+### Tools and agents at a glance
+
+**AI → Tools** has two tabs.
+
+- **Tools**: every tool, who can use it, and a switch to turn it off for the whole
+  site. A tool that is off is offered to no agent and refused to MCP clients. The
+  page and the HTTP API keep working. Site admins also see how often each was called
+  in the last 30 days, and by which agent. Only daily counts are kept: no arguments,
+  projects or people. Errors are counted for the built-in agents, not for MCP.
+- **Agents**: the assistant, the unattended runs and the background writers, with
+  what each is for, its model and limits, whether it is on and where that is set.
+  Site admins see its model calls and tokens too.
+
+A tool cannot be written in the page: that would run code on the server. Add a
+[skill](reference.md) for a way of working, or a script PoC for something to run
+from a Ghost.
+
 ### Writing remediation automatically
 
 With a provider set, a background worker writes remediation for findings that have
@@ -203,3 +220,28 @@ The rules:
 `pause_operations`, `resume_operations`, `verbosity` and `add_user`. Reading needs
 `readonly`; pausing and verbosity need `user`; autoscaling and `add_user` need
 `admin`. The Slack app needs the `commands` scope and a registered `/oddjob`.
+
+### Reports from Slack
+
+`/oddjob report` lists the report types. `/oddjob report <type> tp` drafts one from
+the confirmed findings; `all`, `severity>=high` or a list of ids picks others. The
+draft and its PDF arrive in a thread, where a reply in plain words saves a new
+revision and posts its PDF. Reply `file` for the PDF again, or `final` to mark the
+report for review. A person approves it in Oddjob: Slack cannot.
+`/oddjob report file <number>` posts a report that already exists.
+
+A report is only posted in the project's own channel, by the bot of the project's
+own workspace. A project with Slack off sends nothing. A revision with lint errors
+is not sent, as it cannot be downloaded.
+
+The PDF needs the `files:write` scope. Until the app has it, the draft still arrives
+and the thread says what is missing. A Slack workspace admin adds it once:
+
+1. Open the app at `api.slack.com/apps`, then **OAuth & Permissions**.
+2. Under **Bot Token Scopes**, add `files:write`.
+3. Select **Reinstall to Workspace** and allow it.
+4. If the **Bot User OAuth Token** changed, save the new one under **Site Config →
+   Slack**. People then confirm their Slack handle again.
+5. In a project's channel, run `/oddjob report file <number>`.
+
+Do the same for the app of each project that has its own Slack token.
