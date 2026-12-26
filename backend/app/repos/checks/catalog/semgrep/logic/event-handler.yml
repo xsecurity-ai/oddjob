@@ -7,7 +7,8 @@ rules:
       - patterns:
           - pattern: |
               switch ($EVENT.$TYPE) {
-                ...
+                case $CASE:
+                  ...
               }
           - metavariable-regex:
               metavariable: $TYPE

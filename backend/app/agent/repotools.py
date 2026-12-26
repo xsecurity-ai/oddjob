@@ -220,7 +220,7 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
                              "changed since they were read"}}, ["repository_id"]),
              estimate_source_checks, writes=True,
              title="Estimate source checks",
-             summary="Estimates an AI source check run. A person starts it."),
+             summary="Estimates an AI source check run for a person to start."),
         Tool("delete_repository", "Delete a repository's record and copy; its findings are "
              "kept. Two steps: without `confirm` it says what would go; repeat with "
              "confirm set to the repository's name only if a person asked for it.",

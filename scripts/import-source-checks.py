@@ -55,6 +55,13 @@ LINEAR = {
     r"""\beval\s*\(\s*(?!['"][^'"]*['"]\s*\))""": r"\beval\s*\(",
 }
 
+#: Patterns opengrep cannot parse, as found by running the rules in it.
+RULE_FIX = {
+    "logic/event-handler": ("switch ($EVENT.$TYPE) {\n                ...\n",
+                            "switch ($EVENT.$TYPE) {\n                case $CASE:\n"
+                            "                  ...\n"),
+}
+
 
 def linear(node, changed: list[str]):
     """Replace regexes a linear-time engine refuses. Fails on a new one."""
@@ -110,6 +117,11 @@ def main() -> None:
         dest = OUT / "semgrep" / f"{r}.yml"
         dest.parent.mkdir(parents=True, exist_ok=True)
         text = (src / "semgrep-rules" / f"{r}.yml").read_text(encoding="utf-8")
+        if r in RULE_FIX:
+            old, new = RULE_FIX[r]
+            if old not in text:
+                sys.exit(f"{r} changed upstream: look at RULE_FIX")
+            text = text.replace(old, new)
         yaml.safe_load(text)
         dest.write_text("\n".join(x.rstrip() for x in text.rstrip().split("\n")) + "\n",
                         encoding="utf-8")

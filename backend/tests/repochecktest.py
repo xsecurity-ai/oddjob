@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from unittest import mock
 
 from sqlalchemy import func, select, update
 
@@ -359,6 +360,34 @@ async def main():
     check("an API key cannot start one", bool(key) and st == 403, (st, r, k))
     await work()
     check("...so nothing ran", not SENT and show(run)["status"] == "estimated")
+
+    print("== semgrep rules ==")
+    known = checks.catalog()
+    good = next(c for c in known.values() if c.semgrep and not c.lines)
+    bad = next(c for c in known.values() if c.semgrep and not set(c.semgrep) & set(good.semgrep))
+    said: dict = {}
+
+    async def opengrep(argv, stdin, env=None):
+        said["argv"] = argv
+        files = sorted(_pathlib.Path(argv[-1]).rglob("*.*"))
+        return 2, json.dumps({
+            "results": [{"check_id": "x.y." + min(plan._rule_ids(good.semgrep[0])),
+                         "path": str(files[0]), "start": {"line": 6}}],
+            "errors": [{"type": "Rule parse error",
+                        "rule_id": "x." + min(plan._rule_ids(bad.semgrep[0]))}]}), ""
+    async with SessionLocal() as s:
+        repo = await s.get(Repository, rid)
+    with mock.patch.object(plan.assetscan, "_run", opengrep), \
+            mock.patch.object(plan.assetscan, "available", lambda: {"opengrep": True}):
+        got, unrun = await plan._syntax(repo, {good.slug: ["src/app.py"],
+                                               bad.slug: ["src/app.py"]}, known)
+    check("one rule the scanner cannot read does not lose the others",
+          got == {good.slug: {"src/app.py": [6]}} and unrun == {bad.slug}, (got, unrun))
+    check("...and no path of the repository is on its command line",
+          "src/app.py" not in " ".join(said["argv"]))
+    with mock.patch.object(plan.assetscan, "available", lambda: {}):
+        got, unrun = await plan._syntax(repo, {good.slug: ["src/app.py"]}, known)
+    check("without the scanner the check is not called clean", unrun == {good.slug}, unrun)
 
     print("== two readings ==")
     FINDS["Command from a request"] = [

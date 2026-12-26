@@ -3,6 +3,7 @@ roughly what that costs. Nothing here calls a model."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -59,10 +60,12 @@ def _rule_ids(rule: str) -> set[str]:
 
 
 async def _syntax(repo: Repository, want: dict[str, list[str]],
-                  checks: dict[str, Check]) -> dict[str, dict[str, list[int]]] | None:
-    """Lines the semgrep rules of `want` point at. None: it did not finish."""
+                  checks: dict[str, Check]
+                  ) -> tuple[dict[str, dict[str, list[int]]], set[str]]:
+    """Lines the semgrep rules of `want` point at, and the checks whose rules
+    did not run."""
     if not assetscan.available().get("opengrep"):
-        return None
+        return {}, set(want)
     files = sorted({p for ps in want.values() for p in ps})
     ids = {i: slug_rules for slug_rules in
            {r for s in want for r in checks[s].semgrep} for i in _rule_ids(slug_rules)}
@@ -84,14 +87,18 @@ async def _syntax(repo: Repository, want: dict[str, list[str]],
                 f"--max-memory={assetscan.MAX_MEMORY_MB}", f"--jobs={assetscan.JOBS}",
                 *(f"--config={SEMGREP / f'{r}.yml'}" for r in sorted(set(ids.values()))), d]
         rc, out, err = await assetscan._run(argv, b"", env=assetscan.OPENGREP_ENV)
-        if rc not in (0, 1):
-            log.warning("source checks: opengrep rc=%s: %s", rc, err[-200:])
-            return None
-        import json
+        # One rule it cannot read makes it exit 2 and still run the others,
+        # so the answer is judged by what it says and not by the code.
         try:
-            results = json.loads(out).get("results") or []
+            doc = json.loads(out)
+            results = doc.get("results") or []
         except ValueError:
-            return None
+            log.warning("source checks: opengrep rc=%s: %s", rc, err[-200:])
+            return {}, set(want)
+        broken = {ids.get(str(e.get("rule_id") or "").rsplit(".", 1)[-1])
+                  for e in doc.get("errors") or [] if "Rule" in str(e.get("type"))}
+        if broken := broken - {None}:
+            log.warning("source checks: opengrep cannot read %s", sorted(broken))
         for r in results:
             rel = os.path.relpath(str(r.get("path") or ""), d).split(os.sep)[0]
             rule = ids.get(str(r.get("check_id") or "").rsplit(".", 1)[-1])
@@ -104,7 +111,7 @@ async def _syntax(repo: Repository, want: dict[str, list[str]],
             got = sorted({n for r in checks[slug].semgrep for n in found.get((r, p), ())})
             if got:
                 hits.setdefault(slug, {})[p] = got[:survey.MAX_LINES]
-    return hits
+    return hits, {s for s in want if broken & set(checks[s].semgrep)}
 
 
 # ------------------------------------------------------------- batches
@@ -176,6 +183,7 @@ async def make(session: AsyncSession, repo: Repository, *, passes: int,
         skipped = {}
     manifest = await asyncio.to_thread(paths.manifest, repo)
     snap = await asyncio.to_thread(paths.snapshot_dir, repo)
+    await session.commit()      # nothing is held open while files are read
     ans = await service.run_worker({
         "job": "survey", "snapshot": str(snap), "seconds": SURVEY_SECONDS,
         "only": sorted(only) if only is not None else None,
@@ -184,15 +192,15 @@ async def make(session: AsyncSession, repo: Repository, *, passes: int,
         raise paths.Gone(f"the repository could not be surveyed: {ans['error']}")
     hits, skipped = ans["hits"], {**skipped, **ans["skipped"]}
     if ans["syntax"]:
-        got = await _syntax(repo, ans["syntax"], checks)
+        got, unrun = await _syntax(repo, ans["syntax"], checks)
         for slug in ans["syntax"]:
-            for p, lines in ((got or {}).get(slug) or {}).items():
+            for p, lines in (got.get(slug) or {}).items():
                 mine = hits[slug]
                 mine[p] = sorted({*mine.get(p, ()), *lines})[:survey.MAX_LINES]
             if not hits[slug]:
                 hits.pop(slug)
-                skipped[slug] = ("no line it would start from" if got is not None else
-                                 "it needs semgrep rules, which did not run on this server")
+                skipped[slug] = ("it needs semgrep rules, which did not run on this server"
+                                 if slug in unrun else "no line it would start from")
     units, reused = [], set()
     for slug in sorted(hits, key=lambda s: (checks[s].rank, s)):
         c = checks[slug]
