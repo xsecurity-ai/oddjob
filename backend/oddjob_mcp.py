@@ -2464,7 +2464,9 @@ async def bulk_import(project: str,
     return await _req("POST", "/api/bulk", json={
         "project": project, "create_project": create_project,
         "targets": targets or [], "services": services or [],
-        "vulns": vulns or [], "pocs": pocs or [],
+        # A model chose any vector here, so it is a suggestion.
+        "vulns": [{**v, "cvss_suggested": True} for v in vulns or []],
+        "pocs": pocs or [],
     })
 
 
