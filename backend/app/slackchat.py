@@ -1117,6 +1117,10 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
             reach=(GHOST_ON if any(t.name == "task_ghost" for t in tools)
                    else ""),
             writes=writes) + SLACK_RULES
+        # Only where the host's record is something this message may read.
+        if any(t.name == "get_host" for t in tools):
+            from .dossier import preload
+            system += await preload(session, " ".join(asks), [pr.id], set())
         project_id = pr.id
         chat, err = await model_chat(session, pr, system, tools,
                                      user=authz.user)

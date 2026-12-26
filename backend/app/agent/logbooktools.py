@@ -8,6 +8,8 @@ writes.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import func, select
 
 from .. import logbook
@@ -103,6 +105,21 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
                   "technique": technique, "tags": tags, "port": port, "url": url,
                   "web_id": web_id, "task_id": task_id, "vuln_id": vuln_id,
                   "poc_id": poc_id}
+        try:
+            entry = logbook.clean(fields)
+        except logbook.LogbookError as err:
+            return {"error": str(err)}
+        # A retry only when every field says the same: another URL, port or
+        # evidence reference is another attempt.
+        had = (await session.execute(select(LogbookEntry).where(
+            LogbookEntry.target_id == t.id,
+            *(getattr(LogbookEntry, k) == entry.get(k)
+              for k in logbook.EDITABLE if k != "hands_on_minutes"),
+            LogbookEntry.created_at > datetime.now(UTC) - timedelta(days=1))
+            .limit(1))).scalars().first()
+        if had is not None:
+            return {"ok": True, "id": had.id, "host": t.host, "outcome": had.outcome,
+                    "note": "already recorded"}
         try:
             e = await logbook.create(session, t, project.id, source="assistant",
                                      actor=f"assistant({user.username})",
