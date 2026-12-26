@@ -213,6 +213,7 @@ SUITES = [
     # scope and through the tool chokepoint (in/out/fail-closed/warn).
     "tests/egresstest.py",
     "tests/usagetest.py",
+    "tests/llmcontenttest.py",
     # feat-02: per-task LLM budgets (enforced against the usage above)
     # and the per-project noise governor profile.
     "tests/taskbudgettest.py",

@@ -1350,6 +1350,24 @@ export interface LlmCall {
 }
 
 /** A project's spend, totalled the way a budget reads it. */
+export interface LlmUsagePart {
+  role: string
+  /** text | thinking | tool_call | tool_result | note */
+  type: string
+  name: string | null
+  text: string
+}
+
+export interface LlmUsageContent {
+  id: number
+  recorded: boolean
+  withheld: string | null
+  truncated: boolean
+  system: string
+  input: LlmUsagePart[]
+  output: LlmUsagePart[]
+}
+
 export interface LlmUsageSummary {
   total: {
     calls: number; turns: number
@@ -3504,6 +3522,9 @@ export const api = {
                                          limit?: number; offset?: number }) =>
     req<LlmCall[]>('/api/agent/usage'
                    + qs({ project, ...opts })),
+  /** What one call was sent and answered. Needs `user` on the project. */
+  agentUsageCall: (project: string, id: number) =>
+    req<LlmUsageContent>(`/api/agent/usage/${id}` + qs({ project })),
   /** This engagement's spend, totalled -- the shape a budget reads.
    *  `days` windows it the way a daily or monthly cap would. */
   agentUsageSummary: (project: string, opts?: { thread?: number; days?: number }) =>

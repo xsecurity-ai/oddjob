@@ -211,6 +211,7 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
         raise HTTPException(422, "The recording has no usable sign-in trace.")
 
     from .agent.accounting import llm_call_from_reply, usage_totals
+    from .agent.llmcontent import add_call
     from .agent.taskbudget import Budget
     from .routers.agent import _resolve_with_failover
 
@@ -267,7 +268,8 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
     if reply is None:
         raise HTTPException(503, "The agent provider could not complete recording review.")
     if pr is not None:
-        session.add(
+        await add_call(
+            session,
             llm_call_from_reply(
                 reply,
                 provider=provider,

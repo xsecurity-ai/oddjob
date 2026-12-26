@@ -1,9 +1,10 @@
 import { allPages } from '../lib/tableExport'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Box, Chip, Stack, Tooltip, Typography, alpha } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { api, type LlmCall, type LlmUsageSummary } from '../lib/api'
 import { DataTable } from './DataTable'
+import { LlmCallModal } from './LlmCallModal'
 import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
 
@@ -70,6 +71,8 @@ export function AgentUsagePanel({ project }: { project: string | null }) {
     enabled: !!project,
   })
   const rows = useMemo<LlmCall[]>(() => usage.data ?? [], [usage.data])
+  // Held with its project, so switching engagement cannot ask one's call of another.
+  const [open, setOpen] = useState<{ project: string; call: LlmCall } | null>(null)
 
   const columns = useMemo<ColumnDef<LlmCall>[]>(() => [
     {
@@ -173,9 +176,14 @@ export function AgentUsagePanel({ project }: { project: string | null }) {
         loading={usage.isLoading}
         error={usage.error as Error | null}
         initialSort={{ field: 'created_at', sort: 'desc' }}
+        onRowClick={(call: LlmCall) => setOpen({ project, call })}
+        activeRowId={open ? String(open.call.id) : null}
         project={project}
-        note="Every LLM call this engagement's agent made, newest first. Tokens are normalised across providers; a call can take several model turns."
+        note="Every LLM call this engagement's agent made, newest first. Tokens are normalised across providers; a call can take several model turns. Click a row for its input and output."
       />
+      {open && open.project === project && (
+        <LlmCallModal project={open.project} call={open.call} onClose={() => setOpen(null)} />
+      )}
     </Stack>
   )
 }

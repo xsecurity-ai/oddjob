@@ -33,6 +33,7 @@ from .. import dossier
 from ..db import SessionLocal
 from ..events import broker
 from ..models import SEVERITIES, Project, Target, Vuln
+from .llmcontent import add_call
 
 log = logging.getLogger("oddjob.remediate")
 
@@ -311,7 +312,7 @@ async def _one(min_severity: str) -> str:
     text = _clean(raw)
     async with SessionLocal() as session:
         # Spend is spend whether or not the answer is kept.
-        session.add(call)
+        await add_call(session, call)
         vuln = await session.get(Vuln, job.vuln_id)
         if not _still_wanted(vuln):
             await session.commit()

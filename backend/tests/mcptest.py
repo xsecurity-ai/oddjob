@@ -1687,7 +1687,8 @@ NEVER_EXPOSED = {
     "/groups": "group membership, which is authorisation",
     "/secrets": "the secret VALUES themselves -- see get_finding_secret",
     "/agent": "the in-product assistant; an MCP client calling it would "
-              "be a model driving a model",
+              "be a model driving a model. Includes the text of each model call "
+              "under usage: a whole prompt, untrusted target data and all",
     "/approvals": "the interception/approval gate -- deciding a held action "
                   "and switching turbo on are an operator's control OVER the "
                   "agent, so a model reaching them would be approving its own "
