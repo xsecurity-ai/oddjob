@@ -171,7 +171,7 @@ async def restore(body: RestoreIn, request: Request,
             await session.commit()
         except trash.Conflict as e:
             await session.rollback()
-            failed.append({"id": i, "error": str(e), "merge_into": e.merge})
+            failed.append({"id": i, "error": e.reason, "merge_into": e.merge})
             continue
         done.append(out)
         await trash.announce(pr.id, code, found[i], out["target_id"], restored=True)
