@@ -495,6 +495,51 @@ st, out = patch("scope", {"included": True}, project="BULK", ids=[entry])
 check("a scope edit that allows it brings it back, as the one-entry route does",
       out["changed"] == 1 and len(read("targets", where=name)[1]["items"]) == 1, out)
 
+print("== nothing says that a hidden row exists ==")
+sql("INSERT INTO pocs (target_id, title, status, held, language, created_at, updated_at) "
+    "VALUES (%s, 'Hidden proof', 'pending', false, 'bash', now(), now())", OT[2])
+hidden = {"targets": OT[2], "vulns": OV[2], "services": ids_of("services", "OTHER")[2],
+          "pocs": one("SELECT id FROM pocs WHERE title = 'Hidden proof'"),
+          "credentials": ids_of("credentials", "OTHER")[0]}
+NOBODY = 999_999
+
+
+def same(path, body, token=member):
+    """The answers about a hidden row and about no row, with the id taken out."""
+    said = []
+    for i in (body["hidden"], NOBODY):
+        st, out = call(path, "POST", {**body["send"], "ids": [i]}, token=token)
+        said.append((st, json.dumps(out).replace(str(i), "ID")))
+    return said[0] == said[1] and said[0][0] == 200, said
+
+
+for kind, i in hidden.items():
+    good, said = same("/api/bulk/delete", {"hidden": i, "send": {"kind": kind}})
+    check(f"bulk delete, {kind}", good and "1 id(s) did not exist" in said[0][1], said)
+    good, said = same("/api/bulk/patch", {"hidden": i, "send": {
+        "kind": kind, "fields": {"status": "x"} if kind == "vulns" else {"notes": "x"}}})
+    check(f"bulk change, {kind}", good, said)
+good, said = same("/api/vulns/triage", {"hidden": hidden["vulns"], "send": {
+    "triage": "needs_investigating"}})
+check("triage", good, said)
+for kind, word in (("targets", "target"), ("vulns", "vuln"), ("services", "service")):
+    for path in ("/api/tags", "/api/tags/remove"):
+        good, said = same(f"{path}?project=BULK", {"hidden": hidden[kind], "send": {
+            "type": word, "tags": ["x"]}})
+        check(f"{path}, {word}", good, said)
+check("and they are all still there", all(one(
+    f"SELECT count(*) FROM {k} WHERE id = %s", i) == 1 for k, i in hidden.items()))
+st, out = call("/api/bulk/delete", "POST",
+               {"kind": "services", "ids": [S[90], S[90], hidden["services"], 2**40]}, token=member)
+check("one of theirs still goes, and each id counts once", st == 200 and out["changed"] == 1
+      and out["errors"] == ["2 id(s) did not exist"], out)
+st, out = call("/api/bulk/delete", "POST", {"kind": "vulns", "ids": [V[90]]}, token=viewer)
+check("a row they can see is refused, with their role", out["changed"] == 0
+      and "you have readonly" in out["errors"][0], out)
+st, out = call("/api/bulk/delete", "POST", {"kind": "vulns", "ids": [OV[0]]}, token=member)
+check("so is one on a host shared with them", out["changed"] == 0
+      and "another project holds this" in out["errors"][0], out)
+
 print("== triage by id ==")
 false_positives = one("SELECT count(*) FROM vulns WHERE triage = 'false_positive' "
                       "AND id = ANY(%s)", V)
