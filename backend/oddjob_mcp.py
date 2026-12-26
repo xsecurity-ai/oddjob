@@ -3629,6 +3629,19 @@ async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
                               "direction": (direction or "").strip().lower()})
 
 
+@tool(writes=True, agent_equivalent="unpin_ghost_task")
+async def unpin_ghost_task(project: str, task_id: int) -> Any:
+    """Return a QUEUED Ghost task to the project pool, so any Ghost can take it.
+
+    For work addressed to a Ghost that is disabled or gone, which waits for
+    that Ghost alone: `site_health` lists it under `waiting_work`. A replay,
+    an install, a shell command and browser work answer 409, because which
+    Ghost runs them is part of the task.
+    """
+    return await _req("POST", f"/api/ghosts/tasks/{int(task_id)}/unpin",
+                      params={"project": project})
+
+
 @tool(writes=True, agent_equivalent="retry_ghost_task")
 async def retry_ghost_task(project: str, task_id: int) -> Any:
     """Put a FAILED Ghost task back in the queue.
@@ -4503,19 +4516,21 @@ async def whoami() -> Any:
 
 @tool(agent_equivalent="site_health")
 async def site_health() -> Any:
-    """Deployment health: database, feeds, Slack, SMTP, the ghost fleet, audit.
+    """Deployment health: what needs attention, then every subsystem.
+
+    Read `verdict` first: its `items` are the only things wrong, each with
+    the reason and what to do. The rest is the detail behind it: server and
+    database, AI per model connection, Ghosts and queued work, cloud,
+    integrations and background loops. States are ok, attention, failing,
+    unused (never used) and off (not configured or switched off).
 
     SITE ADMIN ONLY — an ordinary key gets a 403, which is the correct
     answer and not a fault.
 
-    Returned verbatim rather than field-filtered. This is the one place
-    where "what version is the server, and is the fleet on the same one"
-    will be answered, and that aggregation is being added right now; a
-    filter written today would silently drop it the day it lands. The
-    cost is a wordier result, and it is worth paying here because the
-    shape of this response is the thing most likely to change.
+    Not field-filtered here, so a new check is never dropped. `brief` leaves
+    out only the chart history and the per-Ghost rows (`list_ghosts` has them).
     """
-    return await _req("GET", "/api/health/site")
+    return await _req("GET", "/api/health/site", params={"brief": True})
 
 
 # =================================================================== exploits

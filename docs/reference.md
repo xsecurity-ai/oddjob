@@ -915,6 +915,58 @@ groups and see nothing, but they do get an account.
 The connection tests actually connect. A config screen that only validates
 the shape of the fields tells you nothing about whether mail will arrive.
 
+## Site health
+
+Health (site admins) starts with what needs a person: the reason, and what
+to do. Under it is everything that is monitored, one line each.
+`GET /api/health/site` serves the page. `?brief=true` leaves out the chart
+history and the per-Ghost rows, and is what the MCP tool `site_health` asks
+for. `verdict.items` is the same list the page shows.
+
+| State | Meaning |
+|---|---|
+| `ok` | Working |
+| `attention` | A person should look; the rest still works |
+| `failing` | Broken now |
+| `unused` | Set up, and nothing has used it yet |
+| `off` | Not configured, or switched off |
+
+| Section | What is checked |
+|---|---|
+| Core | Event loop delay and stalls, database latency, size and connections in use, disk space |
+| AI | Each model connection, usage by purpose, spent budgets, requests waiting for approval, the AI workers |
+| Ghosts | Fleet, versions, queued work no Ghost will take, running work that will not finish, failures by kind, imports |
+| Cloud | The cloud loop, when a cloud account exists |
+| Integrations | Slack and email over the last day, MaxMind, the CVE and exploit feeds |
+| Background | Every loop in `app/workers.py` |
+
+**Model connections.** One provider, address and key is one connection. Its
+state comes from real requests first. Every five minutes the server is also
+asked for its model list, which costs no tokens. Errors are kept as a type,
+such as `rate limited (429)`, because a provider's error text can quote the
+prompt.
+
+**Ghosts.** Only Ghosts heard from in the last 24 hours are listed or counted
+in the versions. The rest appear as totals under `ghosts.not_listed`.
+
+**Work on a Ghost that is gone.** A sweep runs every minute. Work held by a
+disabled Ghost is closed, not run again. Work held by a Ghost that stopped
+answering is queued again by the usual rules. A Ghost that autoscaling
+terminates gives its work back. A queued task is never touched: it is listed
+under Waiting work, to cancel or to unpin
+(`POST /api/ghosts/tasks/{id}/unpin`, MCP `unpin_ghost_task`), which lets any
+Ghost on the project take it.
+
+**MaxMind** databases are downloaded again when one is a week old, while
+lookups are on and the account is set. A failed download is retried after an
+hour, then after twice as long each time, up to a day.
+
+**Adding a loop.** Register it in `app/workers.py`. A test reads `main.py` and
+fails when it starts something the registry does not name.
+
+Set any of these to `0` to stop that loop in one process:
+`ODDJOB_FLEET_SWEEP`, `ODDJOB_GEOIP_REFRESH`, `ODDJOB_AI_CHECK`.
+
 ## Slack routing
 
 A project may supply its own bot token to reach the customer's workspace.

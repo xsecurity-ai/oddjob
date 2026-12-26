@@ -2874,6 +2874,8 @@ class LlmCall(Base, TimestampMixin):
         # The session FK is deleted through when a thread is removed, and
         # the per-session call-log reads on it.
         Index("ix_llm_calls_session", "session_id"),
+        # The health page totals the last day across every project.
+        Index("ix_llm_calls_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -5681,7 +5683,11 @@ class AgentTask(Base, TimestampMixin):
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
-    __table_args__ = (Index("ix_agent_tasks_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("ix_agent_tasks_agent_status", "agent_id", "status"),
+        # "What finished in the last hour", asked by every health poll.
+        Index("ix_agent_tasks_finished", "finished_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     #: Null while the task is waiting for the project's routing policy

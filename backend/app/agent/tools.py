@@ -1643,7 +1643,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.health import site_health as _sh
         if rank < ROLE_ORDER.get("admin", 99):
             return {"error": "site health is for site admins"}
-        return await _via(_sh, _=user, session=session)
+        return await _via(_sh, brief=True, _=user, session=session)
 
     async def import_formats() -> dict:
         from ..routers.scans import formats
@@ -3623,6 +3623,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           direction=(direction or "").strip().lower(),
                           pr=project, user=user, session=session)
 
+    async def unpin_ghost_task(task_id: int) -> dict:
+        from ..routers.agents import unpin_task
+        if (bad := _needs("user")):
+            return bad
+        return await _via(unpin_task, task_id=int(task_id), pr=project,
+                          user=user, session=session)
+
     async def retry_ghost_task(task_id: int) -> dict:
         from ..routers.agents import retry_task
         if (bad := _needs("user")):
@@ -4129,6 +4136,12 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                  "enum": ["top", "up", "down", "bottom"]}},
                   ["task_id", "direction"]),
              move_ghost_task, writes=True),
+        Tool("unpin_ghost_task",
+             "Return a queued task that is addressed to one ghost to the "
+             "project pool, so any ghost can take it. For work waiting on a "
+             "ghost that is disabled or gone.",
+             _obj({"task_id": {"type": "integer"}}, ["task_id"]),
+             unpin_ghost_task, writes=True),
         Tool("retry_ghost_tasks",
              "Put many failed tasks back in the queue: name them in `ids`, "
              "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "

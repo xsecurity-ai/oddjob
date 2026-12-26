@@ -1,26 +1,19 @@
 /**
  * What a site admin needs when something is not working.
  *
- * One screen, because the question is never about one subsystem.
- * "Nobody got the report" is a question about SMTP, the report runner
- * and the scheduler at once, and three screens to check is how the one
- * that matters gets skipped.
+ * The answer first: a list of only what needs a person, with the reason and
+ * what to do. Then everything that is monitored, one line each, opening to
+ * its detail. The server decides the states and the list (`verdict` in
+ * routers/health.py), so this page and the MCP tool cannot disagree.
  *
- * **Four states, not two.** Working, not-lately, broken, and
- * never-used. A Slack integration nothing has ever sent through is not
- * healthy and is not failing, and coloring it green or red are both
- * lies — one of which gets somebody paged at 3am and the other of which
- * teaches people to stop looking at the page.
- *
- * The audit trail lives here rather than on its own screen for the same
- * reason: "when did this start" is the next question after every single
- * row above it, and it should not be a navigation.
+ * The audit log lives here because "when did this start" is the next
+ * question after every row above it.
  */
 import { ExportMenu } from '../components/ExportMenu'
 import type { ExportTable } from '../lib/tableExport'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress, Collapse, Divider, IconButton,
+  Alert, Box, Button, ButtonBase, Chip, CircularProgress, Collapse, IconButton,
   LinearProgress, MenuItem, Paper, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
@@ -30,30 +23,37 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import SearchIcon from '@mui/icons-material/Search'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  api, type AuditFilter, type GhostFleetVersions, type HealthBlock, type HealthState,
-  type SiteHealth,
+  api, type AiConnection, type AuditFilter, type HealthBlock, type HealthState,
+  type HealthTask, type SiteHealth, type VerdictItem, type WorkerRow,
 } from '../lib/api'
+import { DataTable } from '../components/DataTable'
+import { SubTable, type SubColumn } from '../components/SubTable'
 import { neon, glow } from '../theme'
 
-/** Color carries the state, but never alone — the chip is always
- *  labelled. A red dot means nothing to someone who cannot see red, and
- *  "failing" means the same thing to everybody. */
+/** Color carries the state, but never alone — the chip is always labelled. */
 const STATE: Record<HealthState, { color: string; label: string }> = {
   ok: { color: neon.green, label: 'ok' },
-  idle: { color: neon.yellow, label: 'idle' },
+  attention: { color: neon.yellow, label: 'needs attention' },
   failing: { color: neon.red, label: 'failing' },
-  // Grey, and worded as a fact rather than a verdict. "never used" is
-  // not a degree of healthy.
+  // Grey, and worded as facts: neither is a degree of healthy.
   unused: { color: neon.muted, label: 'never used' },
+  off: { color: neon.muted, label: 'off' },
 }
 
-function ago(seconds?: number | null): string {
-  if (seconds === null || seconds === undefined) return 'never'
+function span(seconds?: number | null): string {
+  if (seconds === null || seconds === undefined) return '—'
   const s = Math.max(0, Math.round(seconds))
-  if (s < 60) return `${s}s ago`
-  if (s < 3600) return `${Math.round(s / 60)}m ago`
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`
-  return `${Math.round(s / 86400)}d ago`
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.round(s / 60)}m`
+  if (s < 86400) return `${Math.round(s / 3600)}h`
+  return `${Math.round(s / 86400)}d`
+}
+
+const ago = (seconds?: number | null) =>
+  seconds === null || seconds === undefined ? 'never' : `${span(seconds)} ago`
+
+function since(iso?: string | null): string {
+  return iso ? ago((Date.now() - new Date(iso).getTime()) / 1000) : 'never'
 }
 
 function when(iso?: string | null): string {
@@ -61,13 +61,15 @@ function when(iso?: string | null): string {
   try { return new Date(iso).toLocaleString() } catch { return iso }
 }
 
+const num = (n?: number | null) => n === null || n === undefined ? '—' : n.toLocaleString()
+const gb = (n?: number) => n === undefined ? '—' : `${(n / 1e9).toFixed(0)} GB`
+
 function StateChip({ state }: { state: HealthState }) {
   const s = STATE[state] ?? STATE.unused
   return (
     <Chip size="small" label={s.label}
       sx={{
-        height: 20, fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase',
-        fontFamily: `'Orbitron', sans-serif`,
+        height: 20, fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase',
         color: s.color, borderColor: alpha(s.color, 0.5),
         backgroundColor: alpha(s.color, 0.12),
       }} variant="outlined" />
@@ -113,7 +115,7 @@ function UiBuildCell({ serverVersion }: { serverVersion: string | null | undefin
     && ui !== 'unknown' && ui !== serverVersion
   return (
     <Stack direction="row" spacing={0.6} sx={{
-      alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap',
+      alignItems: 'center', flexWrap: 'wrap',
     }}>
       <Box component="span" sx={{
         fontFamily: 'monospace', fontSize: 12,
@@ -236,7 +238,7 @@ function Sparkline({ points, mode, color, label }: {
                   {p.errors ? (
                     <rect x={x(i)} y={y(p.errors)} width={bw}
                       height={Math.max(H - 1 - y(p.errors), 0.8)}
-                      fill={neon.pink} />
+                      fill={neon.red} />
                   ) : null}
                 </g>
               )
@@ -249,136 +251,6 @@ function Sparkline({ points, mode, color, label }: {
       </Box>
     </Box>
   );
-}
-
-/** Whether anything needs attention, in one line. */
-function Summary({ h }: { h: SiteHealth }) {
-  const states: HealthState[] = [
-    h.database.state, h.ghosts.state, h.cve_feed.state,
-    h.exploit_feed.state, h.maxmind.state, h.slack.state,
-    h.smtp.state, h.server.state,
-  ].filter(Boolean) as HealthState[]
-  const failing = states.filter((s) => s === 'failing').length
-  const idle = states.filter((s) => s === 'idle').length
-  const unused = states.filter((s) => s === 'unused').length
-  const worst: HealthState =
-    failing ? 'failing' : idle ? 'idle' : 'ok'
-  const color = STATE[worst].color
-  const said = failing
-    ? `${failing} subsystem${failing === 1 ? '' : 's'} failing`
-    : idle
-      ? `${idle} idle`
-      : 'everything reporting ok'
-  return (
-    <Box sx={{
-      display: 'flex', alignItems: 'center', gap: 1.2, mb: 1.5,
-      px: 1.6, py: 1, borderRadius: 1.5,
-      border: `1px solid ${alpha(color, 0.45)}`,
-      background: alpha(color, 0.07),
-    }}>
-      <Box sx={{ width: 8, height: 8, borderRadius: '50%',
-                 background: color, boxShadow: glow(color, 0.9) }} />
-      <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 12,
-                        letterSpacing: '0.12em', textTransform: 'uppercase',
-                        color: color }}>
-        {said}
-      </Typography>
-      {/* Counted separately rather than folded into ok or idle.
-          "Never used" is a fact about configuration, not a degree
-          of health, and a green line that quietly included four
-          unconfigured subsystems would be the page lying. */}
-      {unused > 0 && (
-        <Typography sx={{ fontSize: 11.5, color: alpha(neon.muted, 0.9) }}>
-          · {unused} never used
-        </Typography>
-      )}
-    </Box>
-  )
-}
-
-function Card({ title, state, lines, error, action, children }: {
-  title: string
-  state: HealthState
-  lines: Array<[string, React.ReactNode]>
-  /** Shown even when the state is ok. An error an hour ago that has
-   *  since recovered is exactly what someone debugging wants, and
-   *  hiding it the moment things recover is how an intermittent fault
-   *  stays invisible for a month. */
-  error?: string | null
-  /** An optional control in the header, left of the state chip — e.g. a
-   *  per-card refresh button for a card on its own refetch cadence. */
-  action?: React.ReactNode
-  children?: React.ReactNode
-}) {
-  return (
-    // A grid cell, not a flex item. `flex: 1 1 300px` gave every row
-    // a different number of cards at a different width and left the
-    // last row stretched across the page, which is most of why this
-    // looked untidy. The grid below sizes every column the same and
-    // this fills its cell top to bottom.
-    <Paper elevation={0} sx={{
-      p: 2, height: '100%', display: 'flex', flexDirection: 'column',
-      backgroundColor: alpha(neon.paper, 0.75), backdropFilter: 'blur(6px)',
-      border: `1px solid ${alpha(STATE[state]?.color ?? neon.purple, 0.35)}`,
-      borderRadius: 1.5,
-      // The state is the first thing worth seeing from across a
-      // room. A hairline in its color does that without another
-      // chip competing with the one already there.
-      borderTop: `2px solid ${alpha(STATE[state]?.color ?? neon.purple, 0.75)}`,
-    }}>
-      <Stack
-        direction="row"
-        sx={{
-          alignItems: "center",
-          justifyContent: "space-between",
-          mb: 1.2
-        }}>
-        <Typography sx={{
-          fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.14em',
-          textTransform: 'uppercase', color: neon.cyan, textShadow: glow(neon.cyan, 0.4),
-        }}>{title}</Typography>
-        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-          {action}
-          <StateChip state={state} />
-        </Stack>
-      </Stack>
-      <Stack spacing={0.4}>
-        {lines.map(([k, v]) => (
-          <Stack key={k} direction="row" spacing={2} sx={{
-            justifyContent: "space-between"
-          }}>
-            <Typography sx={{ fontSize: 12, opacity: 0.6,
-                               whiteSpace: 'nowrap' }}>{k}</Typography>
-            {/* Tabular figures, so a column of counts and latencies
-                lines up on the digit instead of drifting with the
-                glyph widths. The whole reason these read as a mess
-                is that nothing in them was aligned. */}
-            <Typography sx={{
-              fontSize: 12, textAlign: 'right', wordBreak: 'break-word',
-              fontVariantNumeric: 'tabular-nums',
-              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            }}>
-              {v}
-            </Typography>
-          </Stack>
-        ))}
-      </Stack>
-      {error ? (
-        <Alert severity="warning" sx={{ mt: 1.2, py: 0, fontSize: 11 }}>
-          last error: {error}
-        </Alert>
-      ) : null}
-      {children}
-    </Paper>
-  );
-}
-
-/** A subsystem's three counters, rendered the same way everywhere. */
-function counts(b: HealthBlock): Array<[string, React.ReactNode]> {
-  return [
-    ['last ok', b.last_ok ? when(b.last_ok) : 'never'],
-    ['sent / failed', `${b.ok_count ?? 0} / ${b.error_count ?? 0}`],
-  ]
 }
 
 const AUDIT_COLUMNS = ['at', 'source', 'action', 'username', 'ip', 'method', 'path', 'status', 'ms',
@@ -396,22 +268,243 @@ async function auditTable(filter: Parameters<typeof api.auditPage>[0]): Promise<
   return { title: 'audit-log', columns: AUDIT_COLUMNS, rows }
 }
 
+/** A row is opened from the verdict by the same name the server gives it. */
+const rowKey = (area: string, title: string) => `${area}/${title}`
+const domId = (key: string) => `health-${key.replace(/[^a-z0-9]+/gi, '-')}`
+
+/** One monitored thing: its state, its name, one line, and the rest inside. */
+function Row({ area, title, block, summary, open, onToggle, children }: {
+  area: string
+  title: string
+  block: HealthBlock
+  /** What a working row says. A row that is not ok says what is wrong. */
+  summary: ReactNode
+  open: Set<string>
+  onToggle: (key: string) => void
+  children?: ReactNode
+}) {
+  const key = rowKey(area, title)
+  const shown = open.has(key)
+  const bad = block.state === 'attention' || block.state === 'failing'
+  const quiet = block.state === 'off' || block.state === 'unused'
+  return (
+    <Box id={domId(key)} sx={{
+      borderTop: `1px solid ${alpha(neon.purple, 0.15)}`, scrollMarginTop: 8,
+      '&:first-of-type': { borderTop: 0 },
+    }}>
+      <ButtonBase aria-expanded={shown} onClick={() => onToggle(key)} sx={{
+        width: '100%', px: 1.5, py: 0.9, gap: 1.5, textAlign: 'left',
+        justifyContent: 'flex-start', flexWrap: { xs: 'wrap', md: 'nowrap' },
+        '&:hover, &:focus-visible': { backgroundColor: alpha(neon.cyan, 0.06) },
+      }}>
+        <Box sx={{ width: 130, flexShrink: 0 }}><StateChip state={block.state} /></Box>
+        <Typography sx={{ width: { md: 210 }, flexShrink: 0, fontSize: 13, fontWeight: 600 }}>
+          {title}
+        </Typography>
+        <Typography component="div" sx={{
+          flex: { xs: '1 1 80%', md: 1 }, minWidth: 0, fontSize: 12.5, fontVariantNumeric: 'tabular-nums',
+          color: bad ? STATE[block.state].color : neon.muted,
+        }}>
+          {bad || quiet ? block.note ?? block.last_error ?? summary : summary}
+        </Typography>
+        {shown ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
+      </ButtonBase>
+      <Collapse in={shown} mountOnEnter unmountOnExit>
+        <Box sx={{ px: 1.5, pb: 1.5, pt: 0.5, pl: { md: '157px' } }}>
+          {bad && block.fix ? (
+            <Alert severity={block.state === 'failing' ? 'error' : 'warning'}
+              sx={{ py: 0, mb: 1, fontSize: 12 }}>{block.fix}</Alert>
+          ) : null}
+          {!bad && !quiet && block.note ? (
+            <Typography sx={{ fontSize: 12, mb: 1 }}>{block.note}</Typography>
+          ) : null}
+          {children}
+          {block.last_error ? (
+            <Typography sx={{ fontSize: 11.5, mt: 1, color: neon.muted }}>
+              Last error{block.last_error_at ? `, ${since(block.last_error_at)}` : ''}: {block.last_error}
+            </Typography>
+          ) : null}
+        </Box>
+      </Collapse>
+    </Box>
+  )
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Paper component="section" aria-label={title} elevation={0} sx={{
+      mb: 1.5, borderRadius: 1.5, overflow: 'hidden',
+      backgroundColor: alpha(neon.paper, 0.75),
+      border: `1px solid ${alpha(neon.purple, 0.3)}`,
+    }}>
+      <Typography component="h2" sx={{
+        px: 1.5, py: 0.8, fontFamily: `'Orbitron', sans-serif`, fontSize: 11,
+        letterSpacing: '0.14em', textTransform: 'uppercase', color: neon.cyan,
+        backgroundColor: alpha(neon.purple, 0.1),
+        borderBottom: `1px solid ${alpha(neon.purple, 0.3)}`,
+      }}>{title}</Typography>
+      {children}
+    </Paper>
+  )
+}
+
+/** Facts, in columns that line up. */
+function Facts({ items }: { items: Array<[string, ReactNode]> }) {
+  return (
+    <Box component="dl" sx={{
+      display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+      gap: 1, m: 0,
+    }}>
+      {items.map(([k, v]) => (
+        <Box key={k}>
+          <Typography component="dt" sx={{ fontSize: 11, color: neon.muted }}>{k}</Typography>
+          <Typography component="dd" sx={{
+            m: 0, fontSize: 12.5, wordBreak: 'break-word', fontVariantNumeric: 'tabular-nums',
+          }}>{v}</Typography>
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
+/** What needs a person, and nothing else. */
+function Verdict({ h, onOpen }: { h: SiteHealth; onOpen: (i: VerdictItem) => void }) {
+  const v = h.verdict
+  const color = STATE[v.state].color
+  const said = [v.failing ? `${v.failing} failing` : '',
+                v.attention ? `${v.attention} need${v.attention === 1 ? 's' : ''} attention` : '']
+    .filter(Boolean).join(', ')
+  return (
+    <Paper component="section" aria-label="Verdict" elevation={0} sx={{
+      mb: 1.5, borderRadius: 1.5, overflow: 'hidden',
+      border: `1px solid ${alpha(color, 0.5)}`, backgroundColor: alpha(color, 0.06),
+    }}>
+      <Stack direction="row" spacing={1.2} sx={{ alignItems: 'center', px: 1.5, py: 1 }}>
+        <Box sx={{ width: 9, height: 9, borderRadius: '50%', background: color,
+                   boxShadow: glow(color, 0.9) }} />
+        <Typography role="status" sx={{ fontSize: 15, fontWeight: 600, color }}>
+          {said || 'Everything in use is working'}
+        </Typography>
+      </Stack>
+      {v.items.map((i) => (
+        <ButtonBase key={rowKey(i.area, i.title)} onClick={() => onOpen(i)} sx={{
+          width: '100%', px: 1.5, py: 0.9, gap: 1.5, textAlign: 'left',
+          justifyContent: 'flex-start', alignItems: 'flex-start',
+          flexWrap: { xs: 'wrap', md: 'nowrap' },
+          borderTop: `1px solid ${alpha(color, 0.25)}`,
+          '&:hover, &:focus-visible': { backgroundColor: alpha(neon.cyan, 0.06) },
+        }}>
+          <Box sx={{ width: 130, flexShrink: 0 }}><StateChip state={i.state} /></Box>
+          <Typography sx={{ width: { md: 210 }, flexShrink: 0, fontSize: 13, fontWeight: 600 }}>
+            {i.area === i.title ? i.title : `${i.area}: ${i.title}`}
+          </Typography>
+          <Box sx={{ flex: { xs: '1 1 100%', md: 1 }, minWidth: 0 }}>
+            <Typography sx={{ fontSize: 13 }}>{i.reason}</Typography>
+            {i.fix ? (
+              <Typography sx={{ fontSize: 12, color: neon.muted }}>{i.fix}</Typography>
+            ) : null}
+          </Box>
+        </ButtonBase>
+      ))}
+    </Paper>
+  )
+}
+
+/** Tasks a person may want to stop, with the buttons that do it. */
+function TaskList({ tasks, count, label }: {
+  tasks: HealthTask[]; count: number; label: string
+}) {
+  const qc = useQueryClient()
+  const act = useMutation({
+    mutationFn: ({ t, unpin }: { t: HealthTask; unpin: boolean }): Promise<unknown> =>
+      unpin ? api.unpinGhostTask(t.project, t.task_id)
+            : api.cancelGhostTask(t.project, t.task_id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['site-health'] }),
+  })
+  if (!tasks.length) return <Typography sx={{ fontSize: 12 }}>None.</Typography>
+  const cols: SubColumn<HealthTask>[] = [
+    { key: 'project', header: 'Project', render: (t) => t.project, value: (t) => t.project },
+    { key: 'task', header: 'Task', render: (t) => `${t.kind} #${t.task_id}`, value: (t) => t.kind },
+    { key: 'ghost', header: 'Ghost', render: (t) => t.ghost ?? 'any', value: (t) => t.ghost },
+    { key: 'age', header: 'For', render: (t) => span(t.seconds), value: (t) => t.seconds },
+    { key: 'why', header: 'Why', render: (t) => t.reason, value: (t) => t.reason, grow: true },
+    { key: 'act', header: 'Actions', render: (t) => (
+      <Stack direction="row" spacing={0.5}>
+        {t.can_unpin ? (
+          <Tooltip describeChild title="Let any Ghost on the project take it">
+            <Button size="small" disabled={act.isPending}
+              onClick={() => act.mutate({ t, unpin: true })}>Unpin</Button>
+          </Tooltip>
+        ) : null}
+        <Button size="small" color="error" disabled={act.isPending}
+          onClick={() => act.mutate({ t, unpin: false })}>Cancel task</Button>
+      </Stack>
+    ) },
+  ]
+  return (
+    <>
+      {act.error ? (
+        <Alert severity="error" sx={{ py: 0, mb: 1, fontSize: 12 }}>{act.error.message}</Alert>
+      ) : null}
+      <SubTable label={label} rows={tasks} columns={cols} rowKey={(t) => t.task_id} />
+      {count > tasks.length ? (
+        <Typography sx={{ fontSize: 11.5, mt: 0.5, color: neon.muted }}>
+          The first {tasks.length} of {num(count)}.
+        </Typography>
+      ) : null}
+    </>
+  )
+}
+
+const WORKER_COLS: SubColumn<WorkerRow>[] = [
+  { key: 'state', header: 'State', render: (w) => <StateChip state={w.state} />, value: (w) => w.state },
+  { key: 'label', header: 'Worker', render: (w) => w.label, value: (w) => w.label },
+  { key: 'what', header: 'What it does', render: (w) => w.what },
+  { key: 'last', header: 'Last result', grow: true,
+    render: (w) => w.note ?? w.last ?? 'nothing to report yet' },
+  { key: 'at', header: 'When', render: (w) => w.last_at ? since(w.last_at) : '—' },
+]
+
+function Workers({ rows, label }: { rows: WorkerRow[]; label: string }) {
+  return <SubTable label={label} rows={rows} columns={WORKER_COLS} rowKey={(w) => w.label} />
+}
+
+/** The worst of several rows, for the one line that stands for them. */
+function together(rows: WorkerRow[]): HealthBlock {
+  const bad = rows.find((r) => r.state === 'failing') ?? rows.find((r) => r.state === 'attention')
+  if (bad) return { state: bad.state, note: `${bad.label}: ${bad.note ?? 'not working'}`, fix: bad.fix }
+  return { state: rows.some((r) => r.state === 'ok') ? 'ok' : 'off', note: null }
+}
+
+function connectionLine(c: AiConnection): string {
+  const parts = [c.endpoint, c.models.join(', ')]
+  if (c.latency_ms !== null) parts.push(`${num(c.latency_ms)} ms`)
+  parts.push(`${num(c.calls_24h)} calls and ${num(c.tokens_24h)} tokens today`)
+  if (c.errors_24h) parts.push(`${num(c.errors_24h)} of ${num(c.requests_24h)} failed`)
+  return parts.join(' · ')
+}
+
+const GHOST_COLS = [
+  { field: 'name', headerName: 'Ghost', flex: 1, minWidth: 180 },
+  { field: 'state', headerName: 'State', width: 110 },
+  { field: 'version', headerName: 'Version', width: 170 },
+  { field: 'running', headerName: 'Running', width: 100, type: 'number' as const },
+  { field: 'seen', headerName: 'Last seen', width: 120 },
+  { field: 'missing_tools', headerName: 'Missing tools', flex: 1, minWidth: 160 },
+]
+
 export function HealthView() {
+  const [open, setOpen] = useState<Set<string>>(new Set())
   const [showAudit, setShowAudit] = useState(false)
-  // Kept beside the card rather than in a toast: three editions can
-  // fail in three different ways, and the one that matters is usually
-  // "City: HTTP 401 — check the account id and licence key", which
-  // somebody needs to read while looking at the key.
-  const [geoMsg, setGeoMsg] =
-    useState<{ ok: boolean; text: string } | null>(null)
+  // Beside the button rather than in a toast: three editions can fail in
+  // three different ways, and which one did is the whole answer.
+  const [geoMsg, setGeoMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const qc = useQueryClient()
 
   const geoRefresh = useMutation({
     mutationFn: api.refreshGeoip,
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['site-health'] })
-      // Named per edition, not "2 of 3 succeeded". The edition that
-      // failed and why is the whole content of the answer.
       const bad = Object.entries(r.editions).filter(([, v]) => v !== 'ok')
       setGeoMsg({
         ok: r.ok,
@@ -432,418 +525,339 @@ export function HealthView() {
     refetchInterval: 15_000,
   })
 
-  // The fleet's version spread moves slowly — a ghost only changes version
-  // on a redeploy — so the Ghost versions card runs on its own 15-minute
-  // cadence with its own refresh control, rather than riding the 15s
-  // whole-page poll. Seeded from the site-health already in cache (the main
-  // query above resolves first, past the early return below) and held fresh
-  // for the interval, so it shows at once instead of flashing empty and does
-  // not add a fetch on mount; after that it refetches itself every 15 minutes
-  // or when the card's button is pressed.
-  const versions = useQuery({
-    queryKey: ['ghost-versions'],
-    queryFn: api.siteHealth,
-    select: (sh: SiteHealth) => sh.ghosts.versions,
-    refetchInterval: 15 * 60 * 1000,
-    staleTime: 15 * 60 * 1000,
-    initialData: () => qc.getQueryData<SiteHealth>(['site-health']),
-    initialDataUpdatedAt: () =>
-      qc.getQueryState(['site-health'])?.dataUpdatedAt,
-  })
-
   if (health.isLoading) {
     return <Box sx={{ p: 4 }}><CircularProgress size={22} /></Box>
   }
-  if (health.error) {
+  if (!health.data) {
     return (
       <Alert severity="error" sx={{ m: 2 }}>
-        Could not read site health: {(health.error as Error).message}
+        Could not read site health: {health.error?.message}
       </Alert>
     )
   }
-  const h = health.data!
-  const db = h.database
-  const dr = h.ghosts
-  const mm = h.maxmind
+  const h = health.data
+  const { database: db, ghosts: g, maxmind: mm, server: sv, ai, ai_sessions: ses,
+          task_failures: tf, imports: im, cloud_loop: cl } = h
+  const workers = Object.entries(h.workers)
+  const aiWorkers = workers.filter(([, w]) => w.group === 'ai').map(([, w]) => w)
+  // The cloud loop has its own section, where it is judged with the accounts.
+  const others = workers.filter(([k, w]) => w.group !== 'ai' && k !== 'cloud').map(([, w]) => w)
+
+  const toggle = (key: string) => setOpen((was) => {
+    const next = new Set(was)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
+  const goTo = (i: VerdictItem) => {
+    const worker = workers.some(([, w]) => w.label === i.title)
+    const key = i.title === 'Token budget' ? rowKey('AI', 'Usage')
+      : worker ? (i.area === 'AI' ? rowKey('AI', 'AI workers') : rowKey('Background', 'Workers'))
+      : rowKey(i.area, i.title)
+    setOpen((was) => new Set(was).add(key))
+    // After the row has opened, so the scroll lands on where it ends up.
+    window.setTimeout(() => document.getElementById(domId(key))
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+  const row = { open, onToggle: toggle }
+  const count = (rows: WorkerRow[]) =>
+    `${rows.filter((w) => w.running || w.state === 'ok').length} of ${rows.length} running`
+  const sends = (b: SiteHealth['slack'] | SiteHealth['smtp']): Array<[string, ReactNode]> => [
+    ['Last hour', `${num(b.attempts_1h)} sent, ${num(b.errors_1h)} failed`],
+    ['Last day', `${num(b.attempts_24h)} sent, ${num(b.errors_24h)} failed`],
+    ['Last success', since(b.last_ok)],
+  ]
+  const feed = (title: string, f: SiteHealth['cve_feed']) => (
+    <Row {...row} area="Integrations" title={title} block={f}
+      summary={`${num(f.records)} records, updated ${ago(f.age_seconds)}`}>
+      <Facts items={[['Records', num(f.records)], ['Last updated', when(f.synced)],
+                     ['Updating now', f.running ? 'yes' : 'no']]} />
+    </Row>
+  )
 
   return (
-    // Scrolls itself. The app shell sets `overflow: hidden` on body
-    // because every other view is a grid that scrolls its own viewport
-    // — but this one is a document: cards, then an audit table that is
-    // 520px tall the moment it is expanded. Without a scroller of its
-    // own, everything past the fold was simply unreachable.
-    //
-    // `minHeight: 0` as well as the overflow, or the flex parent in
-    // App.tsx sizes this to its content and there is nothing to
-    // scroll: a flex child's default `min-height: auto` refuses to
-    // shrink below its contents, so the overflow never triggers.
+    // Scrolls itself: the app shell does not. `minHeight: 0` as well, or the
+    // flex parent sizes this to its content and there is nothing to scroll.
     <Box sx={{ p: 2, flex: 1, minHeight: 0, overflowY: 'auto' }}>
-      <Stack
-        direction="row"
-        sx={{
-          alignItems: "center",
-          justifyContent: "space-between",
-          mb: 1.5
-        }}>
-        <Typography sx={{
+      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
+        <Typography component="h1" sx={{
           fontFamily: `'Orbitron', sans-serif`, fontSize: 13, letterSpacing: '0.18em',
           textTransform: 'uppercase', color: neon.cyan, textShadow: glow(neon.cyan, 0.5),
         }}>Site health</Typography>
-        <Stack direction="row" spacing={1} sx={{
-          alignItems: "center"
-        }}>
-          <Typography sx={{ fontSize: 11, opacity: 0.55 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <Typography sx={{ fontSize: 11.5, color: neon.muted }}>
             checked {when(h.generated_at)}
           </Typography>
           <Tooltip title="Check again now">
-            <IconButton size="small" onClick={() => health.refetch()}>
+            <IconButton size="small" aria-label="Check again now" onClick={() => health.refetch()}>
               <RefreshIcon fontSize="small" />
             </IconButton>
           </Tooltip>
         </Stack>
       </Stack>
-      {health.isFetching ? <LinearProgress sx={{ mb: 1, height: 2 }} /> : null}
+      {/* Its height is always taken, so the page does not jump on each poll. */}
+      <Box sx={{ height: 2, mb: 1 }}>
+        {health.isFetching ? <LinearProgress sx={{ height: 2 }} /> : null}
+      </Box>
+      {health.error ? (
+        <Alert severity="error" sx={{ mb: 1.5 }}>
+          The last check failed, so this is from {when(h.generated_at)}: {health.error.message}
+        </Alert>
+      ) : null}
 
-      {/* The answer, before the detail.
+      <Verdict h={h} onOpen={goTo} />
 
-          Eight cards is eight things to read before knowing whether
-          anything needs attention, and on a page somebody opens
-          precisely to ask that, the answer should not be assembled
-          by eye. `failing` wins over `idle` wins over `ok`; `never
-          used` is not a degree of healthy and is counted separately
-          rather than folded into either. */}
-      <Summary h={h} />
+      <Section title="Core">
+        <Row {...row} area="Core" title="Server process" block={sv.event_loop}
+          summary={`${sv.version || 'unknown'} · up ${span(sv.uptime_seconds)} · worst delay in the last 5 minutes ${
+            sv.event_loop.max_5m_ms === null ? 'not measured yet' : `${num(sv.event_loop.max_5m_ms)} ms`}`}>
+          <Facts items={[
+            ['Version', (
+              <Stack direction="row" spacing={0.6} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <span>{sv.version || 'unknown'}</span>{sv.dev ? <DevChip /> : null}
+              </Stack>
+            )],
+            ['UI build', <UiBuildCell serverVersion={sv.version} />],
+            ['Started', when(sv.started_at)],
+            ['Open live connections', num(sv.sse_subscribers)],
+            ['Worst delay, 5 minutes', sv.event_loop.max_5m_ms === null ? '—' : `${num(sv.event_loop.max_5m_ms)} ms`],
+            ['Worst delay, 1 hour', sv.event_loop.max_1h_ms === null ? '—' : `${num(sv.event_loop.max_1h_ms)} ms`],
+            [`Stalls over ${sv.event_loop.stall_seconds} s since start`, num(sv.event_loop.stalls)],
+          ]} />
+        </Row>
+        <Row {...row} area="Core" title="Database" block={db}
+          summary={`${db.latency_ms ?? '—'} ms · ${db.size ?? '—'} · ${
+            db.pool ? `${db.pool.checked_out} of ${db.pool.limit} connections in use` : 'no pool'}`}>
+          <Facts items={[
+            ['Engine', db.dialect ?? '—'], ['Size', db.size ?? '—'],
+            ['Connections', db.pool ? `${db.pool.checked_out} in use, ${db.pool.in_pool} idle, ${db.pool.limit} at most` : '—'],
+            ...Object.entries(db.rows ?? {}).map(([k, v]) =>
+              [k.replace(/_/g, ' '), num(v)] as [string, string]),
+          ]} />
+          <Sparkline points={h.series?.db ?? []} mode="latency" color={neon.cyan} label="latency" />
+        </Row>
+        <Row {...row} area="Core" title="Disk" block={sv.disk}
+          summary={`${gb(sv.disk.free)} free of ${gb(sv.disk.total)}`}>
+          <Facts items={[['Free', gb(sv.disk.free)], ['Total', gb(sv.disk.total)]]} />
+        </Row>
+      </Section>
 
-      <Box sx={{
-        display: 'grid',
-        // Equal columns that reflow, rather than flex items that
-        // each take a different share of the last row.
-        gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-        gap: 1.5,
-        alignItems: 'stretch',
-      }}>
-        <Card title="Database" state={db.state}
-          error={db.last_error as string | null}
-          lines={[
-            ['engine', db.dialect ?? '—'],
-            ['latency', db.latency_ms !== undefined ? `${db.latency_ms} ms` : '—'],
-            ['size', db.size ?? '—'],
-            ['pool in use', db.pool ? `${db.pool.checked_out} of ${db.pool.checked_out + db.pool.in_pool}` : '—'],
-            ['targets', db.rows?.targets?.toLocaleString() ?? '—'],
-            ['findings', db.rows?.findings?.toLocaleString() ?? '—'],
-          ]}>
-          <Sparkline points={h.series?.db ?? []} mode="latency"
-            color={neon.cyan} label="latency" />
-        </Card>
-
-        <Card title="CVE feed (NVD)" state={h.cve_feed.state}
-          error={h.cve_feed.last_error as string | null}
-          lines={[
-            ['records', h.cve_feed.records?.toLocaleString() ?? '—'],
-            ['last updated', h.cve_feed.synced ? when(h.cve_feed.synced) : 'never'],
-            ['age', ago(h.cve_feed.age_seconds)],
-            ['syncing now', h.cve_feed.running ? 'yes' : 'no'],
-          ]}>
-          {h.cve_feed.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.cve_feed.note}</Typography>
+      <Section title="AI">
+        {ai.connections.map((c) => (
+          <Row key={c.id} {...row} area="AI"
+            title={`${c.provider} (${c.used_by.slice(0, 3).join(', ')})`}
+            block={c} summary={connectionLine(c)}>
+            <Facts items={[
+              ['Server', c.endpoint], ['Models', c.models.join(', ')],
+              ['Used by', c.used_by.join(', ')],
+              ['Reachable', c.reachable === null ? 'not checked yet'
+                : `${c.reachable ? 'yes' : 'no'}, checked ${since(c.checked_at)}`],
+              ['Last success', since(c.last_ok)],
+              ['Average response, 1 day', c.latency_ms === null ? '—' : `${num(c.latency_ms)} ms`],
+              ['Failed requests', `${num(c.errors_1h)} of ${num(c.requests_1h)} in 1 hour, ${num(c.errors_24h)} of ${num(c.requests_24h)} in 1 day`],
+              ['Last hour', `${num(c.calls_1h)} calls, ${num(c.tokens_1h)} tokens`],
+              ['Last day', `${num(c.calls_24h)} calls, ${num(c.tokens_24h)} tokens`],
+            ]} />
+            {c.usage_shared ? (
+              <Typography sx={{ fontSize: 11.5, mt: 1, color: neon.muted }}>
+                Another connection serves the same model, so calls and tokens
+                are counted on both.
+              </Typography>
+            ) : null}
+          </Row>
+        ))}
+        <Row {...row} area="AI" title="Usage"
+          block={ai.connections.length
+            ? { state: ai.budget_exhausted.length ? 'attention' : ai.calls_24h ? 'ok' : 'unused',
+                note: ai.budget_exhausted.length
+                  ? `the task budget is spent on ${ai.budget_exhausted.join(', ')}`
+                  : ai.calls_24h ? null : 'no call in the last day' }
+            : { state: 'off', note: 'no model is configured; set one in Site Config' }}
+          summary={`${num(ai.calls_24h)} calls and ${num(ai.tokens_24h)} tokens in the last day`}>
+          {ai.by_kind.length ? (
+            <SubTable label="Model calls by purpose" rows={ai.by_kind} rowKey={(k) => k.kind}
+              columns={[
+                { key: 'kind', header: 'Purpose', render: (k) => k.kind, value: (k) => k.kind, grow: true },
+                { key: 'c1', header: 'Calls, 1 h', align: 'right', render: (k) => num(k.calls_1h), value: (k) => k.calls_1h },
+                { key: 't1', header: 'Tokens, 1 h', align: 'right', render: (k) => num(k.tokens_1h), value: (k) => k.tokens_1h },
+                { key: 'c24', header: 'Calls, 1 d', align: 'right', render: (k) => num(k.calls_24h), value: (k) => k.calls_24h },
+                { key: 't24', header: 'Tokens, 1 d', align: 'right', render: (k) => num(k.tokens_24h), value: (k) => k.tokens_24h },
+                { key: 'last', header: 'Last call', render: (k) => since(k.last_at), value: (k) => k.last_at },
+              ]} />
           ) : null}
-        </Card>
+        </Row>
+        <Row {...row} area="AI" title="Approvals" block={ses}
+          summary={`${num(ses.approvals_pending)} waiting for approval · ${
+            Object.entries(ses.open).map(([kind, by]) =>
+              `${kind}s: ${Object.entries(by).map(([s, n]) => `${n} ${s}`).join(', ')}`).join(' · ')
+            || 'nothing open'}`}>
+          <Facts items={[
+            ['Waiting for approval', num(ses.approvals_pending)],
+            ['Oldest request', ago(ses.oldest_approval_seconds)],
+            ...Object.entries(ses.open).map(([kind, by]) =>
+              [`Open ${kind}s`, Object.entries(by).map(([s, n]) => `${n} ${s}`).join(', ')] as [string, string]),
+            ['Ended in the last day', Object.entries(ses.ended_24h)
+              .map(([s, n]) => `${n} ${s}`).join(', ') || 'none'],
+          ]} />
+        </Row>
+        <Row {...row} area="AI" title="AI workers" block={together(aiWorkers)}
+          summary={count(aiWorkers)}>
+          <Workers rows={aiWorkers} label="AI workers" />
+        </Row>
+      </Section>
 
-        <Card title="Exploits (searchsploit)" state={h.exploit_feed.state}
-          error={h.exploit_feed.last_error as string | null}
-          lines={[
-            ['records', h.exploit_feed.records?.toLocaleString() ?? '—'],
-            ['last updated', h.exploit_feed.synced ? when(h.exploit_feed.synced) : 'never'],
-            ['age', ago(h.exploit_feed.age_seconds)],
-            ['syncing now', h.exploit_feed.running ? 'yes' : 'no'],
-          ]}>
-          {h.exploit_feed.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.exploit_feed.note}</Typography>
+      <Section title="Ghosts and queue">
+        <Row {...row} area="Ghosts" title="Fleet" block={g}
+          summary={`${num((g.by_state.online ?? 0) + (g.by_state.busy ?? 0))} online · ${
+            num(g.queue.running)} running · ${num(g.queue.queued)} queued · ${
+            num(g.completed_last_hour)} finished in the last hour`}>
+          <Typography sx={{ fontSize: 12, mb: 1 }}>
+            {num(g.active)} heard from in the last day. Not listed: {num(g.not_listed.disabled)} disabled,
+            {' '}{num(g.not_listed.silent_over_a_day)} silent for over a day,
+            {' '}{num(g.not_listed.never_connected)} that never connected.
+          </Typography>
+          {g.ghosts.length ? (
+            <Box sx={{ height: '360px', display: 'flex', flexDirection: 'column' }}>
+              <DataTable tableId="health-ghosts" siteWideExport columns={GHOST_COLS}
+                rows={g.ghosts.map((x) => ({ ...x, seen: ago(x.age_seconds),
+                                             version: x.version ?? 'not reported' }))} />
+            </Box>
           ) : null}
-        </Card>
-
-        <Card title="Slack" state={h.slack.state}
-          error={h.slack.last_error as string | null}
-          lines={[
-            ['configured', h.slack.configured ? 'yes' : 'no'],
-            ...counts(h.slack),
-            ['last send', h.slack.last_detail ?? '—'],
-            ['socket', h.slack_socket.connected ? 'connected' : (h.slack_socket.last ?? 'not connected')],
-          ]}>
-          {h.slack.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.slack.note}</Typography>
+        </Row>
+        <Row {...row} area="Ghosts" title="Versions" block={g.versions}
+          summary={g.versions.versions.map((v) => `${v.version} on ${v.count}`).join(' · ')}>
+          <Typography sx={{ fontSize: 12, mb: 1 }}>
+            Ghosts heard from in the last 24 hours. This server
+            is {g.versions.server_version ?? 'unknown'}.
+          </Typography>
+          <SubTable label="Ghost versions"
+            rows={[...g.versions.versions.map((v) => ({ ...v, said: v.version })),
+                   ...(g.versions.unreported ? [{ version: '', said: 'not reported', count: g.versions.unreported,
+                                                  matches_server: false, dev: false, parsed: false }] : [])]}
+            rowKey={(v) => v.said}
+            columns={[
+              { key: 'v', header: 'Version', grow: true, render: (v) => (
+                <Stack direction="row" spacing={0.6} sx={{ alignItems: 'center' }}>
+                  <span>{v.said}</span>{v.dev ? <DevChip /> : null}
+                </Stack>
+              ) },
+              { key: 'n', header: 'Ghosts', align: 'right', render: (v) => num(v.count), value: (v) => v.count },
+              { key: 'same', header: 'Same as server', render: (v) => v.matches_server ? 'yes' : 'no' },
+            ]} />
+        </Row>
+        <Row {...row} area="Ghosts" title="Waiting work" block={h.waiting_work}
+          summary="every queued task has a Ghost that can take it">
+          <TaskList {...h.waiting_work} label="Queued tasks no Ghost will take" />
+        </Row>
+        <Row {...row} area="Ghosts" title="Running work" block={h.stuck_work}
+          summary={h.stuck_work.count ? `${h.stuck_work.count} being settled` : 'nothing is stuck'}>
+          <TaskList {...h.stuck_work} label="Running tasks that will not finish" />
+        </Row>
+        <Row {...row} area="Ghosts" title="Failures" block={tf}
+          summary={`${num(tf.failed_1h)} of ${num(tf.failed_1h + tf.done_1h)} failed in the last hour · ${
+            num(tf.failed_24h)} of ${num(tf.failed_24h + tf.done_24h)} in the last day`}>
+          {tf.by_kind.length ? (
+            <SubTable label="Task failures by kind" rows={tf.by_kind} rowKey={(k) => k.kind}
+              columns={[
+                { key: 'kind', header: 'Kind', render: (k) => k.kind, value: (k) => k.kind },
+                { key: 'h', header: 'Failed, 1 h', align: 'right', render: (k) => `${num(k.failed_1h)} of ${num(k.failed_1h + k.done_1h)}`, value: (k) => k.failed_1h },
+                { key: 'd', header: 'Failed, 1 d', align: 'right', render: (k) => `${num(k.failed_24h)} of ${num(k.failed_24h + k.done_24h)}`, value: (k) => k.failed_24h },
+                { key: 'rate', header: 'Rate', align: 'right', render: (k) => `${Math.round(k.rate_24h * 100)}%`, value: (k) => k.rate_24h },
+                { key: 'why', header: 'Top reasons', grow: true,
+                  render: (k) => k.reasons.map((r) => `${r.reason} (${r.count})`).join(', ') || '—' },
+              ]} />
           ) : null}
-          <Sparkline points={h.series?.slack ?? []} mode="errors"
-            color={neon.cyan} label="sends" />
-        </Card>
+        </Row>
+        <Row {...row} area="Ghosts" title="Imports" block={im}
+          summary={`${num(im.queued + im.running)} imports in progress · ${num(im.results_pending)} scan results waiting`}>
+          <Facts items={[
+            ['Queued', num(im.queued)], ['Running', num(im.running)],
+            ['Failed in the last day', num(im.failed_24h)],
+            ['Scan results waiting', num(im.results_pending)],
+            ['Scan results that failed, 1 day', num(im.results_failed_24h)],
+          ]} />
+        </Row>
+      </Section>
 
-        <Card title="Email (SMTP)" state={h.smtp.state}
-          error={h.smtp.last_error as string | null}
-          lines={[
-            ['host', h.smtp.host ?? 'not set'],
-            ...counts(h.smtp),
-            ['last subject', h.smtp.last_detail ?? '—'],
-          ]}>
-          {h.smtp.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{h.smtp.note}</Typography>
-          ) : null}
-          <Sparkline points={h.series?.smtp ?? []} mode="errors"
-            color={neon.cyan} label="sends" />
-        </Card>
+      <Section title="Cloud">
+        <Row {...row} area="Cloud" title="Cloud management" block={cl}
+          summary={`${num(cl.accounts)} account(s) · last pass ${since(h.workers.cloud?.last_at)}`}>
+          <Facts items={[
+            ['Accounts', num(cl.accounts)],
+            ['Last pass', since(h.workers.cloud?.last_at)],
+            ['Last autoscaling pass', since(cl.autoscale.last_finished)],
+          ]} />
+        </Row>
+      </Section>
 
-        {/* Geolocation. The card exists because the diagnosis existed
-            and the action did not: the server has said "configured,
-            but no database has been downloaded yet" since geolocation
-            was added, and `geoip.refresh` has never had a caller, so
-            an install could be fully configured and locate nothing
-            for ever with nowhere to press. */}
-        <Card title="Geolocation (MaxMind)" state={mm.state}
-          error={mm.last_error as string | null}
-          lines={[
-            ['licence key', mm.configured ? 'set' : 'not set'],
-            ['lookups', mm.enabled ? 'on' : 'off'],
-            ['editions', mm.editions.join(', ') || 'none'],
+      <Section title="Integrations">
+        <Row {...row} area="Integrations" title="Slack" block={h.slack}
+          summary={`${num(h.slack.attempts_24h)} sent in the last day, ${num(h.slack.errors_24h)} failed`}>
+          <Facts items={[...sends(h.slack),
+            ['Questions from Slack', h.slack_socket.connected ? 'connected' : h.slack_socket.last ?? 'not connected']]} />
+          <Sparkline points={h.series?.slack ?? []} mode="errors" color={neon.cyan} label="sends" />
+        </Row>
+        <Row {...row} area="Integrations" title="Email (SMTP)" block={h.smtp}
+          summary={`${num(h.smtp.attempts_24h)} sent in the last day, ${num(h.smtp.errors_24h)} failed`}>
+          <Facts items={[['Server', h.smtp.host ?? 'not set'], ...sends(h.smtp)]} />
+          <Sparkline points={h.series?.smtp ?? []} mode="errors" color={neon.cyan} label="sends" />
+        </Row>
+        <Row {...row} area="Integrations" title="MaxMind" block={mm}
+          summary={`databases downloaded ${ago(mm.age_seconds as number | undefined)}`}>
+          <Facts items={[
+            ['License key', mm.configured ? 'set' : 'not set'],
+            ['Lookups', mm.enabled ? 'on' : 'off'],
             ...Object.entries(mm.databases).map(([ed, d]) =>
               [ed.replace('GeoLite2-', ''),
-               // The age, not the size. GeoLite2 is rebuilt twice a
-               // week and a year-old database answers confidently
-               // and wrongly.
-               `${(d.size / 1e6).toFixed(1)} MB, built ${d.built.slice(0, 10)}`
-              ] as [string, string]),
-          ]}>
-          {mm.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{mm.note}</Typography>
-          ) : null}
-          {!Object.keys(mm.databases).length && mm.enabled && mm.configured ? (
-            <Alert severity="warning" sx={{ mt: 1.2, py: 0, fontSize: 11 }}>
-              Geolocation is switched on and has never located anything —
-              nothing is downloaded yet.
-            </Alert>
-          ) : null}
+               `${(d.size / 1e6).toFixed(1)} MB, downloaded ${since(d.built)}`] as [string, string]),
+          ]} />
+          <Typography sx={{ fontSize: 11.5, mt: 1, color: neon.muted }}>
+            Refreshed on its own once a week while lookups are on.
+          </Typography>
           {geoMsg ? (
             <Alert severity={geoMsg.ok ? 'success' : 'error'}
-              sx={{ mt: 1.2, py: 0, fontSize: 11 }}>{geoMsg.text}</Alert>
+              sx={{ mt: 1, py: 0, fontSize: 12 }}>{geoMsg.text}</Alert>
           ) : null}
           <Tooltip title={mm.configured
-            ? 'Downloads the database files from MaxMind. No addresses are sent — this is a file download, and every lookup afterwards is local.'
-            : 'Set the MaxMind account id and licence key under Settings → Site first.'}>
+            ? 'Downloads the files from MaxMind. No addresses are sent.'
+            : 'Set the MaxMind account id and license key in Site Config first.'}>
             <span>
-              <Button size="small" variant="outlined" sx={{ mt: 1.2, fontSize: 11 }}
+              <Button size="small" variant="outlined" sx={{ mt: 1 }}
                 disabled={!mm.configured || geoRefresh.isPending}
                 onClick={() => geoRefresh.mutate()}>
-                {geoRefresh.isPending ? 'Downloading…'
-                  : Object.keys(mm.databases).length ? 'Update databases'
-                  : 'Download databases'}
+                {geoRefresh.isPending ? 'Downloading…' : 'Update databases'}
               </Button>
             </span>
           </Tooltip>
-        </Card>
+        </Row>
+        {feed('CVE feed', h.cve_feed)}
+        {feed('Exploit feed', h.exploit_feed)}
+      </Section>
 
-        <Card title="Ghosts" state={dr.state}
-          lines={[
-            ['online', String((dr.by_state?.online ?? 0) + (dr.by_state?.busy ?? 0))],
-            ['offline', String(dr.by_state?.offline ?? 0)],
-            // Counted separately from offline. A lost ghost has had
-            // work taken back off it, so it is not the same event.
-            ['lost', String(dr.by_state?.lost ?? 0)],
-            ['disabled', String(dr.by_state?.disabled ?? 0)],
-            ['running', String(dr.queue?.running ?? 0)],
-            ['queued', String(dr.queue?.queued ?? 0)],
-            ['failed', String(dr.queue?.failed ?? 0)],
-          ]}>
-          {/* Only work nothing is moving on is a warning. A deep queue the
-              ghosts are draining is a backlog, and the note below says so
-              with the numbers. */}
-          {dr.queued_stalled ? (
-            <Alert severity="warning" sx={{ mt: 1.2, py: 0, fontSize: 11 }}>
-              {dr.queued_stalled} task(s) queued over an hour and nothing in
-              their project has started or finished recently — no ghost is
-              taking them
-            </Alert>
-          ) : null}
-          {dr.note ? (
-            <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{dr.note}</Typography>
-          ) : null}
-        </Card>
+      <Section title="Background">
+        <Row {...row} area="Background" title="Workers" block={together(others)}
+          summary={count(others)}>
+          <Workers rows={others} label="Background workers" />
+        </Row>
+      </Section>
 
-        <GhostVersionsCard
-          fleet={versions.data ?? dr.versions}
-          onRefresh={() => { void versions.refetch() }}
-          refreshing={versions.isFetching}
-        />
-
-        <Card title="Server" state="ok"
-          lines={[
-            // First line on the card, because it is the first thing
-            // asked in every bug report and the hardest thing to get
-            // from anywhere else. The chip beside it is not
-            // decoration: "0.0.1-dev-1759900000" means nothing to
-            // somebody who has not read scripts/version.sh, and
-            // "unreleased build" means the same thing to everybody.
-            ['version', (
-              <Stack
-                direction="row"
-                spacing={0.6}
-                sx={{
-                  alignItems: "center",
-                  justifyContent: "flex-end",
-                  flexWrap: 'wrap'
-                }}>
-                <Box component="span" sx={{ fontFamily: 'monospace', fontSize: 12 }}>
-                  {h.server.version || 'unknown'}
-                </Box>
-                {h.server.dev ? <DevChip /> : null}
-              </Stack>
-            )],
-            // The UI bundle's own version, right under the server's. When
-            // they differ the served page is older than the backend; see
-            // UiBuildCell. This is the line that would have answered "is the
-            // frontend stale?" without a shell on the box.
-            ['ui build', <UiBuildCell serverVersion={h.server.version} />],
-            ['started', when(h.server.started_at)],
-            ['uptime', ago(h.server.uptime_seconds)],
-            ['live subscribers', String(h.server.sse_subscribers)],
-            ['audit newest', h.audit.newest ? ago(h.audit.age_seconds as number) : 'nothing recorded'],
-            ['audit retention', `${String(h.audit.retain_days ?? '?')} days`],
-          ]} />
-      </Box>
-
-      <Divider sx={{ my: 2, borderColor: alpha(neon.purple, 0.25) }} />
-
-      <Button
-        size="small" variant="outlined"
-        startIcon={showAudit ? <ExpandLessIcon /> : <ExpandMoreIcon />}
-        onClick={() => setShowAudit((v) => !v)}
-        sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 11, letterSpacing: '0.1em' }}
-      >
-        {showAudit ? 'Hide audit log' : 'View audit logs'}
-      </Button>
-
-      <Collapse in={showAudit} mountOnEnter>
-        <AuditTable />
-      </Collapse>
-    </Box>
-  );
-}
-
-/** Which versions the fleet is actually running, and how many on each.
- *
- *  Not "the newest ghost is on 0.1.0". A site admin chasing "this task
- *  behaves differently depending on which ghost takes it" needs the
- *  split — the ghost that misbehaved is one of the other two, and a
- *  single maximum hides it completely. So every version in use gets a
- *  row with a count, newest first.
- *
- *  Ghosts that have never reported a version are counted on their own
- *  line and never folded into a bucket. "We do not know what that one
- *  is running" is a third answer, and a fleet of ten with four silent
- *  ones must not read as a tidy fleet of six. The agent has sent
- *  `version` on register for a long time, so in practice this is an
- *  agent created in the UI that has not yet enrolled, or one built
- *  before the field existed. Either way it is a gap, not a zero. */
-function GhostVersionsCard({ fleet, onRefresh, refreshing }: {
-  fleet: GhostFleetVersions
-  onRefresh?: () => void
-  refreshing?: boolean
-}) {
-  const rows = fleet.versions ?? []
-  return (
-    <Card title="Ghost versions" state={fleet.state}
-      action={onRefresh ? (
-        <Tooltip title="Refresh ghost versions">
-          {/* span so the Tooltip still works while the button is disabled */}
-          <span>
-            <IconButton size="small" onClick={onRefresh} disabled={refreshing}
-              aria-label="refresh ghost versions">
-              {refreshing
-                ? <CircularProgress size={14} />
-                : <RefreshIcon fontSize="small" />}
-            </IconButton>
-          </span>
-        </Tooltip>
-      ) : undefined}
-      lines={[
-        ['versions in use', String(fleet.distinct)],
-        ['ghosts reporting', String(fleet.reported)],
-        // Shown even when it is zero, so the line's absence never has
-        // to be interpreted. A missing row and a row saying 0 read
-        // identically to somebody skimming, and only one of them is
-        // a statement.
-        ['not reporting', String(fleet.unreported)],
-        ['matching this server', fleet.server_version
-          ? `${fleet.matching_server} of ${fleet.reported + fleet.unreported}`
-          : '—'],
-      ]}>
-      <Stack spacing={0.4} sx={{ mt: 1.2 }}>
-        {rows.map((r) => (
-          <Stack
-            key={r.version}
-            direction="row"
-            spacing={1}
-            sx={{
-              alignItems: "center",
-              justifyContent: "space-between"
-            }}>
-            <Stack
-              direction="row"
-              spacing={0.6}
-              sx={{
-                alignItems: "center",
-                minWidth: 0,
-                flexWrap: 'wrap'
-              }}>
-              <Box component="span" sx={{
-                fontFamily: 'monospace', fontSize: 12,
-                // Greyed, not hidden. A version we cannot order is
-                // still a version somebody is running.
-                opacity: r.parsed ? 1 : 0.6,
-                color: r.matches_server ? neon.green : undefined,
-                wordBreak: 'break-all',
-              }}>{r.version}</Box>
-              {r.dev ? <DevChip /> : null}
-              {!r.parsed ? (
-                <Tooltip title={'Not a semver version, so it cannot be ordered against '
-                                + 'the others. An agent built before the VERSION file '
-                                + 'existed reports one of these.'}>
-                  <Box component="span" sx={{ fontSize: 10, opacity: 0.55 }}>
-                    (unversioned)
-                  </Box>
-                </Tooltip>
-              ) : null}
-            </Stack>
-            <Typography sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-              {r.count} {r.count === 1 ? 'ghost' : 'ghosts'}
-            </Typography>
-          </Stack>
-        ))}
-        {fleet.unreported > 0 ? (
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{
-              alignItems: "center",
-              justifyContent: "space-between"
-            }}>
-            <Typography sx={{ fontSize: 12, opacity: 0.6, fontStyle: 'italic' }}>
-              no version reported
-            </Typography>
-            <Typography sx={{ fontSize: 12, whiteSpace: 'nowrap', opacity: 0.6 }}>
-              {fleet.unreported} {fleet.unreported === 1 ? 'ghost' : 'ghosts'}
-            </Typography>
-          </Stack>
-        ) : null}
-        {rows.length === 0 && fleet.unreported === 0 ? (
-          <Typography sx={{ fontSize: 11, opacity: 0.6 }}>
-            No ghosts are enrolled, so there is nothing to compare. That is a
-            statement about this installation, not about the fleet.
+      <Section title="Audit">
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', px: 1.5, py: 1 }}>
+          <Button size="small" variant="outlined" aria-expanded={showAudit}
+            startIcon={showAudit ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+            onClick={() => setShowAudit((v) => !v)}>
+            {showAudit ? 'Hide audit log' : 'View audit log'}
+          </Button>
+          <Typography sx={{ fontSize: 12.5, color: neon.muted }}>
+            Newest entry {h.audit.newest ? ago(h.audit.age_seconds) : 'never'}, kept
+            for {String(h.audit.retain_days ?? '?')} days
           </Typography>
-        ) : null}
-      </Stack>
-      {fleet.note ? (
-        <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 1 }}>{fleet.note}</Typography>
-      ) : null}
-    </Card>
-  );
+        </Stack>
+        <Collapse in={showAudit} mountOnEnter>
+          <Box sx={{ px: 1.5, pb: 1.5 }}><AuditTable /></Box>
+        </Collapse>
+      </Section>
+    </Box>
+  )
 }
 
 /** The log, searchable. Server-side: the table is capped by retention,

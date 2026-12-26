@@ -1176,6 +1176,11 @@ async def terminate(agent_id: int, user: User = Depends(get_current_user),
     agent.retired_reason = "cloud instance terminated"
     if agent.status != "disabled":
         agent.status = "disabled"
+    # A person stopped this Ghost, so its work is closed as a kill's is.
+    from .agents import release_held
+    await release_held(session, agent,
+                       f"{agent.name}'s instance was terminated while it was "
+                       "running this", requeue=False)
     pr = await session.get(Project, agent.project_id)
     await audit.record(session, "ui", "cloud.terminate", user=user,
                        project_code=pr.code if pr else None,

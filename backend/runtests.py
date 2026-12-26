@@ -520,6 +520,12 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # Three loops a suite drives by hand rather than races: settling
+           # abandoned tasks, downloading MaxMind databases, and asking model
+           # servers whether they answer. test_health_refresh.py covers them.
+           "ODDJOB_FLEET_SWEEP": "0",
+           "ODDJOB_GEOIP_REFRESH": "0",
+           "ODDJOB_AI_CHECK": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under

@@ -3497,6 +3497,12 @@ export const api = {
     req<TaskCancelled>(`/api/ghosts/tasks/${id}/cancel` + qs({ project }),
                        { method: 'POST' }),
 
+  /** Give a queued task back to the pool, so any Ghost on the project can
+   *  take it. 409 when it is not queued, or belongs to its Ghost. */
+  unpinGhostTask: (project: string, id: number) =>
+    req<{ ok: boolean; unpinned: boolean; note: string }>(
+      `/api/ghosts/tasks/${id}/unpin` + qs({ project }), { method: 'POST' }),
+
   /** Move a queued task within its band of its own queue (one agent's,
    *  or the pool). Past the end is `moved: false`, not an error. */
   reorderGhostTask: (project: string, id: number, direction: QueueMove) =>
@@ -4595,23 +4601,74 @@ export const api = {
   auditCsvUrl: (f: AuditFilter = {}) => '/audit/csv' + qs({ ...f }),
 }
 
-/** Three states, never two. `unused` is not a kind of healthy: a Slack
- *  integration nothing has ever sent through is neither working nor
- *  broken, and showing it as either is how a status page stops being
- *  read. `idle` is "it worked, but not lately". */
-export type HealthState = 'ok' | 'idle' | 'failing' | 'unused'
+/** Decided by the server (app/healthchecks.py). `unused` is not a kind of
+ *  healthy: nothing has tried it yet. `off` is not configured, or switched
+ *  off. Only `attention` and `failing` need a person. */
+export type HealthState = 'ok' | 'attention' | 'failing' | 'unused' | 'off'
 
 export interface HealthBlock {
   state: HealthState
+  /** What is wrong, or worth knowing. */
   note?: string | null
+  /** What to do about it. */
+  fix?: string | null
   last_ok?: string | null
   last_error_at?: string | null
   last_error?: string | null
   last_detail?: string | null
-  ok_count?: number
-  error_count?: number
   configured?: boolean
   [k: string]: unknown
+}
+
+/** Attempts and failures lately, not since the install. */
+export interface RecentRates {
+  attempts_1h: number; errors_1h: number
+  attempts_24h: number; errors_24h: number
+}
+
+/** One line of what needs a person. */
+export interface VerdictItem {
+  area: string; title: string; state: HealthState
+  reason: string; fix: string | null
+}
+
+/** One model connection: a provider, an address and a key. */
+export interface AiConnection extends HealthBlock {
+  id: string
+  provider: string
+  /** The host, never the path or a credential. */
+  endpoint: string
+  models: string[]
+  /** "site", or the codes of the projects that configure it. */
+  used_by: string[]
+  /** Null until the first check. */
+  reachable: boolean | null
+  checked_at: string | null
+  check_ms: number | null
+  latency_ms: number | null
+  requests_1h: number; errors_1h: number
+  requests_24h: number; errors_24h: number
+  calls_1h: number; tokens_1h: number
+  calls_24h: number; tokens_24h: number
+  /** Another connection serves the same model, so usage is counted on both. */
+  usage_shared: boolean
+}
+
+/** One background loop, from app/workers.py. */
+export interface WorkerRow extends HealthBlock {
+  label: string
+  group: 'ai' | 'background'
+  what: string
+  running: boolean
+  last: string | null
+  last_at: string | null
+}
+
+/** A task the health page can point at. */
+export interface HealthTask {
+  task_id: number; kind: string; project: string
+  ghost: string | null; seconds: number | null; reason: string
+  can_unpin?: boolean
 }
 
 /** One version, and how much of the fleet is on it.
@@ -4636,9 +4693,7 @@ export interface GhostVersionRow {
  *  the newest ghost is running. A fleet split across three versions is
  *  the thing a site admin needs to see; "the newest one is 0.1.0" says
  *  nothing about the two that are not. */
-export interface GhostFleetVersions {
-  state: HealthState
-  note: string | null
+export interface GhostFleetVersions extends HealthBlock {
   /** Newest first. Unparseable versions last — see `parsed`. */
   versions: GhostVersionRow[]
   distinct: number
@@ -4654,6 +4709,10 @@ export interface GhostFleetVersions {
 
 export interface SiteHealth {
   generated_at: string
+  /** Only what needs a person, worst first. */
+  verdict: {
+    state: HealthState; failing: number; attention: number; items: VerdictItem[]
+  }
   server: HealthBlock & {
     /** Oddjob's own version, from the VERSION file at the repository
      *  root — the single place a version number is decided. */
@@ -4663,35 +4722,61 @@ export interface SiteHealth {
      *  from the string here. */
     dev: boolean
     started_at: string; uptime_seconds: number; sse_subscribers: number
+    event_loop: HealthBlock & {
+      max_5m_ms: number | null; max_1h_ms: number | null
+      stalls: number; stall_seconds: number
+    }
+    disk: HealthBlock & { total?: number; free?: number; free_fraction?: number }
   }
   database: HealthBlock & {
     latency_ms?: number; dialect?: string; url?: string; size?: string
-    pool?: { checked_out: number; in_pool: number }
+    pool?: { checked_out: number; in_pool: number; limit: number }
     rows?: Record<string, number>
+  }
+  ai: HealthBlock & {
+    connections: AiConnection[]
+    by_kind: Array<{ kind: string; last_at: string
+                     calls_1h: number; tokens_1h: number
+                     calls_24h: number; tokens_24h: number }>
+    calls_1h: number; tokens_1h: number; calls_24h: number; tokens_24h: number
+    budget_exhausted: string[]
+  }
+  ai_sessions: HealthBlock & {
+    /** kind -> status -> how many. */
+    open: Record<string, Record<string, number>>
+    ended_24h: Record<string, number>
+    approvals_pending: number
+    oldest_approval_seconds: number | null
+  }
+  workers: Record<string, WorkerRow>
+  cloud_loop: HealthBlock & {
+    accounts: number
+    heartbeat: string | null
+    autoscale: { last_finished: string | null; last_error: string | null }
   }
   cve_feed: HealthBlock & { label: string; records: number; age_seconds?: number | null; synced?: string }
   exploit_feed: HealthBlock & { label: string; records: number; age_seconds?: number | null; synced?: string }
-  slack: HealthBlock
+  slack: HealthBlock & RecentRates & { enabled: boolean }
   slack_socket: { connected: boolean; last: string | null }
-  smtp: HealthBlock & { host?: string | null }
-  /** MaxMind GeoLite2. `configured` is the licence key being present;
-   *  `state` is whether a download has ever worked. Separate on
-   *  purpose — a key that has never fetched anything is the common
-   *  misconfiguration and one boolean cannot show it. */
+  smtp: HealthBlock & RecentRates & { host?: string | null }
+  /** MaxMind GeoLite2. `configured` is the licence key being present, which
+   *  is not the same as a download ever having worked. */
   maxmind: HealthBlock & {
     configured: boolean
     enabled: boolean
     editions: string[]
-    /** What is on disk, with each file's build date. GeoLite2 is
-     *  rebuilt twice a week and a year-old database answers
-     *  confidently and wrongly, so the age is the thing to see. */
+    /** What is on disk, with when each file was downloaded. */
     databases: Record<string, { size: number; built: string }>
   }
   ghosts: HealthBlock & {
+    /** Heard from in the last day and switched on; the rest are counted. */
     ghosts: Array<{ id: number; name: string; state: string; last_seen: string | null
                     age_seconds: number | null; missing_tools: string | null
+                    running: number
                     /** Null when the ghost has never reported one. */
                     version: string | null }>
+    active: number
+    not_listed: { disabled: number; silent_over_a_day: number; never_connected: number }
     by_state: Record<string, number>
     queue: Record<string, number>
     queued_over_an_hour: number
@@ -4702,8 +4787,21 @@ export interface SiteHealth {
     completed_last_hour?: number
     versions: GhostFleetVersions
   }
-  audit: HealthBlock & { newest: string | null; retain_days?: unknown }
-  /** 24 hours of history for the cards that have any, oldest point
+  waiting_work: HealthBlock & { count: number; tasks: HealthTask[] }
+  stuck_work: HealthBlock & { count: number; tasks: HealthTask[] }
+  task_failures: HealthBlock & {
+    done_1h: number; failed_1h: number; done_24h: number; failed_24h: number
+    by_kind: Array<{ kind: string; done_1h: number; failed_1h: number
+                     done_24h: number; failed_24h: number; rate_24h: number
+                     reasons: Array<{ reason: string; count: number }> }>
+  }
+  imports: HealthBlock & {
+    queued: number; running: number; failed_24h: number
+    results_pending: number; results_failed_24h: number
+    oldest_pending_seconds: number | null
+  }
+  audit: HealthBlock & { newest: string | null; age_seconds?: number | null; retain_days?: unknown }
+  /** 24 hours of history for the services that have any, oldest point
    *  first and every bucket present including the empty ones. Keyed
    *  by the same service names the rows above use. */
   series: Record<string, Array<{

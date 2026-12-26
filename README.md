@@ -977,7 +977,7 @@ project" may mean "not yours".
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
 | **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
@@ -1378,11 +1378,9 @@ VERSION                      0.0.1
                                     the release tag
 ```
 
-**Site health** shows Oddjob's own version and what the fleet is
-running — every version in use with a count, newest first, and a
-separate line for Ghosts that have not reported one. A fleet split
-across three versions is the thing worth seeing; "the newest one"
-hides the two that are not.
+**Site health** shows Oddjob's own version and every version the fleet
+is running, counting only Ghosts heard from in the last 24 hours. What
+the page monitors is in [docs/reference.md](docs/reference.md#site-health).
 
 ### Bumping it
 

@@ -26,6 +26,8 @@ from typing import Any
 
 import httpx
 
+from ..aihealth import Watch
+
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 OAUTH_BETA = "oauth-2025-04-20"
@@ -140,6 +142,7 @@ async def anthropic_chat(token: str, model: str, system: str,
     usage: dict[str, Any] = {}
     turns = 0
     convo = list(messages)
+    watch = Watch("anthropic", None, token, model)
 
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for _ in range(max_steps + 1):
@@ -147,7 +150,7 @@ async def anthropic_chat(token: str, model: str, system: str,
                     "system": sys_field, "messages": convo}
             if spec:
                 body["tools"] = spec
-            r = await client.post(ANTHROPIC_URL, headers=headers, json=body)
+            r = await watch.post(client, ANTHROPIC_URL, headers=headers, json=body)
             if r.status_code != 200:
                 raise AgentError(_http_error("Anthropic", r))
             data = r.json()
@@ -219,6 +222,7 @@ async def openai_chat(token: str, model: str, system: str,
     usage: dict[str, Any] = {}
     turns = 0
     convo = [{"role": "system", "content": system}] + list(messages)
+    watch = Watch("local" if local else "openai", base_url, token, model)
 
     async with httpx.AsyncClient(timeout=LOCAL_TIMEOUT if local else TIMEOUT) as client:
         for _ in range(max_steps + 1):
@@ -227,7 +231,7 @@ async def openai_chat(token: str, model: str, system: str,
             if spec:
                 body["tools"] = spec
             try:
-                r = await client.post(url, headers=headers, json=body)
+                r = await watch.post(client, url, headers=headers, json=body)
             except Exception as e:
                 if local:
                     raise AgentError(
