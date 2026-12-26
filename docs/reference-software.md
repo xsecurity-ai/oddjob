@@ -98,6 +98,19 @@ curl -X POST 'localhost:8000/api/web/assets/recheck-locations?project=FALCON-1&l
 This sends one request per file to the client's hosts, at the usual pace and under
 the scope check, so nothing does it for you. Repeat until `left` is 0.
 
+### One finding per file
+
+An opengrep finding belongs to a target, a rule, a line and a file. A content hash or
+version in the file's name, a `?v=`, a redirect, or the same bytes under another name
+do not make it another file. A credential found by a secret scanner is one finding
+per target, however many files it is in.
+
+Before 0.18.1 the file did not count, so two files could share a finding. Upgrading
+changes nothing by itself. When a file is next read, the one a finding describes
+keeps it, with its triage, notes and PoCs, and the other gets its own. One rule on one
+line has at most ten findings of its own on a target, and a target gets at most 200
+this way. Files beyond that share one finding, as before.
+
 ### Clean up file names stored as products
 
 Early versions stored bundle hashes and a site's own file names as software. An

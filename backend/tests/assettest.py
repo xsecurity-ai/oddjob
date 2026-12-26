@@ -2888,7 +2888,7 @@ async def _scan_origins():
         async with SessionLocal() as s:
             sw = await _aw.scan_project(s, _opid, limit=500)
         async with SessionLocal() as s:
-            got = {v.external_id.rsplit("-", 1)[-1]: v.target_id
+            got = {v.external_id.split(":")[1].rsplit("-", 1)[-1]: v.target_id
                    for v in (await s.execute(select(Vuln).where(
                        Vuln.external_id.like("opengrep:origin-test-%"))
                    )).scalars().all()}

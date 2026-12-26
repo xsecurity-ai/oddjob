@@ -69,6 +69,7 @@ from . import (
     assetversions,
     collateral,
     dsworker,
+    fileidentity,
     heap,
     lifecycle,
     lockfiles,
@@ -809,7 +810,9 @@ async def scan_project(session: AsyncSession, project_id: int, *,
             if assetorigin.vendored_path(fi.path, asset.url, asset.final_url):
                 out.vendored_skipped += 1
                 continue
-            if await _file_vuln(session, tid, fi, served_from(asset), asset.id):
+            if await _file_vuln(session, tid, fi, served_from(asset), asset.id,
+                                key=fileidentity.file_key(asset.url, f.origin, f.path),
+                                sha256=f.sha256):
                 out.findings += 1
 
     # Only the scanners that were actually PRESENT, and only when the
@@ -1154,7 +1157,8 @@ def served_from(asset: WebAsset) -> str:
 
 async def _file_vuln(session: AsyncSession, target_id: int,
                      f: assetscan.Finding, asset_url: str,
-                     asset_id: int | None = None) -> bool:
+                     asset_id: int | None = None, *, key: str | None = None,
+                     sha256: str | None = None) -> bool:
     """Record one finding. -> True if it is new.
 
     Keyed on the scanner fingerprint via `external_id`, which is the
@@ -1163,6 +1167,10 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     copy of every finding.
     """
     eid = f"{f.scanner}:{f.fingerprint}"[:128]
+    # A rule on a line says nothing without the file, `key`. A credential is
+    # the same one wherever it is (app/fileidentity.py).
+    if key and (f.scanner == "opengrep" or (f.scanner == "trufflehog" and not f.secret)):
+        eid = await fileidentity.settle(session, target_id, eid, key, sha256)
 
     async def _keep_secret(vuln_id: int) -> None:
         """Store the credential beside the finding, never inside it.
@@ -1651,7 +1659,8 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
             # `WebAddress.target_id` is NOT NULL, which is why there
             # is no `unattributable` count here as there is for
             # assets.
-            if await _file_vuln(session, w.target_id, fi, w.url or ""):
+            if await _file_vuln(session, w.target_id, fi, w.url or "",
+                                key=fileidentity.page_key(w.url or "")):
                 out.findings += 1
     await session.commit()
     return out

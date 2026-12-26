@@ -854,7 +854,9 @@ def parse_trufflehog(raw: str) -> list[Finding]:
                        "detector. Treat as unconfirmed until checked.")),
             fingerprint=fingerprint("trufflehog", det,
                                     hashlib.sha256(
-                                        (secret or path).encode()
+                                        # Never the path: a temporary name,
+                                        # new on every scan.
+                                        (secret or f"line {line_no}").encode()
                                     ).hexdigest()),
             secret=secret, verified=verified))
     # Mapping a finding back to the file that produced it is the
@@ -958,6 +960,8 @@ def parse_opengrep(raw: str, path: str) -> list[Finding]:
             severity=sev, path=where,
             line=int(line) if isinstance(line, int) else None,
             detail=msg[:4000],
+            # Not the file: `path` is what the caller scanned, a temporary
+            # name. `assetwork` adds which file it is (app/fileidentity.py).
             fingerprint=fingerprint("opengrep", check, path, line),
             span=at if all(isinstance(n, int) for n in at) else None))
     return out
