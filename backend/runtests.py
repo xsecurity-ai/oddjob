@@ -213,6 +213,9 @@ SUITES = [
     # Server + DB: agentic testing sessions, the approvals queue and the
     # Ghost slot held for AI work; workers off, model faked in-process.
     "tests/agenticsessiontest.py",
+    # Server + DB: what a session's turns cost, its budgets, retries, queue
+    # and off/on; the provider is faked below the HTTP client.
+    "tests/sessionbudgettest.py",
     # feat-10: the scope-aware egress guard -- destinations() as a pure
     # function, and the ruling driven in-process against a real project's
     # scope and through the tool chokepoint (in/out/fail-closed/warn).
@@ -356,6 +359,8 @@ SUITE_ENV = {
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
+                                   "ODDJOB_STANDING_ORDERS": "0"},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},

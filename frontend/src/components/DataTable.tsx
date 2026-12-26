@@ -131,7 +131,7 @@ export function DataTable({
   // alone and expects the chevron to open the row, which is what the prop's
   // documentation promises. Without this fallback the chevron's `onExpand`
   // was undefined and `expanded` was always null, so clicking it did
-  // nothing (the AI Investigator's walkable detail never opened). A
+  // nothing (the Lineage page's walkable detail never opened). A
   // controlled caller that passes both `expanded` and `onExpand` still wins.
   const [ownExpanded, setOwnExpanded] = useState<string | null>(null)
   const effExpanded = onExpand ? (expanded ?? null) : ownExpanded

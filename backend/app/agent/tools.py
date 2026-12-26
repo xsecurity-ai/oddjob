@@ -70,7 +70,7 @@ from ..targetshare import in_project, in_projects
 from ..timeline import record
 from . import writeback
 from .inteltools import LOCAL_INTEL_TOOLS, IntelTools
-from .untrusted import frame
+from .untrusted import clip, frame
 
 
 class Tool:
@@ -4443,7 +4443,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
 
 
 async def run(tool: Tool, args: dict,
-              scrub: Callable[[str], str] | None = None) -> str:
+              scrub: Callable[[str], str] | None = None,
+              limit: int | None = None) -> str:
     """Call a tool and return its framed JSON result, or a readable error.
 
     A tool that raises must not end the conversation: the model can often
@@ -4476,11 +4477,18 @@ async def run(tool: Tool, args: dict,
     `scrub` masks the serialised payload. It is applied here, before the
     framing and before the length cut, because either one stops the payload
     being decodable JSON.
+
+    `limit` cuts the result shorter than the usual 60,000 characters and says
+    that it did, for an unattended turn (app/agent/turnbudget.py).
     """
     from . import egress, gate
 
     def wrap(body: str) -> str:
-        return frame((scrub(body) if scrub else body)[:60000])
+        body = scrub(body) if scrub else body
+        if limit is None:
+            return frame(body[:60000])
+        return clip(frame(body), limit,
+                    "cut: ask for less, or for one item, to see the rest")
 
     decision = await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:

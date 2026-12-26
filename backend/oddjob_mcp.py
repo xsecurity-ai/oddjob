@@ -1242,7 +1242,11 @@ def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
 async def list_agentic_sessions(project: str | None = None, limit: int = 200) -> Any:
     """Agentic testing sessions: Oddjob's own agent testing one host through a
     Ghost. Status `proposed` is waiting for a person to approve its start;
-    `waiting` and `paused` say why in `reason`."""
+    `waiting` and `paused` say why in `reason`; `queued` gives its place
+    (`queue_position` of `queue_length`). `incomplete` means it ended before it
+    tested much, so do not report the host as tested; `next_session` and
+    `retry_of` link the tries. `last_error` and `last_turn_at` show one that is
+    stuck."""
     return await _req("GET", "/api/agentic-sessions",
                       params={"project": project, "limit": limit})
 
@@ -1250,7 +1254,7 @@ async def list_agentic_sessions(project: str | None = None, limit: int = 200) ->
 @tool()
 async def get_agentic_session(project: str, session_id: int) -> Any:
     """One agentic session: its report, and every approval it asked for with
-    who or what decided each."""
+    who or what decided each, and `journal`: every state it has been in."""
     return await _req("GET", f"/api/agentic-sessions/{session_id}",
                       params={"project": project})
 
