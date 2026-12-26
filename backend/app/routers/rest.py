@@ -260,6 +260,8 @@ async def target_vulns(project: str, target: str, request: Request,
             "external_id": v.external_id, "description": v.description,
             "remediation": v.remediation,
             "remediation_source": v.remediation_source,
+            "cvss_vector": v.cvss_vector, "cvss_score": v.cvss_score,
+            "cvss_source": v.cvss_source,
             # The verification model, so an export carries proof strength
             # beside status rather than leaving a reader to open each one.
         } for v in rows],

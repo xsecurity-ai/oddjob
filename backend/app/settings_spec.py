@@ -483,6 +483,14 @@ SPEC = [
      "help": "One finding at a time, worst first, in the background. Does "
              "nothing until an agent is configured. Existing remediation "
              "from a scanner is never overwritten."},
+    {"key": "agent.auto_cvss", "group": "Agent",
+     "label": "Suggest CVSS 3.1 vectors for true positives", "type": "bool",
+     "default": True,
+     "help": "One finding at a time, in the background, for true positives "
+             "with no vector. The model picks the vector and Oddjob works "
+             "out the score. Marked as a suggestion until a person saves "
+             "it; a saved vector is never replaced. Does nothing until an "
+             "agent is configured."},
     {"key": "agent.auto_vendor", "group": "Agent",
      "label": "Look up the vendor of software that has none", "type": "bool",
      "default": True,

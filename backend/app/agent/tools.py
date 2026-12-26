@@ -977,6 +977,7 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return _rows([{"id": v.id, "host": h, "title": v.title, "severity": v.severity,
                        "status": v.status, "port": v.port,
                        "external_id": v.external_id,
+                       "cvss_vector": v.cvss_vector, "cvss_score": v.cvss_score,
                        "description": (v.description or "")[:1500]}
                       for v, h in rows], MAX_ROWS, total)
 
@@ -3240,7 +3241,8 @@ def build(session: AsyncSession, project: Project | None, user: User,
 
     async def edit_finding(finding_id: int, title: str = "", description: str = "",
                            remediation: str = "", severity: str = "",
-                           status: str = "", external_id: str = "") -> dict:
+                           status: str = "", external_id: str = "",
+                           cvss_vector: str = "") -> dict:
         from ..routers.findings import VulnEdit, edit_vuln
         if (bad := _needs("user")):
             return bad
@@ -3251,7 +3253,15 @@ def build(session: AsyncSession, project: Project | None, user: User,
             return {"error": f"no finding {finding_id} in this engagement"}
         patch = {k: v for k, v in (("title", title), ("description", description),
                                    ("remediation", remediation), ("severity", severity),
-                                   ("status", status), ("external_id", external_id)) if v}
+                                   ("status", status), ("external_id", external_id),
+                                   ("cvss_vector", cvss_vector)) if v}
+        if cvss_vector:
+            from ..schemas import norm_cvss
+            try:
+                norm_cvss(cvss_vector)
+            except ValueError as e:
+                return {"error": str(e)}
+            patch["cvss_suggested"] = True
         if not patch:
             return {"error": "nothing to change"}
         return await _via(edit_vuln, vuln_id=int(finding_id), body=VulnEdit(**patch),
@@ -3804,7 +3814,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
              delete_waf_observation, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
-             "status or external_id. `finding_id` is the `id` from "
+             "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
+             "worked out, and it shows as a suggestion until a person saves "
+             "it). `finding_id` is the `id` from "
              "list_findings or get_host. Only the fields given change.",
              _obj({"finding_id": {"type": "integer"},
                    "title": {"type": "string"},
@@ -3813,7 +3825,10 @@ def build(session: AsyncSession, project: Project | None, user: User,
                    "severity": {"type": "string",
                                 "description": "critical|high|medium|low|info"},
                    "status": {"type": "string"},
-                   "external_id": {"type": "string"}}, ["finding_id"]),
+                   "external_id": {"type": "string"},
+                   "cvss_vector": {"type": "string",
+                                   "description": "CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"}},
+                  ["finding_id"]),
              edit_finding, writes=True),
         Tool("triage_findings",
              "Record a verdict on findings by id: needs_investigating, "

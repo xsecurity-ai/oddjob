@@ -105,7 +105,7 @@ export function VulnsView({ project }: { project: string | null }) {
     filterable: ['host', 'project_code', 'title', 'severity', 'status',
                  'port', 'updated_at', 'created_at', 'triage',
                  'external_id', 'poc_state', 'description',
-                 'severity_name',
+                 'severity_name', 'cvss_score', 'cvss_vector',
                  'secret_validation'],
     // Filters ride in the URL so a link reopens the same narrowed list.
     url: true,
@@ -210,6 +210,36 @@ export function VulnsView({ project }: { project: string | null }) {
           </Select>
         )
       },
+    },
+    {
+      // Worked out by the server from the vector beside it. `*` marks a
+      // model's suggestion that nobody has saved.
+      field: 'cvss_score', headerName: 'CVSS', width: 92, type: 'number',
+      valueGetter: (v) => v ?? null,
+      renderCell: (p) => p.value == null
+        ? <Box component="span" sx={{ color: alpha(neon.muted, 0.35) }}>—</Box>
+        : (
+          <Box onClick={(e) => { e.stopPropagation(); setDetail(p.row.id) }}
+            title={p.row.cvss_source === 'model'
+              ? `Model-suggested: ${p.row.cvss_vector}` : p.row.cvss_vector ?? ''}
+            sx={{ cursor: 'pointer', fontWeight: 700,
+                  color: p.row.cvss_source === 'model' ? neon.yellow : neon.text }}>
+            {Number(p.value).toFixed(1)}{p.row.cvss_source === 'model' ? '*' : ''}
+          </Box>
+        ),
+    },
+    {
+      field: 'cvss_vector', headerName: 'CVSS vector', width: 250, sortable: false,
+      // The export carries this text, so a suggestion says it is one there too.
+      valueGetter: (v, row) => !v ? ''
+        : (row as Vuln).cvss_source === 'model' ? `${v} (model-suggested)` : v,
+      renderCell: (p) => (
+        <Box title={String(p.value ?? '')}
+          sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                color: alpha(neon.muted, 0.85), fontSize: 11.5 }}>
+          {p.value}
+        </Box>
+      ),
     },
     {
       field: 'host', headerName: 'Host', flex: 1, minWidth: 210,
