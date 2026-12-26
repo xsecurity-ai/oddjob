@@ -967,7 +967,7 @@ project" may mean "not yours".
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` |
-| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_lint` `report_save` `report_attach` `reports_guide` |
+| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_bulk_preview` `report_bulk_create` `report_bulk_status` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Skills** | `list_skills` `get_skill` `run_skill` |
 | **Working memory** | `read_facts` `record_fact` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
@@ -1172,6 +1172,8 @@ entries, domain candidates, the task queue, site health.
   to choose a type, select targets, and write or import Markdown. **Draft with AI**
   can use selected findings or notes; agents can also save their own Markdown with
   `report_push`. Use `pack_index` and `pack_read` to discover and read type guidance.
+  **Create reports** makes one for every finding the selection matches (blank
+  means everything), asking first when that is more than ten.
   **Review & sharing** keeps approval separate from recording customer delivery;
   marking a revision shared does not send the report. Changes need fresh approval.
   Download a PDF or get the revision's files from **Attachments**. Use **Report

@@ -20,12 +20,14 @@ the same rule as every other tool.
 
 from __future__ import annotations
 
+from fastapi import Response
 from pydantic import ValidationError
 
 from .. import reports_skill
 from ..db import SessionLocal
-from ..models import ROLE_ORDER, Report
+from ..models import ROLE_ORDER, Project, Report
 from ..routers import reports as api
+from ..routers import reports_bulk as bulkapi
 from ..routers import reports_draft as draftapi
 from ..routers import reports_packs as packapi
 
@@ -108,6 +110,36 @@ def build_report_tools(session, project, user, allow_writes, role):
                 "id", "title", "revision", "pack_revision_id", "lint_errors", "lint_warnings",
             )}
         return result
+
+    async def _bulk(fn, args: dict, **kw) -> dict:
+        if bad := _need_project():
+            return bad
+        if not _can_write():
+            return {"error": "writing is not enabled for this conversation, or "
+                             "you do not hold user on this engagement"}
+        try:
+            body = bulkapi.BulkReport(**args)
+        except ValidationError:
+            return {"status": 422, "error": "invalid bulk report inputs"}
+        # Its own session: planning locks the report type and creation rolls back,
+        # neither of which may touch the conversation's session.
+        async with SessionLocal() as own:
+            return await _via(fn, body=body, pr=await own.get(Project, project.id),
+                              session=own, **kw)
+
+    async def report_bulk_preview(**args) -> dict:
+        return await _bulk(bulkapi.preview, args)
+
+    async def report_bulk_create(**args) -> dict:
+        return await _bulk(bulkapi.create, args, response=Response(), user=user)
+
+    async def report_bulk_status(job_id: str) -> dict:
+        if bad := _need_project():
+            return bad
+        job = await _via(bulkapi.status, job_id=job_id, user=user, session=session)
+        if "error" not in job and job.get("project_code") != project.code:
+            return {"error": "no such batch in this conversation's scope", "status": 404}
+        return job
 
     async def report_save(report_id: int, expected_revision: int,
                           markdown: str | None = None, title: str | None = None,
@@ -308,7 +340,33 @@ def build_report_tools(session, project, user, allow_writes, role):
     if not _can_write():
         return reads
 
+    bulk_schema = {
+        "pack_revision_id": {"type": "integer"},
+        "finding_ids": ids_schema,
+        "severities": {"type": "array",
+                       "items": {"type": "string", "enum": list(api.Severity.__args__)}},
+        "target_ids": ids_schema,
+        "group_by": {"type": "string", "enum": list(bulkapi.GroupBy.__args__)},
+        "title": {"type": "string"},
+        "markdown": {"type": "string"},
+        "draft": {"type": "boolean"},
+        "text": {"type": "string"},
+    }
     writes = [
+        Tool("report_bulk_preview", "How many reports a selection would make, without "
+             "creating any. Every selector is optional; an empty one means no restriction "
+             "(all findings, any severity, all targets). False positive and verified benign "
+             "findings never match. group_by: finding (one report each), target, or all.",
+             _obj(bulk_schema), report_bulk_preview, writes=True),
+        Tool("report_bulk_create", "Create a report for everything a selection matches. "
+             "Preview first. More than 10 reports needs confirm_count equal to the previewed "
+             "count: tell the user the number and get their agreement before sending it. "
+             "draft=true has the model write each one. A large batch runs in the "
+             "background; follow it with report_bulk_status.",
+             _obj({**bulk_schema, "confirm_count": {"type": "integer"}}),
+             report_bulk_create, writes=True),
+        Tool("report_bulk_status", "Progress of a background batch of reports.",
+             _obj({"job_id": {"type": "string"}}, ["job_id"]), report_bulk_status),
         Tool("report_push", "Push authored Markdown directly as an unapproved report. Read the "
              "pinned type context first. Link one or more targets in this project.",
              _obj({"pack_revision_id": {"type": "integer"}, "title": {"type": "string"},
