@@ -149,6 +149,14 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/browser-sessions", "POST /api/credentials/accounts/record",
         "POST /api/credentials/accounts/session/redeem",
         "POST /api/ghosts/tasks/{task_id}/browser-session"),
+    "Holds, steers or restarts a model's work: a person's call": (
+        "POST /api/jobs/{job_id}/cancel", "POST /api/jobs/{job_id}/pause",
+        "POST /api/jobs/{job_id}/resume", "POST /api/jobs/{job_id}/steer",
+        "POST /api/jobs/{job_id}/retry", "POST /api/jobs/{job_id}/goals",
+        "PATCH /api/jobs/{job_id}/goals/{goal_id}"),
+    "Decides which model sees the engagements, and holds its key": (
+        "POST /api/llm-connections", "PATCH /api/llm-connections/{connection_id}",
+        "DELETE /api/llm-connections/{connection_id}"),
     "The model's own conversation or run": (
         "POST /api/agent/chat", "POST /api/agent/session/new",
         "POST /api/agent/session/{thread}/rename", "POST /api/agent/session/{thread}/close",
