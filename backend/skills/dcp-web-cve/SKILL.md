@@ -1,13 +1,15 @@
 ---
-name: "CVE / Known-Exploit Methodology"
-description: "Known CVE exploitation — fingerprint CMS/framework/plugin version, look up CVE candidates via get_cve, retrieve PoCs via search_exploits, adapt the public exploit to the target, and confirm RCE. Use whenever the challenge tag is `cve`, recon fingerprinted a versioned service, or the challenge name hints at known vulnerable software (WordPress, Joomla, Apache Struts, Spring4Shell, Log4j, etc.)."
+name: Known CVE exploitation
+description: Matches a product version to a CVE, finds a public proof of concept and adapts it to the target. Use when a versioned service is fingerprinted.
+category: Web
+keywords: ["get_cve", "search_exploits", WordPress, Joomla, Apache Struts, Spring4Shell, Log4j, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CVE / Known-Exploit Methodology
+# Known CVE exploitation
 
 Exploits known, version-specific vulnerabilities by fingerprinting the target's software stack, looking up the matching CVE record, retrieving a public PoC, and adapting it to the live target. The exploit agent has two dedicated tools registered for this skill — `get_cve` and `search_exploits` — and this skill is the only place that calls them. If you load this skill, you MUST invoke both tools.
 

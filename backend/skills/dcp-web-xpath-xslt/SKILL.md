@@ -1,13 +1,15 @@
 ---
-name: "XPath + XSLT Injection"
-description: "XPath + XSLT injection — query manipulation in XML data stores, server-side XSLT RCE via document() / EXSLT extensions."
+name: XPath and XSLT injection
+description: Tests XML queries for sign-in bypass and stylesheets for file access or code execution. Use when an application searches or transforms XML.
+category: Web
+keywords: [EXSLT, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# XPath + XSLT Injection
+# XPath and XSLT injection
 
 ## XPath Injection
 XPath = XML query language. User input concatenated into a query string = injection. Same shape as SQL injection but on XML data.

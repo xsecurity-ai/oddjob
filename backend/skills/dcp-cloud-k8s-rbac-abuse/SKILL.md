@@ -1,13 +1,15 @@
 ---
-name: "Kubernetes RBAC Privilege Escalation"
-description: "Kubernetes RBAC privilege escalation paths — ClusterRole/Role enumeration via `kubectl auth can-i --list`, abuse of pods/exec, pods/portforward, secrets get, escalate verb, bind verb, impersonate verb, system:masters group abuse, ServiceAccount token theft and reuse."
+name: Kubernetes RBAC privilege escalation
+description: Finds a path from a service account to cluster admin through exec, secrets, bind, escalate or impersonate rights. Use when you hold a cluster token.
+category: Cloud and containers
+keywords: [kubectl auth can-i, ClusterRole, pods/exec, pods/portforward, "system:masters", ServiceAccount]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Kubernetes RBAC Privilege Escalation
+# Kubernetes RBAC privilege escalation
 
 You have a Kubernetes ServiceAccount token (from a pod escape, kubeconfig leak, or compromised CI runner). Find the path from this SA to cluster-admin.
 

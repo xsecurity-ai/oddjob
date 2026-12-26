@@ -1,13 +1,15 @@
 ---
-name: "APT10 (Stone Panda, menuPass, POTASSIUM, Red Apollo) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT10 (G0045 / Stone Panda / menuPass / POTASSIUM / Red Apollo / CVNX), China's MSS Tianjin State Security Bureau cyber-espionage actor."
+name: APT10 (Stone Panda) profile
+description: "ATT&CK techniques, tools, campaigns and detections for a Chinese state espionage group. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [menuPass, POTASSIUM, Red Apollo, CVNX, G0045, MSS, China, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT10 (Stone Panda, menuPass, POTASSIUM, Red Apollo) — Adversary Emulation Profile
+# APT10 (Stone Panda) profile
 
 APT10 (MITRE ATT&CK **G0045**) is a long-running Chinese cyber-espionage group active since at least 2006, attributed to China's Ministry of State Security (MSS) **Tianjin State Security Bureau**. Individual members have been identified as working for the Huaying Haitai Science and Technology Development Company. APT10 is best known for **Operation Cloud Hopper** — the systematic, large-scale compromise of managed IT service providers (MSPs) to pivot into hundreds of downstream client organizations worldwide — a paradigm-defining supply-chain attack. The group's toolkit spans custom implants (PlugX, RedLeaves, ChChes, UPPERCUT/ANEL, SodaMaster, Ecipekac), public frameworks (QuasarRAT, Cobalt Strike, Mimikatz, PsExec), and heavy reliance on DLL side-loading for evasion. Targeting is broad: healthcare, defense, aerospace, government, telecom, maritime, finance, and biotechnology, with a persistent emphasis on Japanese organizations and Western MSPs.
 

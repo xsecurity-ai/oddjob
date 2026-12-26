@@ -1,13 +1,15 @@
 ---
-name: "Cookie-Conditional Sink Discovery"
-description: "Cookie-conditional sink discovery — bisect required cookies per sink, session-write timeline for race-condition challenges."
+name: Cookie-dependent behavior testing
+description: Repeats requests with and without each cookie to find code paths that only some sessions reach. Use when a suspected flaw will not trigger.
+category: Reconnaissance
+keywords: [cookie-conditional sink, race condition]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Cookie-Conditional Sink Discovery
+# Cookie-dependent behavior testing
 
 A "sink" (eval, deserialize, exec, template render) may behave differently — or not fire at all — depending on which session cookies are present. Recon MUST enumerate every cookie the app sets and re-test each candidate sink with and without each cookie before declaring the sink unreachable. Skipping this step is the most common cause of exploit handing back a false "blind sink" verdict.
 

@@ -1,13 +1,15 @@
 ---
-name: "Clickjacking Playbook"
-description: "UI redressing — missing X-Frame-Options / frame-ancestors, frame-buster bypass, drag-and-drop, cursorjacking, double-clickjacking, and sensitive-action framing."
+name: Clickjacking and framing
+description: Checks framing controls and shows how a hidden frame could trigger a sensitive action. Use when a page that changes state can be framed.
+category: Web
+keywords: [X-Frame-Options, frame-ancestors, UI redressing]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Clickjacking Playbook
+# Clickjacking and framing
 
 Framing a sensitive UI under an attacker page lets a single victim click trigger
 a privileged action (delete account, transfer funds, grant OAuth scope, confirm

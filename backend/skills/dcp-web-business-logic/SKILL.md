@@ -1,13 +1,15 @@
 ---
-name: "Business Logic / Privilege Escalation"
-description: "Business logic / authentication bypass / privilege escalation — POST body field tampering (role/is_admin/user_type), 2FA bypass via response manipulation, predictable TOTP seeds, hidden authorization headers, multi-step workflow tampering. For challenges tagged business_logic, privilege_escalation, 2fa_bypass, or auth_bypass that aren't pure IDOR/JWT."
+name: Business logic flaws
+description: Tests trusted privilege fields, 2FA steps, hidden headers and workflow order. Use when an application's own rules, not an injection, are the weak point.
+category: Web
+keywords: ["is_admin", "user_type", TOTP, privilege escalation, "business_logic", "2fa_bypass", "auth_bypass"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Business Logic / Privilege Escalation
+# Business logic flaws
 
 For challenges where the vulnerability is in the application's business rules, not in standard injection sinks. Common patterns: client-controlled privilege fields, 2FA bypass, predictable codes, hidden auth headers.
 

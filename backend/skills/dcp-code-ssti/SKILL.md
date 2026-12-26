@@ -1,13 +1,15 @@
 ---
-name: "SSTI Playbook"
-description: "Hunt server-side template injection across Jinja2/Twig/Freemarker/Velocity/Handlebars and validate progression from expression injection to code execution."
+name: Template injection (source code)
+description: Finds user input used as template source in Jinja2, Twig, Freemarker or Velocity. Use when you have source that renders templates.
+category: Source code review
+keywords: [server-side template injection, Handlebars]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SSTI Playbook
+# Template injection (source code)
 
 ## High-signal checks
 - Look for template rendering with user input in `render_template_string`, `Template(...)`, `twig->createTemplate`, `Freemarker Template.process`.

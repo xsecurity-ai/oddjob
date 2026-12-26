@@ -1,13 +1,15 @@
 ---
-name: "APT36 (Transparent Tribe, Mythic Leopard, ProjectM, COPPER FIELDSTONE) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT36 (G0134 / Transparent Tribe / Mythic Leopard / ProjectM / COPPER FIELDSTONE), a Pakistan-linked cyber-espionage actor targeting Indian government, defense, and diplomatic entities."
+name: APT36 (Transparent Tribe) profile
+description: "ATT&CK techniques, tools and detections for a Pakistan-linked group that targets Indian government and defense. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Mythic Leopard, ProjectM, COPPER FIELDSTONE, G0134, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT36 (Transparent Tribe, Mythic Leopard, ProjectM, COPPER FIELDSTONE) — Adversary Emulation Profile
+# APT36 (Transparent Tribe) profile
 
 APT36 (MITRE ATT&CK **G0134**) is a suspected Pakistan-based cyber-espionage group active since at least **2013**, primarily targeting diplomatic, defense, and research organizations in India and Afghanistan. The group is believed to operate in alignment with Pakistan's Inter-Services Intelligence (ISI) strategic interests, conducting persistent intelligence collection against India's government, military, aerospace, and — more recently — educational and startup sectors. APT36 is characterized by heavy reliance on spearphishing with weaponized Office documents delivering its signature **CrimsonRAT** (.NET implant), Android mobile surveillance via **CapraRAT**, watering hole attacks, social engineering through honey traps and fake personas, and USB-based lateral movement — a pragmatic, high-volume approach tuned for the India-Pakistan geopolitical theater.
 

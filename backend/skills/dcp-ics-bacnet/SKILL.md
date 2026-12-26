@@ -1,6 +1,8 @@
 ---
-name: "BACnet/IP Attack — Building Automation"
-description: "BACnet/IP attack — UDP/47808 discovery via Who-Is broadcast, ReadProperty / WriteProperty without auth, BBMD abuse for remote reach, vendor-specific I-Am responses, COV (Change Of Value) subscription flood, Building Automation HMI pivot."
+name: BACnet building automation testing
+description: "Discovers BACnet/IP devices, reads their properties and covers unauthenticated writes. Use on UDP 47808; writes need explicit approval."
+category: Industrial control systems
+keywords: [UDP/47808, Who-Is, ReadProperty, WriteProperty, BBMD, HVAC, HMI, OT]
 triggers:
   - "port:47808"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# BACnet/IP Attack — Building Automation
+# BACnet building automation testing
 
 BACnet runs HVAC, lighting, access control, elevators in commercial buildings. UDP/47808 by default. No authentication in BACnet/IP.
 

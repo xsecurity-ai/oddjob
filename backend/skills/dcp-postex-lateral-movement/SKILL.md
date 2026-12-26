@@ -1,13 +1,15 @@
 ---
-name: "Lateral Movement Knowledge Base"
-description: "Network lateral movement — Pass-the-Hash, Pass-the-Ticket, WMI/WinRM/PsExec/RDP execution, SMB operations, network tunneling with Ligolo-ng and Chisel."
+name: Lateral movement techniques
+description: Moves between hosts with hashes, tickets, WMI, WinRM, PsExec or RDP, and sets up tunnels. Use when you hold credentials for another in-scope host.
+category: Post-exploitation
+keywords: [pass the hash, pass the ticket, SMB, Ligolo-ng, Chisel, pivot]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Lateral Movement Knowledge Base
+# Lateral movement techniques
 
 ## Quick Reference
 ```bash

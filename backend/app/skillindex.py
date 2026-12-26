@@ -26,7 +26,8 @@ BROWSE_LIMIT = 40
 
 
 def index_row(s: Skill) -> dict:
-    return {"slug": s.slug, "name": s.name, "description": s.description,
+    return {"slug": s.slug, "name": s.name, "category": s.category,
+            "description": s.description,
             "roe_tier": s.roe_tier, "triggers": s.triggers,
             "ghost_tasks": s.ghost_tasks}
 
@@ -34,6 +35,16 @@ def index_row(s: Skill) -> dict:
 def index(skills) -> list[dict]:
     """Every skill as a one-line row, by slug."""
     return [index_row(s) for s in sorted(skills, key=lambda s: s.slug)]
+
+
+def search(skills, query: str) -> list[Skill]:
+    """The skills that contain every word of `query`, by slug, name, category,
+    description, trigger or keyword. The agent, the MCP server and the page
+    share it, so one question gets one answer everywhere."""
+    words = (query or "").lower().split()
+    return [s for s in skills
+            if all(w in " ".join((s.slug, s.name, s.category, s.description,
+                                  *s.triggers, *s.keywords)).lower() for w in words)]
 
 
 def pick(skills, slug: str) -> Skill | None:

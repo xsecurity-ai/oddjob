@@ -1,13 +1,15 @@
 ---
-name: "IoT Device Security Reconnaissance Knowledge Base"
-description: "IoT device security reconnaissance — firmware extraction, embedded analysis, protocol identification, default credential checking, vulnerability scanning, device fingerprinting."
+name: IoT device discovery and review
+description: Finds IoT devices, identifies MQTT, CoAP and other protocols, and starts firmware review. Use when embedded devices are on an in-scope network.
+category: IoT and hardware
+keywords: [default credentials, reconnaissance]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# IoT Device Security Reconnaissance Knowledge Base
+# IoT device discovery and review
 
 IoT (Internet of Things) device security reconnaissance focuses on identifying, analyzing, and assessing vulnerabilities in embedded systems and IoT devices. This includes firmware extraction, protocol analysis, default credential verification, and vulnerability identification.
 

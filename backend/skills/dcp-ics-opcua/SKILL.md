@@ -1,6 +1,8 @@
 ---
-name: "OPC-UA Attack Playbook (TCP 4840)"
-description: "OPC-UA (TCP 4840) attack playbook — endpoint enumeration, SecurityPolicy mapping, anonymous/weak-auth abuse, address-space browsing and tag read, HistoryRead exfiltration, Method call for control actions, session-exhaustion DoS. Modern IT/OT DMZ convergence protocol replacing legacy fieldbus."
+name: OPC UA testing
+description: "Checks OPC UA servers for anonymous access, weak security policies and readable tags or history. Use on TCP 4840; method calls need explicit approval."
+category: Industrial control systems
+keywords: [OPC-UA, SecurityPolicy, HistoryRead, OT]
 triggers:
   - "port:4840"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# OPC-UA Attack Playbook (TCP 4840)
+# OPC UA testing
 
 OPC-UA is the dominant modern IT/OT convergence protocol — Siemens, ABB, Rockwell, Honeywell, and most new DCS/SCADA deployments expose it alongside or instead of legacy fieldbus. It supports security (signing + encryption) but many deployments leave `SecurityPolicy: None` active for "backwards compatibility," giving full unauthenticated access to the address space.
 

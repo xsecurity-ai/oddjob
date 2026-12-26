@@ -1,6 +1,8 @@
 ---
-name: Exposed admin / management panel
-description: A login or management interface is reachable. Confirm it is really that panel, test only safe auth properties, and never spray credentials.
+name: Exposed admin panels
+description: Confirms what a reachable management login is and whether it enforces sign-in, without guessing passwords. Use when a scan finds an admin interface.
+category: Web
+keywords: [management panel, login]
 triggers:
   - fingerprint:admin-panel
   - fingerprint:login
@@ -15,7 +17,7 @@ ghost_tasks:
   - screenshot
 ---
 
-# Exposed admin / management panel
+# Exposed admin panels
 
 ## Identify
 A management UI reachable from the testing egress — `/admin`, `/manager`,

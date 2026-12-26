@@ -1,13 +1,15 @@
 ---
-name: "Reconnaissance Knowledge Base"
-description: "Subdomain, DNS, WHOIS, certificate and technology reconnaissance. Some steps (httpx, DNS brute force, nuclei) contact the target."
+name: Domain and DNS reconnaissance
+description: "Collects WHOIS, DNS, subdomain and certificate data. Use at the start of recon; its httpx, DNS brute-force and Nuclei steps do contact the target."
+category: Reconnaissance
+keywords: [certificate transparency, passive recon, crt.sh, subfinder]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Reconnaissance Knowledge Base
+# Domain and DNS reconnaissance
 
 Not all of this is passive: the httpx, curl, DNS brute-force and nuclei steps contact the target.
 

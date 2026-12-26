@@ -1,13 +1,15 @@
 ---
-name: "CTF Challenge Triage and Solve Methodology"
-description: "CTF challenge triage and solve methodology — category detection, tool selection, and multi-step solve chains across pwn/rev/crypto/forensics/web/misc."
+name: CTF challenge triage
+description: Sorts a challenge into pwn, reversing, crypto, forensics or web and suggests first tools. Use for competitions and training labs only.
+category: Reverse engineering
+keywords: [capture the flag]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CTF Challenge Triage and Solve Methodology
+# CTF challenge triage
 
 > **Authorized-use caveat**: This skill is for legal CTF competitions, security education, and authorized research environments only. Never apply these techniques to systems without explicit written authorization.
 

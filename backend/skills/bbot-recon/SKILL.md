@@ -1,6 +1,7 @@
 ---
-name: "Recursive external reconnaissance"
-description: "Widen the known attack surface from seed domains: subdomains, certificates, addresses and exposed services."
+name: Recursive domain discovery
+description: Expands seed domains into subdomains, certificates, addresses and live web services. Use early in an engagement or when new root domains are added.
+category: Reconnaissance
 triggers:
   - port:53
   - service:domain
@@ -12,7 +13,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# Recursive external reconnaissance
+# Recursive domain discovery
 
 ## When to use
 Early in an engagement, or when new root domains are added.

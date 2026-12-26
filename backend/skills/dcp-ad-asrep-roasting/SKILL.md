@@ -1,6 +1,8 @@
 ---
-name: "AS-REP Roasting Playbook"
-description: "Request AS-REP for accounts with DONT_REQ_PREAUTH set and crack offline — like kerberoast but no auth required."
+name: AS-REP roasting
+description: Requests AS-REP data for accounts without Kerberos pre-authentication and cracks it offline. Use when such accounts exist and cracking is approved.
+category: Active Directory
+keywords: ["DONT_REQ_PREAUTH", hashcat, Active Directory]
 triggers:
   - "port:88"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# AS-REP Roasting Playbook
+# AS-REP roasting
 
 ## Prerequisite
 **None** — no valid domain account needed. Network reachability to a DC on

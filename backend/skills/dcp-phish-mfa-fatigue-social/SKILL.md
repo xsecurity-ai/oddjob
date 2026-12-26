@@ -1,13 +1,15 @@
 ---
-name: "MFA Fatigue / Push-Bombing + Help-Desk Social Engineering"
-description: "MFA fatigue (push-bombing) combined with help-desk impersonation — overwhelm the target with repeated MFA push notifications and then social-engineer them into approving via a vishing call posing as IT support."
+name: MFA fatigue and help desk calls
+description: Tests whether repeated push prompts or a support call lead a user to approve sign-in. Use only when social engineering is authorized.
+category: Social engineering
+keywords: [push bombing, vishing, impersonation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# MFA Fatigue / Push-Bombing + Help-Desk Social Engineering
+# MFA fatigue and help desk calls
 
 When you already hold valid credentials (from a prior credential-harvest
 phase, a breach dump, or password spray) but MFA blocks login, MFA

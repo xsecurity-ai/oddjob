@@ -1,13 +1,15 @@
 ---
-name: "Lure Deconfliction"
-description: "Mandatory out-of-band handshake with the blue-team contact BEFORE any phishing campaign sends. Skipping this is a critical RoE violation - the engagement has no legal coverage for unannounced phishing of real employees."
+name: Phishing deconfliction with the client
+description: Records the client security contact's approval of a campaign before any message is sent. Use before every authorized phishing test.
+category: Social engineering
+keywords: [blue team, RoE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Lure Deconfliction
+# Phishing deconfliction with the client
 
 > Before the first email leaves the wire, the customer's blue-team
 > contact MUST acknowledge the campaign metadata. This is the legal

@@ -1,13 +1,15 @@
 ---
-name: "Server-Sent Events (SSE) Attack Surface"
-description: "Server-Sent Events (SSE / EventSource) exploitation — origin abuse for cross-site streaming exfil, prompt-injection via SSE messages into LLM clients, retry-after token leak, fragmenting events to bypass content-type sniffers."
+name: Server-sent events testing
+description: Tests SSE streams for cross-origin reads, prompt injection into chat clients and reconnection token leaks. Use when a target returns text/event-stream.
+category: API
+keywords: [EventSource, LLM, Last-Event-ID]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Server-Sent Events (SSE) Attack Surface
+# Server-sent events testing
 
 SSE is one-way (server → browser) over HTTP/1.1 or HTTP/2 with `Content-Type: text/event-stream`. Used by LLM chat UIs, live dashboards, progress notifications, log streamers.
 

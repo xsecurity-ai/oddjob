@@ -1,13 +1,15 @@
 ---
-name: "Insecure Direct Object References (IDOR)"
-description: "Insecure Direct Object References (IDOR) — authorization bypass through predictable object references (sequential IDs, UUIDs, filenames, encoded IDs). Covers horizontal/vertical privilege escalation, ID enumeration, HTTP method tampering, and JWT sub claim manipulation."
+name: IDOR (web)
+description: Tests whether changing an ID, filename or token claim returns another user's data. Use when requests carry object references and you have test accounts.
+category: Web
+keywords: [insecure direct object reference, UUID, BOLA, horizontal privilege escalation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Insecure Direct Object References (IDOR)
+# IDOR (web)
 
 Exploits missing or inadequate authorization checks on object references (IDs, filenames, GUIDs), allowing access to other users' resources.
 

@@ -1,13 +1,15 @@
 ---
-name: "Reconnaissance Reporting Knowledge Base"
-description: "Recon output formatting — report structure, CVSS v4.0 scoring (primary), MITRE ATT&CK mapping, finding prioritization, Markdown output, detection gap tracking, evidence coverage references."
+name: Reconnaissance finding write-up
+description: Gives templates for asset inventories, scan results, CVSS 4.0 scores and evidence references. Use when documenting reconnaissance results.
+category: Reporting
+keywords: ["MITRE ATT&CK", report, recon]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Reconnaissance Reporting Knowledge Base
+# Reconnaissance finding write-up
 
 Effective reconnaissance is only as valuable as the intelligence it communicates. This skill defines how to structure, prioritize, and present findings with traceable evidence and coverage limitations.
 

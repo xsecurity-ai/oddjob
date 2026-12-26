@@ -1,6 +1,8 @@
 ---
-name: "NetExec (nxc) Playbook"
-description: "NetExec (CrackMapExec successor) — unified SMB/LDAP/MSSQL/WinRM/RDP/SSH/FTP/VNC protocol auth + post-auth modules. 200+ modules incl. BloodHound auto-ingest, ESC1-15 scanning, PrintNightmare, LDAP relay."
+name: NetExec for Windows networks
+description: Shows how to use NetExec (nxc) to check access, enumerate and run modules over SMB, LDAP, WinRM and MSSQL. Use when you hold credentials to test at scale.
+category: Active Directory
+keywords: [CrackMapExec, RDP, SSH, FTP, VNC, BloodHound, ESC1, PrintNightmare, Active Directory]
 triggers:
   - "port:445"
   - "port:5985"
@@ -10,7 +12,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# NetExec (`nxc`) Playbook
+# NetExec for Windows networks
 
 **NetExec** is the actively-maintained fork of CrackMapExec (archived
 2023). One CLI, 8+ protocols, 200+ modules. The Swiss-army knife of

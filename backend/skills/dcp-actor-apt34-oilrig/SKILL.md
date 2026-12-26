@@ -1,13 +1,15 @@
 ---
-name: "APT34 (OilRig, Helix Kitten, Hazel Sandstorm) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT34 / OilRig (G0049), an Iranian state-sponsored espionage group, mapping its ATT&CK TTPs to the operator tooling for authorized red-team emulation."
+name: APT34 (OilRig) profile
+description: "ATT&CK techniques, tools, campaigns and detections for a suspected Iranian state espionage group. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Helix Kitten, Hazel Sandstorm, G0049, Iran, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT34 (OilRig, Helix Kitten, Hazel Sandstorm) — Adversary Emulation Profile
+# APT34 (OilRig) profile
 
 APT34 — tracked as OilRig, Helix Kitten, Hazel Sandstorm, Earth Simnavaz, Crambus, Cobalt Gypsy / COBALT GYPSY, IRN2, Evasive Serpens, EUROPIUM, ITG13, and TA452 (MITRE ATT&CK **G0049**) — is a suspected Iranian state-sponsored cyber-espionage group operational since at least 2014. It conducts long-running, reconnaissance-heavy intrusions against Middle Eastern and international organizations, favoring spearphishing for initial access, heavy use of PowerShell/VBScript backdoors, custom DNS-tunneling C2, supply-chain and trust-relationship abuse, and patient credential harvesting. The group continually re-tools (BONDUPDATER → SideTwist → cloud/Exchange-based C2) and is notable for living-off-the-land tradecraft, password-filter-DLL credential capture, and exfiltrating data through victim-owned Microsoft Exchange servers to blend with legitimate mail flow.
 

@@ -1,13 +1,15 @@
 ---
-name: "CI/CD Pipeline Exploitation — Category Overview"
-description: "CI/CD pipeline attack category — poisoned pipeline execution, GitHub Actions expression injection, self-hosted runner abuse, secrets/OIDC exfil. Routing skill: fingerprint the CI provider + workflow surface, then load the matching leaf."
+name: CI/CD skill index
+description: Identifies the CI provider and risky workflow settings, then points to the matching skill. Use first when a build or deployment pipeline is in scope.
+category: CI/CD
+keywords: [GitHub Actions, GitLab, Jenkins, OIDC, secrets]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CI/CD Pipeline Exploitation — Category Overview
+# CI/CD skill index
 
 Routing skill for attacks against build / deployment pipelines. Pipelines run attacker-influenced code (PRs, dependencies, build scripts) with privileged tokens, cloud OIDC, and write access to artifacts that downstream consumers trust. Compromise of a single pipeline often equals compromise of every release built by it.
 

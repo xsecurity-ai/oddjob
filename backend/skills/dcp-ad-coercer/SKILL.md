@@ -1,13 +1,15 @@
 ---
-name: "Authentication Coercion (PetitPotam family)"
-description: "Authentication coercion against Windows / AD — PetitPotam (MS-EFSR), PrinterBug (MS-RPRN), DFSCoerce (MS-DFSNM), ShadowCoerce (MS-FSRVP), Coercer.py meta-tool. Force a Windows machine to NTLM-authenticate to attacker, then relay or crack offline."
+name: Windows authentication coercion
+description: Makes a Windows host authenticate to you over RPC (PetitPotam, PrinterBug, DFSCoerce) for relay or cracking. Use when coercion is approved in writing.
+category: Active Directory
+keywords: [NTLM, MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP, ShadowCoerce, Coercer.py, Active Directory]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Authentication Coercion (PetitPotam family)
+# Windows authentication coercion
 
 Force a Windows machine — usually a Domain Controller — to send an NTLM authentication to an attacker-controlled host. Then either relay the auth (via `ntlmrelayx`) or crack it offline.
 

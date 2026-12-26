@@ -1,13 +1,15 @@
 ---
-name: "Wireless Network Security Reconnaissance Knowledge Base"
-description: "Wireless network security reconnaissance — WiFi analysis, Bluetooth assessment, RFID/NFC evaluation, signal capture, protocol analysis, encryption testing, rogue device detection."
+name: Wireless network reconnaissance
+description: Surveys Wi-Fi, Bluetooth, BLE, RFID and NFC, and checks encryption and rogue devices. Use when radio networks at a site are in scope.
+category: Wireless
+keywords: [WiFi, "802.11"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Wireless Network Security Reconnaissance Knowledge Base
+# Wireless network reconnaissance
 
 Wireless network security reconnaissance involves identifying, analyzing, and assessing wireless communication protocols and networks for vulnerabilities. This includes WiFi, Bluetooth, RFID/NFC, Zigbee, Z-Wave, LoRaWAN, and other wireless technologies.
 

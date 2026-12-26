@@ -1170,6 +1170,35 @@ writes no usage row), have no text.
 data; handing it to an outside model's context gains nothing the engagement
 tools do not already give it.
 
+### Naming a skill
+
+A skill is `backend/skills/<slug>/SKILL.md`. Its name and description are
+read by people on the Skills page and by the model when it picks one, so
+`tests/labelstest.py` holds every shipped skill to this:
+
+- **Name**: sentence case, 2 to 6 plain words, acronyms spelled as usual
+  (LLM, SSRF, OAuth, AD CS). No dashes as punctuation, and no filler such as
+  "playbook", "hunting", "operator", "overview" or "methodology". No two are
+  the same: when two skills share a topic, say how they differ, as in
+  "SQL injection (web)" and "SQL injection (source code)".
+- **Description**: one or two plain sentences, 60 to 180 characters. First what
+  it does, then when to use it. It must match what the body covers, and it
+  does not repeat the name. American spelling.
+- **`category`**: one label from `CATEGORIES` in `app/skills.py`.
+- **`keywords`**: search terms the text leaves out, such as other names for
+  the same thing. They only help a search. `triggers` are different: they
+  match a skill to a host by its fingerprint.
+- The first heading of the body is the name.
+- The slug never changes. Threads, triggers and saved settings refer to it.
+
+A search returns the skills that contain every word asked for, in the slug,
+name, category, description, triggers or keywords.
+
+A tool follows the same rule for its `title`, with a one-sentence `summary`,
+both written beside it in `Tool(...)` or, for a tool only MCP has, in
+`@tool(...)`. The page shows those. `description` is written for the model
+and stays as long as it needs to be.
+
 ## Agentic testing sessions
 
 The agent testing one host further once its scans are over. See the README for

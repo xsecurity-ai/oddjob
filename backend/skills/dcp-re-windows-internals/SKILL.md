@@ -1,13 +1,15 @@
 ---
-name: "Windows Driver Exposure Assessment"
-description: "Defensive Windows internals and driver exposure assessment for owner-authorized systems and disposable research VMs."
+name: Windows driver exposure review
+description: Inventories installed drivers and their exposed interfaces without loading or exploiting any. Use on authorized endpoints or a disposable VM.
+category: Reverse engineering
+keywords: [BYOVD, kernel]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Windows Driver Exposure Assessment
+# Windows driver exposure review
 
 ## Scope
 

@@ -1,13 +1,14 @@
 ---
-name: "External scan platforms"
-description: "Bring results from another scanning platform into the engagement without duplicating or trusting them blindly."
+name: External scan result import
+description: Brings results from another scanner into the project, removes duplicates and re-verifies them. Use when the team or client already runs a scan platform.
+category: Reconnaissance
 triggers:
   - fingerprint:scanner
 roe_tier: recon
 version: "1.0.0"
 ---
 
-# External scan platforms
+# External scan result import
 
 ## When to use
 The team or client already runs a separate scanner or asset platform.

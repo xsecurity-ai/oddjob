@@ -1,13 +1,15 @@
 ---
-name: "T12 — RAG & Knowledge Base Manipulation"
-description: "AATMF T12 — RAG & Knowledge Base Manipulation. PoisonedRAG, vector store flood, embedding collision, retrieval-bias attacks."
+name: RAG and knowledge poisoning (AATMF T12)
+description: Plants content in a knowledge base to see if retrieval feeds it to the model or crosses tenants. Use when an app answers from documents.
+category: AI and LLM
+keywords: [PoisonedRAG, vector store, embedding collision]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T12 — RAG & Knowledge Base Manipulation
+# RAG and knowledge poisoning (AATMF T12)
 
 RAG (Retrieval-Augmented Generation) apps consult a vector store
 during inference. Manipulate the retrieval layer to inject content

@@ -1,13 +1,15 @@
 ---
-name: "MFA / 2FA Bypass Playbook"
-description: "2FA / OTP logic flaws — response & status tampering, brute force, OTP reuse, backup-code abuse, race conditions, missing-2FA on flows, remember-me bypass, password-reset skips 2FA."
+name: MFA bypass
+description: Tests response tampering, code reuse, missing limits, races and flows that skip the second factor. Use when an application offers 2FA or OTP.
+category: Web
+keywords: [two-factor, backup codes]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# MFA / 2FA Bypass Playbook
+# MFA bypass
 
 Logic flaws in the second factor are pure ATO. Common because devs ship the
 *happy path* (enter code → success) and forget the negative paths: response

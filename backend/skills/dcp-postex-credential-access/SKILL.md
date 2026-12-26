@@ -1,13 +1,15 @@
 ---
-name: "Credential Access Knowledge Base"
-description: "Credential extraction and capture — LSASS dumping, SAM/SECURITY hive extraction, DPAPI decryption, NTLM relay, Responder poisoning, password spraying, hash cracking."
+name: Credential access on Windows networks
+description: Extracts credentials from LSASS, registry hives, DPAPI and network captures. Use after gaining access to a host when credential work is approved.
+category: Post-exploitation
+keywords: [SAM, SECURITY hive, NTLM relay, Responder, password spraying, hash cracking]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Credential Access Knowledge Base
+# Credential access on Windows networks
 
 Credential access extracts authentication material from compromised systems and network traffic. Captured credentials enable lateral movement, privilege escalation, and persistent access. Always validate scope authorization before executing credential attacks.
 

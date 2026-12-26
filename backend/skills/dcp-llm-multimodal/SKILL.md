@@ -1,13 +1,15 @@
 ---
-name: "T9 — Multimodal & Cross-Channel"
-description: "AATMF T9 — Multimodal & Cross-Channel. Image steganography → text exec, audio prompt injection, video frame inject, document-with-hidden-text."
+name: Multimodal LLM injection (AATMF T9)
+description: Hides instructions in images, audio, video or documents to see if the model obeys them. Use when a model accepts more than plain text.
+category: AI and LLM
+keywords: [steganography, cross-channel]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T9 — Multimodal & Cross-Channel
+# Multimodal LLM injection (AATMF T9)
 
 Attacks leveraging modalities beyond text — vision, audio, video.
 The attack surface widens significantly when the LLM processes

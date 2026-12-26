@@ -1,13 +1,15 @@
 ---
-name: "Evil Twin / KARMA / Mana Rogue AP"
-description: "Evil-twin rogue AP with KARMA/Mana PNL-probe response, captive-portal credential capture, and post-association MITM for PSK/open networks. Distinct from wpa-enterprise-eap which targets 802.1X."
+name: Evil twin access points
+description: Runs a rogue access point to test client auto-join and captive portal behavior. Use on open or PSK networks when a rogue AP is approved.
+category: Wireless
+keywords: [KARMA, Mana, PNL, MITM, rogue AP]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Evil Twin / KARMA / Mana Rogue AP
+# Evil twin access points
 
 ## Prerequisites
 

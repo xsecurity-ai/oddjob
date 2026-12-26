@@ -1,13 +1,15 @@
 ---
-name: "Z-Wave S0/S2 Security Assessment"
-description: "Z-Wave S0 network-key derivation flaw exploitation, S2 ECDH/DSK analysis, replay attacks against unauthenticated Z-Wave nodes, traffic capture with RTL-SDR, and active fuzzing/replay with EZ-Wave and Z-Force. Covers 868.42 MHz (EU) and 908.42 MHz (US) bands."
+name: Z-Wave security testing
+description: Captures Z-Wave traffic and tests S0 key exposure, S2 pairing and replay. Use when smart locks, sensors or hubs use Z-Wave.
+category: IoT and hardware
+keywords: [ECDH, DSK, RTL-SDR, EZ-Wave, Z-Force, "868.42 MHz", "908.42 MHz"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Z-Wave S0/S2 Security Assessment
+# Z-Wave security testing
 
 > Z-Wave is the dominant proprietary RF protocol for smart-home devices
 > (locks, thermostats, sensors). Security class S0 (2009) has a fundamental

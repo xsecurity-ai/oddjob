@@ -1,13 +1,15 @@
 ---
-name: "HTTP Request Smuggling (Desync)"
-description: "HTTP Request Smuggling (HRS) — front-end / back-end parser disagreement attacks that desync the proxy stack. Covers CL.TE, TE.CL, TE.TE, CL.0, HTTP/2 downgrade (h2.cl, h2.te), pipelining, and connection-state pinning. Includes a confirm-desync gate, and minimal raw-socket Python harnesses (no smuggler.py available in sandbox)."
+name: HTTP request smuggling
+description: "Tests for proxy and server disagreement over request length, including HTTP/2 downgrade. Use when a CDN or proxy sits in front; it can affect other users."
+category: Web
+keywords: [desync, CL.TE, TE.CL, TE.TE, CL.0, H2.CL, H2.TE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# HTTP Request Smuggling (Desync)
+# HTTP request smuggling
 
 Exploits parser disagreement between two HTTP intermediaries on the same connection (front-end CDN/proxy ↔ back-end origin). When one side ends a request at byte X and the other at byte Y, the bytes between X and Y are the "smuggled" prefix of the next victim request — letting the attacker rewrite the next user's request, steal cookies/headers, or hit auth-bypassed routes.
 

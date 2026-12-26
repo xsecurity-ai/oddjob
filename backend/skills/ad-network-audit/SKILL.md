@@ -1,6 +1,8 @@
 ---
-name: "Active Directory network audit"
-description: "Review a Windows domain reachable from the engagement: exposed services, weak protocol settings and escalation paths."
+name: Active Directory network audit
+description: Reviews domain controllers, SMB and LDAP signing, NTLM use and escalation paths. Use when hosts answer on Kerberos, LDAP or SMB.
+category: Active Directory
+keywords: [Windows, domain controller]
 triggers:
   - port:88
   - port:389

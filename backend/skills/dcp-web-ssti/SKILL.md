@@ -1,13 +1,15 @@
 ---
-name: "Server-Side Template Injection (SSTI)"
-description: "Server-Side Template Injection (SSTI) — RCE through template engines. Covers Jinja2 (Python/Flask), Twig (PHP/Symfony), Freemarker (Java), ERB (Ruby), Razor (.NET). Includes engine fingerprinting, MRO chain construction, and filter bypass."
+name: Template injection (web)
+description: "Identifies the template engine from live responses and tests for code execution (SSTI). Use when a web page evaluates input such as {{7*7}}."
+category: Web
+keywords: [server-side template injection, Jinja2, Twig, Freemarker, ERB, Razor, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Server-Side Template Injection (SSTI)
+# Template injection (web)
 
 Exploits template engines that render user input, achieving RCE by injecting template directives.
 

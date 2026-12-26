@@ -158,6 +158,8 @@ SUITES = [
     # No server and no database: the skill loader/validator and the shipped
     # skill tree (usage guides + technique skills), a pure parser over text.
     "tests/skillstest.py",
+    # No server: the naming rule for every shipped skill and every tool.
+    "tests/labelstest.py",
     # No server and no database: the skill index + fingerprint ranking, pure.
     "tests/skillindextest.py",
     # No server and no database: proof-method selection, pure.

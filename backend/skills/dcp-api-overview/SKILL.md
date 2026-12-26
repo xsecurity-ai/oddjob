@@ -1,13 +1,14 @@
 ---
-name: "Modern API Attack Category"
-description: "Modern API category — gRPC, SOAP/WSDL, WebSocket, Server-Sent Events. Routing skill: identify the API protocol from the response Content-Type or wire format, then load the matching sub-skill."
+name: API protocol skill index
+description: Identifies gRPC, SOAP, WebSocket or SSE from the response and points to the matching skill. Use first when an API is not plain REST or GraphQL.
+category: API
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Modern API Attack Category
+# API protocol skill index
 
 This is a routing skill. Identify the API protocol then load the matching sub-skill.
 

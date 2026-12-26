@@ -1,13 +1,15 @@
 ---
-name: "Entra Conditional Access Bypass"
-description: "Entra Conditional Access bypass — discover policy gaps, exploit legacy-auth protocols (IMAP/POP/SMTP-AUTH/EWS), spoof device/platform/UA/location conditions, abuse service-principals + app-based auth excluded from CA, and break-glass account misuse."
+name: Entra Conditional Access gaps
+description: Finds sign-in paths that Conditional Access misses, such as legacy protocols and service principals. Use when a Microsoft tenant's policies are in scope.
+category: Cloud and containers
+keywords: [Azure AD, IMAP, POP, SMTP AUTH, EWS, break-glass]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra Conditional Access Bypass
+# Entra Conditional Access gaps
 
 Conditional Access (CA) policies gate sign-ins by user/app/platform/location/device. Bypasses come from the **gaps** in policy scoping — legacy protocols not covered, service-principal flows out of scope, device/UA conditions spoofable, break-glass accounts excluded.
 

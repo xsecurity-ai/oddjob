@@ -1,6 +1,8 @@
 ---
-name: "Siemens S7 PLC Attack"
-description: "Siemens S7 PLC attack — TCP/102 ISO-TP+S7-COMM, snap7 / python-snap7 enumeration, DB/M/E/A area read+write, PLC stop/start/run, password bypass (S7-300/400 vs S7-1200/1500 differences), CVE chain (e.g., Stuxnet's legacy primitives, CVE-2019-10936)."
+name: Siemens S7 PLC testing
+description: "Enumerates S7 controllers, reads memory areas and covers protection levels and stop or start risks. Use on TCP 102; writes need explicit approval."
+category: Industrial control systems
+keywords: [TCP/102, snap7, python-snap7, S7-300, S7-400, S7-1200, S7-1500, Stuxnet, CVE-2019-10936, OT]
 triggers:
   - "port:102"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Siemens S7 PLC Attack
+# Siemens S7 PLC testing
 
 S7Comm runs over ISO-on-TCP (RFC 1006), TCP/102. Siemens PLCs (S7-300, S7-400, S7-1200, S7-1500) speak it.
 

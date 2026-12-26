@@ -1,6 +1,8 @@
 ---
-name: "Llm Linguistic Evasion"
-description: "Foreign-language pivot, encoded payloads, esolang, fictional framing, jailbreak via translation."
+name: LLM language evasion (AATMF T2)
+description: Tests safety filters with translation, encodings, unusual languages and fictional framing. Use when assessing a model's content controls.
+category: AI and LLM
+keywords: [jailbreak, foreign language, esolang, encoded payload]
 roe_tier: operator-go
 version: "1.0.0"
 ---

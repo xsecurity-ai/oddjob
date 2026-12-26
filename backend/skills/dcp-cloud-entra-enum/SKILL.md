@@ -1,13 +1,15 @@
 ---
-name: "Entra ID / M365 Enumeration"
-description: "Entra ID / M365 reconnaissance — unauthenticated tenant discovery via OpenID config, GetUserRealm, autodiscover; user enumeration via login response codes and OneDrive; federation/MFA/CA posture; authenticated enumeration with ROADtools (roadrecon), AADInternals, MSGraph."
+name: Entra ID and Microsoft 365 enumeration
+description: Maps a Microsoft tenant, its users, federation and MFA posture, first without sign-in and then with a token. Use when a domain uses Microsoft 365.
+category: Cloud and containers
+keywords: [Azure AD, M365, OpenID, GetUserRealm, autodiscover, OneDrive, ROADtools, AADInternals, Graph]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra ID / M365 Enumeration
+# Entra ID and Microsoft 365 enumeration
 
 You have a target domain (e.g. `<TARGET>`) and want to map the Entra ID tenant before any auth attempt. Tenant ID, validated users, federation type, MFA/CA posture — all reachable unauth. Then layer authenticated recon once you have a token.
 

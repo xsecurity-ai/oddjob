@@ -1,13 +1,15 @@
 ---
-name: "Havoc C2 Operator"
-description: "Havoc C2 Operator"
+name: Havoc C2 setup and use
+description: Covers installing the Havoc team server, building a Demon agent and running common commands. Use when an authorized red team uses Havoc.
+category: Post-exploitation
+keywords: [command and control]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Havoc C2 Operator Skill
+# Havoc C2 setup and use
 
 ## Setup
 

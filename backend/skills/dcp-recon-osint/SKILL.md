@@ -1,13 +1,15 @@
 ---
-name: "Open Source Intelligence (OSINT) Knowledge Base"
-description: "Open-source intelligence gathering — email harvesting, social media profiling, breach data checking, employee enumeration, GitHub secret scanning, organizational mapping."
+name: People and organization OSINT
+description: Gathers public email formats, staff, code leaks, breach references and domain history. Use when mapping an organization before active testing.
+category: Reconnaissance
+keywords: [open source intelligence, email harvesting, GitHub, theHarvester]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Open Source Intelligence (OSINT) Knowledge Base
+# People and organization OSINT
 
 OSINT collects publicly available information about targets without any direct interaction. This intelligence informs social engineering, credential attacks, and helps map the human attack surface alongside technical infrastructure.
 
