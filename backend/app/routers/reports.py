@@ -670,8 +670,8 @@ async def blob_storage(_: User = Depends(get_current_user)):
     """
     try:
         got = blobs.blob_key()
-    except RuntimeError as e:
-        return {"encrypted": False, "configured": False, "error": str(e)}
+    except blobs.BadKey as e:
+        return {"encrypted": False, "configured": False, "error": e.reason}
     return {
         "encrypted": got is not None,
         "configured": got is not None,

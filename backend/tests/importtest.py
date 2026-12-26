@@ -301,7 +301,7 @@ check("port parsed out of the URL", any(s["port"] == 8443 for s in d["services"]
       str([s["port"] for s in d["services"]]))
 log4j = next(v for v in d["vulns"] if "Log4j" in v["title"])
 check("nuclei's own severity is trusted", log4j["severity"] == "critical")
-check("references kept", "nvd.nist.gov" in log4j["description"])
+check("references kept", log4j["description"].count("nvd.nist.gov") > 0)
 check("template id in the external id", "CVE-2021-44228" in log4j["external_id"])
 
 # Technology detection goes on the SERVICE, not into the findings.
