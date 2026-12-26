@@ -183,10 +183,31 @@ USERNAME = P("username", required=True, where="path")
 GROUP = P("group", desc="The group's name", required=True, where="path")
 ROLE = P("role", required=True, enum=("readonly", "user", "admin"))
 ACCESS = "/api/projects/{project}/acl"
+#: The preview of a delete says which it is: retention is a project's choice.
+TRASHED = ("It goes to the project's trash, or for good when the project keeps "
+           "none; the preview says which.")
+REASON = P("reason", desc="Why, kept with it in the trash", where="query")
 SKILL = P("slug", desc="The skill's id", required=True, where="path")
 
 
 OPS: tuple[Op, ...] = (
+    # -------------------------------------------------------------- trash
+    _read("list_trash", "List trash",
+          "Deleted targets, findings and reports that can still be restored. "
+          "Says who deleted each, when, why, and when it is purged for good.",
+          "/api/projects/{project}/trash",
+          (P("q", desc="Search names", where="query"),
+           P("kind", where="query", enum=("target", "finding", "report")),
+           LIMIT, OFFSET), role="user"),
+    Op("restore_from_trash", "Restore from trash",
+       "Bring deleted targets, findings or reports back with everything they "
+       "had. A finding needs its host back first. Only a person can delete "
+       "from the trash for good or change how long it keeps things.",
+       "update", "POST", "/api/projects/{project}/trash/restore",
+       (P("ids", "[integer]", "Trash ids, from list_trash", True),
+        P("merge", "boolean", "For a host that is recorded again: fold the "
+                              "deleted one into it")),
+       entity="trash item", key="ids"),
     # ------------------------------------------------------------ targets
     Op("edit_target", "Edit target",
        "Change a target's addresses, operating system or whether it answers. "
@@ -197,9 +218,10 @@ OPS: tuple[Op, ...] = (
        entity="target", key="host"),
     _delete("delete_targets", "Delete targets",
             "Delete targets and everything recorded on them. One another "
-            "engagement also has is only taken out of this one.",
+            "engagement also has is only taken out of this one. " + TRASHED,
             "/api/targets/{project}/{id}", "target",
-            key=P("hosts", "[string]", f"Host names, at most {MAX_IDS}", True)),
+            key=P("hosts", "[string]", f"Host names, at most {MAX_IDS}", True),
+            params=(REASON,)),
     Op("merge_targets", "Merge targets",
        "Move everything on one target onto another and remove the first. "
        "confirm=false (default) only returns the plan.",
@@ -213,8 +235,8 @@ OPS: tuple[Op, ...] = (
     # ----------------------------------------------------------- findings
     _delete("delete_findings", "Delete findings",
             "Delete findings with their secrets and triage. Prefer marking a "
-            "wrong one as a false positive: a deleted one can be re-imported.",
-            "/api/vulns/{id}", "finding"),
+            "wrong one as a false positive: a deleted one can be re-imported. "
+            + TRASHED, "/api/vulns/{id}", "finding", params=(REASON,)),
     Op("reset_finding_severity", "Reset finding severity",
        "Undo a severity a person set: the finding follows the scanner again.",
        "update", "DELETE", "/api/vulns/{finding_id}/severity",
@@ -233,12 +255,12 @@ OPS: tuple[Op, ...] = (
                 (P("poc_id", "integer", required=True, where="path"),),
                 mcp_name="poc_status", entity="poc", key="poc_id"),
     Op("create_poc", "Add proof of concept",
-       "Record a proof script on a host. It is stored unconfirmed, and a "
-       "python or bash one does not run until a person approves it.",
+       "Record a proof script (bash or python) on a host. It is stored "
+       "unconfirmed and does not run until a person approves it.",
        "create", "POST", "/api/pocs",
        (P("host", required=True), P("title", required=True),
-        P("template", desc="The nuclei template or script"),
-        P("language", enum=("nuclei", "python", "bash")),
+        P("template", desc="The script"),
+        P("language", enum=("python", "bash")),
         P("vuln_id", "integer", "The finding it proves"), P("notes")),
        fixed={"status": "unconfirmed"}, entity="target", key="host",
        mcp=False, mcp_name="create_poc"),
@@ -247,7 +269,7 @@ OPS: tuple[Op, ...] = (
        "needs a person's approval again before it runs.",
        "update", "PATCH", "/api/pocs/{poc_id}",
        (P("poc_id", "integer", required=True, where="path"), P("title"),
-        P("template"), P("language", enum=("nuclei", "python", "bash")),
+        P("template"), P("language", enum=("python", "bash")),
         P("target_url"), P("notes")),
        entity="poc", key="poc_id", mcp=False, mcp_name="edit_poc"),
     Op("request_poc", "Request proof of concept",
@@ -261,7 +283,7 @@ OPS: tuple[Op, ...] = (
        "person first.",
        "create", "POST", "/api/pocs/{poc_id}/run",
        (P("poc_id", "integer", required=True, where="path"), P("url")),
-       entity="poc", key="poc_id"),
+       entity="poc", key="poc_id", mcp=False, mcp_name="run_poc"),
     _delete("delete_pocs", "Delete proofs of concept", "Delete proof-of-concept records.",
             "/api/pocs/{id}", "poc", what="PoC"),
     # ------------------------------------------- log book, timeline, facts
@@ -417,9 +439,9 @@ OPS: tuple[Op, ...] = (
           True, where="query")),
        entity="report", key="report_id"),
     _delete("delete_reports", "Delete reports",
-            "Permanently delete archived reports: every revision, file and "
-            "the record of who they were sent to. Archive them first.",
-            "/api/reports/{id}", "report", "admin"),
+            "Delete archived reports: every revision, file and the record of "
+            "who they were sent to. Archive them first. " + TRASHED,
+            "/api/reports/{id}", "report", "admin", params=(REASON,)),
     _delete("delete_report_file", "Delete report file",
             "Take an attachment off a report's current revision. Earlier "
             "revisions keep it.",
@@ -706,7 +728,7 @@ OPS += (
        (P("script", required=True, field="ghost_post_install"),), role="admin"),
     _delete("delete_project", "Delete project",
             "Delete this project with every target, finding, credential, report "
-            "and Ghost in it. It cannot be undone.",
+            "and Ghost in it, and its trash. It cannot be undone.",
             "/api/projects/{project}", "project", role="admin",
             key=P("code", desc="The project's code, typed out again", required=True)),
     Op("set_target_color_legend", "Set target color legend",

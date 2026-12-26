@@ -63,7 +63,8 @@ class _P:
         self.language, self.template, self.approved_sha256 = lang, text, sha
 
 
-check("a template needs no approval", pocscript.approved(_P("nuclei", "x", None)))
+check("a legacy template is never runnable",
+      not pocscript.approved(_P("nuclei", "x", pocscript.sha256("x"))))
 check("an unapproved script is not approved",
       not pocscript.approved(_P("bash", "exit 0", None)))
 check("an approved script is",
@@ -124,11 +125,11 @@ call(f"/api/pocs/{PID}?project=PSCR", "PATCH",
      {"template": SCRIPT2, "language": "bash"}, token=admin)
 
 st, r = call("/api/pocs?project=PSCR", "POST",
-             {"host": "web.acme.example", "title": "tmpl", "language": "nuclei"},
-             token=admin)
-st, r = call(f"/api/pocs/{r['id']}/approve?project=PSCR", "POST",
-             {"sha256": "0" * 64}, token=admin)
-check("a nuclei proof cannot be 'approved' (it does not need it)", st == 422, f"{st}")
+             {"host": "web.acme.example", "title": "tmpl", "language": "nuclei",
+              "template": "id: x\ninfo:\n  name: x\nhttp: []\n"}, token=admin)
+check("a nuclei template is no longer accepted as a proof",
+      st == 422 and "nuclei" in str(r), f"{st} {r}")
+
 
 print("\n== the claim: the gate nothing goes round ==")
 

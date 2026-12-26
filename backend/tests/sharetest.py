@@ -204,7 +204,7 @@ print("== deleting from one side, and deleting a project ==")
 st, _ = call(f"/api/targets/ACME2/{H}/share", "POST",
              {"project": "ACME1"}, token=admin)
 st, _ = call(f"/api/targets/ACME1/{H}", "DELETE", token=admin)
-check("delete from a sharing project succeeds", st == 204, f"status={st}")
+check("delete from a sharing project succeeds", st == 200, f"status={st}")
 check("...and only takes it out of THAT project",
       H not in hosts("ACME1", admin) and H in hosts("ACME2", utok), "")
 

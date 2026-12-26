@@ -29,7 +29,7 @@ from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from . import audit, redact, targetshare, tooldefs
+from . import audit, holding, redact, targetshare, tooldefs, trash
 from .hosts import normalise_host
 from .models import (
     ROLE_ORDER,
@@ -67,6 +67,7 @@ from .models import (
     TargetWafObservation,
     TestAccount,
     ToolConfirmation,
+    TrashItem,
     User,
     Vuln,
     WebAddress,
@@ -197,6 +198,7 @@ ENTITIES: dict[str, Entity] = {
     "ghost": Entity(Agent, _own(Agent), lambda a: f"{a.name} ({a.status})",
                     stamp=("name", "platform", "created_at")),
     "skill": Entity(SkillEntry, None, lambda e: e.slug, key="slug"),
+    "trash item": Entity(TrashItem, _own(TrashItem), lambda i: f"{i.kind} {_s(i.name)}"),
     "project": Entity(Project, lambda pid: Project.id == pid,
                       lambda p: _s(p.name), stamp=("code", "created_at"), key="code"),
     "access grant": Entity(ProjectACL, _own(ProjectACL), lambda a: (
@@ -377,8 +379,13 @@ async def _preview(session: AsyncSession, op: Op, rows: list,
         if sent:
             notes.append(f"{len(sent)} were shared with somebody; the record "
                          "of that goes too")
+    if op.entity in ("target", "finding", "report") and doomed:
+        keep = await trash.retention(session, caller.project.id)
+        notes.append(f"each {keep.says}")
     counts: dict[str, int] = {}
     if op.entity == "project":
+        if n := await trash.held(session, rows[0].id):
+            notes.append(f"{n} items in its trash go too")
         held = (await session.execute(select(func.count()).select_from(Agent).where(
             Agent.project_id == rows[0].id, Agent.retired_at.is_(None)))).scalar_one()
         if held:
@@ -644,6 +651,17 @@ async def _spend(ready: Ready) -> bool:
         return done.rowcount == 1
 
 
+def _channel(caller: Caller) -> tuple[str, str | None]:
+    """How a delete came in, for the trash to record."""
+    if caller.via == "mcp":
+        return "mcp", caller.key
+    from .agent import gate
+    ctx = gate.current()
+    sid = f"#{ctx.session_id}" if ctx is not None and ctx.session_id else None
+    # A run with nobody reading along is a session or a mission.
+    return ("session" if ctx is not None and ctx.sticky_denials else "chat"), sid
+
+
 async def request(caller: Caller, method: str, path: str,
                   query: dict | None = None, body: Any = None) -> tuple[int, Any]:
     """Call one of the app's own routes as this person. -> (status, answer)."""
@@ -653,6 +671,9 @@ async def request(caller: Caller, method: str, path: str,
 
     auth = caller.authorization or f"Bearer {create_access_token(caller.user)}"
     token = IN_TOOL.set(True)
+    # Whatever this writes, a model wrote: findings are held (app/holding.py).
+    wrote = holding.ORIGIN.set("agent")
+    came = trash.CHANNEL.set(_channel(caller))
     actor = audit.ACTOR_SOURCE.set("agent" if caller.via == "agent"
                                    else audit.ACTOR_SOURCE.get())
     try:
@@ -662,7 +683,9 @@ async def request(caller: Caller, method: str, path: str,
             r = await c.request(method, path, params=query or None, json=body,
                                 headers={"Authorization": auth})
     finally:
+        trash.CHANNEL.reset(came)
         audit.ACTOR_SOURCE.reset(actor)
+        holding.ORIGIN.reset(wrote)
         IN_TOOL.reset(token)
     try:
         return r.status_code, r.json() if r.content else None
@@ -789,10 +812,13 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
             else:
                 out = _clean(redact.for_model(answer))
                 if paged:
+                    # A route that pages itself has more to say than its rows.
+                    about = out if isinstance(out, dict) else {}
+                    out = about.pop("items") if about else out
                     more, out = len(out) > size, out[:size]
                     end = query["offset"] + len(out)
                     out = {"items": out, "returned": len(out),
-                           "total": None if more else end, "has_more": more,
+                           "total": None if more else end, **about, "has_more": more,
                            "next_offset": end if more else None}
                 out = out if isinstance(out, dict) else {
                     "items": out, "total": len(out) if isinstance(out, list) else None}
@@ -806,7 +832,7 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
 async def _delete_all(ready: Ready, caller: Caller) -> dict:
     op = ready.op
     rows = ready.rows or [ready.args[op.key]]
-    gone, failed = [], []
+    gone, failed, kept, trashed = [], [], [], []
     for row in rows:
         more = {}
         if op.entity == "report file":
@@ -814,13 +840,24 @@ async def _delete_all(ready: Ready, caller: Caller) -> dict:
         path, query = _path(op, caller, ready.args, row, **more)
         if more:
             query["expected_revision"] = revision
+        if ready.args.get("reason"):
+            query["reason"] = ready.args["reason"]
         name = row if isinstance(row, str) else ENTITIES[op.entity].label(row)
         status, answer = await request(caller, "DELETE", path, query)
         if status >= 400:
             failed.append({op.entity: name, **_error(status, answer)})
         else:
             gone.append(name)
+            if isinstance(answer, dict):
+                trashed += answer.get("trash_ids") or []
+                if answer.get("kept_elsewhere"):
+                    kept.append(name)
     out: dict = {"deleted": len(gone), op.entity: gone}
+    if trashed:
+        out["trash_ids"] = trashed
+        out["undo"] = "restore_from_trash with these trash_ids"
+    if kept:
+        out["only_taken_out_of_this_project"] = kept
     if failed:
         out["failed"] = failed
         if not gone:

@@ -17,6 +17,7 @@ import {
   api, ApiError, type BulkGroup, type BulkJob, type BulkPreview, type Report, type ReportEvent,
   type ReportTarget, type Vuln,
 } from '../lib/api'
+import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { neon } from '../theme'
 import { iconSx, TYPE } from './reportStyles'
 import { SHARE } from './ReportsView'
@@ -89,9 +90,10 @@ export function ReportRowMenu({ target, tab, isAdmin,
   })
   const remove = useMutation({
     mutationFn: (id: number) => api.deleteReport(id),
-    onSuccess: () => { onClose(); qc.invalidateQueries({ queryKey: ['reports'] }); onArchived() },
+    onSuccess: (d) => { sayTrashed('Report', r?.project_code ?? null, d.trash_ids); onClose(); qc.invalidateQueries({ queryKey: ['reports'] }); onArchived() },
     onError: (e: Error) => window.alert(e.message),
   })
+  const retention = useRetention(r?.project_code, tab === 'archive')
   const item = { fontSize: TYPE.cell, minWidth: 210 }
   return (
     <Menu open={!!target} onClose={onClose}
@@ -134,9 +136,9 @@ export function ReportRowMenu({ target, tab, isAdmin,
         <MenuItem disabled={!r || !isAdmin || remove.isPending} sx={{ ...item, color: neon.red }}
           onClick={() => {
             if (r && window.confirm(`Delete “${r.title}” with every revision and file? `
-              + 'This cannot be undone.')) remove.mutate(r.id)
+              + fate(retention.data))) remove.mutate(r.id)
           }}>
-          Delete for good
+          Delete
         </MenuItem>
       )}
       {tab === 'archive' ? (

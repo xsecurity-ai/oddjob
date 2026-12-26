@@ -33,6 +33,7 @@ from sqlalchemy.orm import defer
 from .. import (
     addresses,
     assetversions,
+    holding,
     importers,
     lifecycle,
     manifest,
@@ -630,13 +631,15 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
         row = (await session.execute(
             select(Vuln).where(Vuln.target_id == target.id,
                                Vuln.external_id == pv.external_id)
-            .order_by(Vuln.id).limit(1))).scalars().first()
+            .order_by(Vuln.id).limit(1)
+            .execution_options(**holding.SEE))).scalars().first()
     if row is None:
         row = (await session.execute(
             select(Vuln).where(Vuln.target_id == target.id,
                                Vuln.title == pv.title,
                                Vuln.port == pv.port)
-            .order_by(Vuln.id).limit(1))).scalars().first()
+            .order_by(Vuln.id).limit(1)
+            .execution_options(**holding.SEE))).scalars().first()
     if row is None:
         # A finding the version-signature matcher filed for the same CVE on
         # this host is taken over rather than doubled: the scanner's claim
@@ -676,7 +679,8 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
             row = (await session.execute(
                 select(Vuln).where(Vuln.target_id == target.id,
                                    Vuln.external_id == pv.external_id)
-                .order_by(Vuln.id).limit(1))).scalars().first()
+                .order_by(Vuln.id).limit(1)
+                .execution_options(**holding.SEE))).scalars().first()
             if row is None:
                 raise
         else:
@@ -691,7 +695,9 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
                 announce.append((pv.severity, target.host, pv.title, pv.port,
                                  pv.protocol, pv.description, v.id))
             await record(session, target.id, "vuln",
-                         f"{pv.severity.upper()}: {pv.title}"[:400],
+                         (f"{pv.severity.upper()}: {pv.title}"
+                          + (" (candidate, awaiting validation)"
+                             if holding.is_held(v) else ""))[:400],
                          detail=pv.description, actor=scan.tool, source=source)
             return
     # Seen again. Recorded before anything else, and whether or not
@@ -1832,6 +1838,7 @@ async def import_report(body: ImportBody,
     one pass, and every change is written to the target's timeline. An open
     port whose service could not be identified is recorded as UNKNOWN.
     """
+    holding.mark_person()          # not held, unless a model is writing
     return await _run(session, project, body.content, body.format, "inline",
                       mode=body.mode, decisions=body.decisions)
 
@@ -1858,6 +1865,7 @@ async def upload_report(file: UploadFile = File(...),
     is read from the file a chunk at a time with no size limit, and
     anything else is loaded as text under `MAX_BYTES`.
     """
+    holding.mark_person()          # not held, unless a model is writing
     decisions = _decisions_from(decisions_json)
     _reap_held()
     # Not a `with`: the file is meant to outlive this block. `delete=False`
@@ -1990,12 +1998,14 @@ async def resume_import(body: ResumeBody,
     success or a failure both release the disk, and a caller that wants
     to try different decisions uploads again.
     """
+    holding.mark_person()          # not held, unless a model is writing
     h = _take_held(body.upload_id, project, user)
 
     if body.background:
         # Queue it. The response is the job, not the import: the point
         # is that the caller can close the tab.
         job = ImportJob(project_id=project.id, requested_by=user.id,
+                        origin=holding.ORIGIN.get(),
                         filename=h.name, fmt=h.fmt, mode=body.mode,
                         status="queued",
                         rows_total=_expected_rows(h))
@@ -2060,11 +2070,13 @@ async def run_job_body(job_id: int) -> dict:
             await import_jobs_mod.progress(job_id, rows, hosts)
 
         try:
-            res = await _from_file(
-                session, project, h.path, h.fmt, h.name, mode,
-                {k: HostDecision(**v) if isinstance(v, dict) else v
-                 for k, v in decisions.items()},
-                h.size, on_progress)
+            # Who uploaded it, carried across to the job runner.
+            with holding.origin(job.origin):
+                res = await _from_file(
+                    session, project, h.path, h.fmt, h.name, mode,
+                    {k: HostDecision(**v) if isinstance(v, dict) else v
+                     for k, v in decisions.items()},
+                    h.size, on_progress)
         finally:
             _drop_held(token)
             _JOB_WORK.pop(job_id, None)
@@ -2109,6 +2121,7 @@ async def import_nmap(body: dict,
                       session: AsyncSession = Depends(get_session)):
     """nmap XML. Kept as its own route because it predates the generic one
     and scripts point at it; `/import` does the same thing for every tool."""
+    holding.mark_person()          # not held, unless a model is writing
     xml = body.get("xml")
     if not isinstance(xml, str) or not xml.strip():
         raise HTTPException(422, "body must be {\"xml\": \"<nmaprun …>\"}")

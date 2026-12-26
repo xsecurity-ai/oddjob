@@ -19,6 +19,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import TasksIcon from '@mui/icons-material/Checklist'
 import SessionsIcon from '@mui/icons-material/PlayCircleOutlined'
+import RulesIcon from '@mui/icons-material/RuleOutlined'
 import ApprovalsIcon from '@mui/icons-material/GavelOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
@@ -30,6 +31,7 @@ import MenuIcon from '@mui/icons-material/Menu'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import TimelineIcon from '@mui/icons-material/Timeline'
+import TrashIcon from '@mui/icons-material/DeleteOutlined'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
 import ChatIcon from '@mui/icons-material/ChatOutlined'
 import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
@@ -44,6 +46,7 @@ import { firstTargetPage } from './lib/targetTable'
 import { isAlias, lastProject, onNavigate, parse, push, rememberProject, replace,
          settleNext, switchProject, switchView, type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
+const TrashView = lazy(() => import('./views/TrashView').then((m) => ({ default: m.TrashView })))
 const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
@@ -60,6 +63,7 @@ const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ defaul
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
 const SessionsView = lazy(() => import('./views/SessionsView').then((m) => ({ default: m.SessionsView })))
+const ApprovalRulesView = lazy(() => import('./views/ApprovalRulesView').then((m) => ({ default: m.ApprovalRulesView })))
 const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
@@ -75,6 +79,7 @@ import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
 import { SlackHandlePrompt } from './components/SlackHandlePrompt'
+import { TrashNotice } from './components/TrashNotice'
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -410,6 +415,8 @@ export default function App() {
         { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
         { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
           icon: <ApprovalsIcon fontSize="small" /> },
+        { key: 'approval-rules', label: 'Approval Rules', sub: true,
+          icon: <RulesIcon fontSize="small" /> },
         { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
         { key: 'agent', label: 'Chat', icon: <ChatIcon fontSize="small" /> },
@@ -426,6 +433,7 @@ export default function App() {
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // The whole engagement in order. Each row opens what it is about.
     { key: 'timeline', label: 'Timeline', icon: <TimelineIcon fontSize="small" /> },
+    { key: 'trash', label: 'Trash', icon: <TrashIcon fontSize="small" /> },
     // No sidebar entry for Project Config: it is reached from the edit
     // button on its own row in Projects, which is where you already are
     // when you want it. The route still resolves, so existing links and
@@ -473,6 +481,7 @@ export default function App() {
     aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
     sessions: <SessionsView key={scope ?? 'all'} project={scope} />,
     approvals: <ApprovalsView />,
+    'approval-rules': <ApprovalRulesView key={scope ?? 'all'} project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,
@@ -489,6 +498,7 @@ export default function App() {
     // would read as a second agent.
     agent: null,           // rendered below, kept mounted
     c2: <C2View project={project === ALL ? null : project} />,
+    trash: <TrashView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     timeline: <TimelineView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
@@ -821,6 +831,7 @@ export default function App() {
       </Box>
 
       <SlackHandlePrompt project={scope} />
+      <TrashNotice />
     </Box>
   );
 }

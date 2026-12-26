@@ -30,6 +30,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .db import get_session
 from .models import (
     ROLE_ORDER,
@@ -139,6 +140,10 @@ class _AuditActor(NamedTuple):
 
 async def get_current_user(request: Request,
                            session: AsyncSession = Depends(get_session)) -> User:
+    # The MCP server marks its calls: findings a model writes are held for
+    # validation (app/holding.py). Only ever makes a request LESS trusted.
+    if request.headers.get("X-Oddjob-Origin", "").lower() == "agent":
+        holding.ORIGIN.set("agent")
     auth = request.headers.get("Authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
     if not token:
@@ -200,12 +205,18 @@ async def get_current_user(request: Request,
     return u
 
 
+def is_person(request: Request) -> bool:
+    """Whether this request is from somebody signed in to the UI."""
+    from .toolrun import IN_TOOL
+    return (getattr(request.state, "api_key_name", None) is None and not IN_TOOL.get()
+            and holding.ORIGIN.get() != "agent")
+
+
 async def require_person(request: Request,
                          user: User = Depends(get_current_user)) -> User:
     """Somebody signed in to the UI: not an API key, and not a tool a model
     called. What releases a model's calls is decided here and nowhere else."""
-    from .toolrun import IN_TOOL
-    if getattr(request.state, "api_key_name", None) is not None or IN_TOOL.get():
+    if not is_person(request):
         raise HTTPException(403, "a person signed in to Oddjob has to do this; "
                                  "an API key or an agent cannot")
     return user

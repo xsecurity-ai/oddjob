@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 if not os.environ.get("ODDJOB_DATABASE_URL"):
     pytest.skip("needs a PostgreSQL database", allow_module_level=True)
 
-from app import assetfetch, assetscan, assetwork, fileidentity
+from app import assetfetch, assetscan, assetwork, fileidentity, holding
 from app.db import DATABASE_URL, engine
 from app.fileidentity import file_key, page_key
 from app.models import Base, Poc, Project, ProjectScope, Target, Vuln, WebAsset, WebAssetFile
@@ -116,7 +116,7 @@ async def rescan(db, *files):
 
 async def rows(db):
     return (await db.s.execute(select(Vuln).order_by(Vuln.id)
-                               .execution_options(populate_existing=True))).scalars().all()
+                               .execution_options(populate_existing=True, **holding.SEE))).scalars().all()
 
 
 async def old_finding(db, asset, f):
@@ -207,6 +207,20 @@ async def test_the_number_of_new_findings_is_bounded(monkeypatch):
         for _a, f in files[::-1] + files:
             assert await rescan(db, f) == 0
         assert len(await rows(db)) == 3
+
+
+async def test_a_suppressed_finding_is_not_filed_again(monkeypatch):
+    async with database(monkeypatch) as db:
+        a, fa = await add(db, "a.js")
+        vid = await old_finding(db, a, fa)
+        v = await db.s.get(Vuln, vid)
+        v.validation_state = holding.FALSE_POSITIVE
+        assert await rescan(db, fa) == 0
+        _c, _fc = await add(db, "copy.js", fa.body)
+        assert await rescan(db, fa) == 0
+        got, = await rows(db)
+        assert (got.id, got.validation_state) == (vid, holding.FALSE_POSITIVE)
+        assert got.external_id.count(":") == 2
 
 
 async def test_pages(monkeypatch):

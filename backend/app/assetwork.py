@@ -71,6 +71,7 @@ from . import (
     dsworker,
     fileidentity,
     heap,
+    holding,
     lifecycle,
     lockfiles,
     manifest,
@@ -1121,7 +1122,8 @@ async def prune_shared_secrets(session: AsyncSession,
                # Same restriction as the test that produced `shared`: only
                # the plaintext rows it could actually have matched.
                FindingSecret.secret_enc.is_(None),
-               FindingSecret.secret.in_(shared)))).all()
+               FindingSecret.secret.in_(shared))
+        .execution_options(**holding.SEE))).all()
     for v, _fs in rows:
         if v.triage != "needs_investigating":
             out["kept_triaged"] += 1
@@ -1212,7 +1214,8 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     prefix = f"{f.rule} in "
     repair: str | None = None
     had = (await session.execute(select(Vuln.title, Vuln.file_path).where(
-        Vuln.target_id == target_id, Vuln.external_id == eid))).first()
+        Vuln.target_id == target_id, Vuln.external_id == eid)
+        .execution_options(**holding.SEE))).first()
     if had and had.file_path is None and had.title.startswith(prefix):
         held = await session.scalar(select(WebAssetFile.id).where(
             WebAssetFile.project_id == select(Target.project_id).where(

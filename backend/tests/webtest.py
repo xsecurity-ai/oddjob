@@ -719,7 +719,7 @@ _gtid = _gq["task_id"]
 _tk = _take(_gtid)
 # The target dies while the task is still in the ghost's hand.
 st, _del = call(f"/api/targets/{_X}/203.0.113.78", "DELETE", token=admin)
-check("the target can be deleted after queueing", st == 204, str(st))
+check("the target can be deleted after queueing", st == 200, str(st))
 _gout = {"status": 200, "elapsed_ms": 9,
          "response_b64": _b64.b64encode(
              b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").decode()}

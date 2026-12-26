@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .models import Target, Vuln, WebAsset, WebAssetFile
 
 #: Files with a finding of their own for one rule and line on one target. A
@@ -150,7 +151,10 @@ async def settle(session: AsyncSession, target_id: int, shared: str, key: str,
         select(Vuln).where(Vuln.target_id == target_id,
                            or_(Vuln.external_id == shared,
                                Vuln.external_id.startswith(f"{shared}:", autoescape=True)))
-        .order_by(Vuln.id).with_for_update())).scalars()}
+        .order_by(Vuln.id).with_for_update()
+        # Candidates and suppressed ones too, or a false positive comes back
+        # as a new finding.
+        .execution_options(**holding.SEE))).scalars()}
     if mine in rows:
         return mine
     old = rows.pop(shared, None)
@@ -162,7 +166,8 @@ async def settle(session: AsyncSession, target_id: int, shared: str, key: str,
                   & (WebAssetFile.path == Vuln.file_path))
             .where(Vuln.id.in_([v.id for v in rows.values()]),
                    WebAssetFile.sha256 == sha256)
-            .order_by(Vuln.id).limit(1))).scalar_one_or_none()
+            .order_by(Vuln.id).limit(1)
+            .execution_options(**holding.SEE))).scalar_one_or_none()
         if same:
             return same
     if not (rows or old):
@@ -173,7 +178,8 @@ async def settle(session: AsyncSession, target_id: int, shared: str, key: str,
         extra = await session.scalar(
             select(func.count() - func.count(func.distinct(func.split_part(held, ":", 2))))
             .where(Vuln.target_id == target_id,
-                   held.startswith(shared.partition(":")[0] + ":")))
+                   held.startswith(shared.partition(":")[0] + ":"))
+            .execution_options(**holding.SEE))
         room = (extra or 0) < EXTRA_PER_TARGET
     if old is not None:
         project_id = await session.scalar(
