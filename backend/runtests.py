@@ -211,6 +211,9 @@ SUITES = [
     # Server + DB: agentic testing sessions, the approvals queue and the
     # Ghost slot held for AI work; workers off, model faked in-process.
     "tests/agenticsessiontest.py",
+    # Server + DB: hostile text in what the agent reads, with a fake model that
+    # obeys all of it; every writing tool must be classified there.
+    "tests/aisafetytest.py",
     # Server + DB: what a session's turns cost, its budgets, retries, queue
     # and off/on; the provider is faked below the HTTP client.
     "tests/sessionbudgettest.py",
@@ -359,6 +362,8 @@ SUITE_ENV = {
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/aisafetytest.py": {"ODDJOB_MISSION_WORKER": "0",
+                              "ODDJOB_STANDING_ORDERS": "0"},
     "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
                                    "ODDJOB_STANDING_ORDERS": "0"},
     # A 1 MiB result limit, so the suite can send results over it without

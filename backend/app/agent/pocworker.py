@@ -164,8 +164,9 @@ def _auth_brief(sec: FindingSecret) -> list[str]:
         "",
         "This finding is an EXPOSED CREDENTIAL, and the question is "
         "whether it STILL WORKS.",
-        f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
-        f"Detector: {sec.detector}" if sec.detector else None,
+        "Seen in: " + untrusted.frame(
+            where + (f" line {sec.line}" if sec.line else "")),
+        "Detector: " + untrusted.frame(sec.detector) if sec.detector else None,
         "",
         "Read the credential from the POC_SECRET environment variable; you "
         "are not given its value. Present it ONLY to the target, and exit 0 "
@@ -189,8 +190,9 @@ def _secret_brief(sec: FindingSecret) -> list[str]:
     return [
         "",
         "This finding is an EXPOSED CREDENTIAL.",
-        f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
-        f"Detector: {sec.detector}" if sec.detector else None,
+        "Seen in: " + untrusted.frame(
+            where + (f" line {sec.line}" if sec.line else "")),
+        "Detector: " + untrusted.frame(sec.detector) if sec.detector else None,
         "The credential's VALUE is deliberately withheld from you, and a "
         "script that authenticates with it would be using the credential "
         "rather than testing the exposure. Check instead that the asset "
@@ -303,10 +305,10 @@ async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
     from .providers import anthropic_chat, openai_chat
 
     body = body or "\n".join(x for x in [
-        f"Title: {b.title}",
+        "Title: " + untrusted.frame(b.title),
         f"Severity: {b.severity}",
         f"Host: {b.host}" + (f":{b.port}" if b.port else ""),
-        f"Reference: {b.external_id}" if b.external_id else None,
+        "Reference: " + untrusted.frame(b.external_id) if b.external_id else None,
         "",
         untrusted.frame((b.description or "(no description was recorded)")[:8000]),
         _tls_hint(b),

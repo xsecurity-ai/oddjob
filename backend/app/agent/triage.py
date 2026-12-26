@@ -162,7 +162,9 @@ async def one(pid: int) -> str:
                        f"Proof {proof.id} reproduced it.\nEvidence: "
                        + (proof.verdict or "")[-1500:], "proof")
         elif (proof is not None and proof.exit_code == 1
-              and pocscript.DISPROOF in (proof.verdict or "")):
+              and pocscript.DISPROOF in (proof.verdict or "")
+              # A script nobody has read does not dismiss one of these.
+              and not (proof.auto_approved and v.severity in ("critical", "high"))):
             settled = ("false_positive",
                        f"Proof {proof.id} ran and positively disproved it.\n"
                        + (proof.verdict or "")[-1500:], "proof")
@@ -187,9 +189,10 @@ async def one(pid: int) -> str:
         b = await _brief(session, v, project, target.host, None)
         b = await _with_model(session, project, b)
     body = "\n".join([
-        f"Title: {b.title}", f"Severity: {b.severity}", f"Host: {b.host}",
+        "Title: " + untrusted.frame(b.title),
+        f"Severity: {b.severity}", f"Host: {b.host}",
         f"Reported by: {b.scanner or 'a person or the assistant'}",
-        f"Validation: {why_not or 'not validated'}",
+        "Validation: " + untrusted.frame(why_not or "not validated"),
         "Evidence:", untrusted.frame(evidence or "(none recorded)")])
     try:
         reply, call = await _ask(b, system=SYSTEM, body=body, kind="triage")

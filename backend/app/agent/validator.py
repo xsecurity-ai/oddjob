@@ -5,7 +5,10 @@ and every candidate does get out:
 
     reproduced (exit 0)            published, `validated`, with the proof
     positively disproved           `false_positive`: not published, kept
-                                   as the suppression record
+                                   as the suppression record. A critical or
+                                   high one is published for a person to
+                                   decide: a model wrote the script, after
+                                   reading text the target controls
     anything else                  published, `could_not_validate`, with
                                    the reason
 
@@ -242,8 +245,8 @@ async def _judge(pid: int, vid: int) -> str:
         b = await _brief(session, v, project, target.host, None)
         b = await _with_model(session, project, b)
     body = "\n\n".join([
-        f"Finding: {b.title} ({b.severity}) on {b.host}",
-        untrusted.frame((b.description or "")[:4000]),
+        f"The finding, {b.severity} on {b.host}:\n"
+        + untrusted.frame(f"{b.title}\n\n{(b.description or '')[:4000]}"),
         "The script:\n" + untrusted.frame(script[:8000]),
         "Its output:\n" + untrusted.frame(output),
     ])
@@ -258,7 +261,15 @@ async def _judge(pid: int, vid: int) -> str:
         await add_call(session, call)
         v = await session.get(Vuln, vid, execution_options=holding.SEE)
         if v is not None and v.validation_state == holding.VALIDATING:
-            if false:
+            if false and v.severity in ANNOUNCE_AT:
+                # The model wrote the script that says so, after reading
+                # text the target controls. Enough to doubt a finding, not
+                # to hide one of these from everybody.
+                await out.publish(
+                    session, v, holding.COULD_NOT,
+                    f"a proof says this is not real; at {v.severity} a person "
+                    f"decides: " + (why or "disproved by the proof"), output)
+            elif false:
                 await suppress(session, v, why or "disproved by the proof", output)
                 out.changed = True
             else:

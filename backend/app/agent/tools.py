@@ -1668,6 +1668,11 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         reading it through the UI does.
         """
         from ..routers.findings import reveal_secret
+        own = (await session.execute(
+            select(Vuln.id).join(Target, Target.id == Vuln.target_id)
+            .where(Vuln.id == int(finding_id), tscoped()))).first()
+        if own is None:
+            return {"error": f"no finding {finding_id} in this engagement"}
         return await _via(reveal_secret, vuln_id=int(finding_id),
                           user=user, session=session)
 
@@ -2861,17 +2866,17 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.web import replay as _replay
         if pid is None or project is None:
             return {"error": "a replay needs one engagement in view"}
-        if focus is not None:
-            # The exchange belongs to a target; a bound session may replay
-            # only against its own machine. Resolved here because the
-            # route checks the engagement, not this session's binding.
-            w = (await session.execute(
-                select(Target.host).join(WebAddress, WebAddress.target_id == Target.id)
-                .where(WebAddress.id == web_id))).scalar_one_or_none()
-            if w is not None and not focus.allows(w):
-                return {"error": f"refused: this session is bound to "
-                                 f"{focus.host}; exchange {web_id} is on {w}.",
-                        "bound_to": focus.host}
+        # The route checks the person's roles, which may span engagements,
+        # and knows nothing of a session bound to one machine.
+        w = (await session.execute(
+            select(Target.host).join(WebAddress, WebAddress.target_id == Target.id)
+            .where(WebAddress.id == web_id, tscoped()))).scalar_one_or_none()
+        if w is None:
+            return {"error": f"no exchange {web_id} in this engagement"}
+        if focus is not None and not focus.allows(w):
+            return {"error": f"refused: this session is bound to "
+                             f"{focus.host}; exchange {web_id} is on {w}.",
+                    "bound_to": focus.host}
         try:
             out = await _replay(web_id,
                                 ReplayIn(raw=raw, timeout=timeout,
@@ -3743,7 +3748,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             return {"error": f"rows must be JSON: {e}"}
         if not isinstance(payload, dict):
             return {"error": "rows must be a JSON object keyed by kind"}
-        payload.setdefault("project", project.code)
+        # The engagement in view, whatever the rows say: the route checks the
+        # person's roles, and they may hold one elsewhere.
+        payload["project"] = project.code
+        payload["create_project"] = False
         # A model chose these, whatever the rows say.
         for row in payload.get("vulns") or []:
             if isinstance(row, dict):
@@ -4444,7 +4452,7 @@ async def run(tool: Tool, args: dict,
     `limit` cuts the result shorter than the usual 60,000 characters and says
     that it did, for an unattended turn (app/agent/turnbudget.py).
     """
-    from . import egress, gate
+    from . import egress, gate, guard
 
     def wrap(body: str) -> str:
         body = scrub(body) if scrub else body
@@ -4453,6 +4461,10 @@ async def run(tool: Tool, args: dict,
         return clip(frame(body), limit,
                     "cut: ask for less, or for one item, to see the rest")
 
+    # First, so a refused argument is not kept in an approval either.
+    refused = await guard.refusal(tool.name, args, tool.writes)
+    if refused is not None:
+        return wrap(json.dumps({"error": refused, "refused": True}))
     decision = await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:
         return wrap(json.dumps({"error": decision.reason,
@@ -4468,6 +4480,7 @@ async def run(tool: Tool, args: dict,
         # Findings a model writes are held for validation (app/holding.py).
         with holding.origin("agent"):
             out = await tool.fn(**(args or {}))
+        guard.saw(tool.name, out)
     except TypeError as e:
         out = {"error": (f"bad arguments for {tool.name}; check the tool schema"
                          if tool.name in LOCAL_INTEL_TOOLS
