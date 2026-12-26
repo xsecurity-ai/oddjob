@@ -165,19 +165,9 @@ async def settle(session: AsyncSession, target_id: int, shared: str, key: str,
             .order_by(Vuln.id).limit(1))).scalar_one_or_none()
         if same:
             return same
-    room = len(rows) < FILES_PER_HIT
-    if old is not None:
-        project_id = await session.scalar(
-            select(Target.project_id).where(Target.id == target_id))
-        about, bytes_ = await _described(session, project_id, old)
-        if about is None or about == key or (sha256 and bytes_ == sha256):
-            if not room:
-                return shared
-            old.external_id = mine
-            await session.flush()
-            return mine
     if not (rows or old):
         return mine                         # the first of its kind here
+    room = len(rows) < FILES_PER_HIT
     if room:
         held = Vuln.external_id
         extra = await session.scalar(
@@ -185,4 +175,15 @@ async def settle(session: AsyncSession, target_id: int, shared: str, key: str,
             .where(Vuln.target_id == target_id,
                    held.startswith(shared.partition(":")[0] + ":")))
         room = (extra or 0) < EXTRA_PER_TARGET
+    if old is not None:
+        project_id = await session.scalar(
+            select(Target.project_id).where(Target.id == target_id))
+        about, bytes_ = await _described(session, project_id, old)
+        if about is None or about == key or (sha256 and bytes_ == sha256):
+            if not room:
+                # Handing it over would free the shared id for one more.
+                return shared
+            old.external_id = mine
+            await session.flush()
+            return mine
     return mine if room else shared

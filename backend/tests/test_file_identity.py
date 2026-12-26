@@ -203,6 +203,10 @@ async def test_the_number_of_new_findings_is_bounded(monkeypatch):
         await rescan(db)
         await rescan(db, *(f for _a, f in files))
         assert len(await rows(db)) == 3             # one, one extra, one shared
+        # Nor one at a time, whichever file the shared one describes by now.
+        for _a, f in files[::-1] + files:
+            assert await rescan(db, f) == 0
+        assert len(await rows(db)) == 3
 
 
 async def test_pages(monkeypatch):
