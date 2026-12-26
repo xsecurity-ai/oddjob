@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Alert, Box, Button, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
+  Stack, Tooltip, Typography } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { api, type WaitingApproval } from '../lib/api'
@@ -7,11 +8,12 @@ import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
 
 const SOURCE = { session: 'Agentic session', mission: 'Task', chat: 'Chat',
-  tool: 'MCP or Slack' } as const
+  tool: 'MCP or Slack', proof: 'Validation' } as const
 
 /** What is being asked, in a sentence rather than the gate's own record. */
 function asks(a: WaitingApproval): string {
   if (a.tool_name === 'start_agentic_session') return 'Start agentic testing'
+  if (a.tool_name === 'run_poc_script') return 'Run a proof script'
   return a.tool_name
 }
 
@@ -22,6 +24,7 @@ export function ApprovalsView() {
   const qc = useQueryClient()
   const [picked, setPicked] = useState<number[]>([])
   const [refused, setRefused] = useState<string | null>(null)
+  const [reading, setReading] = useState<WaitingApproval | null>(null)
   const waiting = useQuery({
     queryKey: ['approvals', 'waiting'],
     queryFn: () => api.waitingApprovals(),
@@ -53,8 +56,14 @@ export function ApprovalsView() {
     { field: 'project_code', headerName: 'Project', width: 100 },
     { field: 'title', headerName: 'From', width: 160,
       renderCell: ({ row: a }) => a.title ?? SOURCE[a.source] },
-    { field: 'tool_name', headerName: 'Asks to', width: 160,
-      renderCell: ({ row: a }) => asks(a) },
+    { field: 'tool_name', headerName: 'Asks to', width: 230,
+      renderCell: ({ row: a }) => (a.tool_name === 'run_poc_script' ? (
+        <>
+          {asks(a)}
+          <Button size="small" sx={{ ml: 0.5, minWidth: 0 }}
+            onClick={(e) => { e.stopPropagation(); setReading(a) }}>Read it</Button>
+        </>
+      ) : asks(a)) },
     { field: 'preview', headerName: 'What it would do', flex: 1, minWidth: 200,
       renderCell: ({ row: a }) => (
         <Box sx={{ whiteSpace: 'pre-line', fontSize: 11.5 }}>{a.preview ?? ''}</Box>
@@ -108,6 +117,26 @@ export function ApprovalsView() {
             Deny selected{chosen.length ? ` (${chosen.length})` : ''}
           </Button>
         </>} />
+      {reading && (
+        <Dialog open onClose={() => setReading(null)} maxWidth="md" fullWidth>
+          <DialogTitle sx={{ fontSize: 14 }}>{reading.subject.replace('run_poc_script ', '')}</DialogTitle>
+          <DialogContent>
+            <Box component="pre" sx={{ fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all', m: 0 }}>
+              {reading.command}
+            </Box>
+          </DialogContent>
+          <DialogActions>
+            <Button size="small" onClick={() => setReading(null)}>Close</Button>
+            {reading.can_decide && (['approve', 'deny'] as const).map((d) => (
+              <Button key={d} size="small" color={d === 'approve' ? 'success' : 'error'}
+                disabled={isPending}
+                onClick={() => { mutate({ ids: [reading.id], decision: d }); setReading(null) }}>
+                {d === 'approve' ? 'Approve and run' : 'Deny'}
+              </Button>
+            ))}
+          </DialogActions>
+        </Dialog>
+      )}
     </Box>
   )
 }

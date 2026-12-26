@@ -54,6 +54,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    func,
     text,
     true,
 )
@@ -386,7 +387,15 @@ class Project(Base, TimestampMixin):
     #: "is this real" now and "has it been fixed" on any later run.
     auto_poc: Mapped[str] = mapped_column(
         String(16), default="off", server_default="off")
+    #: Standing order: the model triages each new finding (app/agent/
+    #: triage.py). On by default; inert without a model, and it never
+    #: reaches back over findings that existed already.
+    auto_triage: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true())
 
+    #: Days a deleted target, finding or report can be restored. NULL follows
+    #: the site setting, 0 keeps nothing. Written by one route: app/routers/trash.py.
+    trash_retention_days: Mapped[int | None] = mapped_column(Integer)
     #: Start an agentic testing session on each target once its
     #: deterministic testing has finished (app/agentic.py). Off by default,
     #: and deliberately not part of `kitchen_sink`.
@@ -1094,6 +1103,28 @@ class KnownSoftware(Base, TimestampMixin):
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
+class SoftwareCleanup(Base):
+    """What one step of a software cleanup removed, so it can be put back (#13).
+
+    `kind` is `names` (a batch of `[asset id, name]` pairs) or `software` (one
+    dossier: the deployments and evidence taken off it, and the whole document
+    when nothing was left). Written in the transaction that removes it.
+    """
+    __tablename__ = "software_cleanups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    #: How many asset names or deployments are in `data`.
+    count: Mapped[int] = mapped_column(Integer)
+    data: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PortScanCoverage(Base):
     """Which ports have been scanned with which technique, per target.
 
@@ -1303,6 +1334,38 @@ class Vuln(Base, TimestampMixin):
     #: safe reading -- a request that lost its mode must not silently
     #: become the one that authenticates.
     poc_request_mode: Mapped[str | None] = mapped_column(String(16))
+
+    # ---- validated before publishing --------------------------------
+    #
+    # See app/holding.py. `candidate`, `validating` and `false_positive`
+    # rows are NOT vulnerability entries and no ordinary query returns
+    # them; the other values say how a published one got there. NULL is a
+    # finding a person entered, or one older than this column.
+    validation_state: Mapped[str | None] = mapped_column(String(24), index=True)
+    #: Why it could not be validated, or why it was judged false.
+    validation_reason: Mapped[str | None] = mapped_column(Text)
+    #: What the proof printed, kept with the verdict.
+    validation_evidence: Mapped[str | None] = mapped_column(Text)
+    validation_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Model calls that failed, so one finding cannot be retried for ever.
+    validation_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    #: The `poc` task and proof in flight. Plain ids: either may be
+    #: deleted, and the worker reads a missing one as "no answer".
+    validation_task_id: Mapped[int | None] = mapped_column(Integer)
+    validation_poc_id: Mapped[int | None] = mapped_column(Integer)
+    validation_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+    # ---- AI triage (app/agent/triage.py) ------------------------------
+    #: Waiting for the model to triage it. Set when a finding is created
+    #: or published in a project with `auto_triage` on, or by the
+    #: "triage untriaged" action; never swept over old rows by itself.
+    ai_triage_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True)
+    ai_triage_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
 
     # ---- formal verification: proof strength and status ------------
     #
@@ -1668,18 +1731,23 @@ class Poc(Base, TimestampMixin):
     exit_code: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
 
-    #: The proof itself: a nuclei template (YAML), or a python or bash
-    #: script when `language` says so. See app/pocscript.py.
-    #:
-    #: Templates stay the default, and the only thing a model writes on
-    #: its own (`auto_poc`): YAML with matchers cannot open a socket of
-    #: its own choosing, and a script on the engagement's own
-    #: infrastructure can. A script runs only once a person has
-    #: approved its exact text (`approved_sha256`).
+    #: The proof itself: a bash or python script (legacy rows: a nuclei
+    #: template, never run). See app/pocscript.py. A script runs only
+    #: while its text hashes to `approved_sha256`: set by a person, or by
+    #: the validator for its own credential-free scripts.
     template: Mapped[str | None] = mapped_column(Text)
-    #: nuclei | python | bash
+    #: bash | python. `nuclei` is LEGACY: a template written before proofs
+    #: became scripts. It is kept, never run, and can be written again.
     language: Mapped[str] = mapped_column(
-        String(8), default="nuclei", server_default="nuclei")
+        String(8), default="bash", server_default="nuclei")
+    #: The proof of a finding that is not published yet. Hidden with it.
+    held: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: The server's own validator wrote this script and marked it to run
+    #: without a person reading it. Only ever set for a script that holds
+    #: no credential; the Ghost cages those (no egress but the target).
+    auto_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
     #: Who approved the script, when, and the SHA-256 of the exact text
     #: they approved. A script runs only while its text still hashes to
     #: this -- an edit, by anyone or anything, un-approves it.
@@ -3107,7 +3175,18 @@ class WebAsset(Base, TimestampMixin):
 
     #: Inferred from the filename. None means the URL did not say.
     name: Mapped[str | None] = mapped_column(String(128))
+    #: "" is a version that was read and REJECTED: the site's cache-buster.
     version: Mapped[str | None] = mapped_column(String(64))
+    #: What `version` rests on, strongest first: `person` (somebody recorded
+    #: it, with `version_evidence`), `header` (the file's own banner says so)
+    #: or `url`. NULL is a row whose file has not been read for a banner yet.
+    #: A weaker one never replaces a stronger one (app/assetversions.py).
+    version_source: Mapped[str | None] = mapped_column(String(8))
+    version_evidence: Mapped[str | None] = mapped_column(Text)
+    #: Where the bytes came from, after any redirects. `url` stays what the
+    #: page asked for; a finding in the file is located by this (#58). NULL:
+    #: not fetched, or fetched before this was kept.
+    final_url: Mapped[str | None] = mapped_column(Text)
 
     #: Set once the bytes have been fetched. Absent means the asset
     #: is known by reference only -- nothing has retrieved it.
@@ -3725,6 +3804,21 @@ class DiscoveredAsset(Base, TimestampMixin):
     page_url: Mapped[str | None] = mapped_column(Text)
     match_offset: Mapped[int | None] = mapped_column(Integer)
     match_text: Mapped[str | None] = mapped_column(String(200))
+
+    # --- put here by a person, not by a sighting (#52) -------------------
+    #: When somebody moved it here, and who. NULL: only ever sighted.
+    moved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    moved_by: Mapped[str | None] = mapped_column(String(128))
+    #: Why, in their words. Not `reason`, which each sighting rewrites.
+    moved_reason: Mapped[str | None] = mapped_column(Text)
+    #: The target this was. The row itself is untouched, with its findings
+    #: and log book; while `moved_at` is set it is left out of THIS project's
+    #: target lists. Per project, because a target can be shared.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: The exclusion the move added, so that moving back can take it off.
+    scope_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("project_scope.id", ondelete="SET NULL"), index=True)
 
     first_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)
@@ -4721,6 +4815,8 @@ class ImportJob(Base, TimestampMixin):
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     filename: Mapped[str] = mapped_column(String(300), default="upload")
+    #: Who uploaded: "person" or "agent" (see app/holding.py).
+    origin: Mapped[str | None] = mapped_column(String(8))
     fmt: Mapped[str] = mapped_column(String(32), default="auto")
     mode: Mapped[str] = mapped_column(String(8), default="strict")
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
@@ -5326,6 +5422,11 @@ class CloudAccount(Base, TimestampMixin):
     #: launched; off leaves version drift to watchtower alone.
     autoscale_recycle_stale: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: When a signed-in person last changed these settings or tested them with
+    #: success. The autoscaler does not wait because of launches that failed
+    #: before then. Never set for an API key or a model.
+    failures_cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
 
 class AutoscalePolicy(Base, TimestampMixin):
@@ -5832,7 +5933,7 @@ class AgentTask(Base, TimestampMixin):
     reads it, so a scan run remotely lands exactly as one run locally.
 
     Status is a deliberate ladder: queued -> claimed -> running ->
-    done|failed|cancelled. `claimed` exists so two agents polling the
+    done|not_tested|failed|cancelled. `claimed` exists so two agents polling the
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
@@ -6466,6 +6567,11 @@ class ExplorationNode(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_expl_nodes_project_type", "project_id", "node_type"),
         Index("ix_expl_nodes_session", "session_id"),
+        # Trashing a finding or log book entry takes the nodes that mirror it.
+        Index("ix_expl_nodes_vuln", "vuln_id",
+              postgresql_where=text("vuln_id IS NOT NULL")),
+        Index("ix_expl_nodes_logbook", "logbook_id",
+              postgresql_where=text("logbook_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -6708,6 +6814,9 @@ class Approval(Base, TimestampMixin):
     command: Mapped[str | None] = mapped_column(Text)
     #: sha256(session_id | tool_name | subject). The dedupe/lookup key.
     subject_key: Mapped[str] = mapped_column(String(64), index=True)
+    #: The proof a `run_poc_script` approval is for (app/pocapproval.py).
+    poc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pocs.id", ondelete="CASCADE"), index=True)
     #: The rule that fired, if one did. SET NULL: a deleted rule must not
     #: erase the record of the decision it caused.
     rule_id: Mapped[int | None] = mapped_column(
@@ -7134,3 +7243,90 @@ class SkillCall(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True)
+
+
+#: What `TrashItem.kind` may be, and the table its record came from.
+TRASH_KINDS = {"target": "targets", "finding": "vulns", "report": "reports"}
+
+
+class TrashItem(Base):
+    """One deleted target, finding or report, until it is restored or purged.
+
+    The record itself is not in its own table any more. Its rows are in
+    `trash_rows`, where nothing that reads targets, findings or reports can
+    find them. Only `app/trash.py` touches either table.
+    """
+    __tablename__ = "trash_items"
+    __table_args__ = (
+        UniqueConstraint("kind", "root_id", name="uq_trash_items_kind_root"),
+        Index("ix_trash_items_project_deleted", "project_id", "deleted_at"),
+        Index("ix_trash_items_state_deleted", "state", "deleted_at"),
+        Index("ix_trash_items_parent", "parent_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: A key of TRASH_KINDS.
+    kind: Mapped[str] = mapped_column(String(16))
+    #: The id the record had, and gets back.
+    root_id: Mapped[int] = mapped_column(Integer)
+    #: Host name or title.
+    name: Mapped[str] = mapped_column(Text)
+    #: A finding's target, followed when that target is merged into another.
+    parent_id: Mapped[int | None] = mapped_column(Integer)
+    parent_name: Mapped[str | None] = mapped_column(Text)
+    #: trashed, or being worked on: moving | discarding | restoring | purging.
+    state: Mapped[str] = mapped_column(
+        String(12), default="trashed", server_default="trashed")
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
+    deleted_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(128))
+    #: person | chat | session | mcp | api_key, and which one.
+    via: Mapped[str] = mapped_column(String(16))
+    via_detail: Mapped[str | None] = mapped_column(String(200))
+    reason: Mapped[str | None] = mapped_column(Text)
+    #: The project was closed out: it goes at the next purge.
+    closed_out: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false())
+    #: For the worker: why it is purged, or who is restoring it.
+    note: Mapped[str | None] = mapped_column(String(300))
+    #: {table: rows} held, and what a restore could not put back.
+    counts: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    lost: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    #: Why the last background attempt at it failed.
+    error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def target_id(self) -> int | None:
+        """The host it is about, for a conversation held to one host."""
+        return self.root_id if self.kind == "target" else self.parent_id
+
+
+class TrashRow(Base):
+    """One row of a trashed record, as the database wrote it.
+
+    Sealed columns are still sealed, and a secret stored in the clear is in
+    the clear here too. Never returned by any route.
+    """
+    __tablename__ = "trash_rows"
+    __table_args__ = (Index("ix_trash_rows_item", "item_id", "tbl", "pk"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    item_id: Mapped[int] = mapped_column(
+        ForeignKey("trash_items.id", ondelete="CASCADE"))
+    #: Its table, or `~table.column` for a reference from a row that stayed.
+    tbl: Mapped[str] = mapped_column(String(80))
+    pk: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+
+# Findings are held until validated. Installed with the models, so there
+# is no way to query or insert one without the rule in place.
+from . import holding  # noqa: E402
+
+holding.install()

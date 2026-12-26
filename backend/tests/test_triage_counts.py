@@ -171,7 +171,8 @@ async def test_proof_request_covers_what_the_rollup_counted(setup, monkeypatch, 
     async with make_session() as session:
         project = (await session.execute(select(Project))).scalar_one()
         session.add(Agent(project_id=project.id, name="ghost", status="online",
-                          callback_key_hash="0" * 64))
+                          callback_key_hash="0" * 64,
+                          tools=json.dumps({"script_sandbox": "1"})))
         await session.commit()
     r = await client.post("/api/vulns/poc/request", params={"project": "TRIAGE"}, json=group)
     assert r.status_code == 200, r.text

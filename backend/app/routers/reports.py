@@ -46,13 +46,14 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
     audit,
     reports_skill,  # noqa: F401  (the guide route below uses it)
+    trash,
 )
 from ..db import get_session
 from ..events import broker
@@ -70,6 +71,7 @@ from ..models import (
     User,
 )
 from ..reports import blobs, legacy, lint, packs, pdf, zipbundle
+from ..schemas import DeletedOut
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
 from . import reports_packs  # noqa: F401  (its router is mounted below)
@@ -1382,11 +1384,13 @@ async def unarchive_report(report_id: int,
     return await _out(session, report, pr.code, user)
 
 
-@router.delete("/{report_id}", status_code=204)
-async def delete_report(report_id: int,
+@router.delete("/{report_id}", response_model=DeletedOut)
+async def delete_report(report_id: int, request: Request,
+                        reason: str | None = Query(None, max_length=1000),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    """Delete an archived report for good: revisions, files and history.
+    """Delete an archived report: revisions, files and history. It goes to the
+    project's trash, or for good where the project keeps none.
 
     Archived first, so that a report in use is not one request from gone. A
     report of the retired generator cannot be archived and goes directly.
@@ -1395,21 +1399,15 @@ async def delete_report(report_id: int,
     if report.archived_at is None and not legacy.is_legacy(report):
         raise HTTPException(409, "archive this report first; only an archived "
                                  "report can be deleted")
-    held = (await session.execute(
-        select(ReportFile.blob_id).join(
-            ReportRevision, ReportRevision.id == ReportFile.revision_id)
-        .where(ReportRevision.report_id == report.id).distinct())).scalars().all()
     await _audit(session, user, "report.delete", report, pr.code,
                  f"report {report.id} {report.title!r}, {report.revision} revision(s)")
-    await session.delete(report)
-    await session.flush()
-    # A file's bytes are shared by everything that attached the same ones.
-    await session.execute(delete(ReportBlob).where(
-        ReportBlob.id.in_(held),
-        ~select(ReportFile.id).where(ReportFile.blob_id == ReportBlob.id).exists())
-        .execution_options(synchronize_session=False))
+    code, pid = pr.code, pr.id
+    done = (await trash.delete(session, "report", {report.id: pid}, user=user,
+                               via=trash.channel(request), reason=reason))[pid]
     await session.commit()
-    await _publish("delete", pr.code, report_id)
+    await _publish("delete", code, report_id)
+    await broker.publish("trash", action="put", project=code)
+    return done.out()
 
 
 @router.post("/{report_id}/upgrade", response_model=ReportDetail)

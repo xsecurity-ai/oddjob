@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -44,6 +44,24 @@ More of the vocabulary and tables is in [CONTEXT.md](../CONTEXT.md).
 | `host` | host name or IP address | not resolved yet |
 | `mobile` | bundle or package ID | nothing to resolve |
 | `cloud` | host name, ARN or resource path | it may have none |
+
+### Out of scope, but kept
+
+**Targets → Collateral Damage** lists what was seen and is not being tested. You can
+also move a target there, or a bare name:
+
+```bash
+curl -X POST 'localhost:8000/api/collateral/move?project=FALCON-1' \
+  -H "Authorization: Bearer msk_…" -H 'Content-Type: application/json' \
+  -d '{"hosts": ["old.acme.example"], "reason": "Run by a supplier"}'
+```
+
+- Findings, log book and history stay on the target, and it still opens by name. It
+  leaves the target lists, the ranking and the scope violations.
+- A name that is in scope is refused. With `"bar": true`, which needs project admin,
+  it goes on the out-of-scope list as well.
+- `POST /api/collateral/move-back` with the same `hosts` undoes it, including that
+  scope entry. A scope change that lets the name in brings it back by itself.
 
 ### What is not a host
 
@@ -164,7 +182,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `/api/site/cloud/autoscale-policy` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds); `POST autoscale-try` (one try of a cloud that is waiting; signed-in people only). Site default: `/api/site/cloud/autoscale-policy` |
 | Tools | `GET /api/tools` |
 
 ## Paging the task list and other lists
@@ -187,6 +205,10 @@ rows. `limit` is at most 5,000 a page.
 `GET /api/ghosts/tasks/summary` (tool `ghost_task_summary`) takes the same
 filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
 SQL. Use it for report figures instead of paging.
+
+`not tested` (stored as `not_tested`) is a web brute force that ran and
+[could not tell](ghost-tools.md#gobuster-and-virtual-hosts) a real page from a
+missing one. Count it apart from `complete` and `failed`.
 
 ### Reading many tasks
 
@@ -267,6 +289,10 @@ curl -s "$ODDJOB_URL/api/bulk/read?project=ACME" \
 | `logbook` | `host`, `host_contains`, `outcome`, `technique` |
 | `software` | `name` |
 | `scope` | `included` |
+
+Deleted records and findings held for validation are never returned; asked for
+by id they are `missing`. A target moved to Collateral Damage is returned by id
+only.
 
 The answer has the same shape as for tasks. A credential's value is never in it,
 for any role; `secret_set` says there is one. `reports` gives the current
@@ -423,8 +449,9 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\* | `delete_scope_entries`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\*, `move_to_collateral`, `move_from_collateral` | `delete_scope_entries`\* |
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `update_targets`\*, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
+| Trash | `list_trash` |  |  | `restore_from_trash` |  |
 | Services | `list_services` |  | `add_service` | `edit_service`, `update_services`\* | `delete_services`\* |
 | Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `update_findings`\*, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
@@ -456,11 +483,12 @@ No model has a tool for these routes:
 
 | Why | Routes |
 |---|---|
-| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Skips the wait between launches that failed, so a model could launch in a loop | `POST /api/ghosts/cloud/autoscale-try` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
 | Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
-| A person's sign-off on text or a result a model may have written | `POST /api/pocs/{poc_id}/approve`, `POST /api/pocs/{poc_id}/confirm`, `POST /api/reports/{report_id}/review`, `POST /api/credentials/accounts/recordings/{recording_id}/review` |
+| A person's sign-off on text or a result a model may have written | `POST /api/pocs/{poc_id}/approve`, `POST /api/pocs/{poc_id}/confirm`, `POST /api/validation/findings/{vuln_id}/publish`, `POST /api/reports/{report_id}/review`, `POST /api/credentials/accounts/recordings/{recording_id}/review` |
 | Sends the client's data out of Oddjob, or renders a file for a person | `POST /api/reports/{report_id}/share`, `POST /api/reports/{report_id}/download`, `POST /api/exports/pdf`, `POST /api/exports/email` |
 | Shows one engagement's data to another | `POST /api/targets/{project}/{host}/share`, `POST /api/targets/{project}/{host}/unshare` |
 | Typing into a live shell or browser, which a person does | `POST /api/c2/sessions/{sid}/input`, `POST /api/c2/sessions/{sid}/resize`, `POST /api/c2/sessions/{sid}/target`, `POST /api/c2/ghosts/{agent_id}/shell`, `POST /api/c2/targets/{target_id}/shell`, `POST /api/c2/listeners`, `POST /api/browser-sessions`, `POST /api/credentials/accounts/record`, `POST /api/credentials/accounts/session/redeem`, `POST /api/ghosts/tasks/{task_id}/browser-session` |
@@ -470,9 +498,11 @@ No model has a tool for these routes:
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
 | Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
 | Which credentials are tried on many hosts at once; `set_target_credentials` does one | `PUT /api/credentials/targets` |
+| A site admin's one-time repair, after reading what it would remove | `POST /api/software/cleanup`, `POST /api/software/cleanup/runs/{run}/restore` |
 | Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
-| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
+| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/assets/recheck-locations`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
+| Destroys evidence that could still be restored: a person's call | `POST /api/projects/{project}/trash/purge`, `PUT /api/projects/{project}/trash/retention` |
 | Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
 | Which clouds may spend money by default, and going back to that default | `PUT /api/site/cloud/autoscale-policy`, `DELETE /api/site/cloud/autoscale-policy`, `DELETE /api/ghosts/cloud/autoscale-policy` |
 
@@ -485,3 +515,117 @@ No model has a tool for these routes:
 - Oddjob runs as one process. It does not scale to several replicas.
 - There is no login rate limit. Put a proxy in front: see
   [Full setup](setup.md#3-add-tls-and-the-proxy).
+
+## Proofs, validation and AI triage
+
+### A proof is a script
+
+Bash or Python. Exit 0 is reproduced, 1 is not reproduced, anything else is
+could not test. The target is in `POC_URL` / `POC_TARGET`, `POC_HOST` and
+`POC_PORT`; a stored credential, when used, in `POC_SECRET`. nuclei templates
+written as proofs before this are kept, marked legacy, and never run; asking
+for a proof again writes a script. nuclei *scanning* is unchanged.
+
+A script runs only while its text is approved. Site Config → Agent → *Proof
+scripts: what runs without approval* (`agent.poc_approval`):
+
+- **Read-only runs automatically, anything else needs approval** (default,
+  `read_only`). The server reads the script before queueing it
+  (`app/pocsafety.py`) and runs it unattended only when everything it does is
+  recognised as reading: `GET`/`HEAD`/`OPTIONS` and TLS handshakes. A script
+  that opens a raw socket or writes its own bytes is never read-only, even to
+  read a banner. Those, any `POST` (whatever the body), other methods, request
+  bodies, anything that writes to a share, database or queue,
+  `eval`, `subprocess`, values it cannot follow and code it cannot parse are
+  held.
+- **Every script needs approval** (`all`).
+
+Require Approval bypasses (chat auto-approve, an API key that skips
+approvals, the project's auto-approve switches) do not release a held script.
+Changing this setting, answering a held script, changing the script while it
+waits, and publishing a held finding take a person signed in: no API key and no
+tool can. What a held finding's proof printed is shown to `user` and above, and
+to no model.
+
+There is no "everything automatically". Scripts that carry a credential, and
+scripts written over the API or MCP, always need a person.
+
+The static check is a safety net, not a guarantee: a script can be written to
+look like a read and not be one, and a `GET` can change data on a badly built
+service.
+
+A held script appears in **Waiting Approvals** with its text and the reason.
+Only a signed-in person with the `user` role can approve it; API keys and
+agents cannot, and *agentic auto approve* and turbo do not cover it. Approving
+runs it on a Ghost as a person's script. Declining, or no answer within
+`agent.poc_approval_days` (7), publishes the finding as `could_not_validate`
+("needs approval").
+
+### Validated before publishing
+
+When a model is configured **and** an online Ghost of the project reports
+`script_sandbox`, a finding from a scanner, import job, feed, or model
+(in-product or over MCP) is held: it is not in any findings list, count,
+export or Slack message. A finding a person files or imports is not held.
+
+| what happened | outcome |
+|---|---|
+| the proof needs a person's approval | held, shown as *waiting for approval* |
+| the proof reproduced it | published, `validated`, with the proof and output |
+| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence |
+| anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
+| no model or no capable Ghost when it arrived | published, `not_validated` |
+
+A secret finding is never sent to the model. Its allow-listed validator
+decides: accepted is `validated`; rejected, unknown or no validator is
+`could_not_validate` (a revoked key was still found where it says).
+
+A false positive is remembered, so a re-scan does not file it again or spend
+another validation on it. Vulns → *Validation* lists what is waiting and what
+was disproved, and has *Publish anyway*, which needs a signed-in person: API
+keys and agents are refused. Work is paced, worst severity first, within the
+model token budget. Findings that already existed are not touched.
+
+A caller using an API key directly over HTTP counts as a person unless it
+sends `X-Oddjob-Origin: agent`, which the MCP server always does.
+
+`ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
+turns holding off.
+
+### AI triage
+
+*Standing orders → AI triage* (`auto_triage`, **on** by default, inert without
+a model). Each new or newly published finding gets a verdict with a reason,
+from any source including hand-filed. `true_positive` needs a reproducing
+proof or a quote found in the recorded evidence; `false_positive` needs a
+proof that positively disproved it; anything else is `needs_investigating`. It
+never changes a person's or the validator's verdict and never deletes.
+Findings that existed already are queued only by *Triage untriaged*
+(`POST /api/validation/triage`). Credential findings are left to the secret
+validators. `ODDJOB_AI_TRIAGE=0` stops the worker.
+
+### What the sandbox does and does not do
+
+In the Ghost image a script runs as a uid of its own (61000-61063) with a
+clean environment, a fresh directory, limits on time, output, processes, file
+size, open files and memory; everything it started and every file it left in
+`/tmp`, `/var/tmp` and `/dev/shm` is removed. An unattended script also has:
+
+- an iptables cage: the finding's own host and port only; 5 new connections a
+  second (burst 10), 40 in all, 128 KiB sent; link-local and loopback targets
+  refused
+- no DNS: the Ghost resolves the name first and pins it in `/etc/hosts`
+- a 60 second deadline
+- guards in `curl` and Python's `http.client` that stop it at the first method
+  other than `GET`/`HEAD`/`OPTIONS`, or after 30 requests, and record the run
+  as "could not test"
+
+It needs `NET_ADMIN`, `SETUID`, `SETGID` and a writable `/etc/hosts`; a Ghost
+without them does not report `script_sandbox` and gets no unattended script.
+
+It does **not** give the script its own filesystem or process namespace (it
+can read world-readable files and other processes' command lines) and has no
+seccomp filter. The method guards live in the client libraries: a program
+that builds a request on its own socket is held by the caps and by the
+server's reading of it, not by the guards. A person-approved script is not
+caged. Windows Ghosts run approved scripts only, unconfined.

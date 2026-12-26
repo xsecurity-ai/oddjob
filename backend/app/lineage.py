@@ -25,6 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .models import (
     EXPLORATION_EDGE_TYPES,
     EXPLORATION_NODE_TYPES,
@@ -33,6 +34,7 @@ from .models import (
     ExplorationAnchor,
     ExplorationEdge,
     ExplorationNode,
+    Vuln,
 )
 
 log = logging.getLogger("oddjob.lineage")
@@ -165,6 +167,9 @@ async def emit_finding(session: AsyncSession, project_id: int, *,
     fact node to the finding, so the lineage view can read
     attempt -> result. Additive and best-effort, exactly like `emit`.
     """
+    v = await session.get(Vuln, vuln_id, execution_options=holding.SEE)
+    if v is not None and holding.is_held(v):
+        return None             # not a finding until it is published
     edges: list[tuple[int, str]] = []
     src = await _fact_node_for_logbook(session, project_id, from_logbook_id) \
         if from_logbook_id else None

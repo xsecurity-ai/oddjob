@@ -367,7 +367,8 @@ def proof(row: dict) -> dict:
     """A proof without what running it said. Its title, state, exit code and
     the text a person wrote stay."""
     out = dict(row)
-    for key in ("verdict", "target_url"):
+    # `reason` and `evidence` are what a held finding's proof printed.
+    for key in ("verdict", "target_url", "reason", "evidence"):
         if out.get(key):
             out[key] = MASK
     if isinstance(out.get("last_run"), dict):

@@ -3,7 +3,7 @@
 
 No server, no database: `app.agent.gate`'s matcher is a pure function, so
 the corners that matter -- argv-prefix exactness, flags ignored, a
-compound command never matching, a malformed rule inert -- are checked
+compound command never matching, a rule that cannot be evaluated never read as "no match" -- are checked
 against the function itself. That the chokepoint and the endpoints call
 it is asserted by approvaltest through the real path.
 
@@ -14,7 +14,11 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
+import random  # noqa: E402
+import time  # noqa: E402
+
 from app.agent import gate as g  # noqa: E402
+from app.models import ApprovalRule  # noqa: E402
 
 passed = failed = 0
 
@@ -31,7 +35,7 @@ def check(label, cond, got=None):
 
 def matches(ptype, pattern, tool, args):
     rendered, commands = g.call_subjects(tool, args)
-    return g.rule_matches(ptype, pattern, rendered, commands)
+    return g.rule_verdict(ptype, pattern, rendered, commands)[0]
 
 
 print("== call_subjects: rendered + command candidates ==")
@@ -81,16 +85,16 @@ for bad, why in (("nmap host.acme.example | tee out", "pipe"),
     check(f"a {why} is not a simple command, so argv does not match",
           not matches("argv_prefix", '["nmap"]', "x", {"cmd": bad}), bad)
 
-print("\n== argv_prefix: malformed rules are inert ==")
-check("not JSON -> no match", not matches("argv_prefix", "nmap", "x", {"cmd": "nmap x"}))
-check("not a list -> no match",
-      not matches("argv_prefix", '{"a": 1}', "x", {"cmd": "nmap x"}))
-check("empty array -> no match", not matches("argv_prefix", "[]", "x", {"cmd": "nmap x"}))
-check("over 8 tokens -> no match",
-      not matches("argv_prefix", '["a","b","c","d","e","f","g","h","i"]',
-                  "x", {"cmd": "a b c d e f g h i"}))
-check("a non-string token -> no match",
-      not matches("argv_prefix", '["nmap", 2]', "x", {"cmd": "nmap x"}))
+print("\n== argv_prefix: malformed rules cannot be evaluated ==")
+check("not JSON", matches("argv_prefix", "nmap", "x", {"cmd": "nmap x"}) is None)
+check("not a list",
+      matches("argv_prefix", '{"a": 1}', "x", {"cmd": "nmap x"}) is None)
+check("empty array", matches("argv_prefix", "[]", "x", {"cmd": "nmap x"}) is None)
+check("over 8 tokens",
+      matches("argv_prefix", '["a","b","c","d","e","f","g","h","i"]',
+              "x", {"cmd": "a b c d e f g h i"}) is None)
+check("a non-string token",
+      matches("argv_prefix", '["nmap", 2]', "x", {"cmd": "nmap x"}) is None)
 
 print("\n== string and regex match the RENDERED call ==")
 check("a literal substring of the rendered call matches",
@@ -101,8 +105,63 @@ check("an absent literal does not match",
       not matches("string", "curl", "x", {"cmd": "nmap host.acme.example"}))
 check("a regex searches the rendered call",
       matches("regex", r"nmap [^ ]*acme", "x", {"cmd": "nmap host.acme.example"}))
-check("an uncompilable regex is inert, not an error",
-      not matches("regex", "([", "x", {"cmd": "nmap x"}))
+
+print("\n== a regex that cannot be evaluated is not a miss ==")
+for bad, why in (("([", "does not compile"), (r"(a)\1", "backreference"),
+                 ("(?=nmap)", "lookahead"), ("(?<!x)nmap", "lookbehind"),
+                 ("a{,3}", "a repeat RE2 reads literally"),
+                 ("(a?){400}a{400}", "too complex"),
+                 ("a" * (g.MAX_PATTERN + 1), "too long")):
+    got, said = g.rule_verdict("regex", bad, "x nmap aaa", [])
+    check(f"{why}: no verdict, and a reason", got is None and bool(said), f"{got} {said}")
+    check(f"{why}: the same reason when it is saved",
+          g.rule_problem("regex", bad) == said)
+check("an unknown pattern type gives no verdict",
+      g.rule_verdict("glob", "*", "x", [])[0] is None)
+
+print("\n== hostile patterns on long arguments end soon ==")
+n = g.MAX_TEXT - 100
+rng = random.Random(1)
+noise = "".join(rng.choice("ab") for _ in range(n))
+for hostile in ("(a+)+$", "(a|a)*$", "(x+x+)+y", "(.*)*c", "([ab]+)*c",
+                "[ab]*a[ab]{450}c", "(([ab]{1,40})*a){3}c"):
+    for text in ("a" * n + "!", "x" * n, noise):
+        t0 = time.monotonic()
+        got = matches("regex", hostile, "x", {"cmd": text})
+        took = time.monotonic() - t0
+        check(f"{hostile} on {text[:3]}... has a verdict", got is not None and took < 5,
+              f"{got} after {took:.1f}s")
+
+print("\n== text over the cap is not matched in part ==")
+long = "a" * g.MAX_TEXT
+check("a regex gives no verdict, wherever the match would be",
+      matches("regex", "nmap", "x", {"cmd": "nmap " + long}) is None
+      and matches("regex", "nmap", "x", {"cmd": long + " nmap"}) is None)
+check("nor does an argv rule",
+      matches("argv_prefix", '["nmap"]', "x", {"cmd": "nmap " + long}) is None)
+check("unless another argument already matches",
+      matches("argv_prefix", '["nmap"]', "x", {"a": "nmap x", "b": long}) is True)
+check("a long compound command is still a plain no for argv",
+      matches("argv_prefix", '["nmap"]', "x", {"cmd": "nmap x | " + long}) is False)
+check("a literal is found at any length",
+      matches("string", "nmap", "x", {"cmd": long + " nmap"}) is True)
+
+print("\n== judge: a deny settles it, an unreadable rule never hides one ==")
+
+
+def rule(i, effect, pattern):
+    return ApprovalRule(id=i, name=f"r{i}", effect=effect, pattern_type="regex",
+                        pattern=pattern)
+
+
+bad, deny, req = rule(1, "deny", "(["), rule(2, "deny", "nmap"), rule(3, "require", "nmap")
+got = g.judge([bad, req, deny], "x nmap", [])
+check("a deny after an unreadable rule still denies", got.deny is deny)
+got = g.judge([req, bad], "x nmap", [])
+check("otherwise both the match and the unreadable rule are reported",
+      got.deny is None and got.require is req and got.unsure is bad and bool(got.why))
+got = g.judge([rule(4, "require", "curl")], "x nmap", [])
+check("no match, nothing", got == g.Ruling())
 
 print("\n== subject_key: stable, and scoped to the thread ==")
 r, _ = g.call_subjects("t", {"a": "b"})

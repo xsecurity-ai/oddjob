@@ -4,7 +4,9 @@
 id or a filter means the same rows to a preview, a read and a write. A row the
 caller may not see is never told apart from one that does not exist.
 
-Deleted records need no condition here: a delete takes the row out of its table.
+Two things need no condition here. A delete takes the row out of its table
+(`trash.py`), and findings and proofs held for validation are left out of every
+ORM SELECT (`holding.py`), so keep these queries on the models.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import bulkops
+from . import bulkops, collateral
 from .hosts import normalise_host
 from .models import (
     ROLE_ORDER,
@@ -120,6 +122,13 @@ class Kind:
         if self.on_target:
             return [in_project(ids[0]) if len(ids) == 1 else in_projects(ids)]
         return [self.model.project_id.in_(ids)]
+
+    def listed(self, project_id: int) -> list[Any]:
+        """For a call that names no ids: what the lists of this kind leave out.
+
+        Targets moved to Collateral Damage are not worked on, so a condition
+        does not pick them up. By id they are still there."""
+        return [collateral.listed(project_id)] if self.model is Target else []
 
     def matching(self, name: str, where: RecordFilter | None) -> list[Any]:
         given = where.given() if where else {}

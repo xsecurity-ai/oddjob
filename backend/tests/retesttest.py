@@ -37,7 +37,7 @@ class FakeSession:
         self.poc = poc
         self.added = []
 
-    async def get(self, _model, pid):
+    async def get(self, _model, pid, **_kw):
         return self.poc if pid == self.poc.id else None
 
     def add(self, obj):

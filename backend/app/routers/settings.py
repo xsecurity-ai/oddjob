@@ -9,12 +9,12 @@ the only legitimate operation is replacing it.
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, geoip
+from .. import audit, geoip, trash
 from ..db import get_session
 from ..dsn import is_masked
 from ..dsn import mask as dsn_mask
@@ -23,6 +23,7 @@ from ..models import Project, Setting, User
 from ..provider_tests import ENABLE_KEY, GATE_KEYS, issue_token, run_test, token_matches
 from ..security import get_current_user, require_person, require_site_admin
 from ..settings_spec import BY_KEY, GROUPS, PERSON_ONLY, SECRET_KEYS, SPEC
+from .trash import ImpactOut, impact_out
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -40,6 +41,8 @@ class SettingsPatch(BaseModel):
     # Proof that these exact credentials passed their Test, one per provider.
     # Absent is fine when nothing gated changed.
     test_tokens: dict[str, str] = {}
+    #: Shorter trash retention, or none, removes what is in the trash.
+    confirm_trash: bool = False
 
 
 class TestRequest(BaseModel):
@@ -217,6 +220,25 @@ async def _forget_channels(session: AsyncSession, *, bot: bool, prefix: bool) ->
     return moved
 
 
+async def _confirm_trash(session: AsyncSession, value: object, confirmed: bool) -> None:
+    """Shorter retention removes things somebody can still restore: say how many."""
+    days = trash.valid_days(value)
+    if days is None:
+        raise HTTPException(422, f"{trash.SETTING} must be from 0 to {trash.MAX_DAYS}")
+    im = await trash.impact(session, days)
+    if im["lowers"] and not confirmed:
+        raise HTTPException(428, trash.warn(im) + " This is about every project that follows "
+                                 "the site. Repeat with confirm_trash=true to go ahead.")
+
+
+@router.get("/trash/preview", response_model=ImpactOut)
+async def preview_trash_retention(days: int = Query(ge=0, le=trash.MAX_DAYS),
+                                  _: User = Depends(require_site_admin),
+                                  session: AsyncSession = Depends(get_session)):
+    """What a site-wide retention would remove, and when."""
+    return impact_out(await trash.impact(session, days))
+
+
 @router.patch("", response_model=SettingsOut)
 async def write_settings(body: SettingsPatch, request: Request,
                          user: User = Depends(require_site_admin),
@@ -229,6 +251,8 @@ async def write_settings(body: SettingsPatch, request: Request,
     # Only a change counts: the form posts every field it shows.
     if any(body.values[k] != stored.get(k) for k in PERSON_ONLY & set(body.values)):
         await require_person(request, user)
+    if trash.SETTING in body.values:
+        await _confirm_trash(session, body.values[trash.SETTING], body.confirm_trash)
     enforce_test_gate(stored, merge_draft(stored, body.values), body.test_tokens)
 
     # Read now: the loop below reuses `stored` for each value it writes.
@@ -265,6 +289,9 @@ async def write_settings(body: SettingsPatch, request: Request,
                 stored = str(int(val))  # type: ignore[arg-type]
             except (TypeError, ValueError) as e:
                 raise HTTPException(422, f"{key} must be a number") from e
+            low, high = spec.get("min"), spec.get("max")
+            if low is not None and not low <= int(stored) <= high:
+                raise HTTPException(422, f"{key} must be from {low} to {high}")
         elif spec["type"] == "select":
             if val not in spec["options"]:
                 raise HTTPException(422, f"{key} must be one of {spec['options']}")
@@ -308,6 +335,7 @@ async def write_settings(body: SettingsPatch, request: Request,
 
 @router.delete("/{key}", status_code=204)
 async def clear_setting(key: str, request: Request,
+                        confirm_trash: bool = Query(False),
                         user: User = Depends(require_site_admin),
                         session: AsyncSession = Depends(get_session)):
     """Explicitly clear a value — the only way to remove a stored secret,
@@ -316,6 +344,8 @@ async def clear_setting(key: str, request: Request,
         raise HTTPException(404, f"unknown setting {key!r}")
     if key in PERSON_ONLY:
         await require_person(request, user)
+    if key == trash.SETTING:
+        await _confirm_trash(session, trash.DEFAULT_DAYS, confirm_trash)
     row = await session.get(Setting, key)
     if row:
         await session.delete(row)

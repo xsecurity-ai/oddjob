@@ -296,6 +296,8 @@ async def read_page(session: AsyncSession, user: User, pr: Project, role: str,
     if body.ids is not None:
         asked = sorted({i for i in body.ids if i > after or (i <= 0 and not after)})
         where.append(model.id.in_(usable(asked)))
+    else:
+        where += kind.listed(pr.id)
     ask = _Ask(session, pr, user, role, body)
     found = await ask.all(
         kind.rows(model.id, _weight(body).label("weight")).where(*where)

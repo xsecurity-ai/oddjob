@@ -160,7 +160,8 @@ async def ordering():
         pr = (await s.execute(
             select(Project).where(Project.code == "PRQ"))).scalar_one()
         s.add(Agent(project_id=pr.id, name="prq-ghost", status="online",
-                    callback_key_hash="p" * 64))
+                    callback_key_hash="p" * 64,
+                    tools=json.dumps({"script_sandbox": "1"})))
         await s.commit()
 
         # `auto_poc` is OFF. Nothing but the request should make this
@@ -270,95 +271,25 @@ async def credentials():
 
 asyncio.run(credentials())
 
-print("\n--- a template that carries a credential may only send it "
-      "to the host under test ---")
+print("\n--- a script that carries a credential ---")
 
 
-def auth_check(body):
-    """`check(carries_secret=True)` -> 'ok' or the refusal."""
-    from app.agent.pocbuild import Rejected, check
+def auth_parse(body):
+    from app.agent.pocbuild import Rejected, parse
     try:
-        check(body, carries_secret=True)
+        parse(body, carries_secret=True)
         return "ok"
     except Rejected as e:
         return str(e)
 
 
-GOOD = """id: cred-still-works
-info:
-  name: Credential still authenticates
-  severity: high
-http:
-  - method: GET
-    path: ["{{BaseURL}}/api/me"]
-    headers:
-      Authorization: "Bearer {{secret}}"
-    matchers:
-      - type: word
-        part: body
-        words: ["account_id"]
-"""
-
-check("a well-formed authenticating proof is accepted",
-      auth_check(GOOD) == "ok", auth_check(GOOD))
-
-# The realistic bad case, and the reason this check exists: a leaked
-# key's natural validator is the third party that issued it, and that
-# host is not in the engagement's scope.
-AWAY = GOOD.replace('["{{BaseURL}}/api/me"]',
-                    '["https://sts.third-party.example/"]')
-r = auth_check(AWAY)
-check("a proof addressing another host is refused",
-      r != "ok" and "BaseURL" in r, r)
-
-# `raw` carries its own Host line, so it can reach another server
-# even while the path looks local.
-RAW = """id: cred
-info:
-  name: n
-  severity: high
-http:
-  - raw:
-      - |
-        GET / HTTP/1.1
-        Host: sts.third-party.example
-        Authorization: Bearer {{secret}}
-    matchers:
-      - type: status
-        status: [200]
-"""
-r = auth_check(RAW)
-check("`raw` is refused outright — it carries its own Host",
-      r != "ok" and "raw" in r, r)
-
-# A template that never presents the credential answers a different
-# question and would be recorded as if it had answered this one.
-NOSECRET = GOOD.replace("Bearer {{secret}}", "Bearer none")
-r = auth_check(NOSECRET)
-check("a proof that never uses the credential is refused",
-      r != "ok" and "secret" in r, r)
-
-# The ordinary rules still apply underneath.
-CODE = """id: c
-info:
-  name: n
-  severity: high
-code:
-  - engine: [sh]
-    source: "echo {{secret}}"
-http:
-  - path: ["{{BaseURL}}"]
-    matchers:
-      - type: status
-        status: [200]
-"""
-r = auth_check(CODE)
-check("and a `code` block is still refused", r != "ok" and "code" in r, r)
-
-check("an ordinary proof is NOT held to the secret rules",
-      auth_check.__name__ == "auth_check"
-      and __import__("app.agent.pocbuild", fromlist=["check"])
-      .check(GOOD.replace("{{secret}}", "x")) is not None)
+GOOD = ('#!/usr/bin/env bash\n'
+        'curl -s -H "Authorization: Bearer $POC_SECRET" "$POC_URL/api/me" '
+        '|| exit 2\nexit 0\n')
+check("a script that reads the credential from the environment is accepted",
+      auth_parse(GOOD) == "ok", auth_parse(GOOD))
+r = auth_parse(GOOD.replace("$POC_SECRET", "none"))
+check("one that never uses it is refused", r != "ok" and "POC_SECRET" in r, r)
 
 print("\n--- releasing the credential to the Ghost that runs the proof ---")
 # The one route that hands a client's credential to an agent. What is
@@ -391,7 +322,7 @@ async def stage_release():
                             asset_url="https://one.acme.example/app.js"))
         poc = Poc(target_id=v.target_id, vuln_id=vid, title="auth proof",
                   status="unconfirmed", needs_secret=True,
-                  template="id: x\nhttp:\n  - path: [\"{{BaseURL}}\"]\n")
+                  template="#!/usr/bin/env bash\nexit 0\n")
         s.add(poc)
         await s.flush()
         task = AgentTask(agent_id=GID, project_id=pr.id, kind="poc",

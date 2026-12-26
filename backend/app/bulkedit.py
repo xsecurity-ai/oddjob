@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit, logbook, proxypolicy
+from . import audit, collateral, logbook, proxypolicy
 from .bulkrecords import KINDS, Access, RecordFilter, access, usable
 from .cooperate import Slicer
 from .events import broker
@@ -275,6 +275,7 @@ async def patch(session: AsyncSession, user: User, body: BulkPatch) -> BulkPatch
     if where is None:
         chosen.append(kind.model.id.in_(usable(ids)))
     else:
+        chosen += kind.listed(pr.id)
         matched = (await session.execute(
             kind.rows(func.count()).where(*chosen))).scalar_one()
         if matched > body.max_rows:
@@ -336,7 +337,7 @@ async def patch(session: AsyncSession, user: User, body: BulkPatch) -> BulkPatch
     if body.dry_run:
         await session.rollback()
     else:
-        await _finish(session, user, body.kind, fields, by_project, call)
+        await _finish(session, user, body.kind, fields, by_project, call, pr)
     errors = [f"id {r.id}: {r.error}" for r in results if r.error][:20]
     if count["missing"]:
         errors.append(f"{count['missing']} id(s) did not exist")
@@ -347,7 +348,8 @@ async def patch(session: AsyncSession, user: User, body: BulkPatch) -> BulkPatch
 
 
 async def _finish(session: AsyncSession, user: User, kind: str, fields: dict,
-                  by_project: dict[str, list[int]], call: _Edit) -> None:
+                  by_project: dict[str, list[int]], call: _Edit,
+                  pr: Project | None) -> None:
     """Commit, with one audit entry a project: a batch is one decision."""
     why = fields.get("triage_note") or fields.get("severity_reason")
     # Text a person wrote may hold anything, so the entry names the field only.
@@ -359,7 +361,12 @@ async def _finish(session: AsyncSession, user: User, kind: str, fields: dict,
                   f"{', '.join(map(str, changed[:50]))}{more}")
         await audit.record(session, "ui", f"{kind}.bulk_edit", user=user, project_code=code,
                            detail=(f"{detail} -- {why}" if why else detail)[:4000])
+    # What scope now allows is tested, so its target comes back into sight.
+    back = (await collateral.readmit(session, pr, user=user)
+            if kind == "scope" and by_project else [])
     await session.commit()
+    if back:
+        await broker.publish("targets", action="collateral", project=pr.code)
     topic = "projects" if kind == "scope" else kind
     for code, changed in sorted(by_project.items()):
         await broker.publish(topic, action="bulk_patch", count=len(changed), project=code)

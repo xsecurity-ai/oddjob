@@ -18,6 +18,7 @@ import { useServerTable } from '../lib/useServerTable'
 import { TARGET_TABS, TARGET_TABLE, targetPageOptions } from '../lib/targetTable'
 import { CloudTargetsPanel } from '../components/CloudTargetsPanel'
 import { CollateralPanel } from '../components/CollateralPanel'
+import { MoveToCollateral } from '../components/MoveToCollateral'
 import { useHostModal } from '../components/HostModal'
 import { ImportScanDialog } from '../components/ImportScanDialog'
 import { MergeTargetsDialog } from '../components/MergeTargetsDialog'
@@ -217,6 +218,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const [toast, setToast] = useState<
     { message: string; severity: 'success' | 'error' | 'info' } | null>(null)
   const [selected, setSelected] = useState<number[]>([])
+  const [moving, setMoving] = useState<string[] | null>(null)
   const [assignCredsOpen, setAssignCredsOpen] = useState(false)
   // The targets the tag dialog is open on: one row from its cell, or the
   // whole selection from the toolbar. Null when closed.
@@ -1101,6 +1103,9 @@ export function TargetsView({ project }: { project: string | null }) {
         <AssignCredsDialog project={project} rows={rows} selectedIds={selected}
           onClose={() => setAssignCredsOpen(false)} />
       )}
+      {moving && project && (
+        <MoveToCollateral project={project} hosts={moving} onClose={() => setMoving(null)} />
+      )}
       {tagging && project && (
         <TagDialog project={project} targets={tagging}
           onClose={() => setTagging(null)} />
@@ -1226,6 +1231,14 @@ export function TargetsView({ project }: { project: string | null }) {
                 </Button>
               </span>
             </Tooltip>
+            {project && selectedRows.length > 0 && (
+              <Button size="small" variant="outlined"
+                onClick={() => setMoving(selectedRows.map((t) => t.host))}
+                sx={{ color: neon.orange, borderColor: alpha(neon.orange, 0.5),
+                      fontSize: 11, py: 0.3 }}>
+                Move to Collateral Damage ({selectedRows.length})
+              </Button>
+            )}
             </>}
           </>
         )}

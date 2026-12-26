@@ -413,11 +413,95 @@ check("is read from either side", [i["id"] for i in page["items"]] == [OV[0]], p
 st, out = patch("vulns", {"status": "closed"}, token=member, ids=[OV[0]])
 check("and changed by a role on either side", out["changed"] == 1, out)
 
+print("== held for validation ==")
+quiet = V[40:44]
+marked = {"title_contains": "waiting for a proof"}
+for state, i in zip(("candidate", "validating", "awaiting_approval", "false_positive"), quiet,
+                    strict=True):
+    sql("UPDATE vulns SET validation_state = %s, title = 'Waiting for a proof' WHERE id = %s",
+        state, i)
+shown = V[44]
+sql("UPDATE vulns SET validation_state = 'validated', title = 'Waiting for a proof' "
+    "WHERE id = %s", shown)
+held_poc = one("INSERT INTO pocs (target_id, vuln_id, title, status, held, language, created_at, "
+               "updated_at) SELECT target_id, id, 'Unread proof', 'pending', true, 'bash', now(), "
+               "now() FROM vulns WHERE id = %s RETURNING id", quiet[0])
+st, page = read("vulns", ids=[*quiet, shown])
+check("a held finding is missing by id, a validated one is not",
+      [i["id"] for i in page["items"]] == [shown] and page["missing"] == quiet, page)
+st, page = read("vulns", where=marked)
+check("and is not found by condition", [i["id"] for i in page["items"]] == [shown], page)
+everything, cursor = [], None
+while True:
+    page = read("vulns", limit=50, cursor=cursor)[1]
+    everything += [i["id"] for i in page["items"]]
+    cursor = page["next_cursor"]
+    if not cursor:
+        break
+check("nor in a walk of them all", not set(quiet) & set(everything) and shown in everything)
+st, page = read("pocs", ids=[held_poc])
+check("nor is its proof", page["items"] == [] and page["missing"] == [held_poc]
+      and "Unread proof" not in json.dumps(read("pocs")[1]), page)
+st, out = patch("vulns", {"status": "closed"}, project="BULK", where=marked, dry_run=True)
+check("a preview does not count them", out["matched"] == 1 and len(out["results"]) == 1, out)
+st, out = patch("vulns", {"status": "found-by-bulk"}, ids=quiet)
+check("and they cannot be changed", by_result(out) == {"missing": quiet} and one(
+    "SELECT count(*) FROM vulns WHERE status = 'found-by-bulk'") == 0, out)
+st, out = patch("pocs", {"notes": "x"}, ids=[held_poc])
+check("nor can the proof", by_result(out) == {"missing": [held_poc]}, out)
+sql("DELETE FROM pocs WHERE id = %s", held_poc)
+sql("UPDATE vulns SET validation_state = NULL WHERE id = ANY(%s)", [*quiet, shown])
+
+print("== in the trash ==")
+gone_t, gone_v = T[60], V[61]
+gone = {"targets": [gone_t], "vulns": [V[60], gone_v], "services": [S[60]]}
+gone_host = one("SELECT host FROM targets WHERE id = %s", gone_t)
+starter = call("/api/reports/packs/starters", token=admin)[1][0]
+call("/api/reports/packs/import?project=BULK", "POST", starter, token=admin)
+st, report = call("/api/reports?project=BULK", "POST",
+                  {"title": "Example report", "target_ids": [T[62]], "vuln_ids": [V[62]]}, token=admin)
+check("a report to delete", st in (200, 201), (st, report))
+gone["reports"] = [report["id"]]
+check("it reads before", len(read("reports", ids=gone["reports"])[1]["items"]) == 1)
+sql("UPDATE reports SET archived_at = now() WHERE id = %s", report["id"])   # or it is refused
+sts = [call(f"/api/targets/BULK/{gone_host}", "DELETE", token=admin)[0],
+       call(f"/api/vulns/{gone_v}", "DELETE", token=admin)[0],
+       call(f"/api/reports/{report['id']}?project=BULK", "DELETE", token=admin)[0]]
+check("deleted into the trash", all(x in (200, 204) for x in sts) and one(
+    "SELECT count(*) FROM trash_items WHERE state = 'trashed'") == 3, sts)
+for kind, ids in gone.items():
+    st, page = read(kind, ids=ids)
+    check(f"{kind}: missing by id", page["items"] == [] and page["missing"] == sorted(ids), page)
+    if kind != "reports":
+        st, out = patch(kind, {"notes": "x"} if kind != "vulns" else {"status": "x"}, ids=ids)
+        check(f"{kind}: cannot be changed", set(by_result(out)) == {"missing"}, out)
+check("and no condition finds one", read("vulns", where={"host": gone_host})[1]["items"] == []
+      and gone_t not in [i["id"] for i in read("targets", limit=1000)[1]["items"]])
+V = [i for i in V if i not in gone["vulns"]]
+
+print("== collateral ==")
+aside = T[70]
+sql("INSERT INTO discovered_assets (project_id, target_id, kind, value, value_hash, source, barred, "
+    "times_seen, first_seen, last_seen, moved_at, created_at, updated_at) SELECT project_id, id, 'host', host, md5(host), 'dns', false, 1, now(), now(), now(), now(), now() FROM targets "
+    "WHERE id = %s", aside)
+name = {"host_contains": one("SELECT host FROM targets WHERE id = %s", aside)}
+check("a target moved to Collateral Damage is not picked up by condition",
+      read("targets", where=name)[1]["items"] == []
+      and aside not in [i["id"] for i in read("targets", limit=1000)[1]["items"]]
+      and patch("targets", {"os": "x"}, project="BULK", where=name)[1]["matched"] == 0)
+check("but is there by id", len(read("targets", ids=[aside])[1]["items"]) == 1)
+entry = next(i for v, i in scope.items() if v.startswith("*"))
+st, out = patch("scope", {"included": True}, project="BULK", ids=[entry])
+check("a scope edit that allows it brings it back, as the one-entry route does",
+      out["changed"] == 1 and len(read("targets", where=name)[1]["items"]) == 1, out)
+
 print("== triage by id ==")
+false_positives = one("SELECT count(*) FROM vulns WHERE triage = 'false_positive' "
+                      "AND id = ANY(%s)", V)
 st, out = call("/api/vulns/triage", "POST",
                {"ids": [*V, OV[1], 999999], "triage": "needs_investigating"}, token=member)
 check("many findings, each refused one named", st == 200
-      and set(out["refused"]) == {OV[1], 999999} and out["changed"] == high, out)
+      and set(out["refused"]) == {OV[1], 999999} and out["changed"] == false_positives > 0, out)
 check("too many ids are refused, not dropped",
       call("/api/vulns/triage", "POST", {"ids": list(range(1, 5002)),
                                          "triage": "needs_investigating"}, token=member)[0] == 422)

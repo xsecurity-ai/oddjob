@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import logbook
+from .. import collateral, logbook, targetlookup
 from ..db import get_session
 from ..models import Event, Implant, Poc, Project, Service, Target, Vuln, WebAddress
 from ..security import require_project
@@ -51,15 +51,13 @@ def _links(request: Request, **paths: str | None) -> dict:
 async def _target(session: AsyncSession, project: Project, ref: str) -> Target:
     """By hostname or by id — whichever the caller had to hand."""
     r = (ref or "").strip().rstrip(".").lower()
-    t = (await session.execute(
-        select(Target).where(in_project(project.id),
-                             Target.host == r))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(project.id), r)
     if t is None and r.isdigit():
         t = (await session.execute(
             select(Target).where(in_project(project.id),
                                  Target.id == int(r)))).scalar_one_or_none()
     if t is None:
-        raise HTTPException(404, f"no target {ref!r} in {project.code}")
+        raise HTTPException(404, targetlookup.missing(ref, project.code, why))
     return t
 
 
@@ -85,7 +83,7 @@ async def list_targets(project: str, request: Request,
                        limit: int = Query(500, le=5000), offset: int = 0,
                        pr: Project = Depends(require_project("readonly")),
                        session: AsyncSession = Depends(get_session)):
-    stmt = select(Target).where(in_project(pr.id))
+    stmt = select(Target).where(in_project(pr.id), collateral.listed(pr.id))
     if q:
         stmt = stmt.where(Target.host.ilike(f"%{q.strip()}%"))
     total = int((await session.execute(
