@@ -77,9 +77,8 @@ CONNECT inside TLS, one of two ways:
 
 - **nginx holds the certificate** (preferred). Put
   [`deploy/nginx/oddjob-connect.conf`](../deploy/nginx/oddjob-connect.conf) in
-  nginx's `stream { }` block, not `http { }`, and set the certificate paths.
-  Compose already holds `127.0.0.1:8443`, so set `listen` to the server's public
-  address or to another port, such as `9443`. Browsers and curl use that port.
+  nginx's `stream { }` block, not `http { }`, and set the certificate paths. It
+  listens on `9443`, because Docker holds `8443`. Browsers and curl use `9443`.
 - **Oddjob holds it.** Set `proxy.tls_cert` and `proxy.tls_key` to paths inside
   the container. A browser offers no way past a bad proxy certificate, so a
   self-signed one must be imported on every machine.
@@ -96,9 +95,15 @@ function FindProxyForURL(url, host) { return "HTTPS your-server:8444"; }
 ```
 
 Never add `DIRECT` to it: if the proxy were down, the browser would reach the
-target from your own address. Oddjob serves a file like this at
-`/api/ghosts/proxy.pac` when it holds the certificate, but that file names
-`proxy.port`, not the TLS port.
+target from your own address.
+
+When Oddjob holds the certificate it writes this file for you, with the port from
+`PROXY_TLS_PORT`. Reading it needs a session or an API key, so save it and host it
+where the browser can fetch it:
+
+```bash
+curl -H "Authorization: Bearer msk_..." https://your-server/api/ghosts/proxy.pac
+```
 
 To check the listener itself, expect `407 Proxy Authentication Required`:
 

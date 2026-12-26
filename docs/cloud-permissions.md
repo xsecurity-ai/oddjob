@@ -33,8 +33,7 @@ The secret is sealed with `ODDJOB_SECRET`. No API or MCP call returns it.
 ## AWS
 
 Create an IAM user for Oddjob with this policy, and give Oddjob its access key.
-The policy shown inside the app is shorter and does not cover a first launch in
-a new region, so use this one.
+**Site Config → Cloud accounts** shows the same policy.
 
 ```json
 {

@@ -10,6 +10,7 @@ import {
   type CloudEffective, type CloudProvider, type CloudProvisionResult, type CloudScope,
   type CloudTestIn,
 } from '../lib/api'
+import awsPolicy from '../lib/awsPolicy.json'
 import { PROVIDERS, PROVIDER_FORMS, providerName } from '../lib/cloudProviders'
 import { countFits, countHelper, regionChoice } from '../lib/cloudRegions'
 import { neon, glow } from '../theme'
@@ -310,30 +311,10 @@ export const COMMON_AWS_REGIONS = [
   'sa-east-1',
 ]
 
-/** The least the key needs. Kept beside the README's copy; the server
- *  calls nothing outside it (Service Quotas is optional, for the access
- *  test's quota line). */
-export const CLOUD_IAM_POLICY = `{
-  "Version": "2012-10-17",
-  "Statement": [
-    { "Effect": "Allow", "Resource": "*", "Action": [
-        "ec2:RunInstances", "ec2:DescribeInstances", "ec2:DescribeImages",
-        "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
-        "ec2:DescribeAddresses", "ec2:AllocateAddress",
-        "ec2:AssociateAddress", "ec2:DisassociateAddress",
-        "ec2:ReleaseAddress", "ec2:DescribeNetworkInterfaces",
-        "ec2:DescribeRegions"] },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
-      "Condition": { "StringEquals": {
-        "ec2:CreateAction": ["RunInstances", "AllocateAddress"] } } },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:TerminateInstances",
-      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
-    { "Effect": "Allow", "Resource": "*", "Action": "ec2:DeleteNetworkInterface",
-      "Condition": { "StringEquals": { "ec2:ResourceTag/oddjob": "ghost" } } },
-    { "Effect": "Allow", "Action": "ssm:GetParameter",
-      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" }
-  ]
-}`
+/** The least the key needs. The policy is lib/awsPolicy.json, and
+ *  backend/tests/test_cloud_policy.py holds docs/cloud-permissions.md to
+ *  the same one. */
+export const CLOUD_IAM_POLICY = JSON.stringify(awsPolicy, null, 2)
 
 function AccessResult({ r }: { r: CloudAccessTest }) {
   return (

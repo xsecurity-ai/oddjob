@@ -161,6 +161,9 @@ services:
       # first boot. Set it to share one key across replicas.
       ODDJOB_SECRET: ${ODDJOB_SECRET:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The host port of the TLS proxy, for the PAC file: a browser needs
+      # the published number, which the container cannot see.
+      ODDJOB_PROXY_TLS_PUBLIC_PORT: ${PROXY_TLS_PORT:-8444}
     volumes:
       # The session-signing key, so a restart does not log everyone out.
       #

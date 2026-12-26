@@ -646,7 +646,7 @@ class AgentOut(BaseModel):
     hostname: str | None = None
     privileged: bool = False
     #: Whether this Ghost will carry proxied streams. Off unless
-    #: somebody turned it on; see the SOCKS section of the README.
+    #: somebody turned it on; see docs/ghost-proxy.md.
     proxy_enabled: bool = False
     #: Whether its tunnel is up RIGHT NOW, in this process. Not
     #: stored anywhere -- a tunnel is only true while its socket is.
@@ -8535,6 +8535,13 @@ async def proxy_pac(request: Request,
     cert = str(cfg.get("proxy.tls_cert") or "").strip()
     key = str(cfg.get("proxy.tls_key") or "").strip()
     port = int(cfg.get("proxy.port") or 8443)
+    # The TLS listener's port, NOT `proxy.port`: that one is plaintext
+    # and closes a TLS handshake (see proxyserver.demux). Behind a port
+    # mapping the browser needs the PUBLISHED number, which only the
+    # deployment knows, so docker-compose.yml passes it in.
+    published = os.environ.get("ODDJOB_PROXY_TLS_PUBLIC_PORT", "").strip()
+    tls_port = (int(published) if published.isdecimal() and 0 < int(published) < 65536
+                else int(cfg.get("proxy.tls_port") or 8444))
     host = (request.url.hostname or "").strip()
     if not (cert and key):
         raise HTTPException(
@@ -8553,8 +8560,9 @@ async def proxy_pac(request: Request,
         "// failure is a failure, not a quiet fallback to your own\n"
         "// address -- which is the one thing that must not happen on\n"
         "// an engagement.\n"
+        f"// SOCKS5, through an SSH tunnel, is port {port}.\n"
         "function FindProxyForURL(url, host) {\n"
-        f'  return "HTTPS {host}:{port}";\n'
+        f'  return "HTTPS {host}:{tls_port}";\n'
         "}\n")
 
 

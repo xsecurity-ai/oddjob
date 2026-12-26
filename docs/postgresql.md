@@ -68,9 +68,6 @@ Then point `ODDJOB_DATABASE_URL` at the new server and start the app. Keep the s
 `ODDJOB_SECRET`, or everybody is signed out and stored cloud credentials cannot be
 read.
 
-Do not use `backend/pgcopy.py`. It fails on the current schema as soon as there is a
-target to copy.
-
 ## Back up
 
 ```bash

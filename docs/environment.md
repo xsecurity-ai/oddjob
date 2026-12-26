@@ -30,6 +30,7 @@ A Ghost's variables are in
 | `ODDJOB_CORS` | the Vite dev server | Allowed browser origins, comma-separated. |
 | `ODDJOB_MAX_RESULT_BYTES` | `268435456` | Largest result a Ghost may send. Keep nginx's `client_max_body_size` above it. |
 | `ODDJOB_GOOGLE_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI` | none | Fallback for the Google settings in Site Config. |
+| `ODDJOB_PROXY_TLS_PUBLIC_PORT` | `proxy.tls_port` | The port browsers use for the [Ghost proxy](ghost-proxy.md), written into its PAC file. Compose sets it from `PROXY_TLS_PORT`. |
 | `ODDJOB_GEOIP_DIR` | `/var/lib/oddjob/geoip` | Where GeoLite2 files are kept. |
 | `ODDJOB_VERSION` | the `VERSION` file | The version to report. |
 

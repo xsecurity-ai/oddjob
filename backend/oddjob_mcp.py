@@ -203,7 +203,7 @@ class McpTool:
 
 
 #: Every tool this server exposes, keyed by name, in declaration order.
-#: This is the single list the README table and the drift test both read.
+#: This is the single list the table in docs/mcp.md and the drift test both read.
 MANIFEST: dict[str, McpTool] = {}
 
 
@@ -3946,7 +3946,11 @@ async def _proxy_listener() -> dict[str, Any]:
     except Exception:
         detail = text[:300]
     if r.status_code == 200:
-        m = re.search(r"HTTPS\s+[^:\s\"]+:(\d+)", text)
+        # The HTTPS port is the TLS listener. What this reports is the
+        # SOCKS port, because the answers it feeds are socks5h ones. An
+        # older server has no such line and named the SOCKS port there.
+        m = (re.search(r"SOCKS5, through an SSH tunnel, is port (\d+)", text)
+             or re.search(r"HTTPS\s+[^:\s\"]+:(\d+)", text))
         return {"state": "on", "tls_connect": True,
                 "port": int(m.group(1)) if m else None}
     if r.status_code == 404 and "not enabled" in detail:

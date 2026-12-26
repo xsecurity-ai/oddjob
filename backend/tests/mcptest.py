@@ -1323,7 +1323,17 @@ lst = run(M.ghost_proxy_status("MCPT", aid))["site_listener"]
 check("with the site switch on, the listener reads on (SOCKS, no TLS)",
       lst.get("state") == "on" and lst.get("tls_connect") is False
       and lst.get("port") == 8443, lst)
-call("/api/settings", "PATCH", {"values": {"proxy.enabled": False}}, token=admin)
+# With a certificate the PAC file names the TLS listener, and the status
+# goes on naming the SOCKS one: its commands are socks5h.
+call("/api/settings", "PATCH", {"values": {
+    "proxy.tls_cert": "/certs/proxy.crt", "proxy.tls_key": "/certs/proxy.key"}},
+    token=admin)
+lst = run(M.ghost_proxy_status("MCPT", aid))["site_listener"]
+check("with a certificate the listener reads on, with TLS, on the SOCKS port",
+      lst.get("state") == "on" and lst.get("tls_connect") is True
+      and lst.get("port") == 8443, lst)
+call("/api/settings", "PATCH", {"values": {
+    "proxy.enabled": False, "proxy.tls_cert": "", "proxy.tls_key": ""}}, token=admin)
 
 off = run(M.set_ghost_proxy("MCPT", aid, False))
 check("set_ghost_proxy switches it off again", off.get("proxy_enabled") is False, off)
