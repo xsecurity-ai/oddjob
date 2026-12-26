@@ -672,6 +672,13 @@ async def main():
             check("a draft that names the client is thrown away", False)
         except api.HTTPException as e:
             check("a draft that names the client is thrown away", e.status_code == 502, e.detail)
+        DRAFT[0] = "I cannot do that."
+        try:
+            await api.draft_check(api.DraftIn(vuln_id=vid), pr=pr, user=user, session=s)
+            check("an answer that is not a check is the model's fault, not the reader's", False)
+        except api.HTTPException as e:
+            check("an answer that is not a check is the model's fault, not the reader's",
+                  e.status_code == 502 and "did not write" in e.detail, e.detail)
         got, _off = await plan.for_project(s, pid)
         check("a draft does not run until somebody saves it", "shell-from-request" not in got)
     st, r = call("/api/source-checks?project=RC", "POST", {

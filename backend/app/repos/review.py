@@ -204,11 +204,13 @@ def _reader(code: Code) -> list[Tool]:
         Tool("read_file", "Numbered lines of one file.", _obj({
             "path": {"type": "string"}, "start": {"type": "integer"},
             "count": {"type": "integer", "description": f"at most {READ_LINES}"}}, ["path"]),
-            read_file),
+            read_file, title="Read file",
+            summary="Reads lines of a file in the repository under review."),
         Tool("search_code", "Exact text, in any case, in file names and contents.",
              _obj({"text": {"type": "string"},
                    "path": {"type": "string", "description": "a directory to stay in"}},
-                  ["text"]), search_code)]
+                  ["text"]), search_code, title="Search code",
+             summary="Finds text in the repository under review.")]
 
 
 # ------------------------------------------------------------- the model
@@ -332,7 +334,8 @@ async def find(chain, code: Code, check: Check, files: list, *,
         "quote": {"type": "string", "description": "that line, copied exactly"},
         "title": {"type": "string"}, "explanation": {"type": "string"},
         "severity": {"type": "string", "enum": list(SEVERITIES)}},
-        ["path", "line", "quote", "title", "explanation"]), report_finding)
+        ["path", "line", "quote", "title", "explanation"]), report_finding,
+        title="Report finding", summary="Records a flaw whose quote matches the file.")
 
     def text() -> str:
         out = []
@@ -369,7 +372,8 @@ async def judge(chain, code: Code, claim: dict, *, again: bool = False,
     tool = Tool("verdict", "Your conclusion. Call it once, last.", _obj({
         "verdict": {"type": "string", "enum": ["confirmed", "refuted", "unsure"]},
         "reason": {"type": "string"}, "cvss_vector": {"type": "string"},
-        "fix": {"type": "string"}}, ["verdict", "reason"]), verdict)
+        "fix": {"type": "string"}}, ["verdict", "reason"]), verdict,
+        title="Verdict", summary="Records whether a reported flaw holds up.")
     user = "The report:\n" + frame(code.mask(json.dumps(claim, ensure_ascii=False)))
     said = await converse(chain, code, prompts.RECHECK if again else prompts.VERIFY, user,
                           [*_reader(code), tool], project_id=project_id,

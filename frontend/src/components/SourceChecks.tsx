@@ -17,7 +17,7 @@ import {
 
 const ACTIVE = ['planning', 'running']
 const when = (v: string) => new Date(v).toLocaleString()
-const openFinding = (project: string, id: number) => push({ view: 'vulns', project, expand: String(id) })
+const openFinding = (project: string, id: number) => push({ view: 'vulns', project, finding: id })
 
 const useRefresh = () => {
   const qc = useQueryClient()

@@ -242,7 +242,11 @@ async def draft_check(body: DraftIn, pr: Project = Depends(require_project("admi
     if any(re.search(re.escape(n), text, re.IGNORECASE) for n in (*names, *hosts)):
         raise HTTPException(502, "the draft still named something from this engagement, so it "
                                  "was not kept. Try again, or write one by hand.")
-    c = _parse(text)
+    try:
+        c = _parse(text)
+    except HTTPException as e:
+        raise HTTPException(502, "the model did not write a usable check "
+                                 f"({e.detail}). Try again, or write one by hand.") from e
     if await _mine(session, pr, c.slug):
         raise HTTPException(409, f"this project already has a check named {c.slug}")
     session.add(RepositoryCheck(project_id=pid, slug=c.slug, definition=text, state="draft",

@@ -46,6 +46,8 @@ LOOPS: tuple[Loop, ...] = (
          "Proofs of concept are written and queued", "agent.pocworker:worker"),
     Loop("vendors", "Vendor lookup", "ai",
          "Software gets a vendor name", "agent.vendorworker:worker"),
+    Loop("source_checks", "AI source checks", "ai",
+         "A model reads repositories for flaws", "repos.review:worker"),
     Loop("ai_check", "AI connection check", "ai",
          "Model servers are checked for reachability", "aihealth:worker",
          stale_after=timedelta(minutes=30)),
