@@ -1,13 +1,15 @@
 ---
-name: "OSINT-Only Operator Skill Catalog"
-description: "Use when the engagement requires passive reconnaissance only — no packets to the target's authoritative infrastructure. Splits off from the Recon agent so bug-bounty and pre-engagement work can run with outbound-only network policy. Maltego, Shodan, Censys, Hunter.io, breach-data lookups, GitHub code search, Wayback Machine archives, certificate transparency, BGP/ASN mapping."
+name: Passive OSINT reference
+description: Summarizes certificate, archive, code search, breach, people and network sources that need no contact with the target. Use when only passive work is allowed.
+category: Reconnaissance
+keywords: [Maltego, Shodan, Censys, Hunter.io, GitHub, Wayback Machine, BGP, ASN]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# OSINT-Only Operator Skill Catalog
+# Passive OSINT reference
 
 This catalog is **passive**. No packets reach the target. Oddjob does not restrict egress; the operator
 must isolate the testing host.

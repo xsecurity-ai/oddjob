@@ -1,16 +1,18 @@
 ---
-name: "MFA Fatigue / Push-Bombing + Help-Desk Social Engineering"
-description: "MFA fatigue (push-bombing) combined with help-desk impersonation — overwhelm the target with repeated MFA push notifications and then social-engineer them into approving via a vishing call posing as IT support."
+name: MFA fatigue and help desk calls
+description: Tests whether repeated push prompts or a support call lead a user to approve sign-in. Use only when social engineering is authorized.
+category: Social engineering
+keywords: [push bombing, vishing, impersonation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# MFA Fatigue / Push-Bombing + Help-Desk Social Engineering
+# MFA fatigue and help desk calls
 
 When you already hold valid credentials (from a prior credential-harvest
-phase, a breach dump, or password spray) but MFA blocks login, MFA
+phase, a breach dump, or password spray (person only)) but MFA blocks login, MFA
 fatigue is the bypass. Flood the target with push notifications — at
 3 AM, during meetings, repeatedly — until they approve one to make it
 stop. Combine with a help-desk impersonation vishing call for a
@@ -21,11 +23,15 @@ This is how Lapsus$ breached Uber and Cisco in 2022.
 ## Prerequisites
 
 - Valid `username:password` for the target user (from credential harvest,
-  password spray, or breach data).
+  password spray (person only), or breach data).
 - Knowledge of the target's MFA type (Microsoft Authenticator push,
   Duo push, Okta Verify, etc.).
 - A burner phone or VoIP line for vishing (`T1566.004`).
 - The `lure-deconfliction` handshake COMPLETE.
+
+Getting those credentials by password spray (person only):
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 ## Quick Reference
 

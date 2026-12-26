@@ -1,6 +1,8 @@
 ---
-name: "gRPC API Attack Surface"
-description: "gRPC API exploitation — reflection-based discovery via grpcurl, protobuf fuzzing, missing authz on streaming RPCs, gRPC-Web → backend SSRF, mTLS bypass, metadata header injection, h2c smuggling against gRPC fronts."
+name: gRPC API testing
+description: Tests gRPC services for exposed reflection, missing stream authorization, metadata injection and gateway flaws. Use when a target speaks gRPC or gRPC-Web.
+category: API
+keywords: [grpcurl, protobuf, mTLS, h2c, SSRF]
 triggers:
   - "fingerprint:grpc"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# gRPC API Attack Surface
+# gRPC API testing
 
 ## Discovery
 

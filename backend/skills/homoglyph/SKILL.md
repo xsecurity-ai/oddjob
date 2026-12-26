@@ -1,6 +1,7 @@
 ---
-name: "Unicode look-alike testing"
-description: "Test how input checks, proxies and backends normalise look-alike and compatibility characters."
+name: Unicode look-alike testing
+description: Tests how filters and backends normalize confusable and compatibility characters. Use when a name check or allow list compares text.
+category: Web
 roe_tier: active
 version: "1.0.0"
 ---

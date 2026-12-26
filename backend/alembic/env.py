@@ -32,7 +32,9 @@ from app.models import Base  # noqa: E402
 
 config = context.config
 if config.config_file_name is not None and not os.environ.get("ODDJOB_QUIET_ALEMBIC"):
-    fileConfig(config.config_file_name)
+    # Keep the loggers that exist already: at startup those are uvicorn's,
+    # and disabling them hid the traceback of a migration that failed.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
@@ -144,8 +146,9 @@ async def run_async_migrations() -> None:
 def run_migrations_online() -> None:
     # The app's startup hands us a live connection through
     # config.attributes. Use it rather than opening a second one: we are
-    # already inside its transaction and inside a running event loop, so
-    # creating another engine here would fail on asyncio.run().
+    # inside a running event loop, so creating another engine here would
+    # fail on asyncio.run(). It must not be in a transaction yet, or
+    # autocommit_block() fails; see init_db().
     existing = config.attributes.get("connection")
     if existing is not None:
         do_run_migrations(existing)

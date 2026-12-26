@@ -2517,13 +2517,13 @@ const qs = (o: Record<string, unknown>) => {
 }
 
 export interface SkillRow {
-  slug: string; name: string; description: string; roe_tier: string | null
-  triggers: string[]; ghost_tasks: string[]
+  slug: string; name: string; category: string; description: string
+  roe_tier: string | null; triggers: string[]; keywords: string[]; ghost_tasks: string[]
   custom: boolean; for_agent: boolean; for_mcp: boolean
 }
 export interface SkillDetail {
-  slug: string; name: string; description: string; roe_tier: string | null
-  ghost_tasks: string[]; files: string[]; custom: boolean
+  slug: string; name: string; category: string; description: string
+  roe_tier: string | null; ghost_tasks: string[]; files: string[]; custom: boolean
 }
 export interface SkillStats {
   skills: number; calls: number; unused: string[]

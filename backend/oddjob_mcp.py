@@ -180,8 +180,11 @@ class McpTool:
     """
 
     def __init__(self, fn: Callable, *, agent_equivalent: str | None,
-                 writes: bool, destructive: bool):
+                 writes: bool, destructive: bool, title: str = "",
+                 summary: str = ""):
         self.name = fn.__name__
+        self.title = title
+        self.summary = summary
         self.description = inspect.getdoc(fn) or ""
         self.fn = fn
         self.agent_equivalent = agent_equivalent
@@ -208,13 +211,18 @@ MANIFEST: dict[str, McpTool] = {}
 
 
 def tool(*, agent_equivalent: str | None = None, writes: bool = False,
-         destructive: bool = False, guidance: str | None = None) -> Callable:
+         destructive: bool = False, guidance: str | None = None,
+         title: str = "", summary: str = "") -> Callable:
     """Register a tool with MCP and record it in the manifest.
 
     `agent_equivalent` is the name of the tool in `app/agent/tools.py`
     that covers the same ground, or None where the agent has no such
     tool. It is not decoration: it is the join key the drift test uses,
     and a wrong one fails the test rather than being ignored.
+
+    `title` is the name a person reads, here and on the Tools page; it is
+    the agent tool's own where there is one. `summary` is that page's line
+    for a tool only this server has.
 
     `writes` and `destructive` become MCP tool annotations, so a client
     that asks before mutating has something to ask about. They are
@@ -225,7 +233,7 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         if guidance is not None:
             fn.__doc__ = (inspect.getdoc(fn) or "") + "\n\n" + guidance
         rec = McpTool(fn, agent_equivalent=agent_equivalent, writes=writes,
-                      destructive=destructive)
+                      destructive=destructive, title=title, summary=summary)
         if rec.name in MANIFEST:
             raise RuntimeError(f"two tools named {rec.name!r}")
         MANIFEST[rec.name] = rec
@@ -250,7 +258,7 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         async def framed(*args: Any, **kwargs: Any) -> str:
             return frame(_as_text(await fn(*args, **kwargs)))
 
-        mcp.tool(annotations=ToolAnnotations(
+        mcp.tool(title=title or None, annotations=ToolAnnotations(
             read_only_hint=not writes,
             destructive_hint=destructive,
         ), structured_output=False)(framed)
@@ -305,7 +313,7 @@ AGENT_ONLY: dict[str, str] = {
 }
 
 
-@tool(agent_equivalent="list_test_accounts")
+@tool(title="List test accounts", agent_equivalent="list_test_accounts")
 async def list_test_accounts(project: str, search: str = "", limit: int = 100,
                              origin: str = "") -> Any:
     """List project provisioned-account metadata, never saved values or cookies.
@@ -322,7 +330,7 @@ async def list_test_accounts(project: str, search: str = "", limit: int = 100,
     return _bare(rows, None, max(1, min(int(limit), 200)))
 
 
-@tool(agent_equivalent="list_test_recordings")
+@tool(title="List sign-in recordings", agent_equivalent="list_test_recordings")
 async def list_test_recordings(project: str, origin: str = "", limit: int = 50) -> Any:
     """List recordings on this engagement: origin, signup/signin, trace size, validation.
 
@@ -346,7 +354,8 @@ async def list_test_recordings(project: str, origin: str = "", limit: int = 50) 
     return pages
 
 
-@tool()
+@tool(title="Read sign-in recording",
+      summary="Shows the recorded traffic of one sign-up or sign-in session.")
 async def get_test_recording(project: str, recording_id: int) -> Any:
     """Read one recording's traffic trace over HTTP.
 
@@ -376,7 +385,7 @@ async def get_test_recording(project: str, recording_id: int) -> Any:
                      "only be a human checkpoint.")}
 
 
-@tool(agent_equivalent="save_test_signin_flow", writes=True)
+@tool(title="Save test sign-in", agent_equivalent="save_test_signin_flow", writes=True)
 async def save_test_signin_flow(project: str, recording_id: int, label: str,
                                 steps: list[dict[str, Any]],
                                 account_id: int | None = None) -> Any:
@@ -395,7 +404,7 @@ async def save_test_signin_flow(project: str, recording_id: int, label: str,
                       json={"label": label, "steps": steps, "account_id": account_id})
 
 
-@tool(agent_equivalent="get_test_session", writes=True)
+@tool(title="Check test account session", agent_equivalent="get_test_session", writes=True)
 async def get_test_session(project: str, account_id: int, visit_path: str | None = None,
                            agent_id: int | None = None) -> Any:
     """Queue Ghost verification/renewal and optionally visit one same-origin path.
@@ -410,7 +419,7 @@ async def get_test_session(project: str, account_id: int, visit_path: str | None
 
 
 # ============================================================= known software
-@tool(agent_equivalent="software_guide")
+@tool(title="Read software guide", agent_equivalent="software_guide")
 async def software_guide() -> Any:
     """Read the Known Software skill before first use: discovery, README-first handoff,
     focused edits, revision conflicts, and the current limit that attaching YAML does not run it.
@@ -418,7 +427,7 @@ async def software_guide() -> Any:
     return await _req("GET", "/api/software/guide")
 
 
-@tool(agent_equivalent="list_known_software")
+@tool(title="List known software", agent_equivalent="list_known_software")
 async def list_known_software(project: str, search: str = "", limit: int = 100,
                                offset: int = 0) -> Any:
     """Find software by product or endpoint; returns IDs for get_software_intel.
@@ -429,7 +438,7 @@ async def list_known_software(project: str, search: str = "", limit: int = 100,
         "project": project, "search": search, "limit": limit, "offset": offset})
 
 
-@tool(agent_equivalent="get_software_intel")
+@tool(title="Get software research", agent_equivalent="get_software_intel")
 async def get_software_intel(software_id: int, deployment_id: str) -> Any:
     """Read the row's README.md, current assessment, links and file/template/evidence/run indexes.
     Detailed contents are fetched on demand with read_software_artifact. Keep revision for edits.
@@ -438,7 +447,7 @@ async def get_software_intel(software_id: int, deployment_id: str) -> Any:
                       params={"deployment_id": deployment_id})
 
 
-@tool(agent_equivalent="read_software_artifact")
+@tool(title="Read software file", agent_equivalent="read_software_artifact")
 async def read_software_artifact(software_id: int, deployment_id: str,
                                   kind: Literal["file", "template", "evidence", "run"],
                                   artifact_id: str) -> Any:
@@ -451,7 +460,7 @@ async def read_software_artifact(software_id: int, deployment_id: str,
                       params={"deployment_id": deployment_id})
 
 
-@tool(writes=True, agent_equivalent="register_software")
+@tool(title="Register software", writes=True, agent_equivalent="register_software")
 async def register_software(project: str, name: str, endpoint: str) -> Any:
     """Register software on an endpoint and get its stable IDs and Intel entrypoint.
     Reuses an existing row; no probe, version claim, or scanner task is performed.
@@ -460,7 +469,8 @@ async def register_software(project: str, name: str, endpoint: str) -> Any:
                       json={"name": name, "endpoint": endpoint})
 
 
-@tool(writes=True, agent_equivalent="import_software_inventory")
+@tool(title="Import software inventory",
+      writes=True, agent_equivalent="import_software_inventory")
 async def import_software_inventory(project: str) -> Any:
     """Import stored service, web-tech and asset observations into Known Software.
     Idempotent intake preserves research and runs no scans.
@@ -469,7 +479,7 @@ async def import_software_inventory(project: str) -> Any:
     return await _req("POST", "/api/software/import-inventory", params={"project": project})
 
 
-@tool(agent_equivalent="list_fingerprint_rules")
+@tool(title="List fingerprint rules", agent_equivalent="list_fingerprint_rules")
 async def list_fingerprint_rules() -> Any:
     """List Oddjob's own deterministic product fingerprint rules and the ruleset revision.
     Each rule: id, product, vendor, tier (strong/weak), matchers and version extractors.
@@ -478,7 +488,7 @@ async def list_fingerprint_rules() -> Any:
     return await _req("GET", "/api/software/fingerprints")
 
 
-@tool(agent_equivalent="software_exposure")
+@tool(title="Rank software exposure", agent_equivalent="software_exposure")
 async def software_exposure(project: str, min_priority: int = 0, include_noise: bool = False,
                             search: str = "", limit: int = 50) -> Any:
     """What to look at first: software grouped by product+version across hosts, ranked 0-100.
@@ -498,7 +508,7 @@ async def software_exposure(project: str, min_priority: int = 0, include_noise: 
         "limit": max(1, min(int(limit), 500))})
 
 
-@tool(writes=True, agent_equivalent="run_fingerprints")
+@tool(title="Run fingerprint rules", writes=True, agent_equivalent="run_fingerprints")
 async def run_fingerprints(project: str, dry_run: bool = True, limit: int = 2000) -> Any:
     """Evaluate the fingerprint rules over a project's stored web exchanges; sends no traffic.
     dry_run=True (default) returns matches with rule ids and snippets and writes nothing.
@@ -509,7 +519,8 @@ async def run_fingerprints(project: str, dry_run: bool = True, limit: int = 2000
         "project": project, "dry_run": str(bool(dry_run)).lower(), "limit": limit})
 
 
-@tool(writes=True, agent_equivalent="update_software_intel")
+@tool(title="Update software research",
+      writes=True, agent_equivalent="update_software_intel")
 async def update_software_intel(software_id: int, revision: int,
                                 deployment_id: str, change: IntelChange) -> Any:
     """Apply one typed Intel change: file, link, template, or independent confidence.
@@ -523,7 +534,7 @@ async def update_software_intel(software_id: int, revision: int,
 
 
 # ===================================================================== pocs
-@tool(agent_equivalent="list_pocs")
+@tool(title="List proofs of concept", agent_equivalent="list_pocs")
 async def list_pocs(project: str | None = None, host: str | None = None,
                     status: str | None = None, limit: int = 200, offset: int = 0) -> Any:
     """Proof-of-concept records: what was actually demonstrated.
@@ -543,7 +554,9 @@ async def list_pocs(project: str | None = None, host: str | None = None,
                  limit, max(0, offset))
 
 
-@tool(writes=True, agent_equivalent=None)
+@tool(title="Add proof of concept",
+      summary="Records a proof of concept against a host.",
+      writes=True, agent_equivalent=None)
 async def create_poc(project: str, host: str, title: str,
                      status: str = "unconfirmed", path: str | None = None,
                      exit_code: int | None = None,
@@ -579,7 +592,9 @@ async def create_poc(project: str, host: str, title: str,
                             "template": template, "vuln_id": vuln_id})
 
 
-@tool(writes=True, agent_equivalent=None)
+@tool(title="Edit proof of concept",
+      summary="Changes a proof, or links it to its finding.",
+      writes=True, agent_equivalent=None)
 async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
                    unlink: bool = False, title: str | None = None,
                    path: str | None = None, notes: str | None = None,
@@ -632,7 +647,9 @@ async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
         "exit_code", "verdict", "validated_at", "updated_at")}
 
 
-@tool(writes=True, agent_equivalent=None)
+@tool(title="Run proof template",
+      summary="Records a Nuclei template as a proof and runs it from a Ghost.",
+      writes=True, agent_equivalent=None)
 async def run_poc_template(project: str, host: str, url: str,
                            template_yaml: str, title: str) -> Any:
     """Record a nuclei-template proof against a host and run it from a Ghost.
@@ -685,7 +702,9 @@ async def run_poc_template(project: str, host: str, url: str,
             "note": ran.get("note")}
 
 
-@tool(agent_equivalent=None)
+@tool(title="Check proof of concept",
+      summary="Shows whether a proof reproduced the issue on its last run.",
+      agent_equivalent=None)
 async def poc_status(project: str, poc_id: int) -> Any:
     """Where a proof stands, and what its newest run found.
 
@@ -715,7 +734,7 @@ async def poc_status(project: str, poc_id: int) -> Any:
 # `pack_index` and `pack_read` are the progressive-disclosure pair -- an
 # agent writing one finding should not pull a whole document tree into its
 # context to get to `template.md`.
-@tool(agent_equivalent="pack_index")
+@tool(title="List report types", agent_equivalent="pack_index")
 async def pack_index(project: str | None = None) -> Any:
     """The report types an engagement can write under, and what each requires.
 
@@ -739,7 +758,7 @@ async def pack_index(project: str | None = None) -> Any:
     return {"items": out, "total": len(out)}
 
 
-@tool(agent_equivalent="pack_read")
+@tool(title="Read report type file", agent_equivalent="pack_read")
 async def pack_read(pack_id: int, path: str | None = None,
                     revision: int | None = None) -> Any:
     """One document from a report type by path; the manifest when `path` is
@@ -766,7 +785,7 @@ async def pack_read(pack_id: int, path: str | None = None,
             "available": [d.get("path") for d in detail.get("documents", [])]}
 
 
-@tool(agent_equivalent="reports_list")
+@tool(title="List reports", agent_equivalent="reports_list")
 async def reports_list(project: str | None = None,
                        include_archived: bool = False) -> Any:
     """An engagement's reports: title, revision, author, files, share state, lint.
@@ -777,7 +796,7 @@ async def reports_list(project: str | None = None,
         "project": project, "archived": "true" if include_archived else "false"})
 
 
-@tool(agent_equivalent="report_read")
+@tool(title="Read report", agent_equivalent="report_read")
 async def report_read(report_id: int) -> Any:
     """One report in full: the current revision's markdown, the report type
     and revision it is pinned to, its attachments and the lint findings with
@@ -789,7 +808,7 @@ async def report_read(report_id: int) -> Any:
     return result
 
 
-@tool(agent_equivalent="report_lint")
+@tool(title="Check report for leaks", agent_equivalent="report_lint")
 async def report_lint(report_id: int) -> Any:
     """Run the customer-disclosure lint over a report. Errors block sharing and
     download: internal tool names, internal finding ids, /api paths, private
@@ -797,7 +816,7 @@ async def report_lint(report_id: int) -> Any:
     return await _req("POST", f"/api/reports/{report_id}/lint")
 
 
-@tool(agent_equivalent="report_create", writes=True)
+@tool(title="Create report draft", agent_equivalent="report_create", writes=True)
 async def report_create(project: str, pack_revision_id: int,
                         target_ids: list[int] | None = None,
                         title: str | None = None,
@@ -823,7 +842,7 @@ def _bulk_body(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v is not None}
 
 
-@tool(agent_equivalent="report_bulk_preview", writes=True)
+@tool(title="Preview bulk reports", agent_equivalent="report_bulk_preview", writes=True)
 async def report_bulk_preview(project: str, pack_revision_id: int | None = None,
                               finding_ids: list[int] | None = None,
                               severities: list[str] | None = None,
@@ -844,7 +863,7 @@ async def report_bulk_preview(project: str, pack_revision_id: int | None = None,
                           title=title, markdown=markdown, draft=draft, text=text))
 
 
-@tool(agent_equivalent="report_bulk_create", writes=True)
+@tool(title="Create bulk reports", agent_equivalent="report_bulk_create", writes=True)
 async def report_bulk_create(project: str, pack_revision_id: int | None = None,
                              finding_ids: list[int] | None = None,
                              severities: list[str] | None = None,
@@ -868,13 +887,13 @@ async def report_bulk_create(project: str, pack_revision_id: int | None = None,
                           confirm_count=confirm_count))
 
 
-@tool(agent_equivalent="report_bulk_status")
+@tool(title="Check bulk report progress", agent_equivalent="report_bulk_status")
 async def report_bulk_status(job_id: str) -> Any:
     """Progress of a background batch: reports made so far, failures, and why it stopped."""
     return await _req("GET", f"/api/reports/bulk/{quote(job_id, safe='')}")
 
 
-@tool(agent_equivalent="report_save", writes=True)
+@tool(title="Save report", agent_equivalent="report_save", writes=True)
 async def report_save(report_id: int, expected_revision: int,
                        markdown: str | None = None, title: str | None = None,
                        change_note: str | None = None, target_ids: list[int] | None = None,
@@ -896,7 +915,7 @@ async def report_save(report_id: int, expected_revision: int,
     return await _req("PUT", f"/api/reports/{report_id}", json=body)
 
 
-@tool(agent_equivalent="report_push", writes=True)
+@tool(title="Add written report", agent_equivalent="report_push", writes=True)
 async def report_push(project: str, pack_revision_id: int, title: str, markdown: str,
                       target_ids: list[int], severity: str | None = None) -> Any:
     """Push authored Markdown linked to project targets. This never approves or shares it."""
@@ -905,14 +924,14 @@ async def report_push(project: str, pack_revision_id: int, title: str, markdown:
         "target_ids": target_ids, "severity": severity})
 
 
-@tool(agent_equivalent="pack_create", writes=True)
+@tool(title="Create report type", agent_equivalent="pack_create", writes=True)
 async def pack_create(project: str, name: str, documents: list[dict] | None = None) -> Any:
     """Create a project-specific report type with an optional text file tree."""
     return await _req("POST", "/api/reports/packs", params={"project": project},
                       json={"name": name, "documents": documents or []})
 
 
-@tool(agent_equivalent="pack_edit", writes=True)
+@tool(title="Edit report type", agent_equivalent="pack_edit", writes=True)
 async def pack_edit(pack_id: int, expected_revision: int, documents: list[dict],
                     note: str | None = None) -> Any:
     """Replace a type's complete file tree at an expected version. Omitted files are removed."""
@@ -925,13 +944,13 @@ async def pack_edit(pack_id: int, expected_revision: int, documents: list[dict],
         "expected_revision": expected_revision, "note": note})
 
 
-@tool(agent_equivalent="pack_delete", writes=True)
+@tool(title="Delete report type", agent_equivalent="pack_delete", writes=True)
 async def pack_delete(pack_id: int) -> Any:
     """Delete an unused type. A report's current or historical pin protects it."""
     return await _req("DELETE", f"/api/reports/packs/{pack_id}")
 
 
-@tool(agent_equivalent="report_attach", writes=True)
+@tool(title="Attach file to report", agent_equivalent="report_attach", writes=True)
 async def report_attach(report_id: int, expected_revision: int, filename: str,
                          kind: str = "attachment", content_text: str | None = None,
                         content_base64: str | None = None,
@@ -979,7 +998,7 @@ async def report_attach(report_id: int, expected_revision: int, filename: str,
     return r.json()
 
 
-@tool(agent_equivalent="reports_guide")
+@tool(title="Read report writing guide", agent_equivalent="reports_guide")
 async def reports_guide() -> Any:
     """The report-authoring skill: how these reports are written. Read before
     writing one from scratch."""
@@ -987,7 +1006,7 @@ async def reports_guide() -> Any:
 
 
 # ================================================================== activity
-@tool(agent_equivalent="list_actions")
+@tool(title="List requested probes", agent_equivalent="list_actions")
 async def list_actions(project: str | None = None, limit: int = 100, offset: int = 0) -> Any:
     """What has been DONE on an engagement, newest first.
 
@@ -1172,7 +1191,7 @@ async def _req(method: str, path: str, *, params: dict | None = None,
     return for_model(r.json())
 
 
-@tool(agent_equivalent="intel_ls")
+@tool(title="List intel files", agent_equivalent="intel_ls")
 async def intel_ls(path: str = "/targets", cursor: str | None = None, limit: int = 20,
                    project: str | None = None, file_id: int | None = None) -> dict:
     """List immediate children of a virtual intel directory, with a short README
@@ -1185,7 +1204,7 @@ async def intel_ls(path: str = "/targets", cursor: str | None = None, limit: int
         "project": project, "path": path, "cursor": cursor, "limit": limit, "file_id": file_id})
 
 
-@tool(agent_equivalent="intel_find")
+@tool(title="Find intel files", agent_equivalent="intel_find")
 async def intel_find(path: str = "/targets", name: str | None = None,
                      path_glob: str | None = None, cursor: str | None = None,
                      limit: int = 20, project: str | None = None) -> dict:
@@ -1196,7 +1215,7 @@ async def intel_find(path: str = "/targets", name: str | None = None,
         "path": path, "name": name, "path_glob": path_glob, "cursor": cursor, "limit": limit})
 
 
-@tool(agent_equivalent="intel_grep")
+@tool(title="Search intel text", agent_equivalent="intel_grep")
 async def intel_grep(pattern: str, path: str = "/targets", mode: str = "fixed",
                      ignore_case: bool = False, files_only: bool = False,
                      context: int = 0, glob: str | None = None, cursor: str | None = None,
@@ -1212,7 +1231,7 @@ async def intel_grep(pattern: str, path: str = "/targets", mode: str = "fixed",
         "limit": limit})
 
 
-@tool(agent_equivalent="intel_read")
+@tool(title="Read intel file", agent_equivalent="intel_read")
 async def intel_read(path: str | None = None, file_id: int | None = None,
                      start_line: int = 1, line_count: int = 100, revision: int | None = None,
                      char_offset: int = 0, project: str | None = None) -> dict:
@@ -1225,7 +1244,8 @@ async def intel_read(path: str | None = None, file_id: int | None = None,
         "line_count": line_count, "revision": revision, "char_offset": char_offset})
 
 
-@tool(agent_equivalent="intel_change", writes=True, destructive=True, guidance=TARGET_INTEL_GUIDE)
+@tool(title="Edit target intel",
+      agent_equivalent="intel_change", writes=True, destructive=True, guidance=TARGET_INTEL_GUIDE)
 async def intel_change(project: str, target_id: int, changes: list[dict],
                        reason: str = "") -> dict:
     """Curate one target's shared intel in an atomic, version-checked batch. Project
@@ -1293,7 +1313,8 @@ def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
 # ----------------------------------------------------------- agentic testing
 # No tool here approves or denies anything, and none switches auto-approval on:
 # an MCP client is a model, and a model must not approve what a model does.
-@tool()
+@tool(title="List agentic sessions",
+      summary="Shows the hosts that Oddjob's agent is testing or waiting to test.")
 async def list_agentic_sessions(project: str | None = None, limit: int = 200) -> Any:
     """Agentic testing sessions: Oddjob's own agent testing one host through a
     Ghost. Status `proposed` is waiting for a person to approve its start;
@@ -1306,7 +1327,8 @@ async def list_agentic_sessions(project: str | None = None, limit: int = 200) ->
                       params={"project": project, "limit": limit})
 
 
-@tool()
+@tool(title="Get agentic session",
+      summary="Shows one session's report and the approvals it asked for.")
 async def get_agentic_session(project: str, session_id: int) -> Any:
     """One agentic session: its report, and every approval it asked for with
     who or what decided each, and `journal`: every state it has been in."""
@@ -1314,7 +1336,8 @@ async def get_agentic_session(project: str, session_id: int) -> Any:
                       params={"project": project})
 
 
-@tool()
+@tool(title="List waiting approvals",
+      summary="Shows the actions that wait for a person to approve or deny.")
 async def list_waiting_approvals(project: str | None = None, limit: int = 200) -> Any:
     """What is waiting for a person to approve or deny, oldest first. Read
     only: a person decides in the UI (AI, Waiting Approvals) or with their own
@@ -1323,7 +1346,9 @@ async def list_waiting_approvals(project: str | None = None, limit: int = 200) -
                       params={"project": project, "limit": limit})
 
 
-@tool(writes=True)
+@tool(title="Request agentic session",
+      summary="Asks to have Oddjob's agent test one scanned host.",
+      writes=True)
 async def start_agentic_session(project: str, host: str) -> Any:
     """Ask for an agentic testing session on one host whose scans have
     finished. Agentic testing must be on for the project. It waits for
@@ -1332,7 +1357,9 @@ async def start_agentic_session(project: str, host: str) -> Any:
                       params={"project": project}, json={"host": host})
 
 
-@tool(writes=True, destructive=True)
+@tool(title="Stop agentic session",
+      summary="Ends a session and cancels its queued tasks.",
+      writes=True, destructive=True)
 async def stop_agentic_session(project: str, session_id: int) -> Any:
     """Stop a session: it runs no further tools and its queued tasks are
     cancelled."""
@@ -1340,7 +1367,9 @@ async def stop_agentic_session(project: str, session_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True)
+@tool(title="Switch agentic testing",
+      summary="Turns automatic agent testing on or off for a project.",
+      writes=True)
 async def set_agentic_testing(project: str, enabled: bool) -> Any:
     """Turn the agentic testing standing order on or off (project admin).
     Turning it on here also turns auto-approval OFF, so every session waits
@@ -1356,7 +1385,7 @@ async def set_agentic_testing(project: str, enabled: bool) -> Any:
 
 
 # ------------------------------------------------------------------- projects
-@tool(agent_equivalent="list_projects")
+@tool(title="List projects", agent_equivalent="list_projects")
 async def list_projects() -> Any:
     """List engagements you have access to, with target/vuln counts."""
     return _rows(await _req("GET", "/api/projects"),
@@ -1364,7 +1393,7 @@ async def list_projects() -> Any:
                   "total_services", "total_vulns", "total_pocs"), 200)
 
 
-@tool(writes=True, agent_equivalent="create_project")
+@tool(title="Create project", writes=True, agent_equivalent="create_project")
 async def create_project(code: str, name: str, client: str | None = None,
                          description: str | None = None,
                          scope: list[str] | None = None) -> Any:
@@ -1384,7 +1413,7 @@ async def create_project(code: str, name: str, client: str | None = None,
 
 
 # ---------------------------------------------------------------------- scope
-@tool(agent_equivalent="list_scope")
+@tool(title="List scope", agent_equivalent="list_scope")
 async def list_scope(project: str) -> Any:
     """The scope entries for an engagement — what may be touched, and what may not.
 
@@ -1400,7 +1429,7 @@ async def list_scope(project: str) -> Any:
                   "country", "notes"), 2000)
 
 
-@tool(writes=True, agent_equivalent="add_scope")
+@tool(title="Add scope entries", writes=True, agent_equivalent="add_scope")
 async def add_scope(project: str, lines: list[str],
                     included: bool = True,
                     include_subdomains: bool = False,
@@ -1427,7 +1456,7 @@ async def add_scope(project: str, lines: list[str],
                             "countries": countries or []})
 
 
-@tool(agent_equivalent="scope_violations")
+@tool(title="Find out-of-scope targets", agent_equivalent="scope_violations")
 async def scope_violations(project: str) -> Any:
     """Targets currently recorded that the project's scope would refuse.
 
@@ -1441,7 +1470,7 @@ async def scope_violations(project: str) -> Any:
 
 
 # -------------------------------------------------------------------- targets
-@tool(agent_equivalent="list_targets")
+@tool(title="List targets", agent_equivalent="list_targets")
 async def list_targets(project: str | None = None, search: str | None = None,
                        hacked: bool | None = None, alive: bool | None = None,
                        color: str | None = None,
@@ -1465,7 +1494,7 @@ async def list_targets(project: str | None = None, search: str | None = None,
                   "total_pocs", "total_ports"), limit, max(0, offset))
 
 
-@tool(agent_equivalent="get_host")
+@tool(title="Get host details", agent_equivalent="get_host")
 async def get_target(project: str, host: str) -> Any:
     """Everything known about one target: detail, ports, services, vulns, PoCs, implants.
 
@@ -1528,7 +1557,7 @@ async def get_target(project: str, host: str) -> Any:
     }
 
 
-@tool(agent_equivalent="target_dossier")
+@tool(title="Read host dossier", agent_equivalent="target_dossier")
 async def target_dossier(project: str, host: str, max_chars: int = 12000) -> Any:
     """Everything recorded about one host in one size-bounded text: log book,
     findings with triage and proof results, services, scan tasks, working
@@ -1541,7 +1570,7 @@ async def target_dossier(project: str, host: str, max_chars: int = 12000) -> Any
                       params={"max_chars": max(500, min(max_chars, 24000))})
 
 
-@tool(agent_equivalent="add_target", writes=True)
+@tool(title="Add target", agent_equivalent="add_target", writes=True)
 async def add_target(project: str, host: str, ip_address: str | None = None,
                      kind: str = "host", provider: str | None = None,
                      notes: str | None = None) -> Any:
@@ -1564,7 +1593,7 @@ async def add_target(project: str, host: str, ip_address: str | None = None,
                             "provider": provider, "notes": notes})
 
 
-@tool(writes=True, agent_equivalent="set_target_flags")
+@tool(title="Update target status", writes=True, agent_equivalent="set_target_flags")
 async def set_target_flags(project: str, host: str,
                            hacked: bool | None = None,
                            alive: bool | None = None,
@@ -1645,7 +1674,7 @@ async def _waf_brief(project: str, host: str, target: dict) -> dict:
                                   "list_waf_observations.")}}
 
 
-@tool(agent_equivalent="get_waf_observations")
+@tool(title="List WAF observations", agent_equivalent="get_waf_observations")
 async def list_waf_observations(project: str, host: str,
                                 endpoint: str | None = None,
                                 product: str | None = None,
@@ -1706,7 +1735,7 @@ async def list_waf_observations(project: str, host: str,
     return _rows(page, _WAF_ROW, max(1, min(int(limit or 50), 200)))
 
 
-@tool(writes=True, agent_equivalent="add_waf_observation")
+@tool(title="Add WAF observation", writes=True, agent_equivalent="add_waf_observation")
 async def add_waf_observation(project: str, host: str, endpoint: str,
                               product: str | None = None,
                               observed_result: Literal["reachable", "partial",
@@ -1751,7 +1780,7 @@ async def add_waf_observation(project: str, host: str, endpoint: str,
     return out
 
 
-@tool(writes=True, agent_equivalent="edit_waf_observation")
+@tool(title="Edit WAF observation", writes=True, agent_equivalent="edit_waf_observation")
 async def edit_waf_observation(project: str, host: str, observation_id: int,
                                endpoint: str | None = None,
                                product: str | None = None,
@@ -1801,7 +1830,7 @@ async def edit_waf_observation(project: str, host: str, observation_id: int,
                       json=body)
 
 
-@tool(writes=True, destructive=True,
+@tool(title="Delete WAF observation", writes=True, destructive=True,
       agent_equivalent="delete_waf_observation")
 async def delete_waf_observation(project: str, host: str,
                                  observation_id: int) -> Any:
@@ -1818,7 +1847,7 @@ async def delete_waf_observation(project: str, host: str,
         f"/api/targets/{project}/{host}/waf-observations/{int(observation_id)}")
 
 
-@tool(agent_equivalent="rank_targets")
+@tool(title="Rank targets", agent_equivalent="rank_targets")
 async def rank_targets(project: str, kind: str = "all", limit: int = 25,
                        offset: int = 0) -> Any:
     """Which targets to hit first: the project's hosts ranked by value.
@@ -1841,7 +1870,7 @@ async def rank_targets(project: str, kind: str = "all", limit: int = 25,
                               "limit": limit, "offset": offset})
 
 
-@tool(agent_equivalent="find_by_technology")
+@tool(title="Find hosts by technology", agent_equivalent="find_by_technology")
 async def find_by_technology(technology: str, project: str | None = None,
                              limit: int = 50) -> Any:
     """Hosts running a given technology — php, wordpress, nginx, jboss.
@@ -1886,7 +1915,7 @@ async def find_by_technology(technology: str, project: str | None = None,
 
 
 # ------------------------------------------------------------------- skills
-@tool(agent_equivalent="list_skills")
+@tool(title="List skills", agent_equivalent="list_skills")
 async def list_skills(query: str = "", host: str | None = None,
                       project: str | None = None) -> Any:
     """Attack-technique playbooks the operator ships: identify → exploit →
@@ -1928,7 +1957,7 @@ async def list_skills(query: str = "", host: str | None = None,
                     "nothing recorded for this host matched a technique trigger"}
 
 
-@tool(agent_equivalent="get_skill")
+@tool(title="Read skill", agent_equivalent="get_skill")
 async def get_skill(slug: str, file: str | None = None) -> Any:
     """One technique playbook in full, by slug (from list_skills): the
     payloads, the verify step and the RoE tier. `file` reads one of the
@@ -1937,7 +1966,7 @@ async def get_skill(slug: str, file: str | None = None) -> Any:
                       params={"via": "mcp", "file": file})
 
 
-@tool(agent_equivalent="run_skill", writes=True)
+@tool(title="Run skill", agent_equivalent="run_skill", writes=True)
 async def run_skill(slug: str, host: str, ghosts: str = "",
                     confirm: bool = False, project: str | None = None) -> Any:
     """Run a skill on the project's ghosts: queues its Ghost tasks for `host`
@@ -1949,7 +1978,7 @@ async def run_skill(slug: str, host: str, ghosts: str = "",
                       json={"host": host, "ghosts": ghosts, "confirm": confirm})
 
 
-@tool(agent_equivalent="plan_campaign")
+@tool(title="Plan campaign", agent_equivalent="plan_campaign")
 async def plan_campaign(limit: int = 10, kind: str = "all",
                         project: str | None = None) -> Any:
     """A DRY-RUN campaign plan for this engagement: the highest-value hosts,
@@ -1961,7 +1990,7 @@ async def plan_campaign(limit: int = 10, kind: str = "all",
                       params={"project": project, "limit": limit, "kind": kind})
 
 
-@tool(agent_equivalent="fanout_campaign")
+@tool(title="Split campaign into groups", agent_equivalent="fanout_campaign")
 async def fanout_campaign(limit: int = 10, kind: str = "all", workers: int = 0,
                           project: str | None = None) -> Any:
     """Split the campaign plan into DISJOINT host shards for parallel
@@ -1974,7 +2003,7 @@ async def fanout_campaign(limit: int = 10, kind: str = "all", workers: int = 0,
     return await _req("GET", "/api/campaign/fanout", params=params)
 
 
-@tool(agent_equivalent="run_campaign")
+@tool(title="Run campaign", agent_equivalent="run_campaign")
 async def run_campaign(limit: int = 10, kind: str = "all", confirm: bool = False,
                        project: str | None = None) -> Any:
     """Run the campaign plan. confirm=false (default) queues nothing and
@@ -1987,7 +2016,7 @@ async def run_campaign(limit: int = 10, kind: str = "all", confirm: bool = False
                               "confirm": confirm})
 
 
-@tool(agent_equivalent="confirm_campaign")
+@tool(title="Approve campaign tasks", agent_equivalent="confirm_campaign")
 async def confirm_campaign(approvals: list | None = None, limit: int = 10,
                            kind: str = "all",
                            project: str | None = None) -> Any:
@@ -2003,7 +2032,7 @@ async def confirm_campaign(approvals: list | None = None, limit: int = 10,
                       json={"approvals": approvals or []})
 
 
-@tool(agent_equivalent="read_facts")
+@tool(title="Read working memory", agent_equivalent="read_facts")
 async def read_facts(subject: str = "", kind: str = "",
                      project: str | None = None) -> Any:
     """This engagement's WORKING MEMORY: what has been observed, tried and
@@ -2015,7 +2044,7 @@ async def read_facts(subject: str = "", kind: str = "",
                               "kind": kind or None})
 
 
-@tool(agent_equivalent="record_fact")
+@tool(title="Save to working memory", agent_equivalent="record_fact")
 async def record_fact(subject: str, body: str, kind: str = "fact",
                       project: str | None = None) -> Any:
     """Write to this engagement's WORKING MEMORY so a later worker — or a later
@@ -2027,7 +2056,7 @@ async def record_fact(subject: str, body: str, kind: str = "fact",
 
 
 # --------------------------------------------------------- ports and services
-@tool(agent_equivalent="list_ports")
+@tool(title="List open ports", agent_equivalent="list_ports")
 async def list_ports(project: str | None = None, host: str | None = None,
                      search: str | None = None, limit: int = 200, offset: int = 0) -> Any:
     """Open ports only — the state is pinned server-side, not passed in.
@@ -2048,7 +2077,7 @@ async def list_ports(project: str | None = None, host: str | None = None,
                  max(0, offset))
 
 
-@tool(agent_equivalent="list_services")
+@tool(title="List services", agent_equivalent="list_services")
 async def list_services(project: str | None = None, host: str | None = None,
                         search: str | None = None, limit: int = 200, offset: int = 0) -> Any:
     """Services in any state (open, closed, filtered).
@@ -2062,7 +2091,7 @@ async def list_services(project: str | None = None, host: str | None = None,
                   "project_code"), limit, max(0, offset))
 
 
-@tool(agent_equivalent="port_summary")
+@tool(title="Count open ports", agent_equivalent="port_summary")
 async def port_summary(project: str | None = None, top: int = 20,
                        protocol: str | None = None) -> Any:
     """How many services on each port, counted across the WHOLE project.
@@ -2123,7 +2152,7 @@ _VULN_ROW = ("id", "host", "title", "severity", "status", "triage", "port",
              "created_at", "last_seen_at")
 
 
-@tool(agent_equivalent="list_findings")
+@tool(title="List findings", agent_equivalent="list_findings")
 async def list_vulns(project: str | None = None, host: str | None = None,
                      severity: str | None = None, search: str | None = None,
                      triage: str | None = None, title: str | None = None,
@@ -2156,7 +2185,8 @@ async def list_vulns(project: str | None = None, host: str | None = None,
                  _VULN_ROW, limit, max(0, offset))
 
 
-@tool(agent_equivalent="validate_finding_secret", writes=True)
+@tool(title="Check whether secret is live",
+      agent_equivalent="validate_finding_secret", writes=True)
 async def validate_finding_secret(vuln_id: int) -> Any:
     """Ask a project Ghost to check whether one secret finding's key is live.
 
@@ -2178,7 +2208,7 @@ async def validate_finding_secret(vuln_id: int) -> Any:
                       json={"confirm": False})
 
 
-@tool(agent_equivalent="get_finding")
+@tool(title="Get finding", agent_equivalent="get_finding")
 async def get_vuln(vuln_id: int, max_occurrences: int = 200) -> Any:
     """One finding in full: description (the scanner's evidence, e.g. NSE
     output), remediation, triage, lifecycle, proof state, and every other
@@ -2204,7 +2234,7 @@ async def get_vuln(vuln_id: int, max_occurrences: int = 200) -> Any:
     return d
 
 
-@tool(agent_equivalent="triage_findings", writes=True)
+@tool(title="Triage findings", agent_equivalent="triage_findings", writes=True)
 async def triage_vulns(ids: list[int], triage: str,
                        note: str | None = None) -> Any:
     """Record a verdict on one or more findings. Needs `user` on each.
@@ -2229,7 +2259,7 @@ async def triage_vulns(ids: list[int], triage: str,
                       json={"ids": clean, "triage": triage, "note": note})
 
 
-@tool(agent_equivalent="set_finding_severity", writes=True)
+@tool(title="Set finding severity", agent_equivalent="set_finding_severity", writes=True)
 async def set_vuln_severity(vuln_id: int, severity: str,
                             reason: str | None = None) -> Any:
     """Move a finding's severity off what the scanner reported. Needs `user`.
@@ -2245,7 +2275,8 @@ async def set_vuln_severity(vuln_id: int, severity: str,
                       json={"severity": severity, "reason": reason})
 
 
-@tool(agent_equivalent="add_finding", writes=True, guidance=FINDING_OR_INTEL)
+@tool(title="Add finding",
+      agent_equivalent="add_finding", writes=True, guidance=FINDING_OR_INTEL)
 async def add_finding(project: str, host: str, title: str,
                       severity: str = "info", description: str | None = None,
                       remediation: str | None = None,
@@ -2268,7 +2299,7 @@ async def add_finding(project: str, host: str, title: str,
                             "cvss_suggested": True})
 
 
-@tool(agent_equivalent="edit_finding", writes=True)
+@tool(title="Edit finding", agent_equivalent="edit_finding", writes=True)
 async def edit_finding(finding_id: int, title: str | None = None,
                        description: str | None = None,
                        remediation: str | None = None,
@@ -2297,7 +2328,7 @@ async def edit_finding(finding_id: int, title: str | None = None,
     return await _req("PATCH", f"/api/vulns/{int(finding_id)}", json=body)
 
 
-@tool(agent_equivalent="edit_service", writes=True)
+@tool(title="Edit service", agent_equivalent="edit_service", writes=True)
 async def edit_service(service_id: int, name: str | None = None,
                        product: str | None = None, version: str | None = None,
                        banner: str | None = None, state: str | None = None,
@@ -2314,7 +2345,7 @@ async def edit_service(service_id: int, name: str | None = None,
     return await _req("PATCH", f"/api/services/{int(service_id)}", json=body)
 
 
-@tool(agent_equivalent="add_service", writes=True)
+@tool(title="Add service", agent_equivalent="add_service", writes=True)
 async def add_service(project: str, host: str, port: int, product: str,
                       proto: str = "tcp", version: str | None = None,
                       name: str | None = None,
@@ -2355,7 +2386,7 @@ async def add_service(project: str, host: str, port: int, product: str,
                       json=body)
 
 
-@tool(agent_equivalent="add_secret_finding", writes=True)
+@tool(title="Add secret finding", agent_equivalent="add_secret_finding", writes=True)
 async def add_secret_finding(project: str, host: str, title: str, secret: str,
                              severity: str = "info", description: str | None = None,
                              detector: str | None = None) -> Any:
@@ -2373,7 +2404,7 @@ async def add_secret_finding(project: str, host: str, title: str, secret: str,
                             "detector": detector})
 
 
-@tool(agent_equivalent="search_web_assets")
+@tool(title="Search web asset contents", agent_equivalent="search_web_assets")
 async def search_web_assets(project: str | None = None,
                             query: str | None = None,
                             mode: str = "secrets",
@@ -2400,7 +2431,7 @@ async def search_web_assets(project: str | None = None,
                               "mode": mode, "limit": limit})
 
 
-@tool(agent_equivalent="list_web_assets")
+@tool(title="List web assets", agent_equivalent="list_web_assets")
 async def list_web_assets(project: str | None = None,
                           contains: str | None = None,
                           third_party: bool | None = None,
@@ -2422,7 +2453,7 @@ async def list_web_assets(project: str | None = None,
                   "third_party", "bytes", "seen_on", "fetched"), limit)
 
 
-@tool(agent_equivalent="get_web_asset")
+@tool(title="Read web asset", agent_equivalent="get_web_asset")
 async def get_web_asset(asset_id: int) -> Any:
     """One static file, with its contents.
 
@@ -2435,7 +2466,7 @@ async def get_web_asset(asset_id: int) -> Any:
     return await _req("GET", f"/api/web/assets/{asset_id}")
 
 
-@tool(agent_equivalent="get_web_packet")
+@tool(title="Read web exchange", agent_equivalent="get_web_packet")
 async def get_web_packet(web_id: int) -> Any:
     """The raw request and response recorded for one URL.
 
@@ -2447,7 +2478,7 @@ async def get_web_packet(web_id: int) -> Any:
     return await _req("GET", f"/api/web/{web_id}/packet")
 
 
-@tool(agent_equivalent="get_web_headers")
+@tool(title="Read web headers", agent_equivalent="get_web_headers")
 async def get_web_headers(web_id: int) -> Any:
     """The parsed request and response headers of one captured exchange.
 
@@ -2460,7 +2491,7 @@ async def get_web_headers(web_id: int) -> Any:
     return await _req("GET", f"/api/web/{web_id}/headers")
 
 
-@tool(agent_equivalent="search_web_headers")
+@tool(title="Search response headers", agent_equivalent="search_web_headers")
 async def search_web_headers(project: str | None = None,
                              name: str | None = None,
                              value: str | None = None,
@@ -2488,7 +2519,7 @@ async def search_web_headers(project: str | None = None,
                               "offset": offset})
 
 
-@tool(agent_equivalent="scan_coverage")
+@tool(title="Show scan coverage", agent_equivalent="scan_coverage")
 async def scan_coverage(project: str | None = None,
                         technique: str = "version") -> Any:
     """Which hosts still owe a port-scan technique, and on which ports.
@@ -2501,7 +2532,7 @@ async def scan_coverage(project: str | None = None,
                       params={"project": project, "technique": technique})
 
 
-@tool(agent_equivalent="list_web_addresses")
+@tool(title="List web pages", agent_equivalent="list_web_addresses")
 async def list_web_addresses(project: str | None = None, host: str | None = None,
                              search: str | None = None,
                              status_code: int | None = None,
@@ -2534,7 +2565,7 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
                  limit, max(0, offset))
 
 
-@tool(agent_equivalent="list_web_urls")
+@tool(title="List URLs", agent_equivalent="list_web_urls")
 async def list_web_urls(project: str | None = None, host: str | None = None,
                         search: str | None = None,
                         has_params: bool | None = None,
@@ -2580,7 +2611,7 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
                  fields, limit, max(0, offset))
 
 
-@tool(writes=True, agent_equivalent="mark_login_page")
+@tool(title="Mark login page", writes=True, agent_equivalent="mark_login_page")
 async def mark_login_page(project: str, url: str, is_login: bool = True) -> Any:
     """Flag a URL as a login page for the Login Forms view, or clear it.
 
@@ -2596,7 +2627,7 @@ async def mark_login_page(project: str, url: str, is_login: bool = True) -> Any:
                       json={"url": url, "is_login": is_login})
 
 
-@tool(agent_equivalent="list_credentials")
+@tool(title="List credentials", agent_equivalent="list_credentials")
 async def list_credentials(project: str | None = None, search: str | None = None,
                            limit: int = 100, offset: int = 0) -> Any:
     """Captured credentials — usernames and metadata only.
@@ -2639,7 +2670,7 @@ async def list_credentials(project: str | None = None, search: str | None = None
 
 
 # --------------------------------------------------------------------- bulk
-@tool(writes=True, agent_equivalent="bulk_import")
+@tool(title="Bulk import records", writes=True, agent_equivalent="bulk_import")
 async def bulk_import(project: str,
                       targets: list[dict] | None = None,
                       services: list[dict] | None = None,
@@ -2668,13 +2699,13 @@ async def bulk_import(project: str,
     })
 
 
-@tool(agent_equivalent="import_formats")
+@tool(title="List import formats", agent_equivalent="import_formats")
 async def import_formats() -> Any:
     """Which scanner and C2 formats `import_report` accepts."""
     return await _req("GET", "/api/scans/formats")
 
 
-@tool(writes=True, agent_equivalent="import_report")
+@tool(title="Import scan report", writes=True, agent_equivalent="import_report")
 async def import_report(project: str, content: str, format: str = "auto",
                         mode: str = "strict", decisions: dict | None = None) -> Any:
     """Import a report from any supported tool into a project.
@@ -2706,7 +2737,7 @@ async def import_report(project: str, content: str, format: str = "auto",
                             "mode": mode, "decisions": decisions or {}})
 
 
-@tool(writes=True, agent_equivalent="import_nmap")
+@tool(title="Import Nmap scan", writes=True, agent_equivalent="import_nmap")
 async def import_nmap(project: str, xml: str) -> Any:
     """Import an `nmap -oX` report into a project.
 
@@ -2724,7 +2755,7 @@ async def import_nmap(project: str, xml: str) -> Any:
 
 
 # ------------------------------------------------------------------ timeline
-@tool(agent_equivalent="host_timeline")
+@tool(title="Show host timeline", agent_equivalent="host_timeline")
 async def target_timeline(project: str, host: str, kind: str | None = None,
                           limit: int = 100, offset: int = 0) -> Any:
     """What was found and done to one target, newest first.
@@ -2741,7 +2772,7 @@ async def target_timeline(project: str, host: str, kind: str | None = None,
                  max(0, offset))
 
 
-@tool(agent_equivalent="project_timeline")
+@tool(title="Show project timeline", agent_equivalent="project_timeline")
 async def project_timeline(project: str, kinds: str | None = None, q: str | None = None,
                            limit: int = 100, offset: int = 0,
                            since: str | None = None, until: str | None = None) -> Any:
@@ -2769,7 +2800,7 @@ async def project_timeline(project: str, kinds: str | None = None, q: str | None
                  max(0, offset))
 
 
-@tool(agent_equivalent="add_note", writes=True)
+@tool(title="Add host note", agent_equivalent="add_note", writes=True)
 async def add_target_note(project: str, host: str, text: str) -> Any:
     """Add a note to a target's timeline.
 
@@ -2783,7 +2814,7 @@ async def add_target_note(project: str, host: str, text: str) -> Any:
                             "detail": text.strip() if len(lines) > 1 else None})
 
 
-@tool(agent_equivalent="add_logbook_entry", writes=True)
+@tool(title="Add log book entry", agent_equivalent="add_logbook_entry", writes=True)
 async def add_logbook_entry(project: str, host: str, action: str, outcome: str,
                             detail: str | None = None, technique: str | None = None,
                             tags: list[str] | None = None, port: int | None = None,
@@ -2818,7 +2849,7 @@ _LOGBOOK_ROW = ("id", "host", "outcome", "action", "technique", "created_at",
                 "vuln_id", "poc_id")
 
 
-@tool(agent_equivalent="list_logbook")
+@tool(title="List log book entries", agent_equivalent="list_logbook")
 async def list_logbook(project: str, host: str | None = None, outcome: str | None = None,
                        technique: str | None = None, q: str | None = None,
                        limit: int = 50, offset: int = 0,
@@ -2851,7 +2882,7 @@ async def list_logbook(project: str, host: str | None = None, outcome: str | Non
     return out
 
 
-@tool(agent_equivalent="logbook_check")
+@tool(title="Check earlier attempts", agent_equivalent="logbook_check")
 async def logbook_check(project: str, host: str, technique: str | None = None,
                         q: str | None = None) -> Any:
     """Have we tried this? Prior attempts against `host` matching a technique.
@@ -2866,7 +2897,7 @@ async def logbook_check(project: str, host: str, technique: str | None = None,
                       params={"technique": technique, "q": q})
 
 
-@tool(agent_equivalent="list_tags")
+@tool(title="List tags", agent_equivalent="list_tags")
 async def list_tags(project: str, type: str = "", q: str = "") -> Any:
     """Every free-text tag used in this engagement, with how many targets,
     findings (vulns) and services carry each. `type` narrows to one kind;
@@ -2876,7 +2907,7 @@ async def list_tags(project: str, type: str = "", q: str = "") -> Any:
                               "q": q or None})
 
 
-@tool(agent_equivalent="tagged_items")
+@tool(title="List tagged items", agent_equivalent="tagged_items")
 async def tagged_items(project: str, tag: str, type: str = "",
                        limit: int = 500) -> Any:
     """Everything carrying one tag -- targets, findings (vulns) and services,
@@ -2890,7 +2921,7 @@ async def tagged_items(project: str, tag: str, type: str = "",
                               "limit": max(1, min(int(limit or 500), 5000))})
 
 
-@tool(agent_equivalent="tag_items", writes=True)
+@tool(title="Add tags", agent_equivalent="tag_items", writes=True)
 async def tag_items(project: str, type: str, tags: list[str],
                     ids: list[int] | None = None,
                     hosts: list[str] | None = None) -> Any:
@@ -2905,7 +2936,7 @@ async def tag_items(project: str, type: str, tags: list[str],
                             "ids": list(ids or []), "hosts": list(hosts or [])})
 
 
-@tool(agent_equivalent="untag_items", writes=True)
+@tool(title="Remove tags", agent_equivalent="untag_items", writes=True)
 async def untag_items(project: str, type: str, tags: list[str],
                       ids: list[int] | None = None,
                       hosts: list[str] | None = None) -> Any:
@@ -2940,7 +2971,7 @@ async def untag_items(project: str, type: str, tags: list[str],
 # return 401; wrapping them would be offering the model a lever attached to
 # nothing.
 # ----------------------------------------------------------------------------
-@tool(agent_equivalent="list_ghost")
+@tool(title="List Ghosts", agent_equivalent="list_ghost")
 async def list_ghosts(project: str) -> Any:
     """The Ghost agents on an engagement, and what each can actually do.
 
@@ -3059,7 +3090,7 @@ async def list_ghosts(project: str) -> Any:
                     "nothing has been heard for 90 seconds"}
 
 
-@tool(agent_equivalent="ghost_task_kinds")
+@tool(title="List Ghost task types", agent_equivalent="ghost_task_kinds")
 async def ghost_task_kinds() -> Any:
     """The task kinds a Ghost can be given, and which tool each one needs.
 
@@ -3075,7 +3106,7 @@ async def ghost_task_kinds() -> Any:
     return await _req("GET", "/api/ghosts/tools")
 
 
-@tool(agent_equivalent="ghost_routing")
+@tool(title="Show Ghost routing", agent_equivalent="ghost_routing")
 async def ghost_routing(project: str) -> Any:
     """How this engagement hands pooled work out, and how much is waiting.
 
@@ -3086,7 +3117,8 @@ async def ghost_routing(project: str) -> Any:
     return await _req("GET", "/api/ghosts/routing", params={"project": project})
 
 
-@tool()
+@tool(title="Check cloud setup",
+      summary="Shows whether Ghosts can be launched in the cloud, and where.")
 async def cloud_status(project: str, provider: str | None = None) -> Any:
     """Whether Ghosts can be provisioned in the cloud for this engagement,
     and on what. `provider` is aws, digitalocean, gcp or azure; omitted, the
@@ -3106,7 +3138,9 @@ async def cloud_status(project: str, provider: str | None = None) -> Any:
     return await _req("GET", "/api/ghosts/cloud/effective", params=params)
 
 
-@tool(writes=True)
+@tool(title="Set cloud Ghost memory",
+      summary="Sets the memory limit for cloud Ghosts launched later.",
+      writes=True)
 async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None,
                                        provider: str | None = None) -> Any:
     """Set the Go soft memory limit for future cloud Ghost launches.
@@ -3134,7 +3168,8 @@ async def _ghost_in(project: str, agent_id: int) -> dict | None:
     return None
 
 
-@tool()
+@tool(title="List cloud regions",
+      summary="Shows the regions available and the free addresses in each.")
 async def cloud_regions(project: str, provider: str | None = None) -> Any:
     """The regions the cloud account in force can launch in, each with how many
     public addresses are in use and free. Admin on the project. Read it before
@@ -3145,7 +3180,9 @@ async def cloud_regions(project: str, provider: str | None = None) -> Any:
                       params={"project": project, "provider": provider})
 
 
-@tool(writes=True, destructive=True)
+@tool(title="Deploy cloud Ghosts",
+      summary="Launches billable cloud Ghosts and enrolls them.",
+      writes=True, destructive=True)
 async def deploy_cloud_ghosts(project: str, count: int,
                               provider: str | None = None,
                               region: str | None = None) -> Any:
@@ -3163,7 +3200,9 @@ async def deploy_cloud_ghosts(project: str, count: int,
                       json={"count": count, "region": region})
 
 
-@tool(writes=True)
+@tool(title="Change Ghost IP address",
+      summary="Gives a cloud Ghost a new public address.",
+      writes=True)
 async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
     """Give a cloud Ghost a fresh public IP now. Needs `user` on the project.
     Connections through the old address drop. Refused for a Ghost Oddjob did
@@ -3174,7 +3213,9 @@ async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
     return await _req("POST", f"/api/ghosts/cloud/{int(agent_id)}/cycle")
 
 
-@tool(writes=True, destructive=True)
+@tool(title="Set cloud autoscaling",
+      summary="Turns automatic scaling of cloud Ghosts on or off, with limits.",
+      writes=True, destructive=True)
 async def set_cloud_autoscale(project: str, enabled: bool,
                               min_ghosts: int | None = None,
                               max_ghosts: int | None = None,
@@ -3212,7 +3253,7 @@ async def set_cloud_autoscale(project: str, enabled: bool,
               "instance_type": instance_type})
 
 
-@tool(writes=True, agent_equivalent="set_ghost_kind_limit")
+@tool(title="Limit a task type", writes=True, agent_equivalent="set_ghost_kind_limit")
 async def set_ghost_kind_limit(project: str, kind: str,
                                max_per_ghost: int) -> Any:
     """Cap how many tasks of one KIND a single Ghost runs at once.
@@ -3234,7 +3275,7 @@ async def set_ghost_kind_limit(project: str, kind: str,
 QUEUE_PAGE_MAX = 1000
 
 
-@tool(agent_equivalent="ghost_queue")
+@tool(title="Show Ghost queue", agent_equivalent="ghost_queue")
 async def ghost_queue(project: str, limit: int = 100, offset: int = 0) -> Any:
     """Work waiting to start, in the order it will go out.
 
@@ -3280,7 +3321,7 @@ async def ghost_queue(project: str, limit: int = 100, offset: int = 0) -> Any:
     return out
 
 
-@tool(agent_equivalent="list_ghost_tasks")
+@tool(title="List Ghost tasks", agent_equivalent="list_ghost_tasks")
 async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
                            cursor: str | None = None, since: str | None = None,
                            until: str | None = None, time_field: str = "created",
@@ -3341,7 +3382,7 @@ async def ghost_task_summary(project: str, since: str | None = None,
         "time_field": time_field, "kind": kind, "agent_id": agent_id})
 
 
-@tool(agent_equivalent="ghost_task_status")
+@tool(title="Check Ghost task", agent_equivalent="ghost_task_status")
 async def ghost_task_status(project: str, task_id: int) -> Any:
     """How one Ghost task is getting on, and whether its results need a decision.
 
@@ -3410,7 +3451,7 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
     return out
 
 
-@tool(agent_equivalent="task_ghost", writes=True)
+@tool(title="Run Ghost task", agent_equivalent="task_ghost", writes=True)
 async def task_ghost(project: str, kind: str, targets: str = "",
                      agent_id: int | None = None, ports: str | None = None,
                      region: str | None = None,
@@ -3498,7 +3539,7 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     return await _req("POST", path, params={"project": project}, json=body)
 
 
-@tool(agent_equivalent="replay_request", writes=True)
+@tool(title="Send edited HTTP request", agent_equivalent="replay_request", writes=True)
 async def replay_request(project: str, web_id: int | None = None, raw: str = "",
                          url: str | None = None, raw_b64: str | None = None,
                          timeout: float = 20.0, verify_tls: bool = False,
@@ -3597,7 +3638,9 @@ async def _ghost_id(project: str, ghost: int | str) -> int | dict:
 REPLAY_BODY_CAP = 4000
 
 
-@tool(agent_equivalent=None)
+@tool(title="Check sent HTTP request",
+      summary="Shows whether an edited request was sent, and the response.",
+      agent_equivalent=None)
 async def replay_status(project: str, task_id: int,
                         max_body: int = REPLAY_BODY_CAP) -> Any:
     """Whether a replay has been sent yet, and what came back.
@@ -3677,7 +3720,8 @@ def _split_response(text: str, cap: int) -> dict[str, Any]:
             "body_truncated": len(body) > cap}
 
 
-@tool(agent_equivalent="enumerate_ghosts", writes=True)
+@tool(title="Enumerate targets with Ghosts",
+      agent_equivalent="enumerate_ghosts", writes=True)
 async def enumerate_ghosts(project: str, kind: str, hosts: str,
                            agent_id: int | None = None,
                            ports: str | None = None,
@@ -3747,7 +3791,7 @@ async def enumerate_ghosts(project: str, kind: str, hosts: str,
                             "priority": (priority or "normal").strip().lower()})
 
 
-@tool(writes=True, agent_equivalent="set_ghost_task_priority")
+@tool(title="Set task priority", writes=True, agent_equivalent="set_ghost_task_priority")
 async def set_ghost_task_priority(project: str, task_ids: list[int],
                                   priority: str) -> Any:
     """Put QUEUED Ghost tasks in a priority band: critical, high, normal, low.
@@ -3764,7 +3808,7 @@ async def set_ghost_task_priority(project: str, task_ids: list[int],
                             "priority": (priority or "").strip().lower()})
 
 
-@tool(writes=True, agent_equivalent="move_ghost_task")
+@tool(title="Move queued Ghost task", writes=True, agent_equivalent="move_ghost_task")
 async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
     """Move a QUEUED Ghost task: top, up, down or bottom.
 
@@ -3780,7 +3824,7 @@ async def move_ghost_task(project: str, task_id: int, direction: str) -> Any:
                               "direction": (direction or "").strip().lower()})
 
 
-@tool(writes=True, agent_equivalent="unpin_ghost_task")
+@tool(title="Retry Ghost task", writes=True, agent_equivalent="retry_ghost_task")
 async def unpin_ghost_task(project: str, task_id: int) -> Any:
     """Return a QUEUED Ghost task to the project pool, so any Ghost can take it.
 
@@ -3807,7 +3851,7 @@ async def retry_ghost_task(project: str, task_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True, agent_equivalent="retry_ghost_tasks")
+@tool(title="Retry several Ghost tasks", writes=True, agent_equivalent="retry_ghost_tasks")
 async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
                             kind: str = "", agent_id: int | None = None,
                             error_contains: str = "",
@@ -3834,7 +3878,7 @@ async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
                             "limit": max(1, min(int(limit), 5000))})
 
 
-@tool(writes=True, agent_equivalent="set_ghost_parallel")
+@tool(title="Set Ghost task limit", writes=True, agent_equivalent="set_ghost_parallel")
 async def set_ghost_parallel(project: str, agent_id: int, n: int) -> Any:
     """Set how many tasks one Ghost may run at once. Admin on the project.
 
@@ -3849,7 +3893,7 @@ async def set_ghost_parallel(project: str, agent_id: int, n: int) -> Any:
                       json={"parallel_override": int(n)})
 
 
-@tool(writes=True, agent_equivalent="set_ghost_routing")
+@tool(title="Set Ghost routing", writes=True, agent_equivalent="set_ghost_routing")
 async def set_ghost_routing(project: str, max_parallel: int | None = None,
                             mode: str = "") -> Any:
     """Set the engagement's ceiling on tasks per Ghost, and/or its routing mode.
@@ -3871,7 +3915,8 @@ async def set_ghost_routing(project: str, max_parallel: int | None = None,
                       params={"project": project}, json=body)
 
 
-@tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_task")
+@tool(title="Cancel Ghost task",
+      writes=True, destructive=True, agent_equivalent="cancel_ghost_task")
 async def cancel_ghost_task(project: str, task_id: int) -> Any:
     """Cancel a Ghost task: take it out of the queue, or stop it running.
 
@@ -3893,7 +3938,8 @@ async def cancel_ghost_task(project: str, task_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True, destructive=True, agent_equivalent="cancel_ghost_tasks")
+@tool(title="Cancel several Ghost tasks",
+      writes=True, destructive=True, agent_equivalent="cancel_ghost_tasks")
 async def cancel_ghost_tasks(project: str, ids: list[int] | None = None,
                              kind: str = "", agent_id: int | None = None,
                              which: str = "any", all_active: bool = False,
@@ -3919,7 +3965,7 @@ async def cancel_ghost_tasks(project: str, ids: list[int] | None = None,
                             "limit": max(1, min(int(limit), 5000))})
 
 
-@tool(writes=True, agent_equivalent="import_ghost_task")
+@tool(title="Import Ghost task output", writes=True, agent_equivalent="import_ghost_task")
 async def import_ghost_task(project: str, agent_id: int, task_id: int,
                             decisions: dict | None = None,
                             mode: str = "strict") -> Any:
@@ -3940,7 +3986,7 @@ async def import_ghost_task(project: str, agent_id: int, task_id: int,
                       json={"decisions": decisions or {}, "mode": mode})
 
 
-@tool(agent_equivalent="enroll_ghost", writes=True)
+@tool(title="Enroll Ghost", agent_equivalent="enroll_ghost", writes=True)
 async def enroll_ghost(project: str, name: str, target_os: str = "linux",
                        connection_mode: str = "callback") -> Any:
     """Create a Ghost agent and return the one-time command to run on the host.
@@ -3968,7 +4014,7 @@ async def enroll_ghost(project: str, name: str, target_os: str = "linux",
                             "connection_mode": connection_mode})
 
 
-@tool(writes=True, destructive=True, agent_equivalent="kill_ghost")
+@tool(title="Stop Ghost", writes=True, destructive=True, agent_equivalent="kill_ghost")
 async def kill_ghost(project: str, agent_id: int) -> Any:
     """Disable a Ghost and fail everything it was carrying. Admin on the project.
 
@@ -3989,7 +4035,8 @@ async def kill_ghost(project: str, agent_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True, destructive=True, agent_equivalent="kill_ghosts")
+@tool(title="Stop several Ghosts",
+      writes=True, destructive=True, agent_equivalent="kill_ghosts")
 async def kill_ghosts(project: str, ids: list[int] | None = None,
                       all: bool = False, include_cloud: bool = False,
                       dry_run: bool = False) -> Any:
@@ -4146,7 +4193,9 @@ def _how_to_route(ep: dict[str, Any], url: str) -> dict[str, str]:
     }
 
 
-@tool(agent_equivalent=None)
+@tool(title="Check Ghost proxy",
+      summary="Shows whether traffic can go through a Ghost, and what blocks it.",
+      agent_equivalent=None)
 async def ghost_proxy_status(project: str, agent_id: int) -> Any:
     """Can HTTP be routed through this Ghost right now, and if not, why not.
 
@@ -4213,7 +4262,9 @@ async def ghost_proxy_status(project: str, agent_id: int) -> Any:
     return out
 
 
-@tool(writes=True, agent_equivalent=None)
+@tool(title="Switch Ghost proxy",
+      summary="Allows or forbids one Ghost to carry proxied traffic.",
+      writes=True, agent_equivalent=None)
 async def set_ghost_proxy(project: str, agent_id: int, enabled: bool) -> Any:
     """Allow or forbid one Ghost to carry proxied traffic. ADMIN on the project.
 
@@ -4238,7 +4289,9 @@ async def set_ghost_proxy(project: str, agent_id: int, enabled: bool) -> Any:
             "proxy_connected": a.get("proxy_connected")}
 
 
-@tool(writes=True, agent_equivalent=None)
+@tool(title="Create proxy credential",
+      summary="Issues a login for sending traffic through one Ghost.",
+      writes=True, agent_equivalent=None)
 async def create_proxy_grant(project: str, agent_id: int,
                              note: str | None = None,
                              expires_days: int = 1) -> Any:
@@ -4294,7 +4347,9 @@ async def create_proxy_grant(project: str, agent_id: int,
     }
 
 
-@tool(writes=True, destructive=True, agent_equivalent=None)
+@tool(title="Revoke proxy credential",
+      summary="Cancels a proxy login and closes its connections.",
+      writes=True, destructive=True, agent_equivalent=None)
 async def revoke_proxy_grant(project: str, agent_id: int, grant_id: int) -> Any:
     """Revoke a proxy credential and cut every connection it holds. ADMIN.
 
@@ -4310,7 +4365,9 @@ async def revoke_proxy_grant(project: str, agent_id: int, grant_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(agent_equivalent=None)
+@tool(title="List proxy connections",
+      summary="Shows the traffic that a Ghost proxy carried or refused.",
+      agent_equivalent=None)
 async def list_proxy_connections(project: str, agent_id: int | None = None,
                                  grant_id: int | None = None,
                                  outcome: str | None = None,
@@ -4356,7 +4413,9 @@ TrafficRelayState = Literal[
     "refused", "not_relayed", "transferred", "closed_no_bytes", "unobserved"]
 
 
-@tool(agent_equivalent=None)
+@tool(title="Search proxy traffic",
+      summary="Searches recorded proxy connections by host, time and other filters.",
+      agent_equivalent=None)
 async def traffic_search(project: str | None = None, agent_id: int | None = None,
                          transport: Literal["socks5", "http_connect", "unknown"] | None = None,
                          host: str | None = None, port: int | None = None,
@@ -4389,7 +4448,9 @@ async def traffic_search(project: str | None = None, agent_id: int | None = None
     })
 
 
-@tool(agent_equivalent=None)
+@tool(title="Summarize proxy traffic",
+      summary="Groups recorded proxy traffic by project and destination.",
+      agent_equivalent=None)
 async def traffic_targets(project: str | None = None, agent_id: int | None = None,
                           host: str | None = None, port: int | None = None,
                           since: str | None = None, until: str | None = None,
@@ -4414,7 +4475,9 @@ async def traffic_targets(project: str | None = None, agent_id: int | None = Non
     })
 
 
-@tool(agent_equivalent=None)
+@tool(title="Get proxy connection",
+      summary="Shows one recorded proxy connection in detail.",
+      agent_equivalent=None)
 async def traffic_get(connection_id: int, project: str | None = None) -> Any:
     """Inspect one recorded Ghost proxy connection by ID from traffic_search.
 
@@ -4427,7 +4490,7 @@ async def traffic_get(connection_id: int, project: str | None = None) -> Any:
 
 
 # ================================================================ domain names
-@tool(agent_equivalent="domain_roots")
+@tool(title="List root domains", agent_equivalent="domain_roots")
 async def domain_roots(project: str) -> Any:
     """The registrable domains this engagement touches, with host counts.
 
@@ -4445,7 +4508,7 @@ async def domain_roots(project: str) -> Any:
                  ("domain", "known_hosts", "source"), 500)
 
 
-@tool(writes=True, agent_equivalent="enumerate_domains")
+@tool(title="Enumerate domains", writes=True, agent_equivalent="enumerate_domains")
 async def enumerate_domains(project: str, domains: str = "",
                             kitchen_sink: bool = False,
                             mode: str = "passive",
@@ -4480,7 +4543,7 @@ async def enumerate_domains(project: str, domains: str = "",
                             "kitchen_sink": kitchen_sink, "rescan": rescan})
 
 
-@tool(agent_equivalent="domain_candidates")
+@tool(title="List domain candidates", agent_equivalent="domain_candidates")
 async def domain_candidates(project: str, state: str | None = None,
                             root: str | None = None, limit: int = 200) -> Any:
     """Names enumeration found that are not targets yet, best first.
@@ -4497,7 +4560,7 @@ async def domain_candidates(project: str, state: str | None = None,
                   "state", "times_seen", "created_at"), limit)
 
 
-@tool(agent_equivalent="list_collateral")
+@tool(title="List out-of-scope discoveries", agent_equivalent="list_collateral")
 async def list_collateral(project: str, kind: str | None = None,
                           limit: int = 200) -> Any:
     """Collateral damage: assets found but NOT being tested.
@@ -4519,7 +4582,8 @@ async def list_collateral(project: str, kind: str | None = None,
                   "has_evidence", "times_seen", "last_seen"), limit)
 
 
-@tool(writes=True, agent_equivalent="promote_domain_candidates")
+@tool(title="Accept domain candidates",
+      writes=True, agent_equivalent="promote_domain_candidates")
 async def promote_domain_candidates(project: str, ids: list[int]) -> Any:
     """Turn discovered names into targets. Needs `user` on the project.
 
@@ -4535,7 +4599,8 @@ async def promote_domain_candidates(project: str, ids: list[int]) -> Any:
                       params={"project": project}, json={"ids": ids})
 
 
-@tool(writes=True, agent_equivalent="reject_domain_candidates")
+@tool(title="Reject domain candidates",
+      writes=True, agent_equivalent="reject_domain_candidates")
 async def reject_domain_candidates(project: str, ids: list[int]) -> Any:
     """Mark discovered names as not worth adding. Needs `user` on the project."""
     return await _req("POST", "/api/domains/candidates/reject",
@@ -4547,7 +4612,7 @@ async def reject_domain_candidates(project: str, ids: list[int]) -> Any:
 # The handover the RESERVED block here predicted. The agent gained
 # `lookup_results` and `apply_lookup_results`, tests/mcptest.py went red
 # naming both as uncovered, and these close it. The alarm worked.
-@tool(agent_equivalent="lookup_results")
+@tool(title="List DNS lookup results", agent_equivalent="lookup_results")
 async def pending_lookups(project: str) -> Any:
     """Finished DNS lookups and what will happen to each: which resolve
     themselves and which need a person. Use before adding lookup results,
@@ -4555,7 +4620,7 @@ async def pending_lookups(project: str) -> Any:
     return await _req("GET", "/api/enumerate/pending", params={"project": project})
 
 
-@tool(agent_equivalent="apply_lookup_results", writes=True)
+@tool(title="Apply lookup results", agent_equivalent="apply_lookup_results", writes=True)
 async def apply_lookups(project: str) -> Any:
     """Add every lookup result whose answer is not in doubt: addresses onto
     the hosts that resolved to them, a hostname onto a target still named by
@@ -4569,7 +4634,7 @@ async def apply_lookups(project: str) -> Any:
 
 
 # ========================================================== counts and health
-@tool(agent_equivalent="project_overview")
+@tool(title="Show project totals", agent_equivalent="project_overview")
 async def stats(project: str | None = None) -> Any:
     """Counts across everything you can see, or one project."""
     return await _req("GET", "/api/stats",
@@ -4581,7 +4646,8 @@ _OVERVIEW = ("totals", "triage", "tasks", "standing", "confirmed",
              "confirmed_hosts", "top", "running")
 
 
-@tool()
+@tool(title="Show dashboard",
+      summary="Returns the Overview page's figures as data.")
 async def overview(project: str | None = None) -> Any:
     """The Overview dashboard as data: findings by severity (`standing` is
     confirmed or still to triage, `confirmed` is true positives only), the
@@ -4598,7 +4664,8 @@ async def overview(project: str | None = None) -> Any:
     return out
 
 
-@tool()
+@tool(title="Show model usage",
+      summary="Shows how many model tokens were used over time.")
 async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
     """Model tokens over time (prompt, completion, cache_read, calls).
     `bucket` is day (30 days), hour (48 hours) or minute (3 hours); every
@@ -4608,7 +4675,8 @@ async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
                       params={"bucket": bucket, "project": project})
 
 
-@tool()
+@tool(title="List AI Tasks",
+      summary="Shows the goals the agent works on alone, with status and budget.")
 async def list_missions(project: str, limit: int = 20) -> Any:
     """AI Tasks (missions): goals the in-product agent works at unattended,
     newest first, with status and budget spent. `warnings` names project
@@ -4625,7 +4693,8 @@ async def list_missions(project: str, limit: int = 20) -> Any:
     return {"missions": rows, "warnings": warnings}
 
 
-@tool()
+@tool(title="Get AI Task",
+      summary="Shows one AI Task's report, tasks and findings.")
 async def get_mission(project: str, mission_id: int) -> Any:
     """One AI Task: its report so far, the Ghost tasks it queued, and the
     findings and hosts that came of it.
@@ -4634,7 +4703,9 @@ async def get_mission(project: str, mission_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(writes=True, destructive=True)
+@tool(title="Stop AI Task",
+      summary="Stops an AI Task and cancels its queued tasks.",
+      writes=True, destructive=True)
 async def stop_mission(project: str, mission_id: int) -> Any:
     """Stop an AI Task and cancel the tasks it has queued. Tasks a Ghost
     already holds run to the end.
@@ -4643,7 +4714,7 @@ async def stop_mission(project: str, mission_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(agent_equivalent="explore")
+@tool(title="Find hosts by port or service", agent_equivalent="explore")
 async def explore(dimension: str, value: str, project: str | None = None,
                   protocol: str | None = None) -> Any:
     """Everything about one port or one service name, across the whole estate.
@@ -4659,13 +4730,13 @@ async def explore(dimension: str, value: str, project: str | None = None,
                               "project": project, "protocol": protocol})
 
 
-@tool(agent_equivalent="whoami")
+@tool(title="Show current user", agent_equivalent="whoami")
 async def whoami() -> Any:
     """The account this key belongs to, and your role on each project."""
     return await _req("GET", "/api/auth/me")
 
 
-@tool(agent_equivalent="site_health")
+@tool(title="Check Oddjob health", agent_equivalent="site_health")
 async def site_health() -> Any:
     """Deployment health: what needs attention, then every subsystem.
 
@@ -4685,7 +4756,7 @@ async def site_health() -> Any:
 
 
 # =================================================================== exploits
-@tool(agent_equivalent="search_exploits")
+@tool(title="Search exploits", agent_equivalent="search_exploits")
 async def search_exploits(query: str, limit: int = 25) -> Any:
     """searchsploit, against Oddjob's local Exploit-DB copy.
 
@@ -4698,7 +4769,7 @@ async def search_exploits(query: str, limit: int = 25) -> Any:
                       params={"q": query, "limit": limit})
 
 
-@tool(agent_equivalent="service_leads")
+@tool(title="Find leads for a version", agent_equivalent="service_leads")
 async def service_leads(product: str = "", version: str = "",
                         name: str = "", banner: str = "",
                         limit: int = 25) -> Any:
@@ -4718,7 +4789,7 @@ async def service_leads(product: str = "", version: str = "",
                               "limit": limit})
 
 
-@tool(agent_equivalent="exploit_leads")
+@tool(title="Find exploit leads", agent_equivalent="exploit_leads")
 async def exploit_leads(project: str, host: str, limit: int = 15) -> Any:
     """Public exploits and CVEs that might apply to everything ONE HOST runs.
 
@@ -4770,13 +4841,13 @@ async def exploit_leads(project: str, host: str, limit: int = 15) -> Any:
                       "target is the engagement, not this list."}
 
 
-@tool(agent_equivalent="get_cve")
+@tool(title="Get CVE details", agent_equivalent="get_cve")
 async def get_cve(cve_id: str) -> Any:
     """One CVE: score, vector, summary, and any local exploits citing it."""
     return await _req("GET", f"/api/vulnfeeds/cve/{cve_id}")
 
 
-@tool(agent_equivalent="feed_status")
+@tool(title="Check vulnerability feeds", agent_equivalent="feed_status")
 async def feed_status() -> Any:
     """How current the exploit and CVE data is.
 
@@ -4787,7 +4858,7 @@ async def feed_status() -> Any:
     return await _req("GET", "/api/vulnfeeds/status")
 
 
-@tool(agent_equivalent="web_research")
+@tool(title="Search the web", agent_equivalent="web_research")
 async def web_research(query: str, count: int = 0) -> Any:
     """Search the live web for CVE / exploit / vendor context during triage.
 

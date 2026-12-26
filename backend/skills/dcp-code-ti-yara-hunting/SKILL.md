@@ -1,13 +1,15 @@
 ---
-name: "YARA Hunting"
-description: "YARA rule writing from behavioral observations and TI report analysis — sample-to-rule conversion, condition optimization, performance tuning, and retrohunting on VirusTotal and ANY.RUN. Covers YARA/YARA-X syntax, yarGen automated generation, and production rule deployment."
+name: YARA rules from threat reports
+description: Turns threat reports and sandbox behavior into YARA rules and runs retrohunts on VirusTotal or ANY.RUN. Use when tracking a malware campaign.
+category: Threat intelligence
+keywords: [YARA-X, yarGen, threat intelligence]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# YARA Hunting
+# YARA rules from threat reports
 
 Write YARA rules from malware samples, behavioral observations, and threat intelligence reports. Deploy rules for retrohunting across VirusTotal (500M+ files) and ANY.RUN (2TB malware corpus) to discover campaign variants, earlier versions, and related infrastructure.
 

@@ -1,13 +1,15 @@
 ---
-name: "802.11 Wireless Attack Suite — Operator Index"
-description: "Top-level index for the 802.11 wireless attack suite. Routes the WirelessOperator to the correct leaf skill based on the target AP's crypto column (PSK / SAE / MGT / WPS) and engagement posture. BLE, Zigbee, Z-Wave, LoRaWAN, and sub-GHz live under iot/ by design — link provided below to prevent duplication."
+name: Wi-Fi attack skill index
+description: Matches a network's security mode (PSK, SAE, enterprise or WPS) to the right skill. Use first when a Wi-Fi network is in scope.
+category: Wireless
+keywords: ["802.11", WiFi, WPA2, WPA3]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# 802.11 Wireless Attack Suite — Operator Index
+# Wi-Fi attack skill index
 
 > Verify the configured hardware mode and authorized wireless scope
 > before using a leaf skill. This index maps the target's crypto mode

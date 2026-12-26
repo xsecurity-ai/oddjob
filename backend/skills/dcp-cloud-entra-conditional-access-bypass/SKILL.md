@@ -1,13 +1,15 @@
 ---
-name: "Entra Conditional Access Bypass"
-description: "Entra Conditional Access bypass — discover policy gaps, exploit legacy-auth protocols (IMAP/POP/SMTP-AUTH/EWS), spoof device/platform/UA/location conditions, abuse service-principals + app-based auth excluded from CA, and break-glass account misuse."
+name: Entra Conditional Access gaps
+description: Finds sign-in paths that Conditional Access misses, such as legacy protocols and service principals. Use when a Microsoft tenant's policies are in scope.
+category: Cloud and containers
+keywords: [Azure AD, IMAP, POP, SMTP AUTH, EWS, break-glass]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra Conditional Access Bypass
+# Entra Conditional Access gaps
 
 Conditional Access (CA) policies gate sign-ins by user/app/platform/location/device. Bypasses come from the **gaps** in policy scoping — legacy protocols not covered, service-principal flows out of scope, device/UA conditions spoofable, break-glass accounts excluded.
 
@@ -40,6 +42,8 @@ Sign-in failure error codes reveal CA:
 Despite "basic auth deprecation", many tenants still allow SMTP-AUTH; ROPC (Resource Owner Password Credentials) over `oauth2/token` is also frequently NOT covered by CA (CA gates `Browser` + `Modern auth clients`, but ROPC sneaks through if the policy doesn't include `Other clients`).
 
 ### ROPC spray (no MFA prompt)
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 ```bash
 TARGET=<TARGET>; TENANT=<TENANT>
 for u in $(cat valid_users.txt); do
@@ -122,13 +126,13 @@ jq '.value[] | select(.grantControls.builtInControls | tostring | contains("mfa"
 If BG creds are recovered → unrestricted Global Admin login from any IP, no MFA.
 
 ## Chains
-- **`entra-enum` spray (no 53003) → ROPC password spray → mailbox** (CA gap on `Other clients`).
+- **`entra-enum` spray (no 53003) → ROPC password spray (person only) → mailbox** (CA gap on `Other clients`).
 - **Phished low-priv user with Application.ReadWrite.All → mint app cert → app-token bypasses all user CA** → tenant takeover.
 - **Discover BG account UPN → search internal wiki → unrestricted sign-in**.
 - **CA excludes `Microsoft Azure Management` for emergency cases → use that client_id for ARM ops while avoiding MFA**.
 
 ## Tools
-- **MSOLSpray / TeamFiltration** — ROPC password spray with CA-aware error parsing.
+- **MSOLSpray / TeamFiltration** — ROPC password spray with CA-aware error parsing. (person only)
 - **MailSniper** — EWS legacy-protocol pillage.
 - **AADInternals** `Invoke-AADIntPhoneSubscriberAuth` — Phone-Subscriber-Auth bypass (deprecated but still works in some tenants).
 - **roadtx** — arbitrary `client_id` + scope auth → CA-exclusion exploitation.

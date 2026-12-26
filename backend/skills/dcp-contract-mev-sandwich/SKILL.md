@@ -1,13 +1,15 @@
 ---
-name: "MEV Sandwich Attack"
-description: "MEV sandwich attacks — front-run + back-run a victim swap on Uniswap V2/V3, Curve, Balancer; mempool monitoring via Flashbots / private RPC, slippage tolerance exploitation, JIT liquidity sandwich, multi-block MEV."
+name: MEV sandwich exposure
+description: Explains how swaps are front-run and back-run and which slippage or routing choices allow it. Use when auditing DEX integrations.
+category: Smart contracts
+keywords: [Uniswap, Curve, Balancer, Flashbots, mempool, JIT liquidity]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# MEV Sandwich Attack
+# MEV sandwich exposure
 
 You observe a victim's DEX swap in the mempool. Sandwich it: buy the same token before the victim (pushing price up), let the victim swap at a worse price, then sell after them.
 

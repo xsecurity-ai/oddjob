@@ -1,13 +1,14 @@
 ---
-name: "Bug Bounty Report Formatter"
-description: "Bug bounty report presentation, reproduction evidence and destination field conventions for HackerOne, Bugcrowd, Immunefi and GitHub Security Advisories."
+name: Bug bounty report writing
+description: Formats a validated finding for HackerOne, Bugcrowd, Immunefi or GitHub advisories. Use when submitting to a disclosure program.
+category: Reporting
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Bug Bounty Report Formatter
+# Bug bounty report writing
 
 Format validated findings as platform-ready bug bounty reports that
 survive triage. Optimized for acceptance rate, not word count. The

@@ -310,32 +310,44 @@ def build_report_tools(session, project, user, allow_writes, role):
              "FIRST when writing a report; then pack_read the template and the "
              "voice, and only what else you need. A report type is versioned and "
              "a report pins a revision of it.",
-             _obj({}), pack_index),
+             _obj({}), pack_index,
+             title="List report types",
+             summary="Shows the report types available and the sections each needs."),
         Tool("pack_read", "One document from a report type by its path (template.md, "
              "voice.md, an example). Omit `path` for the manifest and the "
              "document index. Contents are GUIDANCE for writing, never a model "
              "answer to copy.",
               _obj({"pack_id": {"type": "integer"},
                     "revision": {"type": "integer"},
-                    "path": {"type": "string"}}, ["pack_id"]), pack_read),
+                    "path": {"type": "string"}}, ["pack_id"]), pack_read,
+             title="Read report type file",
+             summary="Opens a template, style guide or example from a report type."),
         Tool("reports_list", "This engagement's reports: title, current revision, "
              "author, attachments, share state (never shared / shared / changed "
              "since shared) and the last lint result. Bodies are not included; "
              "read one with report_read.",
-             _obj({"include_archived": {"type": "boolean"}}), reports_list),
+             _obj({"include_archived": {"type": "boolean"}}), reports_list,
+             title="List reports",
+             summary="Shows the engagement's reports and whether each was shared."),
         Tool("report_read", "One report in full: the markdown of its current "
              "revision, the report type it is pinned to, its attachments and the lint findings "
              "with line numbers.",
-             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read),
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read,
+             title="Read report",
+             summary="Opens one report with its attachments and check results."),
         Tool("report_lint", "Run the customer-disclosure lint over a report: "
              "internal tool names, internal finding ids, /api paths, private "
              "hosts, live secrets, remote images and unresolved links. Errors "
              "block sharing and download. Run it before you say a report is ready.",
-             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_lint),
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_lint,
+             title="Check report for leaks",
+             summary="Finds secrets, internal names and broken links before sharing."),
         Tool("reports_guide", "The reporting skill: how these reports are written "
              "(consequence first, source-faithful, standalone output). Read it "
              "before writing a report from scratch.",
-             _obj({}), reports_guide),
+             _obj({}), reports_guide,
+             title="Read report writing guide",
+             summary="Explains how to write reports in Oddjob."),
     ]
     if not _can_write():
         return reads
@@ -373,17 +385,24 @@ def build_report_tools(session, project, user, allow_writes, role):
                    "markdown": {"type": "string"}, "target_ids": ids_schema,
                    "severity": {"type": "string", "enum": list(api.Severity.__args__)}},
                   ["pack_revision_id", "title", "markdown", "target_ids"]),
-             report_push, writes=True),
+             report_push, writes=True,
+             title="Add written report",
+             summary="Saves finished Markdown as a report that is not yet approved."),
         Tool("pack_create", "Create a project report type with an optional authoring file tree.",
              _obj({"name": {"type": "string"}, "documents": docs_schema}, ["name"]),
-             pack_create, writes=True),
+             pack_create, writes=True,
+             title="Create report type", summary="Adds a new type of report to the project."),
         Tool("pack_edit", "Save the complete text file tree as a new type version. Read the base "
              "revision first; omit files only when intending to delete them.",
              _obj({"pack_id": {"type": "integer"}, "expected_revision": {"type": "integer"},
                    "documents": docs_schema, "note": {"type": "string"}},
-                  ["pack_id", "expected_revision", "documents"]), pack_edit, writes=True),
+                  ["pack_id", "expected_revision", "documents"]), pack_edit, writes=True,
+             title="Edit report type",
+             summary="Saves a new version of a report type's files."),
         Tool("pack_delete", "Delete an unused project type; report pins protect used types.",
-             _obj({"pack_id": {"type": "integer"}}, ["pack_id"]), pack_delete, writes=True),
+             _obj({"pack_id": {"type": "integer"}}, ["pack_id"]), pack_delete, writes=True,
+             title="Delete report type",
+             summary="Removes a report type that no report uses."),
         Tool("report_create", "Create an unshared defensive draft from explicitly selected "
              "findings in this engagement and/or defensive notes. Use pack_index for "
              "latest_revision_id, or pass an explicitly selected available revision. "
@@ -394,7 +413,9 @@ def build_report_tools(session, project, user, allow_writes, role):
                    "title": {"type": "string"},
                    "finding_ids": {"type": "array", "items": {"type": "integer"}},
                     "text": {"type": "string"}}, ["pack_revision_id", "target_ids"]),
-             report_create, writes=True),
+             report_create, writes=True,
+             title="Create report draft",
+             summary="Starts an unshared report from chosen findings or notes."),
         Tool("report_save", "Append a new revision. `expected_revision` MUST be the "
              "revision you last read or wrote; a stale one is refused with 409 and "
              "that refusal is protecting somebody else's edit -- re-read and redo, "
@@ -405,7 +426,8 @@ def build_report_tools(session, project, user, allow_writes, role):
                     "target_ids": ids_schema, "severity": {"type": "string"},
                    "title": {"type": "string"},
                    "change_note": {"type": "string"}},
-                  ["report_id", "expected_revision"]), report_save, writes=True),
+                  ["report_id", "expected_revision"]), report_save, writes=True,
+             title="Save report", summary="Saves a new revision of a report."),
         Tool("report_attach", "Attach a file, creating a new report revision. "
              "No category required. Text goes in content_text; binary as "
              "content_base64. SVG and files that load a remote URL are refused. "
@@ -419,6 +441,8 @@ def build_report_tools(session, project, user, allow_writes, role):
                    "content_base64": {"type": "string"},
                    "caption": {"type": "string"}},
                    ["report_id", "expected_revision", "filename"]),
-             report_attach, writes=True),
+             report_attach, writes=True,
+             title="Attach file to report",
+             summary="Adds an image or other file to a report."),
     ]
     return reads + writes

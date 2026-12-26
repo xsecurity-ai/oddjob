@@ -426,7 +426,8 @@ async def _turn(mission_id: int, token: str) -> None:
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
             {"type": "object", "properties": {"summary": {"type": "string"}},
-             "required": ["summary"]}, mission_complete, writes=False))
+             "required": ["summary"]}, mission_complete, writes=False,
+            title="Finish AI Task", summary="Ends the AI Task with a short report."))
 
         system = SYSTEM.format(
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
@@ -648,7 +649,8 @@ def _own_packets(session, tool: Tool, focus) -> Tool:
             return {"error": f"no such exchange on {focus.host}"}
         return await tool.fn(web_id=found)
 
-    return Tool(tool.name, tool.description, tool.schema, call, writes=tool.writes)
+    return Tool(tool.name, tool.description, tool.schema, call, writes=tool.writes,
+                title=tool.title, summary=tool.summary)
 
 
 async def run_one() -> bool:

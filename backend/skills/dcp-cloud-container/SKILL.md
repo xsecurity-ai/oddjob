@@ -1,13 +1,15 @@
 ---
-name: "Container / Kubernetes Attack Category"
-description: "Container / Kubernetes attack category — pod escape, RBAC abuse, runtime CVE exploitation, socket-mount escape. Routing skill: identify the surface (pod-internal RCE vs API-level vs build-pipeline), then load the matching sub-skill."
+name: Container and Kubernetes skill index
+description: Matches the access you have, in a pod, at the API or in a build, to the right container skill. Use first when a target runs containers.
+category: Cloud and containers
+keywords: [RBAC, CVE, pod escape, Docker]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Container / Kubernetes Attack Category
+# Container and Kubernetes skill index
 
 This is a routing skill for cloud-native engagements. Identify the surface, then load the matching sub-skill.
 

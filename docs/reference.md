@@ -716,7 +716,13 @@ uv run alembic downgrade -1        # undo the last one
 uv run alembic current / history   # where am I
 ```
 
-Three behaviours worth knowing:
+Four behaviours worth knowing:
+
+**Alembic owns the transaction, at startup too.** A migration that builds an
+index `CONCURRENTLY` steps outside its transaction with `autocommit_block()`,
+which only works when Alembic opened it. `init_db` therefore hands Alembic a
+connection with no transaction open. Such a block commits what ran before it,
+so an upgrade that fails later resumes from that point on the next start.
 
 **A database that predates Alembic is adopted, not rebuilt.** On startup,
 a schema with no `alembic_version` table but with the app's tables already
@@ -744,10 +750,10 @@ startup upgrade and makes a pending migration a refusal to start instead.
 
 ### Migrations are tested against the models
 
-`migrationtest.py` builds a database from nothing but the migrations and
-compares it to `Base.metadata` — every table, every column, and whether
-NOT NULL matches. It runs first in the suite, needs no server, and makes
-its own scratch databases on the test Postgres.
+`migrationtest.py` starts the app on an empty database, as a first start does.
+It also builds one from nothing but the migrations and compares it to
+`Base.metadata` — every table, every column, and whether NOT NULL matches.
+It runs first in the suite, needs no server of its own, and makes its own scratch databases on the test Postgres.
 
 It exists because of a real failure. `alembic revision --autogenerate`
 diffs against *whatever database it is pointed at*, so a column that had
@@ -1264,6 +1270,50 @@ that does not report `prompt_tokens_details.cached_tokens` shows 0 cached.
 **Not served over MCP.** A prompt is a whole transcript of untrusted target
 data; handing it to an outside model's context gains nothing the engagement
 tools do not already give it.
+
+### Naming a skill
+
+A skill is `backend/skills/<slug>/SKILL.md`. Its name and description are
+read by people on the Skills page and by the model when it picks one, so
+`tests/labelstest.py` holds every shipped skill to this:
+
+- **Name**: sentence case, 2 to 6 plain words, acronyms spelled as usual
+  (LLM, SSRF, OAuth, AD CS). No dashes as punctuation, and no filler such as
+  "playbook", "hunting", "operator", "overview" or "methodology". No two are
+  the same: when two skills share a topic, say how they differ, as in
+  "SQL injection (web)" and "SQL injection (source code)".
+- **Description**: one or two plain sentences, 60 to 180 characters. First what
+  it does, then when to use it. It must match what the body covers, and it
+  does not repeat the name. American spelling.
+- **`category`**: one label from `CATEGORIES` in `app/skills.py`.
+- **`keywords`**: search terms the text leaves out, such as other names for
+  the same thing. They only help a search. `triggers` are different: they
+  match a skill to a host by its fingerprint.
+- The first heading of the body is the name.
+- The slug never changes. Threads, triggers and saved settings refer to it.
+
+**Steps only a person does.** The agent never tries a default or guessed
+password, sprays one, or brute-forces a login, code or community string. A
+skill may explain such a step to a person, behind this exact line, directly
+above it (as a comment inside a code block):
+
+```
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+```
+
+The line covers the rest of its section. Where it does not fit, in a table row
+or a list, mark the mention "(person only)" and put the line where the step is
+described. The skill is then `operator-go`. `tests/labelstest.py` fails a
+shipped skill that has such a step without the line. Cracking a hash or a token
+already in hand is offline and needs no line.
+
+A search returns the skills that contain every word asked for, in the slug,
+name, category, description, triggers or keywords.
+
+A tool follows the same rule for its `title`, with a one-sentence `summary`,
+both written beside it in `Tool(...)` or, for a tool only MCP has, in
+`@tool(...)`. The page shows those. `description` is written for the model
+and stays as long as it needs to be.
 
 ## Agentic testing sessions
 

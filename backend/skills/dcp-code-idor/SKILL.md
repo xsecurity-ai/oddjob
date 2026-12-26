@@ -1,13 +1,15 @@
 ---
-name: "IDOR Hunting Playbook"
-description: "Hunt Insecure Direct Object Reference (CWE-639) — missing authorization checks on object IDs. Covers horizontal vs vertical privilege escalation, UUID vs integer guessing, and GraphQL introspection-driven IDOR discovery."
+name: IDOR (source code)
+description: Reviews handlers that take object IDs for missing ownership checks, including GraphQL and JWT claims. Use when you have the application's source.
+category: Source code review
+keywords: [insecure direct object reference, CWE-639, UUID]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# IDOR Hunting Playbook
+# IDOR (source code)
 
 IDOR is the #1 source of bug bounty payouts because it's simple,
 ubiquitous, and scanners can't find it (authorization is business

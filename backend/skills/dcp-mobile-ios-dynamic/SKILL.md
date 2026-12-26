@@ -1,13 +1,15 @@
 ---
-name: "iOS Dynamic Instrumentation Playbook"
-description: "iOS dynamic instrumentation on jailbroken device — Frida/Objection setup, SSL Kill Switch pinning bypass, jailbreak-detection bypass, keychain dump, biometric/LAContext bypass, and ObjC runtime method hooking."
+name: iOS app testing on a device
+description: Uses Frida and Objection to test pinning, jailbreak checks, the keychain and biometrics. Use when you have a jailbroken test device.
+category: Mobile
+keywords: [SSL Kill Switch, SSL pinning, LAContext, Face ID, Touch ID, Objective-C]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# iOS Dynamic Instrumentation Playbook
+# iOS app testing on a device
 
 > Jailbroken device required for full Frida/Objection access. Most
 > enterprise and bounty-program iOS testing falls here. For static-only

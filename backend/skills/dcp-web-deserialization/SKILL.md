@@ -1,13 +1,15 @@
 ---
-name: "Insecure Deserialization"
-description: "Insecure deserialization — RCE via malicious serialized objects in Java (ysoserial), PHP (PHPGGC), .NET (ysoserial.net), and Python (pickle). Covers gadget chain selection, payload generation, and injection into cookies, POST bodies, ViewState, and API endpoints."
+name: Insecure deserialization (web)
+description: Tests cookies, bodies and ViewState with Java, PHP, .NET and Python gadget chains. Use when a live target accepts serialized objects.
+category: Web
+keywords: [ysoserial, PHPGGC, pickle, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Insecure Deserialization
+# Insecure deserialization (web)
 
 Exploits applications that deserialize untrusted data, achieving Remote Code Execution (RCE) by crafting malicious serialized objects that trigger gadget chains.
 

@@ -1,13 +1,15 @@
 ---
-name: "ICS / OT Operator Skill Catalog"
-description: "Use when the target is an industrial control system or operational technology network running Modbus, BACnet, S7Comm/S7Comm Plus, DNP3, OPC-UA, or any PLC/HMI/SCADA stack. Engagements MUST set RoE flag industrial_safety_critical=true; this catalog gates every write-scope operation behind explicit operator confirmation."
+name: Industrial control safety rules
+description: Sets read-first safety rules for OT work and summarizes assessment by protocol. Use before touching any PLC, HMI or SCADA system.
+category: Industrial control systems
+keywords: [ICS, Modbus, BACnet, S7comm, DNP3, OPC UA]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ICS / OT Operator Skill Catalog
+# Industrial control safety rules
 
 Industrial engagements are not application security with longer rules of
 engagement — they are a different discipline. A miswritten Modbus coil
