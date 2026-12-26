@@ -162,6 +162,18 @@ a session that tests that host further.
   project. Each may take 20 turns, 240 minutes and 500,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
 
+A grey robot icon beside a target's session icon, on **Targets**, and to the
+left of the host column on **Services**, starts one by hand instead of
+waiting for the standing order: the Targets icon on everything known about
+the whole host, the Services icon confined to that one service. A manual
+start goes through the same approval gate as an automatic one, and the icon
+lights up and opens the running or queued session instead of starting a
+second one while its scope -- the whole host, or that one service -- already
+has one open. If a host or service's session ends before it does much, the
+standing order's own retry (and the next manual start on that scope) takes
+over the same scan generation and stays confined to the scope that session
+was: a retry of a service-scoped session never widens to the whole host.
+
 Routes and roles are in the
 [reference](reference-agent.md#agentic-testing-sessions).
 

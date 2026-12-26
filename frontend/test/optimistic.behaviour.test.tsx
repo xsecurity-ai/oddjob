@@ -26,7 +26,8 @@ import { AuthProvider } from '../src/lib/auth'
 import { NotifyProvider } from '../src/lib/notify'
 import { StandingOrdersControls } from '../src/components/StandingOrders'
 import { GhostDebugView } from '../src/views/GhostDebugView'
-import type { GhostAgent, Project, Vuln } from '../src/lib/api'
+import { SessionLaunchButton, useAgenticSessionIndex, type SessionScope } from '../src/components/SessionLaunchButton'
+import type { AgenticSession, GhostAgent, Project, Vuln } from '../src/lib/api'
 import { api } from '../src/lib/api'
 import { useQuery } from '@tanstack/react-query'
 import { TriageButtons, invalidateTriage, useSetSeverity } from '../src/components/TriageButtons'
@@ -412,5 +413,130 @@ async function mount(qc: QueryClient, ui: React.ReactNode) {
   for (const k of keys) assert(qc.getQueryState([k, 'ACME'])?.isInvalidated, `${k} is refreshed`)
 }
 
+// ------------------------------------------- agentic session launch icon
+//
+// The robot icon on Targets and Services: grey when nothing is open for
+// its scope, clickable through to a start when it is, and lit -- without
+// starting a second -- when one already is. `SessionLaunchButton` reads
+// its shared index from a prop rather than fetching per row, so the
+// harness is one tiny component that gets the hook and hands it down,
+// the same shape `TargetsView`/`ServicesView` use.
+{
+  function Harness({ scope, label }: { scope: SessionScope; label: string }) {
+    const index = useAgenticSessionIndex(scope.project)
+    return <SessionLaunchButton scope={scope} label={label} index={index} />
+  }
+
+  const project: Project = { id: 1, code: 'ACME', agentic_testing: true } as unknown as Project
+  const session = (o: Partial<AgenticSession>): AgenticSession => ({
+    id: 1, project_code: 'ACME', thread: 1, target: 'web01.acme.example',
+    service_id: null, service_port: null, service_protocol: null,
+    status: 'proposed', reason: 'waiting for approval', report: null, open: true,
+    start_decided_by: null, start_decided_by_user: null, approvals_waiting: 1,
+    findings: 0, ghost_tasks: 0, turns_used: 0, max_turns: 20, tokens_used: 0,
+    max_tokens: 500_000, created_at: '2026-01-01T00:00:00Z', finished_at: null,
+    ...o,
+  })
+  const seed = (qc: QueryClient, pr: Project, sessions: AgenticSession[]) => {
+    qc.setQueryData(['project', 'ACME'], pr)
+    qc.setQueryData(['agentic-sessions', 'ACME', 'launch-index'], sessions)
+  }
+
+  // A reader sees the icon but may not click it: agentic testing is on,
+  // nothing is open, and the role is not writable.
+  {
+    const qc = client('readonly')
+    seed(qc, project, [])
+    const ui = await mount(qc,
+      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
+    try {
+      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example')
+      assert.equal(btn.disabled, true, 'a reader may not start a session')
+    } finally { await ui.done() }
+  }
+
+  // Agentic testing off: its own label and state, and an admin may still
+  // click it through to Standing Orders.
+  {
+    const qc = client('admin')
+    seed(qc, { ...project, agentic_testing: false }, [])
+    const ui = await mount(qc,
+      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
+    try {
+      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example (off)')
+      assert.equal(btn.disabled, false, 'an admin may still click the off icon, to turn it on')
+    } finally { await ui.done() }
+  }
+
+  // A writer starts one: the click asks the server, through the same
+  // route (and so the same approval gate) an automatic session would.
+  {
+    const qc = client('user')
+    seed(qc, project, [])
+    const routes: Route[] = [
+      { method: 'POST', path: '/api/agentic-sessions', reply: () => Response.json(session({})) },
+      { method: 'GET', path: '/api/agentic-sessions', reply: () => Response.json([]) },
+    ]
+    const seen = serve(routes)
+    const ui = await mount(qc,
+      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
+    try {
+      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example')
+      assert.equal(btn.disabled, false, 'a writer may click it')
+      await act(async () => { btn.click() })
+      await flush()
+      assert(seen.includes('POST /api/agentic-sessions'),
+        'starting it posts to the one route an automatic session also starts from')
+    } finally {
+      await ui.done()
+      globalThis.fetch = baseFetch
+    }
+  }
+
+  // One already open for this exact scope: lit, not disabled, and reused
+  // rather than started again.
+  {
+    const qc = client('user')
+    seed(qc, project, [session({ id: 2 })])
+    const ui = await mount(qc,
+      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
+    try {
+      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example (open)')
+      assert.equal(btn.disabled, false, 'an open session stays clickable -- to reopen it')
+    } finally { await ui.done() }
+  }
+
+  // A session confined to one service does not light the host-wide icon,
+  // and the host-wide icon's scope does not light a service's icon either
+  // -- each scope's "already open" is its own. Two query clients, each
+  // seeded alike: `done()` clears its own on the way out, and sharing one
+  // across mounts would have the second start from no cache at all.
+  {
+    const open = [session({ id: 3, service_id: 9, service_port: 443, service_protocol: 'tcp' })]
+
+    const hostQc = client('user')
+    seed(hostQc, project, open)
+    const hostUi = await mount(hostQc,
+      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
+    try {
+      assert.equal(hostUi.host.querySelector(
+        '[aria-label="agentic session for web01.acme.example (open)"]'), null,
+        'a service-scoped session does not light the host-wide icon')
+    } finally { await hostUi.done() }
+
+    const svcQc = client('user')
+    seed(svcQc, project, open)
+    const svcUi = await mount(svcQc, <Harness
+      scope={{ project: 'ACME', host: 'web01.acme.example', port: 443, protocol: 'tcp' }}
+      label="web01.acme.example:443" />)
+    try {
+      const btn = input(svcUi.host, 'aria-label',
+        'agentic session for web01.acme.example:443 (open)')
+      assert.equal(btn.disabled, false, 'the matching service-scoped icon lights up instead')
+    } finally { await svcUi.done() }
+  }
+}
+
 console.log('Optimistic toggles: immediate flip, rollback with an alert, and last click wins — standing orders, ghost debug and Vulns verdicts (group, partial refusal, out of order) and severity reconcile, passed.')
+console.log('Agentic session launch icon: off/reader/open and per-scope light-up, passed.')
 process.exit(0)
