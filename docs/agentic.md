@@ -80,6 +80,14 @@ site. `require` asks for approval; `deny` refuses. Manage them with
 Approvals**. Turbo mode approves the `require` rules for one conversation, never
 the `deny` ones.
 
+Regular expressions use [RE2](https://github.com/google/re2/wiki/Syntax), which has
+no lookaround or backreferences. A pattern may be 1,000 characters long, and
+one that is too complex is refused. When a rule cannot be checked, because it was
+saved with a pattern RE2 does not take or the call is over 100,000 characters, the
+call waits for a person and no auto-approval covers it. `problem` on
+`GET /api/approval-rules` says what is wrong with a rule. Delete that rule and
+write it again to fix it.
+
 ### Require Approval
 
 Every tool that changes something has a **Require Approval** switch under **AI →

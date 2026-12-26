@@ -139,6 +139,12 @@ st, _ = call("/api/approval-rules?project=ACME", "POST",
              {"name": "bad regex", "pattern_type": "regex", "pattern": "([",
               "effect": "require"}, token=ADMIN)
 check("an uncompilable regex is 422", st == 422, str(st))
+for pat in (r"(a)\1", "(?=nmap)", "(a?){400}a{400}", "a{,3}", "a" * 2000):
+    st, res = call("/api/approval-rules?project=ACME", "POST",
+                   {"name": "bad regex", "pattern_type": "regex",
+                    "pattern": pat, "effect": "deny"}, token=ADMIN)
+    check(f"{pat[:20]} is 422, with a reason",
+          st == 422 and isinstance(res.get("detail"), str), f"{st} {res}")
 st, _ = call("/api/approval-rules?project=ACME", "POST",
              {"name": "bad argv", "pattern_type": "argv_prefix",
               "pattern": "a | b", "effect": "deny"}, token=ADMIN)
@@ -260,6 +266,82 @@ check("a deny still refuses even with turbo on",
       out.get("approval_required") is True and out.get("decided_by") == "rule",
       str(out)[:160])
 check("and the denied body still did not run", t2ran["count"] == 0)
+
+print("\n== a rule that cannot be evaluated: the call waits for a person ==")
+
+
+async def _old_rule(effect):
+    # Written straight to the table, as before patterns were checked.
+    from app.models import ApprovalRule
+    async with SessionLocal() as s:
+        r = ApprovalRule(project_id=PID, name="old lookahead", effect=effect,
+                         pattern_type="regex", pattern="(?=zzz)")
+        s.add(r)
+        await s.commit()
+        return r.id
+
+
+async def _bypassed(tool, args, **kw):
+    ctx = gate.GateContext(project_id=PID, session_id=THREAD, **kw)
+    with gate.active(ctx):
+        return json.loads(unframe(await run_tool(tool, args)))
+
+
+async def _yes():
+    return 1
+
+
+def _quiet(ran):
+    # Does not echo its arguments, which here are longer than a result may be.
+    async def body(**_):
+        ran["count"] += 1
+        return {"ok": True}
+    return body
+
+
+for effect in ("deny", "require"):
+    RID = run(_old_rule(effect))
+    st, rules = call("/api/approval-rules?project=ACME", token=ADMIN)
+    by_id = {r["id"]: r for r in rules}
+    check(f"{effect}: the rule says why it cannot be evaluated",
+          "lookaround" in (by_id[RID]["problem"] or ""), str(by_id[RID]))
+    check(f"{effect}: a good rule has no problem",
+          all(r["problem"] is None for i, r in by_id.items() if i != RID))
+    utool, uran = _dummy_tool()
+    utool.name = "list_things"
+    args = {"q": f"harmless {effect}"}
+    for label, kw in (("nothing", {}), ("turbo", {"turbo": True}),
+                      ("the session auto-approve", {"auto": _yes}),
+                      ("a key's bypass", {"key_bypass": "ci"})):
+        out = run(_bypassed(utool, args, **kw))
+        check(f"{effect}: with {label} on, it waits",
+              uran["count"] == 0 and out.get("approval_required") is True
+              and "old lookahead" in str(out), str(out)[:300])
+    waiting = [a for a in run(_approvals("pending")) if a.rule_id == RID]
+    check(f"{effect}: one row, saying why",
+          len(waiting) == 1 and "could not be checked" in (waiting[0].preview or ""))
+    st, _ = call(f"/api/approvals/{waiting[0].id}/decide?project=ACME", "POST",
+                 {"decision": "approve"}, token=CONTRIB)
+    run(_bypassed(utool, args))
+    check(f"{effect}: a person's approval lets it run", uran["count"] == 1)
+    st, _ = call(f"/api/approval-rules/{RID}?project=ACME", "DELETE", token=ADMIN)
+    run(_bypassed(utool, {"q": "other"}))
+    check(f"{effect}: with the rule gone, nothing waits", uran["count"] == 2)
+
+st, rx = call("/api/approval-rules?project=ACME", "POST",
+              {"name": "rx", "pattern_type": "regex", "pattern": "(z+)+$",
+               "effect": "deny"}, token=ADMIN)
+utool, uran = _dummy_tool()
+utool.name = "list_things"
+utool.fn = _quiet(uran)
+out = run(_bypassed(utool, {"q": "z" * 60_000}, turbo=True))
+check("a hostile pattern on a long argument is answered, and lets it run",
+      st == 200 and uran["count"] == 1, str(out)[:200])
+out = run(_bypassed(utool, {"q": "z" * 200_000}, turbo=True))
+check("an argument over the cap waits, turbo or not",
+      uran["count"] == 1 and out.get("approval_required") is True
+      and "longer than" in str(out), str(out)[:300])
+call(f"/api/approval-rules/{rx['id']}?project=ACME", "DELETE", token=ADMIN)
 
 # --------------------------------------------------------- turbo endpoint
 print("\n== the turbo switch is per-thread, over HTTP ==")

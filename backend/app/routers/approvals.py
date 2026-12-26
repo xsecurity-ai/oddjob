@@ -62,6 +62,9 @@ class RuleOut(BaseModel):
     pattern: str
     effect: str
     enabled: bool
+    #: Why the rule cannot be evaluated. While it is set and the rule is
+    #: enabled, every call the rule is tried on waits for a person.
+    problem: str | None = None
     created_by: str | None = None
     created_at: str | None = None
 
@@ -80,6 +83,7 @@ def _rule_out(r: ApprovalRule, who: dict[int, str]) -> RuleOut:
         scope="site" if r.project_id is None else "project",
         name=r.name, pattern_type=r.pattern_type, pattern=r.pattern,
         effect=r.effect, enabled=r.enabled,
+        problem=gate.rule_problem(r.pattern_type, r.pattern),
         created_by=who.get(r.created_by_id or -1),
         created_at=r.created_at.isoformat() if r.created_at else None)
 
@@ -119,8 +123,8 @@ async def create_rule(body: RuleIn, project: str = Query(...),
 
     The pattern is validated for its type so a rule that could never match
     is refused at write time rather than sitting inert: an argv_prefix
-    pattern must be a JSON array of 1-8 non-empty tokens, a regex must
-    compile.
+    pattern must be a JSON array of 1-8 non-empty tokens, a regex must be
+    one RE2 takes, within the limits in app/agent/gate.py.
     """
     name = (body.name or "").strip()
     if not name:
@@ -142,12 +146,8 @@ async def create_rule(body: RuleIn, project: str = Query(...),
                 422, "argv_prefix pattern must be a JSON array of 1-8 "
                      "non-empty tokens, e.g. [\"nmap\"]")
         pattern = json.dumps(toks)
-    elif body.pattern_type == "regex":
-        import re
-        try:
-            re.compile(pattern)
-        except re.error as e:
-            raise HTTPException(422, f"invalid regex: {e}") from e
+    if why := gate.rule_problem(body.pattern_type, pattern):
+        raise HTTPException(422, why)
 
     r = ApprovalRule(project_id=pr.id, name=name[:200],
                      pattern_type=body.pattern_type, pattern=pattern,

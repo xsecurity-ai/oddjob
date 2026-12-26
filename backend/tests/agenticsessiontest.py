@@ -18,7 +18,7 @@ from datetime import timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy import delete, select, update  # noqa: E402
 
 from app.agent import missionctx, missions, sessions  # noqa: E402
 from app.agent.providers import Reply, Step  # noqa: E402
@@ -27,6 +27,7 @@ from app.models import (  # noqa: E402
     AgentMission,
     AgentTask,
     Approval,
+    ApprovalRule,
     Project,
     Service,
     Target,
@@ -467,6 +468,42 @@ async def main():
     await task(ACME, "nmap", "198.51.100.40")
     await propose(ACME)
     check("a deny rule still wins", (await run(barred)).status == "denied")
+
+    async with SessionLocal() as s:       # saved before patterns were checked
+        old = ApprovalRule(project_id=ACME, name="old lookahead", effect="deny",
+                           pattern_type="regex", pattern="(?=198)")
+        s.add(old)
+        await s.commit()
+        old_id = old.id
+    unread = await target(ACME, "198.51.100.41")
+    await task(ACME, "nmap", "198.51.100.41")
+    await propose(ACME)
+    await sweep()
+    m = await run(unread)
+    check("a deny rule that cannot be checked makes the start wait for a person",
+          m.status == "proposed" and "old lookahead" in (m.reason or ""),
+          (m.status, m.reason))
+    async with SessionLocal() as s:       # approved by itself before the rule
+        await s.execute(update(AgentMission).where(AgentMission.id == m.id)
+                        .values(status="queued"))
+        await s.execute(update(Approval).where(Approval.session_id == m.session_id)
+                        .values(status="approved", decided_by="auto"))
+        await s.commit()
+    await sweep()
+    check("one approved automatically goes back to waiting",
+          (await run(unread)).status == "proposed")
+    async with SessionLocal() as s:
+        start = (await s.execute(select(Approval).where(
+            Approval.session_id == m.session_id))).scalars().one()
+        check("and so does its approval, naming the rule",
+              (start.status, start.decided_by, start.rule_id)
+              == ("pending", None, old_id),
+              (start.status, start.decided_by, start.rule_id))
+        await s.execute(update(AgentMission).where(AgentMission.id == m.id)
+                        .values(status="stopped"))
+        start.status = "denied"
+        await s.execute(delete(ApprovalRule).where(ApprovalRule.id == old_id))
+        await s.commit()
     auto = await target(ACME, "198.51.100.50")
     await task(ACME, "nmap", "198.51.100.50")
     await propose(ACME)
