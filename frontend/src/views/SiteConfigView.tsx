@@ -10,6 +10,7 @@ import { api, type SettingSpec } from '../lib/api'
 import { neon, glow } from '../theme'
 import { ConfigSections } from '../components/ConfigSections'
 import { CloudAccountEditor } from '../components/CloudAccountPanel'
+import { AutoscalingPanel } from '../components/AutoscalingPanel'
 import { maybeSorted } from '../lib/sortOptions'
 
 /**
@@ -368,6 +369,7 @@ export function SiteConfigView() {
         // and shares that editor rather than growing a second one here.
         // "Save configuration" below does not touch it.
         { key: 'aws', label: 'Cloud accounts', node: <CloudAccountEditor scope="site" /> },
+        { key: 'autoscale', label: 'Autoscaling default', node: <AutoscalingPanel startOpen /> },
         ]} />
 
         <Box sx={{ position: 'sticky', bottom: 0, py: 1.5,

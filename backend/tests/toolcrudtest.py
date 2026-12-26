@@ -535,7 +535,7 @@ async def leaked(s):
     return seen
 
 
-check("no value in either", not db(leaked), db(leaked))
+check("no value in either", not db(leaked))
 
 print("\n== older MCP tools ask before they run ==")
 gate_of = lambda who, tool, **a: call(  # noqa: E731
@@ -636,7 +636,7 @@ check("a secret is stored and not returned", out.get("ok") and SECRET not in jso
       and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SECRET, out)
 listing = mcp("root", "get_site_settings", project=None)
 check("...then shown only as set", listing["settings"]["websearch.api_key"].get("secret_set")
-      and SECRET not in json.dumps(listing), listing["settings"]["websearch.api_key"])
+      and SECRET not in json.dumps(listing))
 for key, value in (("agent.allow_writes", True), ("agent.egress_enforce", "warn"),
                    ("slack.chat_write_projects", "TOOLA"), ("audit.retain_days", 1)):
     out = mcp("root", "edit_site_settings", project=None, values={key: value})
@@ -670,7 +670,7 @@ check("only this project can be deleted from here", "no such project" in str(out
 out = mcp("root", "delete_project", code="TOOLA")
 check("deleting it says what goes", "targets" in str(out["would_delete"]["deleted_with_it"]), out)
 on("root", False)
-check("no secret in an approval or the audit", not db(leaked), db(leaked))
+check("no secret in an approval or the audit", not db(leaked))
 
 # ----------------------------------------------------------------- the agent
 print("\n== the built-in agent ==")
@@ -809,6 +809,7 @@ for method, path, body, query in (
         ("PATCH", "/api/projects/TOOLA", {"agentic_auto_approve": True}, None),
         ("POST", "/api/approval-rules", {"name": "x", "pattern_type": "string", "pattern": "x"},
          {"project": "TOOLA"}),
+        ("PATCH", "/api/approval-rules/1", {"enabled": False}, {}),
         ("DELETE", "/api/approval-rules/1", None, {"project": "TOOLA"})):
     status = LOOP.run_until_complete(as_tool(method, path, body, query))
     check(f"{method} {path.replace(str(pending), 'N')} from a tool", status == 403, status)

@@ -538,6 +538,38 @@ async def main():
         row.lease_owner = row.lease_until = None
         await s.commit()
 
+    print("== confined to one service ==")
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, m.id)
+        row.lease_owner, row.lease_until = "me", utcnow() + missions.LEASE
+        await s.commit()
+        with missionctx.active(missionctx.Turn(
+                m.id, "me", row.session_id, frozenset({"198.51.100.50"}), 443)):
+            why = await missionctx.refusal(
+                s, "masscan", {"targets": ["198.51.100.50"]})
+            check("a whole-host discovery kind is not for a service session",
+                  why is not None, why)
+            why = await missionctx.refusal(
+                s, "httpx", {"targets": ["198.51.100.50"], "ports": "8080"})
+            check("nor a port other than the one it is confined to",
+                  why is not None and "443" in why, why)
+            why = await missionctx.refusal(
+                s, "httpx", {"targets": ["198.51.100.50"], "ports": "443"})
+            check("its own port is fine", why is None, why)
+            given = missionctx.session_args("httpx", {"targets": ["198.51.100.50"]})
+            check("a port it did not name is filled in for it",
+                  given.get("ports") == "443", given)
+            why = await missionctx.replay_refusal(s, "198.51.100.50", 8080)
+            check("a replay to another port of the same host is refused too",
+                  why is not None and "8080" in why, why)
+            why = await missionctx.replay_refusal(s, "198.51.100.50", 443)
+            check("a replay to its own port is not", why is None, why)
+        await s.rollback()
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, m.id)
+        row.lease_owner = row.lease_until = None
+        await s.commit()
+
     print("== hand-written requests ==")
     own = await exchange(auto, "198.51.100.50")
     foreign = await exchange(a, "198.51.100.10")
@@ -611,6 +643,28 @@ async def main():
     st, listed = call("/api/agentic-sessions/waiting?project=ACME", token=READER)
     check("what is waiting can be read", st == 200 and isinstance(listed, list),
           (st, listed))
+
+    print("== asked for by hand, confined to one service ==")
+    st, scoped = call("/api/agentic-sessions?project=ACME", "POST",
+                      {"host": "www.acme.example", "port": 443}, token=CONTRIB)
+    check("a service-scoped one opens alongside the host-wide one already open",
+          st == 201 and scoped["service_port"] == 443
+          and scoped["service_protocol"] == "tcp", (st, scoped))
+    st, _ = call("/api/agentic-sessions?project=ACME", "POST",
+                 {"host": "www.acme.example", "port": 443}, token=CONTRIB)
+    check("but not a second one for the very same service", st == 409, st)
+    st, _ = call("/api/agentic-sessions?project=ACME", "POST",
+                 {"host": "www.acme.example", "port": 9999}, token=CONTRIB)
+    check("nor one for a port with no service there", st == 404, st)
+    async with SessionLocal() as s:
+        wt = (await s.execute(select(Target).where(
+            Target.project_id == ACME,
+            Target.host == "www.acme.example"))).scalars().first()
+        s.add(Service(target_id=wt.id, port=8443, protocol="tcp", state="closed"))
+        await s.commit()
+    st, _ = call("/api/agentic-sessions?project=ACME", "POST",
+                 {"host": "www.acme.example", "port": 8443}, token=CONTRIB)
+    check("nor a service that is not open", st == 409, st)
 
     print("== switching it off ==")
     switch(agentic_testing=False)

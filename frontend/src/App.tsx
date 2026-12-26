@@ -19,6 +19,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import TasksIcon from '@mui/icons-material/Checklist'
 import SessionsIcon from '@mui/icons-material/PlayCircleOutlined'
+import RulesIcon from '@mui/icons-material/RuleOutlined'
 import ApprovalsIcon from '@mui/icons-material/GavelOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
@@ -60,6 +61,7 @@ const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ defaul
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
 const SessionsView = lazy(() => import('./views/SessionsView').then((m) => ({ default: m.SessionsView })))
+const ApprovalRulesView = lazy(() => import('./views/ApprovalRulesView').then((m) => ({ default: m.ApprovalRulesView })))
 const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
@@ -410,6 +412,8 @@ export default function App() {
         { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
         { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
           icon: <ApprovalsIcon fontSize="small" /> },
+        { key: 'approval-rules', label: 'Approval Rules', sub: true,
+          icon: <RulesIcon fontSize="small" /> },
         { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
         { key: 'agent', label: 'Chat', icon: <ChatIcon fontSize="small" /> },
@@ -473,6 +477,7 @@ export default function App() {
     aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
     sessions: <SessionsView key={scope ?? 'all'} project={scope} />,
     approvals: <ApprovalsView />,
+    'approval-rules': <ApprovalRulesView key={scope ?? 'all'} project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,

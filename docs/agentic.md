@@ -26,8 +26,8 @@ instead, see [MCP](mcp.md).
 | A plan across the top hosts | [Skills and campaigns](#skills-and-campaigns) | you ask |
 
 Everything is under **AI** in the sidebar: Tasks, Sessions, Waiting Approvals,
-Investigator (how each finding came about), Coverage (what has not been looked
-at), Chat, Skills and Tools.
+Approval Rules, Lineage (how each finding came about), Coverage (what has not been
+looked at), Chat, Skills and Tools.
 
 ## Choose a model provider
 
@@ -75,8 +75,9 @@ These always hold:
 
 A rule holds matching actions until a person decides. Rules match a string, a
 regular expression or the start of an argument list, for a project or the whole
-site. `require` asks for approval; `deny` refuses. Manage them with
-`/api/approval-rules` (project admins), and decide under **AI → Waiting
+site. `require` asks for approval; `deny` refuses. Manage them under **AI →
+Approval Rules**: project admins for their project, site admins for the whole site.
+Only a person signed in can change them. Decide under **AI → Waiting
 Approvals**. Turbo mode approves the `require` rules for one conversation, never
 the `deny` ones.
 
@@ -84,9 +85,8 @@ Regular expressions use [RE2](https://github.com/google/re2/wiki/Syntax), which 
 no lookaround or backreferences. A pattern may be 1,000 characters long, and
 one that is too complex is refused. When a rule cannot be checked, because it was
 saved with a pattern RE2 does not take or the call is over 100,000 characters, the
-call waits for a person and no auto-approval covers it. `problem` on
-`GET /api/approval-rules` says what is wrong with a rule. Delete that rule and
-write it again to fix it.
+call waits for a person and no auto-approval covers it. **AI → Approval Rules**
+says what is wrong with a rule. Turn it off, or delete it and write it again.
 
 ### Require Approval
 
@@ -169,6 +169,18 @@ a session that tests that host further.
 - There is one session for each host and port scan, and two run at a time in a
   project. Each may take 20 turns, 240 minutes and 500,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
+
+A grey robot icon beside a target's session icon, on **Targets**, and to the
+left of the host column on **Services**, starts one by hand instead of
+waiting for the standing order: the Targets icon on everything known about
+the whole host, the Services icon confined to that one service. A manual
+start goes through the same approval gate as an automatic one, and the icon
+lights up and opens the running or queued session instead of starting a
+second one while its scope -- the whole host, or that one service -- already
+has one open. If a host or service's session ends before it does much, the
+standing order's own retry (and the next manual start on that scope) takes
+over the same scan generation and stays confined to the scope that session
+was: a retry of a service-scoped session never widens to the whole host.
 
 Routes and roles are in the
 [reference](reference-agent.md#agentic-testing-sessions).

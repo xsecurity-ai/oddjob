@@ -1,303 +1,485 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  Box, Button, Chip, FormControlLabel, MenuItem, Stack, Switch, TextField,
-  Tooltip, Typography, alpha,
+  Alert, Autocomplete, type AutocompleteRenderInputParams, Box, Button, Chip, FormControlLabel, Stack, Switch,
+  TextField, Typography, alpha,
 } from '@mui/material'
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type CloudEffective, type CloudProvider } from '../lib/api'
-import { providerName } from '../lib/cloudProviders'
+import {
+  api, type AutoscaleCloud, type AutoscaleDecision, type AutoscalePolicy,
+  type AutoscalePolicyIn, type CloudProvider,
+} from '../lib/api'
+import { explainSplit, largestRemainder, setShare, withClouds } from '../lib/cloudSplit'
 import { useAuth } from '../lib/auth'
 import { effectiveKey } from './CloudAccountPanel'
+import { SplitBar, cloudLook } from './SplitBar'
 import { neon } from '../theme'
 
-/** The sentinel the regions multiselect uses for "every enabled region".
- *  Stored as an EMPTY list; this value only ever appears in the picker. */
-const ALL = '__all__'
+/** Refreshed by live events: the key starts with "ghost". */
+export const policyKey = (project?: string) => ['ghost-autoscale-policy', project ?? '']
 
-/** Autoscaling on the Ghosts page below Routing, one cloud at a time: a
- *  project with accounts in several picks which it is setting. */
-export function AutoscalingPanel({ project, effective }:
-  { project: string; effective: CloudEffective | undefined }) {
-  const first = effective?.provider ?? undefined
-  const [picked, setPicked] = useState<CloudProvider>()
-  const other = picked && picked !== first ? picked : undefined
-  const { data } = useQuery({
-    queryKey: effectiveKey(project, other),
-    queryFn: () => api.cloudEffective(project, other),
-    enabled: !!other,
+interface CloudDraft { enabled: boolean; cap: string; regions: string[]; type: string }
+interface Draft {
+  enabled: boolean
+  auto: boolean
+  min: string
+  max: string
+  hours: string
+  shares: Partial<Record<CloudProvider, number>>
+  clouds: Partial<Record<CloudProvider, CloudDraft>>
+}
+
+/** The clouds a draft uses, in the panel's order. */
+export const enabledIn = (p: AutoscalePolicy, d: Draft): CloudProvider[] =>
+  p.clouds.map((c) => c.provider).filter((k) => d.clouds[k]?.enabled)
+
+export function draftOf(p: AutoscalePolicy): Draft {
+  const on = p.clouds.filter((c) => c.enabled)
+  return {
+    enabled: p.enabled, auto: p.mode === 'auto',
+    min: String(p.min), max: p.max === null ? '' : String(p.max), hours: String(p.hours),
+    shares: withClouds(Object.fromEntries(on.map((c) => [c.provider, c.share])),
+      on.map((c) => c.provider)),
+    clouds: Object.fromEntries(p.clouds.map((c) => [c.provider, {
+      enabled: c.enabled, cap: c.cap === null ? '' : String(c.cap),
+      regions: c.regions, type: c.own_instance_type ?? '',
+    }])),
+  }
+}
+
+/** Turn one cloud on or off; the split stays at 100%. */
+export function toggleCloud(p: AutoscalePolicy, d: Draft, k: CloudProvider, on: boolean): Draft {
+  const next = { ...d, clouds: { ...d.clouds,
+    [k]: { ...(d.clouds[k] as CloudDraft), enabled: on } } }
+  return { ...next, shares: withClouds(d.shares, enabledIn(p, next)) }
+}
+
+/** The main switch. With no cloud chosen yet, it proposes every usable one:
+ *  shown in the form, and nothing is launched before Save. */
+export function toggleAll(p: AutoscalePolicy, d: Draft, on: boolean): Draft {
+  // An empty maximum means the accounts' caps. Not what to start from: with
+  // several accounts that is a lot of machines.
+  let next = { ...d, enabled: on, max: on && !p.enabled && d.max === '' ? '10' : d.max }
+  if (on && enabledIn(p, d).length === 0) {
+    for (const c of p.clouds.filter((x) => x.usable)) {
+      next = toggleCloud(p, next, c.provider, true)
+    }
+  }
+  return next
+}
+
+const whole = (v: string, low: number, high: number) =>
+  /^\d+$/.test(v.trim()) && Number(v) >= low && Number(v) <= high
+
+export function problemsOf(p: AutoscalePolicy, d: Draft) {
+  const caps = enabledIn(p, d).some((k) => {
+    const cap = d.clouds[k]?.cap ?? ''
+    return cap !== '' && !whole(cap, 1, 100)
   })
-  const provider = other ?? first
-  const list = effective?.providers ?? []
+  const min = whole(d.min, 1, 100) ? '' : 'Whole number, 1 to 100.'
+  return {
+    min,
+    max: d.max.trim() === '' ? ''
+      : !whole(d.max, 2, 400) ? 'Whole number, 2 to 400, or empty.'
+        : !min && Number(d.max) <= Number(d.min) ? 'Must be above the minimum.' : '',
+    hours: Number(d.hours) >= 0.25 && Number(d.hours) <= 168 ? '' : '0.25 to 168.',
+    clouds: d.enabled && enabledIn(p, d).length === 0 ? 'Enable at least one cloud.'
+      : caps ? 'A cap is a whole number, 1 to 100, or empty.' : '',
+  }
+}
+
+export function bodyOf(p: AutoscalePolicy, d: Draft): AutoscalePolicyIn {
+  return {
+    enabled: d.enabled, mode: d.auto ? 'auto' : 'manual', min: Number(d.min),
+    max: d.max.trim() === '' ? null : Number(d.max), hours: Number(d.hours),
+    clouds: p.clouds.map((c) => {
+      const row = d.clouds[c.provider] as CloudDraft
+      return {
+        provider: c.provider, enabled: row.enabled,
+        share: row.enabled ? d.shares[c.provider] ?? 0 : 0,
+        cap: row.cap.trim() === '' ? null : Number(row.cap),
+        regions: row.regions, instance_type: row.type.trim() || null,
+      }
+    }),
+  }
+}
+
+/** Autoscaling over every cloud a project can use, or with no `project` the
+ *  site default. One fleet: the size limits are for all clouds together, and
+ *  the bar says which cloud gets how much of it.
+ *
+ *  Edits are a draft until Save, because saving can launch billable machines.
+ */
+export function AutoscalingPanel({ project, startOpen = false }:
+  { project?: string; startOpen?: boolean }) {
+  const qc = useQueryClient()
+  const auth = useAuth()
+  // The site default is only shown on the site admin's own page.
+  const canEdit = project === undefined || auth.isAdmin(project)
+  const { data: policy, error } = useQuery({
+    queryKey: policyKey(project),
+    queryFn: () => api.autoscalePolicy(project),
+    enabled: project === undefined || auth.canWrite(project),
+    refetchInterval: 30_000,
+  })
+  const [edited, setEdited] = useState<Draft | null>(null)
+  const [open, setOpen] = useState(startOpen)
+  // Another project's draft must not follow the operator there.
+  useEffect(() => setEdited(null), [project])
+
+  const done = (p: AutoscalePolicy) => {
+    qc.setQueryData(policyKey(project), p)
+    setEdited(null)
+    if (project) void qc.invalidateQueries({ queryKey: effectiveKey(project) })
+    // A changed site default changes every project that follows it.
+    else void qc.invalidateQueries({ queryKey: ['ghost-autoscale-policy'] })
+  }
+  const save = useMutation({
+    mutationFn: (body: AutoscalePolicyIn) => api.setAutoscalePolicy(project, body),
+    onSuccess: done,
+  })
+  const drop = useMutation({
+    mutationFn: () => api.dropAutoscalePolicy(project), onSuccess: done,
+  })
+
+  if (error) {
+    return (
+      <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
+        Autoscaling could not be read: {(error as Error).message}
+      </Typography>
+    )
+  }
+  if (!policy) return null
   return (
-    <ProviderAutoscaling key={provider ?? 'none'} project={project}
-      effective={other ? data : effective} provider={provider}
-      picker={list.length > 1 && (
-        <TextField select size="small" label="Cloud" value={provider ?? ''}
-          sx={{ width: 170 }}
-          onChange={(e) => setPicked(e.target.value as CloudProvider)}>
-          {list.map((p) => <MenuItem key={p.provider} value={p.provider}>{p.name}</MenuItem>)}
-        </TextField>
-      )} />
+    <PolicyPanel policy={policy} draft={edited ?? draftOf(policy)}
+      dirty={edited !== null} site={project === undefined} project={project}
+      canEdit={canEdit} open={open} onOpen={setOpen}
+      busy={save.isPending || drop.isPending}
+      failure={((save.error ?? drop.error) as Error | null)?.message}
+      onChange={(d) => { save.reset(); setEdited(d) }}
+      onReset={() => { save.reset(); setEdited(null) }}
+      onSave={() => edited && save.mutate(bodyOf(policy, edited))}
+      onDrop={() => drop.mutate()} />
   )
 }
 
-/** Autoscaling for one provider's effective account.
- *
- *  Greyed out when the project has no cloud account anywhere
- *  (`effective.configured === false`) -- an SSM- or hand-deployed fleet has
- *  nothing to autoscale. When the project only inherits the SITE account,
- *  enabling here clones it into a project override server-side, so the
- *  operator never has to re-enter a credential they cannot see.
- *
- *  The Max ceiling is not a number the operator invents: it is the live
- *  total of FREE addresses (Elastic/reserved/public IPs) across the selected regions, because a ghost
- *  cannot launch without one. That headroom IS the max, and the field is
- *  held to it.
- */
-function ProviderAutoscaling({ project, effective, provider, picker }: {
-  project: string; effective: CloudEffective | undefined
-  provider: CloudProvider | undefined; picker: React.ReactNode
+/** The panel from its data alone, so a test can render any state of it. */
+export function PolicyPanel({ policy, draft, dirty, site, project, canEdit, open, onOpen,
+  busy, failure, onChange, onReset, onSave, onDrop }: {
+  policy: AutoscalePolicy; draft: Draft; dirty: boolean; site: boolean
+  project?: string; canEdit: boolean; open: boolean; onOpen: (v: boolean) => void
+  busy: boolean; failure?: string; onChange: (d: Draft) => void
+  onReset: () => void; onSave: () => void; onDrop: () => void
 }) {
-  const qc = useQueryClient()
-  const { canWrite } = useAuth()
-  const admin = canWrite(project)
-  const configured = !!effective?.configured
-
-  const [enabled, setEnabled] = useState(false)
-  const [min, setMin] = useState('1')
-  const [max, setMax] = useState('10')
-  // Empty list = All Regions. The picker shows that as its first option.
-  const [regions, setRegions] = useState<string[]>([])
-  const [instanceType, setInstanceType] = useState('')
-  const [dirty, setDirty] = useState(false)
-
-  // Seed the form from the server's view whenever it changes (and after a
-  // save, which returns the fresh effective). Resets the dirty flag so the
-  // Save button reflects only the operator's own edits.
-  useEffect(() => {
-    if (!effective) return
-    setEnabled(effective.autoscale_enabled)
-    setMin(String(effective.autoscale_min ?? 1))
-    setMax(effective.autoscale_max == null ? '10' : String(effective.autoscale_max))
-    setRegions(effective.autoscale_regions ?? [])
-    setInstanceType(effective.instance_type ?? '')
-    setDirty(false)
-  }, [effective])
-
-  // Per-region Elastic-IP headroom: admin-only, and only worth reading once
-  // there is an account to read it from. The free IPs are the true ceiling.
-  const { data: regionsData } = useQuery({
-    queryKey: ['ghost-cloud-regions', project, provider],
-    queryFn: () => api.cloudRegions(project, provider),
-    enabled: admin && configured,
-    staleTime: 60_000,
-  })
-
-  // Recommended sizes that every selected region can actually launch.
-  // Refetches when the region selection changes (the key carries it).
-  const { data: typesData } = useQuery({
-    queryKey: ['ghost-cloud-instance-types', project, provider, regions.join(',')],
-    queryFn: () => api.cloudInstanceTypes(project, regions, provider),
-    enabled: admin && configured && enabled,
-    staleTime: 60_000,
-  })
-
-  // The Max ceiling: free Elastic IPs summed across the selected regions,
-  // or across all of them when "All Regions" is chosen.
-  const { headroom, headroomRegions } = useMemo(() => {
-    const rows = regionsData?.regions ?? []
-    const picked = regions.length
-      ? rows.filter((r) => regions.includes(r.region)) : rows
-    // DigitalOcean's limits are account-wide: every region reports the same
-    // room, so it is counted once.
-    const free = provider === 'digitalocean'
-      ? Math.max(0, ...picked.map((r) => r.free ?? 0))
-      : picked.reduce((s, r) => s + (r.free ?? 0), 0)
-    return { headroom: rows.length ? free : null, headroomRegions: picked.length }
-  }, [regionsData, regions, provider])
-
-  const mn = Number(min)
-  const mx = Number(max)
-  const minErr = min.trim() === '' || !(Number.isInteger(mn) && mn >= 1 && mn <= 100)
-    ? 'Whole number 1–100.' : ''
-  let maxErr = ''
-  // 2-100: the server's bound, which is the account's instance cap's bound
-  // too, since a Max above the cap lifts it (see cloud.py set_autoscale).
-  if (max.trim() === '' || !(Number.isInteger(mx) && mx >= 2 && mx <= 100)) {
-    maxErr = 'Whole number 2–100.'
-  } else if (!minErr && mx <= mn) {
-    maxErr = 'Must be greater than the minimum.'
-  } else if (headroom != null && mx > headroom) {
-    maxErr = `Only ${headroom} free address(es) across the selected region(s).`
-  }
-  const valid = !minErr && !maxErr && !!instanceType.trim()
-
-  const save = useMutation({
-    mutationFn: () => api.setAutoscale(project, {
-      enabled, min: mn, max: mx, regions, instance_type: instanceType,
-    }, provider),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: effectiveKey(project) })
-      qc.invalidateQueries({ queryKey: ['ghost-cloud-regions', project] })
-      setDirty(false)
-    },
-  })
-
-  const regionNames = (regionsData?.regions ?? []).map((r) => r.region)
-  const types = typesData?.types ?? []
-  const touch = () => setDirty(true)
-
-  // MUI multiple-select toggles a value in/out of the array. Translate that
-  // into our "empty = all" model: picking All Regions clears the list;
-  // picking a real region drops All Regions; clearing the last one is All.
-  const onRegions = (next: string[]) => {
-    const hadAll = regions.length === 0
-    const picked = next.includes(ALL) && !hadAll ? [] : next.filter((x) => x !== ALL)
-    setRegions(picked)
-    touch()
-  }
-
-  const canEdit = admin && configured
-  const headroomNote = headroom == null ? ''
-    : `Up to ${headroom} available across ${headroomRegions} region(s).`
+  const any = policy.clouds.length > 0
+  const on = policy.clouds.filter((c) => draft.clouds[c.provider]?.enabled)
+  const names = on.map((c) => c.name)
+  const shares = on.map((c) => draft.shares[c.provider] ?? 0)
+  const actual = on.map((c) => c.actual)
+  const running = actual.reduce((a, b) => a + b, 0)
+  const bad = problemsOf(policy, draft)
+  const invalid = !!(bad.min || bad.max || bad.hours || bad.clouds)
+  const edit = canEdit && !busy
+  const show = any && (open || dirty)
+  const setShares = (list: number[]) => onChange({ ...draft,
+    shares: Object.fromEntries(on.map((c, i) => [c.provider, list[i]])) })
+  // Shown for the fleet there is, or before there is one, for a small one.
+  const size = running || Math.max(Number(draft.min) || 1, 3)
 
   return (
-    <Box sx={{
-      border: `1px solid ${alpha(configured ? neon.cyan : neon.muted, 0.25)}`,
-      borderRadius: 1, p: 1.5, mb: 1.5,
-      opacity: configured ? 1 : 0.6,
+    <Box component="section" aria-label="Autoscaling" sx={{
+      border: `1px solid ${alpha(any ? neon.cyan : neon.muted, 0.25)}`,
+      borderRadius: 1, p: 1.5, mb: 1.5, maxHeight: '60vh', overflowY: 'auto', flexShrink: 0,
     }}>
       <Stack direction="row" spacing={1.5} useFlexGap
         sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <Tooltip title={configured
-          ? `Grow and shrink this engagement’s ${providerName(provider)} fleet to fit `
-            + 'the queued work.'
-          : 'No cloud account is configured, so there is no fleet to autoscale.'}>
-          <FormControlLabel
-            sx={{ m: 0 }}
-            control={<Switch size="small" checked={enabled} disabled={!canEdit}
-              onChange={(e) => { setEnabled(e.target.checked); touch() }} />}
-            label={<Typography sx={{ fontSize: 13, fontWeight: 600 }}>
-              Autoscaling
-            </Typography>} />
-        </Tooltip>
-        {picker}
-        <Chip size="small" label={enabled ? 'Enabled' : 'Disabled'}
-          sx={{ height: 21, fontSize: 11,
-            color: enabled ? neon.green : neon.muted,
-            borderColor: alpha(enabled ? neon.green : neon.muted, 0.5) }}
-          variant="outlined" />
-        {!configured && (
-          <Typography sx={{ fontSize: 11, color: neon.muted }}>
-            Configure a cloud account to enable autoscaling.
-          </Typography>
+        <FormControlLabel sx={{ m: 0 }}
+          control={<Switch size="small" checked={draft.enabled} disabled={!edit || !any}
+            onChange={(e) => {
+              onOpen(true)
+              onChange(toggleAll(policy, draft, e.target.checked))
+            }} />}
+          label={<Typography sx={{ fontSize: 13, fontWeight: 600 }}>
+            {site ? 'Autoscaling, site default' : 'Autoscaling'}
+          </Typography>} />
+        <Typography sx={{ fontSize: 12, color: neon.muted }}>
+          {!any ? 'Configure a cloud account to enable autoscaling.'
+            : !policy.enabled ? 'Off'
+              : site ? 'On' : `${policy.size} Ghost${policy.size === 1 ? '' : 's'}`
+                + ` of ${policy.min} to ${policy.max ?? 'the accounts’ caps'}: `
+                + policy.clouds.filter((c) => c.enabled || c.actual)
+                  .map((c) => `${c.name} ${c.actual}`).join(', ')}
+        </Typography>
+        {!site && policy.source === 'site' && (
+          <Chip size="small" variant="outlined" label="follows the site default"
+            sx={{ height: 21, fontSize: 11, color: neon.muted }} />
         )}
-        {effective?.scope === 'site' && configured && (
-          <Tooltip title="This engagement inherits the site-wide cloud account. Enabling autoscaling here creates a project override and edits that — the site account is left alone.">
-            <Chip size="small" label="inherits site account" variant="outlined"
-              sx={{ height: 21, fontSize: 11, color: neon.muted,
-                borderColor: alpha(neon.muted, 0.5) }} />
-          </Tooltip>
-        )}
-
-        {configured && enabled && (
-          <>
-            {effective?.server_url_problem && (
-              // Autoscaling is on but the unattended floor has no server to
-              // dial, so the fleet stays empty with nothing on screen to say
-              // why. Name the missing half rather than look idle.
-              <Typography sx={{ width: '100%', fontSize: 11, color: neon.red }}>
-                Autoscaling is on, but Ghosts cannot launch unattended until a
-                Server URL is set on the account: {effective.server_url_problem}
-              </Typography>
-            )}
-            <TextField label="Min" type="number" size="small" value={min}
-              disabled={!canEdit}
-              onChange={(e) => { setMin(e.target.value); touch() }}
-              error={!!minErr} helperText={minErr || undefined}
-              sx={{ width: 110 }} />
-            <TextField label="Max" type="number" size="small" value={max}
-              disabled={!canEdit}
-              onChange={(e) => { setMax(e.target.value); touch() }}
-              error={!!maxErr}
-              helperText={maxErr || 'At least 2, above Min.'}
-              // The headroom ("Up to X available across Y region(s)") used to
-              // sit inline; it is background, not an instruction, so it moves
-              // to a hover balloon on an info icon and only when there is one.
-              slotProps={{ input: { endAdornment: headroomNote
-                ? <Tooltip title={headroomNote}>
-                    <InfoOutlinedIcon sx={{ fontSize: 16, color: neon.muted,
-                      cursor: 'help' }} />
-                  </Tooltip>
-                : undefined } }}
-              sx={{ width: 240 }} />
-            <TextField select label="Regions" size="small"
-              disabled={!canEdit}
-              value={regions.length ? regions : [ALL]}
-              onChange={(e) => onRegions(e.target.value as unknown as string[])}
-              slotProps={{ select: {
-                multiple: true,
-                renderValue: (v: unknown) => {
-                  const arr = v as string[]
-                  return (arr.length === 0 || arr.includes(ALL))
-                    ? 'All Regions' : arr.join(', ')
-                },
-              } }}
-              sx={{ width: 220 }}>
-              <MenuItem value={ALL}>All Regions</MenuItem>
-              {regionNames.map((r) => (
-                <MenuItem key={r} value={r}>{r}</MenuItem>
-              ))}
-            </TextField>
-            <TextField select label="Instance size" size="small"
-              disabled={!canEdit}
-              value={instanceType}
-              onChange={(e) => { setInstanceType(e.target.value); touch() }}
-              helperText="Recommended sizes every selected region offers."
-              // The recommender's note (e.g. "instance types could not be read
-              // for ...") used to replace the inline helper text; it is an
-              // aside, so it moves to a hover balloon on an info icon, shown
-              // only when there is a note. The adornment renders before the
-              // select arrow, which is fine -- it is kept small.
-              slotProps={{ input: { endAdornment: typesData?.note
-                ? <Tooltip title={typesData.note}>
-                    <InfoOutlinedIcon sx={{ fontSize: 16, color: neon.muted,
-                      cursor: 'help' }} />
-                  </Tooltip>
-                : undefined } }}
-              sx={{ minWidth: 260 }}>
-              {/* Keep the stored type selectable even if the recommender
-                  no longer lists it, so a save does not silently change it. */}
-              {instanceType && !types.some((t) => t.instance_type === instanceType) && (
-                <MenuItem value={instanceType}>{instanceType}</MenuItem>
-              )}
-              {types.map((t) => (
-                <MenuItem key={t.instance_type} value={t.instance_type}>
-                  <Tooltip title={t.fit} placement="right" enterDelay={200}>
-                    <Box sx={{ width: '100%' }}>
-                      {t.instance_type} · {t.vcpu} vCPU / {t.mem_gib} GiB
-                    </Box>
-                  </Tooltip>
-                </MenuItem>
-              ))}
-            </TextField>
-          </>
-        )}
-
-        {canEdit && (
-          <Button size="small" variant="outlined"
-            disabled={!dirty || (enabled && !valid) || save.isPending}
-            onClick={() => save.mutate()}>
-            {save.isPending ? 'Saving…' : 'Save'}
+        <Box sx={{ flex: 1 }} />
+        {any && !dirty && (
+          <Button size="small" aria-expanded={show} onClick={() => onOpen(!open)}>
+            {open ? 'Hide' : 'Settings'}
           </Button>
         )}
+        {dirty && (
+          <>
+            <Button size="small" disabled={busy} onClick={onReset}>Discard</Button>
+            <Button size="small" variant="outlined" disabled={busy || invalid}
+              onClick={onSave}>{busy ? 'Saving…' : 'Save'}</Button>
+          </>
+        )}
       </Stack>
-      {save.isError && (
-        <Typography sx={{ fontSize: 11, color: neon.red, mt: 0.5 }}>
-          {(save.error as Error)?.message || 'Could not save autoscaling.'}
+
+      {failure && <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>{failure}</Alert>}
+      {policy.server_url_problem && (
+        <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>{policy.server_url_problem}</Alert>
+      )}
+      {policy.warning && (
+        <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>{policy.warning}</Alert>
+      )}
+
+      {show && (
+        <Stack spacing={1.5} sx={{ mt: 1.5 }}>
+          {site && (
+            <Typography sx={{ fontSize: 12, color: neon.muted }}>
+              For every project with neither its own cloud account nor its own
+              autoscaling settings. Each gets its own fleet of this size.
+            </Typography>
+          )}
+          {policy.separate_fleets > 0 && (
+            <Alert severity="info" sx={{ fontSize: 12 }}>
+              {policy.separate_fleets} clouds are sized separately by their accounts’
+              older settings. Saving here makes them one fleet, with the limits below.
+            </Alert>
+          )}
+          <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <TextField label="Min Ghosts" size="small" value={draft.min} disabled={!edit}
+              error={!!bad.min} helperText={bad.min || 'Over all clouds.'}
+              onChange={(e) => onChange({ ...draft, min: e.target.value })}
+              slotProps={{ htmlInput: { inputMode: 'numeric' } }} sx={{ width: 150 }} />
+            <TextField label="Max Ghosts" size="small" value={draft.max} disabled={!edit}
+              error={!!bad.max} helperText={bad.max || 'Empty: the accounts’ caps.'}
+              onChange={(e) => onChange({ ...draft, max: e.target.value })}
+              slotProps={{ htmlInput: { inputMode: 'numeric' } }} sx={{ width: 190 }} />
+            <TextField label="Hours of work" size="small" value={draft.hours} disabled={!edit}
+              error={!!bad.hours} helperText={bad.hours || 'Grow if the queue takes longer.'}
+              onChange={(e) => onChange({ ...draft, hours: e.target.value })}
+              slotProps={{ htmlInput: { inputMode: 'decimal' } }} sx={{ width: 220 }} />
+          </Stack>
+
+          <Box>
+            <FormControlLabel sx={{ m: 0 }}
+              control={<Switch size="small" checked={draft.auto} disabled={!edit}
+                onChange={(e) => onChange({ ...draft, auto: e.target.checked })} />}
+              label={<Typography sx={{ fontSize: 13 }}>
+                Automatic: pick a cloud for each launch
+              </Typography>} />
+            {on.length === 0 ? (
+              <Typography sx={{ fontSize: 12, color: neon.muted, mt: 0.5 }}>
+                No cloud is enabled.
+              </Typography>
+            ) : draft.auto ? (running === 0 ? (
+              <Typography sx={{ fontSize: 12, color: neon.muted, mt: 0.5 }}>
+                {site ? 'Each project’s split is shown on its Ghosts page.'
+                  : 'No Ghosts are running yet, so there is no split to show.'}
+              </Typography>
+            ) : (
+              <SplitBar label="Where the Ghosts are now" parts={parts(on,
+                largestRemainder(100, actual))} />
+            )) : (
+              <SplitBar label="Split between clouds" parts={parts(on, shares)}
+                onChange={edit && on.length > 1 ? setShares : undefined} />
+            )}
+            {on.length > 0 && (
+              <Typography sx={{ fontSize: 12, color: neon.muted }}>
+                {draft.auto
+                  ? 'Goes by address room, recent failures, spread, the region the work '
+                    + 'needs, and estimated price. The bar shows where Ghosts are now.'
+                  : `Ghosts are whole, so ${explainSplit(size, names, shares, actual)}. `
+                    + 'A new split applies as Ghosts are launched and replaced; none is '
+                    + 'stopped for it.'}
+              </Typography>
+            )}
+          </Box>
+
+          {bad.clouds && (
+            <Typography role="alert" sx={{ fontSize: 12, color: neon.red }}>{bad.clouds}</Typography>
+          )}
+          <Stack spacing={1}>
+            {policy.clouds.map((c) => {
+              const i = on.indexOf(c)
+              return (
+                <CloudRow key={c.provider} cloud={c} project={project} edit={edit} site={site}
+                  row={draft.clouds[c.provider] as CloudDraft} running={policy.enabled}
+                  share={i < 0 || draft.auto ? null : shares[i]} only={on.length === 1}
+                  onToggle={(v) => onChange(toggleCloud(policy, draft, c.provider, v))}
+                  onRow={(row) => onChange({ ...draft,
+                    clouds: { ...draft.clouds, [c.provider]: row } })}
+                  onShare={(v) => setShares(setShare(shares, i, v))} />
+              )
+            })}
+          </Stack>
+          <Typography sx={{ fontSize: 11, color: neon.muted }}>
+            Prices are estimates from public list prices on {policy.prices.as_of}, without
+            disks, addresses or traffic. An account’s own instance cap always applies and is
+            never raised here.
+          </Typography>
+
+          {!site && policy.decisions.length > 0 && <Decisions list={policy.decisions} />}
+          {edit && !dirty && (site ? policy.source === 'site'
+            : policy.site_default && policy.source !== 'site') && (
+            <Box>
+              <Button size="small" onClick={onDrop}>
+                {site ? 'Remove the site default' : 'Use the site default'}
+              </Button>
+            </Box>
+          )}
+        </Stack>
+      )}
+    </Box>
+  )
+}
+
+const parts = (on: AutoscaleCloud[], shares: number[]) =>
+  on.map((c, i) => ({ provider: c.provider, name: c.name, share: shares[i] }))
+
+/** Keep the label up, so that the placeholder (what empty means) shows. */
+const shrunk = (slots: AutocompleteRenderInputParams['slotProps']) => ({
+  ...slots, inputLabel: { ...slots.inputLabel, shrink: true } })
+
+function CloudRow({ cloud: c, project, edit, site, row, running, share, only, onToggle,
+  onRow, onShare }: {
+  cloud: AutoscaleCloud; project?: string; edit: boolean; site: boolean; row: CloudDraft
+  running: boolean; share: number | null; only: boolean
+  onToggle: (v: boolean) => void; onRow: (r: CloudDraft) => void
+  onShare: (v: number) => void
+}) {
+  const { color, hatch } = cloudLook(c.provider)
+  const why = c.behind ?? c.blocked
+  // Suggestions only: the boxes take text, so a cloud that does not answer
+  // does not stop anybody from saving.
+  const ask = edit && row.enabled && !!project
+  const { data: regions } = useQuery({
+    queryKey: ['ghost-cloud-regions', project, c.provider],
+    queryFn: () => api.cloudRegions(project as string, c.provider),
+    enabled: ask, staleTime: 60_000,
+  })
+  const { data: types } = useQuery({
+    queryKey: ['ghost-cloud-instance-types', project, c.provider, row.regions.join(',')],
+    queryFn: () => api.cloudInstanceTypes(project as string, row.regions, c.provider),
+    enabled: ask, staleTime: 60_000,
+  })
+  return (
+    <Box sx={{ borderTop: `1px solid ${alpha(neon.muted, 0.25)}`, pt: 1 }}>
+      <Stack direction="row" spacing={1} useFlexGap
+        sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Switch size="small" checked={row.enabled} disabled={!edit || (!c.usable && !row.enabled)}
+          onChange={(e) => onToggle(e.target.checked)}
+          slotProps={{ input: { 'aria-label': `Use ${c.name}` } }} />
+        <Box aria-hidden sx={{ width: 16, height: 16, borderRadius: 0.5,
+          border: `1px solid ${color}`, backgroundColor: alpha(color, 0.25),
+          backgroundImage: hatch }} />
+        <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{c.name}</Typography>
+        {share !== null && (
+          <ShareBox name={c.name} value={share} disabled={!edit || only} onSet={onShare} />
+        )}
+        <Typography sx={{ fontSize: 12, color: neon.muted }}>
+          {[
+            !row.enabled ? (c.enabled ? 'off after saving' : c.usable || c.note !==
+              'available, not enabled' ? c.note : 'the account is not complete')
+              : !c.enabled ? 'on after saving' : null,
+            site ? null : c.target !== null && c.enabled
+              ? `${c.actual} running, target ${c.target}`
+              : c.enabled || c.actual ? `${c.actual} running` : null,
+            c.launching ? '1 launching' : null,
+            c.draining ? `${c.draining} finishing` : null,
+            c.by_hand ? `${c.by_hand} launched by hand` : null,
+            c.scope === 'site' && !site ? 'site account' : null,
+            c.account_cap !== null
+              ? `account ${c.account_live} of ${c.account_cap}` : null,
+            c.usd_per_hour !== null
+              ? `about $${c.usd_per_hour.toFixed(3)}/h each (${c.instance_type})`
+              : c.instance_type ? `price of ${c.instance_type} not known` : null,
+          ].filter(Boolean).join(' · ')}
+        </Typography>
+      </Stack>
+      {running && c.enabled && why && (
+        <Typography sx={{ fontSize: 12, color: neon.yellow, mt: 0.5 }}>
+          {c.behind ? 'Behind: ' : 'Not launching: '}{why}
         </Typography>
       )}
+      {row.enabled && (
+        <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: 'wrap', mt: 1 }}>
+          <TextField label="Cap" size="small" value={row.cap} disabled={!edit}
+            onChange={(e) => onRow({ ...row, cap: e.target.value })}
+            slotProps={{ htmlInput: { inputMode: 'numeric', 'aria-label': `${c.name} cap` },
+              inputLabel: { shrink: true } }}
+            placeholder="none" sx={{ width: 90 }} />
+          <Autocomplete multiple freeSolo autoSelect size="small" value={row.regions}
+            disabled={!edit} options={(regions?.regions ?? []).map((r) => r.region)}
+            onChange={(_, v) => onRow({ ...row, regions: v.map((x) => x.trim()).filter(Boolean) })}
+            renderInput={(p) => (
+              <TextField {...p} label="Regions" slotProps={shrunk(p.slotProps)}
+                placeholder={row.regions.length ? '' : 'any region with room'} />
+            )}
+            sx={{ minWidth: 220, flex: '1 1 220px', maxWidth: 420 }} />
+          <Autocomplete freeSolo autoSelect size="small" value={row.type} disabled={!edit}
+            options={(types?.types ?? []).map((t) => t.instance_type)}
+            onChange={(_, v) => onRow({ ...row, type: v ?? '' })}
+            renderInput={(p) => (
+              <TextField {...p} label="Instance type" slotProps={shrunk(p.slotProps)}
+                placeholder={row.type ? '' : `${c.instance_type ?? ''} (the account’s)`} />
+            )}
+            sx={{ minWidth: 200, flex: '1 1 200px', maxWidth: 300 }} />
+        </Stack>
+      )}
+    </Box>
+  )
+}
+
+/** One share as a number. Applied on Enter or on leaving the box, so that
+ *  typing "45" does not pass through 4 and rebalance the others twice. */
+function ShareBox({ name, value, disabled, onSet }: {
+  name: string; value: number; disabled: boolean; onSet: (v: number) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  const commit = () => {
+    if (text !== null && /^\d+$/.test(text.trim()) && Number(text) !== value) {
+      onSet(Number(text))
+    }
+    setText(null)
+  }
+  return (
+    <TextField size="small" value={text ?? String(value)} disabled={disabled}
+      onChange={(e) => setText(e.target.value)} onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') commit() }}
+      slotProps={{ htmlInput: { inputMode: 'numeric', 'aria-label': `${name} percent`,
+        style: { padding: '4px 6px', textAlign: 'right' } },
+      input: { endAdornment: <Box component="span" sx={{ fontSize: 12 }}>%</Box> } }}
+      sx={{ width: 72 }} />
+  )
+}
+
+const VERB: Record<AutoscaleDecision['action'], string> = {
+  launch: 'Launched', launching: 'Launching', failed: 'Failed', drain: 'Finishing',
+  wait: 'Waiting',
+}
+
+function Decisions({ list }: { list: AutoscaleDecision[] }) {
+  return (
+    <Box component="details">
+      <Box component="summary" sx={{ fontSize: 12, cursor: 'pointer' }}>
+        Recent decisions ({list.length})
+      </Box>
+      <Stack component="ul" spacing={0.5} sx={{ m: 0, mt: 0.5, pl: 2 }}>
+        {list.map((d, i) => (
+          <Typography component="li" key={i} sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+            <Box component="span" sx={{ color: neon.muted }}>
+              {new Date(d.at).toLocaleString()}{' '}
+            </Box>
+            <b>{VERB[d.action] ?? d.action}</b>
+            {d.region ? ` (${d.region})` : ''}: {d.reason}
+          </Typography>
+        ))}
+      </Stack>
     </Box>
   )
 }

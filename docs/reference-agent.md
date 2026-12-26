@@ -97,7 +97,7 @@ by the second are recorded as `auto`, under whoever turned it on.
 |---|---|---|
 | `GET /api/agentic-sessions?project=` | readonly | Sessions in one project, or in all you can see. |
 | `GET /api/agentic-sessions/{id}?project=` | readonly | One, with each approval and who decided it, and `journal`, every state it has been in. `project` may be left out. |
-| `POST /api/agentic-sessions?project=` `{"host": …}` | user | Ask for one on a host whose scans are done. |
+| `POST /api/agentic-sessions?project=` `{"host": …, "port": …, "protocol": …}` | user | Ask for one on a host whose scans are done. With `port` (and `protocol`, default `tcp`), confined to that one service: it never queues Ghost work, replays a request, or reports a finding against any other port or address on the host. |
 | `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
 | `GET /api/agentic-sessions/waiting?project=` | readonly | What waits for a person. |
 | `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI. |
@@ -116,11 +116,19 @@ turns to what was asked and answered; the page still shows results as the agent
 first read them. The last turn, or the one after which a budget would run out,
 only records: findings, facts, log book entries and the report.
 
-**What counts as tested.** One session per host and port scan. One that used
-under half its turns and found nothing (`incomplete`) does not count when it:
+**Scope.** A session is either host-wide or, with `service_id`/`port`, confined
+to one service; the two scopes do not block or stand in for one another, so a
+host may have both kinds open or finished at once. The grey robot icon on
+Targets (host-wide) and Services (that one service) in the UI starts one by
+hand; see [Agentic usage](agentic.md#agentic-testing-sessions).
+
+**What counts as tested.** One session per host (or service) and port scan.
+One that used under half its turns and found nothing (`incomplete`) does not
+count when it:
 
 * ran out of a budget or kept failing: tried once more (`retry_of`), after
-  hosts that have had no session;
+  hosts that have had no session -- a service-scoped session's retry stays
+  confined to that same service, never widening to the host;
 * was stopped because agentic testing was switched off, the engagement was
   not active, or its host was out of scope: replaced when that is over, with
   no new scan needed, also for sessions stopped before this existed.

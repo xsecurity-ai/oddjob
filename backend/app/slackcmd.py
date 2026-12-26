@@ -583,6 +583,27 @@ async def _ghosts_autoscale_detail(session, authz, base, provider=None) -> str:
     if acct is None:
         return (f"*{pr.code}* has no {provider + ' ' if provider else ''}"
                 "cloud account configured.")
+    from . import autoscale_policy
+    policy, source = await autoscale_policy.resolve(session, pr.id)
+    if policy is not None:
+        v = await autoscale_policy.view(session, pr)
+        lines = [f"*Autoscale for {pr.code}* ({source} policy)",
+                 f"*Enabled:* {'yes' if v['enabled'] else 'no'} · *Mode:* {v['mode']}",
+                 f"*Min:* {v['min']} · *Max:* "
+                 f"{v['max'] if v['max'] is not None else 'account ceilings'}"]
+        for c in v["clouds"]:
+            if provider and c["provider"] != provider:
+                continue
+            lines.append(
+                f"*{c['name']}:* " + (
+                    f"{c['actual']}"
+                    + (f" of {c['target']} ({c['share']}%)"
+                       if c["target"] is not None else "") + " Ghost(s)"
+                    + (f", {c['behind'] or c['blocked']}"
+                       if c["behind"] or c["blocked"] else "")
+                    if c["enabled"] else c["note"]))
+        link = _ui_ghosts(base, pr.code)
+        return "\n".join(lines + ([f"<{link}|open Ghosts in Oddjob>"] if link else []))
     live = await session.scalar(
         select(func.count()).select_from(Agent).where(
             Agent.cloud_account_id == acct.id,
@@ -614,8 +635,10 @@ async def _ghosts_autoscale_toggle(session, authz, cfg, enabled: bool,
     if not enabled and provider is None:
         # "Off" means off: every other provider still scaling this project
         # is turned off too, not only the one edited above.
-        from . import cloudaws
-        for other in await cloudaws.effective_accounts(session, authz.project.id):
+        from . import autoscale_policy, cloudaws
+        policy, _ = await autoscale_policy.resolve(session, authz.project.id)
+        for other in ([] if policy is not None else
+                      await cloudaws.effective_accounts(session, authz.project.id)):
             if other.provider != own.provider and other.autoscale_enabled:
                 _, err = await _apply_autoscale(
                     session, authz, cfg, enabled=False, provider=other.provider)
@@ -649,6 +672,45 @@ async def _ghosts_autoscale_bound(session, authz, cfg, which, arg,
             f"(enabled: {'yes' if own.autoscale_enabled else 'no'}).")
 
 
+async def _apply_policy(session, authz, cfg, *, enabled, amin, amax, provider):
+    """`_apply_autoscale` for a project with an autoscaling policy: the whole
+    fleet's settings, or with `provider` that cloud's part in it."""
+    from types import SimpleNamespace
+
+    from . import audit, autoscale, autoscale_policy, cloudaws
+    from .events import broker
+    pr = authz.project
+    if provider and await cloudaws.effective_account(session, pr.id, provider) is None:
+        return None, f"*{pr.code}* has no {provider} cloud account configured."
+    if amin is not None and not 1 <= amin <= 100:
+        return None, "Minimum must be from 1 to 100."
+    if amax is not None and not 2 <= amax <= 400:
+        return None, "Maximum must be from 2 to 400."
+    base = (cfg.get("site.base_url") or "").strip().rstrip("/")
+    base = base if base.startswith(("http://", "https://")) else None
+    try:
+        policy, detail = await autoscale_policy.simple_change(
+            session, pr.id, enabled=enabled, amin=amin,
+            amax="keep" if amax is None else amax, provider=provider,
+            server_url=base)
+    except autoscale_policy.PolicyError as e:
+        await session.rollback()
+        return None, f"Not changed: {e}."
+    await audit.record(session, "ui", "cloud.autoscale_policy", user=authz.user,
+                       project_code=pr.code, detail=f"via slack: {detail}")
+    await session.commit()
+    await broker.publish("agents", action="cloud", project=pr.code)
+    if policy.enabled:
+        autoscale.wake()
+    clouds = [c for c in await autoscale_policy.clouds_of(session, pr.id, policy)
+              if c.enabled]
+    return SimpleNamespace(
+        provider=provider, autoscale_enabled=policy.enabled,
+        autoscale_min=policy.min_ghosts, autoscale_max=policy.max_ghosts,
+        server_url=policy.server_url or (
+            all(c.account.server_url for c in clouds) or None)), None
+
+
 async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
                            amax=None, provider: str | None = None):
     """Turn autoscaling on/off or set a bound for THIS project. -> (own, err).
@@ -661,11 +723,15 @@ async def _apply_autoscale(session, authz, cfg, *, enabled=None, amin=None,
     pinned URL: the router infers it from the HTTP request, which a slash
     command does not have, so it uses the configured `site.base_url`.
     """
-    from . import audit, cloudaws
+    from . import audit, autoscale_policy, cloudaws
     from .events import broker
     from .routers.cloud import _clone_account
 
     pr = authz.project
+    policy, _ = await autoscale_policy.resolve(session, pr.id)
+    if policy is not None:
+        return await _apply_policy(session, authz, cfg, enabled=enabled,
+                                   amin=amin, amax=amax, provider=provider)
     eff = await cloudaws.effective_account(session, pr.id, provider)
     if eff is None:
         return None, (f"*{pr.code}* has no {provider + ' ' if provider else ''}"

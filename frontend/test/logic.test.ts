@@ -10,6 +10,10 @@
  * reads as a ranking and is the wrong one).
  */
 import { moveColumn, orderColumns } from '../src/lib/columnOrder'
+import {
+  explainSplit, largestRemainder, markerFor, markerRange, markers, moveMarker, setShare,
+  withClouds,
+} from '../src/lib/cloudSplit'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
@@ -2815,6 +2819,53 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   check('move after', moveColumn(['a', 'b', 'c'], 'a', 'b', true).join('') === 'bac')
   check('a drop on itself changes nothing',
         moveColumn(['a', 'b'], 'a', 'a', true).join('') === 'ab')
+}
+
+console.log('\n== the split between clouds ==')
+{
+  const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  check('one cloud has no marker', eq(markers([100]), []))
+  check('N clouds have N-1 markers', eq(markers([50, 30, 20]), [50, 80]))
+  check('a marker changes only its two neighbors',
+        eq(moveMarker([40, 30, 20, 10], 1, 60), [40, 20, 30, 10]))
+  check('markers stop at each other', eq(moveMarker([40, 30, 30], 0, 95), [70, 0, 30])
+        && eq(moveMarker([40, 30, 30], 1, 5), [40, 0, 60]))
+  check('the range is what is between the neighbors', eq(markerRange([40, 30, 30], 1), [40, 100]))
+  check('stacked markers: going right takes the last, left the first',
+        markerFor([50, 0, 0, 50], 0, 5) === 2 && markerFor([50, 0, 0, 50], 2, -5) === 0
+        && markerFor([50, 0, 50], 1, 0) === 1)
+  check('...so a cloud at 0% opens again from either side',
+        eq(moveMarker([50, 0, 50], markerFor([50, 0, 50], 0, 9), 60), [50, 10, 40])
+        && eq(moveMarker([50, 0, 50], markerFor([50, 0, 50], 1, -9), 40), [40, 10, 50]))
+  check('a typed share is taken from the rest in proportion',
+        eq(setShare([50, 30, 20], 0, 0), [0, 60, 40]) && eq(setShare([100, 0], 0, 40), [40, 60]))
+  check('one cloud is always 100', eq(setShare([100], 0, 30), [100]))
+  check('a cloud turned on gets an equal part',
+        eq(withClouds({ aws: 100 }, ['aws', 'gcp']), { aws: 50, gcp: 50 })
+        && eq(withClouds({ aws: 60, gcp: 40 }, ['aws', 'digitalocean', 'gcp']),
+              { aws: 40, digitalocean: 33, gcp: 27 }))
+  check('a cloud turned off leaves its part to the rest',
+        eq(withClouds({ aws: 50, gcp: 30, azure: 20 }, ['gcp', 'azure']), { gcp: 60, azure: 40 }))
+  check('3 at 50/50 is 2 and 1, as on the server',
+        explainSplit(3, ['AWS', 'DigitalOcean'], [50, 50])
+          === 'at 3 Ghosts: AWS 2, DigitalOcean 1')
+  check('...or 1 and 2 when the fleet already is',
+        eq(largestRemainder(3, [50, 50], [1, 2]), [1, 2]))
+  // Any run of edits, on any number of clouds.
+  let seed = 11
+  const rnd = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n }
+  let broken = ''
+  for (let n = 1; n <= 4; n++) {
+    let s = largestRemainder(100, Array.from({ length: n }, () => 1))
+    for (let k = 0; k < 2000 && !broken; k++) {
+      const was = s
+      s = n > 1 && rnd(2) ? moveMarker(s, rnd(n - 1), rnd(140) - 20) : setShare(s, rnd(n), rnd(101))
+      if (s.reduce((a, b) => a + b, 0) !== 100 || s.some((v) => v < 0 || !Number.isInteger(v))) {
+        broken = `${was} -> ${s}`
+      }
+    }
+  }
+  check('always whole and always 100, whatever is moved', !broken, broken)
 }
 
 

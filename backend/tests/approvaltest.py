@@ -110,6 +110,14 @@ async def _project_id(code="ACME"):
 PID = run(_project_id())
 
 
+async def _audited():
+    from sqlalchemy import select
+
+    from app.models import AuditEvent
+    async with SessionLocal() as s:
+        return set((await s.execute(select(AuditEvent.action))).scalars())
+
+
 # ------------------------------------------------------------- rule CRUD
 print("\n== writing rules (project admin) ==")
 st, rule = call("/api/approval-rules?project=ACME", "POST",
@@ -157,6 +165,70 @@ st, _ = call("/api/approval-rules?project=ACME", "POST",
 check("a contributor (user role) may NOT write a rule", st == 403, str(st))
 st, rules = call("/api/approval-rules?project=ACME", token=READER)
 check("a reader may LIST the rules in force", st == 200 and len(rules) >= 3, str(st))
+check("and is told they are not a reader's to change",
+      not any(r["can_edit"] for r in rules), str(rules))
+
+print("\n== site-wide rules are a site admin's, start to end ==")
+call("/api/projects", "POST", {"code": "OTHER", "name": "Other"}, token=ADMIN)
+call("/api/users", "POST", {"username": "padmin", "password": "Sup3rSecret!pw",
+                            "email": "padmin@acme.example"}, token=ADMIN)
+call("/api/projects/ACME/acl", "POST", {"username": "padmin", "role": "admin"},
+     token=ADMIN)
+_, pt = call("/api/auth/login", "POST",
+             {"username": "padmin", "password": "Sup3rSecret!pw"})
+PADMIN = (pt or {}).get("access_token")
+SITE = {"name": "site rule", "pattern_type": "string", "pattern": "zz-nothing",
+        "scope": "site"}
+for who, tok in (("a contributor", CONTRIB), ("a project admin", PADMIN)):
+    st, _ = call("/api/approval-rules", "POST", SITE, token=tok)
+    check(f"{who} may not write one", st == 403, str(st))
+    st, _ = call("/api/approval-rules?project=ACME", "POST", SITE, token=tok)
+    check(f"{who} may not by naming a project either", st == 403, str(st))
+st, _ = call("/api/approval-rules", "POST", {**SITE, "scope": "project"}, token=ADMIN)
+check("a project's rule needs its project", st == 422, str(st))
+st, site = call("/api/approval-rules", "POST", SITE, token=ADMIN)
+check("a site admin writes one", st == 200 and site["scope"] == "site"
+      and site["project_code"] is None and site["can_edit"], str(site))
+for who, tok in (("a contributor", CONTRIB), ("a project admin", PADMIN)):
+    for method, body in (("PATCH", {"enabled": False}), ("DELETE", None)):
+        for q in ("", "?project=ACME"):
+            st, _ = call(f"/api/approval-rules/{site['id']}{q}", method, body, token=tok)
+            check(f"{who} may not {method} it{' via a project' if q else ''}",
+                  st == 403, str(st))
+st, rules = call("/api/approval-rules?project=ACME", token=PADMIN)
+may = {r["id"]: r["can_edit"] for r in rules}
+check("a project admin sees it, may edit their own, and not this one",
+      may.get(site["id"]) is False and may.get(REQUIRE_RULE) is True, str(may))
+st, rules = call("/api/approval-rules", token=PADMIN)
+check("without a project, the list is what the caller can see",
+      st == 200 and {r["project_code"] for r in rules} == {None, "ACME"}, str(rules))
+st, off = call(f"/api/approval-rules/{site['id']}", "PATCH", {"enabled": False}, token=ADMIN)
+check("a site admin turns it off", st == 200 and off["enabled"] is False, str(off))
+st, _ = call(f"/api/approval-rules/{site['id']}", "DELETE", token=ADMIN)
+check("and deletes it, with no database change", st == 200, str(st))
+
+print("\n== a project's rule: its admin, and nobody on another project ==")
+_, other = call("/api/approval-rules?project=OTHER", "POST",
+                {**SITE, "scope": "project"}, token=ADMIN)
+for method, body in (("PATCH", {"enabled": False}), ("DELETE", None)):
+    st, _ = call(f"/api/approval-rules/{other['id']}", method, body, token=PADMIN)
+    check(f"{method} on a rule of a project one cannot see is 404", st == 404, str(st))
+    st, _ = call(f"/api/approval-rules/{other['id']}?project=ACME", method, body, token=ADMIN)
+    check(f"{method} naming the wrong project is 404", st == 404, str(st))
+    st, _ = call(f"/api/approval-rules/{REQUIRE_RULE}", method, body, token=CONTRIB)
+    check(f"a contributor may not {method} a rule", st == 403, str(st))
+st, _ = call("/api/approval-rules?project=OTHER", token=PADMIN)
+check("nor list that project's", st == 404, str(st))
+st, mine = call("/api/approval-rules?project=ACME", "POST",
+                {**SITE, "scope": "project"}, token=PADMIN)
+check("a project admin writes one on theirs", st == 200, str(mine))
+st, off = call(f"/api/approval-rules/{mine['id']}", "PATCH", {"enabled": False}, token=PADMIN)
+check("turns it off", st == 200 and off["enabled"] is False, str(off))
+st, _ = call(f"/api/approval-rules/{mine['id']}", "DELETE", token=PADMIN)
+check("and deletes it", st == 200, str(st))
+call(f"/api/approval-rules/{other['id']}", "DELETE", token=ADMIN)
+check("each change is in the audit trail", run(_audited()) >= {
+    "approval_rule.create", "approval_rule.disable", "approval_rule.delete"})
 
 
 # -------------------------------------------------------- a thread to gate
@@ -281,6 +353,13 @@ async def _old_rule(effect):
         return r.id
 
 
+async def _turn_on(rule_id):
+    from app.models import ApprovalRule
+    async with SessionLocal() as s:
+        (await s.get(ApprovalRule, rule_id)).enabled = True
+        await s.commit()
+
+
 async def _bypassed(tool, args, **kw):
     ctx = gate.GateContext(project_id=PID, session_id=THREAD, **kw)
     with gate.active(ctx):
@@ -305,6 +384,11 @@ for effect in ("deny", "require"):
     by_id = {r["id"]: r for r in rules}
     check(f"{effect}: the rule says why it cannot be evaluated",
           "lookaround" in (by_id[RID]["problem"] or ""), str(by_id[RID]))
+    st, off = call(f"/api/approval-rules/{RID}", "PATCH", {"enabled": False}, token=ADMIN)
+    check(f"{effect}: it can be turned off", st == 200 and not off["enabled"], str(off))
+    st, _ = call(f"/api/approval-rules/{RID}", "PATCH", {"enabled": True}, token=ADMIN)
+    check(f"{effect}: but not on again", st == 422, str(st))
+    run(_turn_on(RID))
     check(f"{effect}: a good rule has no problem",
           all(r["problem"] is None for i, r in by_id.items() if i != RID))
     utool, uran = _dummy_tool()

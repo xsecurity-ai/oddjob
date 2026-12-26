@@ -1319,11 +1319,34 @@ export interface WaitingApproval extends ApprovalRow {
   can_decide: boolean
 }
 
+export interface NewApprovalRule {
+  name: string
+  pattern_type: 'string' | 'regex' | 'argv_prefix'
+  pattern: string
+  effect: 'require' | 'deny'
+}
+
+export interface ApprovalRule extends NewApprovalRule {
+  id: number
+  /** Null for a rule on every project. */
+  project_code: string | null
+  enabled: boolean
+  /** Why it cannot be evaluated. On, it makes every call wait. */
+  problem: string | null
+  can_edit: boolean
+  created_by: string | null
+}
+
 export interface AgenticSession {
   id: number
   project_code: string
   thread: number
   target: string | null
+  /** Set when this session is confined to one service on the target,
+   *  rather than the whole host. */
+  service_id: number | null
+  service_port: number | null
+  service_protocol: string | null
   status: string
   reason: string | null
   report: string | null
@@ -1937,16 +1960,77 @@ export interface CloudInstanceTypes {
   types: CloudInstanceType[]
   note?: string | null
 }
-/** PUT /api/ghosts/cloud/autoscale: the autoscaling knobs the Ghosts-page
- *  panel writes. Enabling on a project that only inherits the site account
- *  clones it into a project override server-side. `max` null = no limit of
- *  its own; `regions` empty = all enabled regions. */
-export interface AutoscaleIn {
+/** GET autoscale-policy: how a fleet is autoscaled over every cloud the
+ *  project can use, and how that is going. Carries no credential. */
+export interface AutoscalePolicy {
+  /** "accounts": no policy yet; each account's own older settings apply. */
+  source: 'project' | 'site' | 'accounts'
+  site_default: boolean
+  /** Clouds being sized separately (older settings), when more than one is. */
+  separate_fleets: number
   enabled: boolean
+  mode: 'auto' | 'manual'
+  /** The whole fleet, over every cloud. */
   min: number
   max: number | null
+  hours: number
+  recycle_stale: boolean
+  clouds: AutoscaleCloud[]
+  /** Autoscaled ghosts working or being launched. */
+  size: number
+  server_url_problem: string | null
+  warning: string | null
+  prices: { as_of: string; reference: Record<string, string>; note: string }
+  decisions: AutoscaleDecision[]
+}
+export interface AutoscaleCloud {
+  provider: CloudProvider
+  name: string
+  scope: CloudScope | null
+  configured: boolean
+  usable: boolean
+  enabled: boolean
+  /** Why it is not in use, when it is not. */
+  note: string | null
+  share: number
+  cap: number | null
   regions: string[]
-  instance_type: string
+  region: string | null
+  instance_type: string | null
+  /** Set for this fleet; null means the account's own. */
+  own_instance_type: string | null
+  account_cap: number | null
+  account_live: number
+  actual: number
+  /** Null in automatic mode, which has no fixed target per cloud. */
+  target: number | null
+  draining: number
+  launching: boolean
+  by_hand: number
+  blocked: string | null
+  behind: string | null
+  retry_at: string | null
+  /** An estimate from list prices, or null when none is known. */
+  usd_per_hour: number | null
+}
+export interface AutoscaleDecision {
+  at: string
+  action: 'launch' | 'launching' | 'failed' | 'drain' | 'wait'
+  provider: CloudProvider | null
+  region: string | null
+  reason: string
+}
+/** PUT autoscale-policy. What is left out keeps its value. */
+export interface AutoscalePolicyIn {
+  enabled?: boolean
+  mode?: 'auto' | 'manual'
+  min?: number
+  max?: number | null
+  hours?: number
+  clouds?: {
+    provider: CloudProvider; enabled?: boolean; share?: number
+    cap?: number | null; regions?: string[]; instance_type?: string | null
+  }[]
 }
 
 /** A cloud account, site-wide or one engagement's. The secret never comes back — only
@@ -2582,6 +2666,10 @@ export interface MissionDetail extends Mission {
 }
 
 export interface MissionWarnings { automation: string[]; shared_targets: number }
+
+const autoscalePolicyUrl = (project?: string) => (project
+  ? '/api/ghosts/cloud/autoscale-policy' + qs({ project })
+  : '/api/site/cloud/autoscale-policy')
 
 export const api = {
   // auth
@@ -3619,6 +3707,19 @@ export const api = {
   decideApprovals: (ids: number[], decision: 'approve' | 'deny') =>
     req<{ decided: number; results: { id: number; ok: boolean; error: string | null }[] }>(
       '/api/approvals/bulk', { method: 'POST', body: JSON.stringify({ ids, decision }) }),
+  /** A project's rules and the site-wide ones; without a project, every
+   *  project's you can see. */
+  approvalRules: (project: string | null) =>
+    req<ApprovalRule[]>('/api/approval-rules' + qs({ project: project ?? undefined })),
+  /** Without a project the rule is site-wide, which takes a site admin. */
+  createApprovalRule: (rule: NewApprovalRule, project: string | null) =>
+    req<ApprovalRule>('/api/approval-rules' + qs({ project: project ?? undefined }), {
+      method: 'POST', body: JSON.stringify({ ...rule, scope: project ? 'project' : 'site' }) }),
+  switchApprovalRule: (id: number, enabled: boolean) =>
+    req<ApprovalRule>(`/api/approval-rules/${id}`, {
+      method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  deleteApprovalRule: (id: number) =>
+    req<{ ok: boolean }>(`/api/approval-rules/${id}`, { method: 'DELETE' }),
   agenticSessions: (project?: string | null) =>
     req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
   /** Without a project, the session's own is used: a link from the
@@ -3626,6 +3727,14 @@ export const api = {
   agenticSession: (project: string | null, id: number) =>
     req<AgenticSessionDetail>(`/api/agentic-sessions/${id}`
       + qs({ project: project ?? undefined })),
+  /** Ask for a session on one host, or (with `port`) on one service of it.
+   *  Goes through the same approval gate as an automatic one -- a 409 means
+   *  it was refused outright (off, out of scope, scans not finished, one
+   *  of this scope already open), never that it is waiting. */
+  startAgenticSession: (project: string, host: string, port?: number, protocol?: string) =>
+    req<AgenticSession>('/api/agentic-sessions' + qs({ project }), {
+      method: 'POST', body: JSON.stringify({ host, port: port ?? null, protocol: protocol ?? 'tcp' }),
+    }),
   stopAgenticSession: (project: string, id: number) =>
     req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
       { method: 'POST', body: '{}' }),
@@ -3978,13 +4087,17 @@ export const api = {
     req<CloudInstanceTypes>('/api/ghosts/cloud/instance-types'
       + qs({ project, ...(provider ? { provider } : {}),
              ...(regions.length ? { regions: regions.join(',') } : {}) })),
-  /** Set the effective account's autoscaling. Enabling on a project that
-   *  only inherits the site account clones it into a project override.
-   *  Admin. Returns the updated effective view. */
-  setAutoscale: (project: string, body: AutoscaleIn, provider?: CloudProvider) =>
-    req<CloudEffective>('/api/ghosts/cloud/autoscale'
-      + qs({ project, ...(provider ? { provider } : {}) }),
+  /** The autoscaling policy in force: a project's, or with no project the
+   *  site default. */
+  autoscalePolicy: (project?: string) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project)),
+  /** Admin. 422 with the reason when a split is not 100%. */
+  setAutoscalePolicy: (project: string | undefined, body: AutoscalePolicyIn) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project),
       { method: 'PUT', body: JSON.stringify(body) }),
+  /** A project: follow the site default. The site: remove the default. */
+  dropAutoscalePolicy: (project?: string) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project), { method: 'DELETE' }),
   /** Launch `count` ghosts on the effective account and enrol them, in
    *  `region` (default: the account's). Admin. 409 when no account is
    *  configured anywhere, or the region has fewer free Elastic IPs. */

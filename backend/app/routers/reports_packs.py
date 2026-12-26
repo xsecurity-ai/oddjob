@@ -12,6 +12,7 @@ place, because reports pin them and the pin is the promise.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -372,7 +373,7 @@ async def read_pack(pack_id: int, revision: int | None = Query(None),
     codes = {p.id: p.code for p in (await session.execute(select(Project))).scalars()}
     out = await _pack_out(session, pack, codes.get(pack.project_id))
     docs = _docs_list(rev)
-    findings = lint.lint_pack_docs({d.path: d.text for d in docs})
+    findings = await asyncio.to_thread(lint.lint_pack_docs, {d.path: d.text for d in docs})
     return PackDetail(
         **out.model_dump(), manifest=rev.manifest, documents=docs,
         lint={**lint.summarize(findings), "revision": rev.revision,

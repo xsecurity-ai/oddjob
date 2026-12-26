@@ -72,6 +72,10 @@ COVERED = {
     "POST /api/ghosts/{agent_id}/tasks": "task_ghost",
     "POST /api/ghosts/tasks": "task_ghost",
     "POST /api/ghosts/tasks/bulk": "enumerate_ghosts",
+    # Reads: a POST because the list of ids goes in the body.
+    "POST /api/ghosts/tasks/detail": "get_ghost_tasks",
+    # The agent's tool uses the older one-cloud route, which follows this policy.
+    "PUT /api/ghosts/cloud/autoscale-policy": "set_cloud_autoscale",
     "PUT /api/ghosts/routing": "set_ghost_routing",
     "DELETE /api/ghosts/tasks/{task_id}": "cancel_ghost_task",
     "POST /api/ghosts/tasks/{task_id}/cancel": "cancel_ghost_task",
@@ -114,8 +118,8 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
     "Releases a model's own calls, or decides which wait": (
         "POST /api/approvals/{approval_id}/decide", "POST /api/approvals/bulk",
         "POST /api/approvals/turbo", "POST /api/approval-rules",
-        "DELETE /api/approval-rules/{rule_id}", "PATCH /api/tools/{name}",
-        "PATCH /api/auth/keys/{key_id}"),
+        "PATCH /api/approval-rules/{rule_id}", "DELETE /api/approval-rules/{rule_id}",
+        "PATCH /api/tools/{name}", "PATCH /api/auth/keys/{key_id}"),
     "How the MCP server runs tools": ("POST /api/tools/run", "POST /api/tools/gate"),
     "A person's own sign-in and profile": (
         "POST /api/auth/setup", "POST /api/auth/login", "POST /api/auth/logout",
@@ -176,6 +180,9 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/reports/packs/{pack_id}/archive"),
     "Limits on proxied traffic for the whole site, set by its operator": (
         "PUT /api/ghosts/traffic/policy",),
+    "Which clouds may spend money by default, and going back to that default": (
+        "PUT /api/site/cloud/autoscale-policy", "DELETE /api/site/cloud/autoscale-policy",
+        "DELETE /api/ghosts/cloud/autoscale-policy"),
 }
 
 def _shape(path: str) -> str:

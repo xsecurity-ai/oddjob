@@ -164,7 +164,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale`, `memory-limit` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `/api/site/cloud/autoscale-policy` |
 | Tools | `GET /api/tools` |
 
 ## Paging the task list and other lists
@@ -187,6 +187,68 @@ rows. `limit` is at most 5,000 a page.
 `GET /api/ghosts/tasks/summary` (tool `ghost_task_summary`) takes the same
 filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
 SQL. Use it for report figures instead of paging.
+
+### Reading many tasks
+
+`POST /api/ghosts/tasks/detail?project=` (tool `get_ghost_tasks`) returns
+everything one task's detail says, for up to 1,000 tasks a request. Do not
+request tasks one at a time.
+
+```bash
+curl -s "$ODDJOB_URL/api/ghosts/tasks/detail?project=ACME" \
+  -H "Authorization: Bearer $ODDJOB_API_KEY" -H "Content-Type: application/json" \
+  -d '{"state": "failed", "time_field": "finished",
+       "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z", "limit": 1000}'
+```
+
+| In the body | |
+|---|---|
+| `ids` | up to 5,000 task ids. Instead of the filters, not with them |
+| `since`, `until`, `time_field`, `state`, `status`, `kind`, `agent_id`, `order` | as for the task list |
+| `limit`, `cursor` | rows a page, 500 by default and at most 1,000; `next_cursor` from the last page |
+| `fields` | only these columns. `id`, `kind`, `state`, `attempts`, `finished_at`, `updated_at` and `sensitive` always come |
+| `include_output`, `output_bytes` | the start of each task's raw output, 16 KB by default and at most 1 MB. Without it, `output_size` says how much there is |
+| `max_bytes` | the page ends early rather than pass this: 4 MB by default, at most 8 MB |
+
+The answer is `{items, missing, errors, has_more, next_cursor, truncated}`.
+
+- `missing` has every id that is no task on this project. A task on another
+  project is there too, and nothing says it exists.
+- `errors` has rows that could not be read, each with its `id`.
+- `truncated` means the page ended at `max_bytes`. Nothing is dropped: the next
+  page continues. `output_truncated` on a row means its output was cut.
+- A task back in the pool has `detail_available: false`, a `note` that says why,
+  and no results. What its last run left behind is not this run's.
+
+**To see that a task was retried**, compare `updated_at` with the value you had.
+`attempts` alone is not enough: restarting a task by hand sets it back to 0.
+For a stable window, fix `until` and use `time_field: finished`; a task that
+finishes while you page is then outside it.
+
+`GET /api/ghosts/tasks/failures` (tool `ghost_failure_summary`) counts failed
+tasks by kind and reason, with example ids. Hosts, addresses, numbers and Ghost
+names are taken out of a failure first. It takes the same window, `kind` and
+`agent_id`. A task that may have been sent with credentials is counted, but its
+reason is withheld from read-only users and models.
+
+[`scripts/collect_tasks.py`](../scripts/collect_tasks.py) saves a window to a
+file. It continues where it stopped, backs off when asked to, and lists tasks
+that changed after they were read.
+
+#### How fast you can go
+
+Send one request after another, with no pause, and 500 to 1,000 tasks a page.
+Two at once is the most one user may have. On a laptop with 100,000 tasks in
+the database, 14,000 failed tasks took about a second and all 100,000 about
+12 seconds.
+
+| Limit | Where | Past it |
+|---|---|---|
+| 2 bulk reads at once for a user, 4 in all | the bulk routes only | `429` with `Retry-After: 1` |
+| 30 requests a second for an address, bursts of 60 | the supplied nginx config, on general paths and `/mcp` | `429` without `Retry-After` |
+| none | `/api/ghosts/…` in the supplied nginx config, so Ghosts are never slowed | |
+
+Oddjob itself limits nothing else. Your own proxy may.
 
 The log book routes and `GET /api/timeline` also take `since` and `until`. The
 MCP tools for targets, findings, PoCs, ports, services, web addresses and URLs,
@@ -315,7 +377,7 @@ No model has a tool for these routes:
 
 | Why | Routes |
 |---|---|
-| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
 | Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
@@ -332,6 +394,7 @@ No model has a tool for these routes:
 | Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
 | Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
+| Which clouds may spend money by default, and going back to that default | `PUT /api/site/cloud/autoscale-policy`, `DELETE /api/site/cloud/autoscale-policy`, `DELETE /api/ghosts/cloud/autoscale-policy` |
 
 <!-- tool coverage: end -->
 
