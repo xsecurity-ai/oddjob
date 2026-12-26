@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  AppBar, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton,
+  AppBar, Badge, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton,
   List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Select, Skeleton, Stack,
   Toolbar, Tooltip, Typography, alpha, useMediaQuery, useTheme,
 } from '@mui/material'
@@ -18,6 +18,8 @@ import MemoryIcon from '@mui/icons-material/MemoryOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import TasksIcon from '@mui/icons-material/Checklist'
+import SessionsIcon from '@mui/icons-material/PlayCircleOutlined'
+import ApprovalsIcon from '@mui/icons-material/GavelOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
 import MonitorHeartIcon from '@mui/icons-material/MonitorHeartOutlined'
@@ -57,6 +59,8 @@ const ToolsView = lazy(() => import('./views/ToolsView').then((m) => ({ default:
 const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
+const SessionsView = lazy(() => import('./views/SessionsView').then((m) => ({ default: m.SessionsView })))
+const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
 const ProfileView = lazy(() => import('./views/ProfileView').then((m) => ({ default: m.ProfileView })))
@@ -83,7 +87,11 @@ const ALL = '__all__'
  *  than a click that silently lands on Targets. */
 interface NavLeaf { key: View; label: string; icon: React.ReactNode
                     /** Unread activity under this item -- see `blink`. */
-                    alert?: boolean }
+                    alert?: boolean
+                    /** A count in a balloon; hidden at zero. */
+                    badge?: number
+                    /** Nested under the item above it. */
+                    sub?: boolean }
 interface NavNode extends NavLeaf { children?: NavLeaf[]
                     /** A line under this item. */
                     ruled?: boolean }
@@ -268,6 +276,14 @@ export default function App() {
   // EVERY hook must be above the early returns below. Putting these two
   // after them meant React saw 15 hooks on the sign-in screen and 17
   // once authenticated, which is a hard error and rendered a blank page.
+  // Everything waiting for a person, across projects: the sidebar balloon.
+  const { data: waitingCount } = useQuery({
+    queryKey: ['approvals', 'waiting-count'],
+    queryFn: () => api.waitingApprovalCount(),
+    // A hold lands while a model is mid-turn, so it is polled.
+    refetchInterval: 10_000,
+  })
+  const waiting = waitingCount?.count ?? 0
   const webCheck = useQuery({
     queryKey: ['web-applicable', project],
     queryFn: () => api.webApplicable(project === ALL ? undefined : project),
@@ -314,17 +330,28 @@ export default function App() {
 
   // One renderer for leaves and children alike, so a nested item is
   // visually a nav item with an indent rather than a different thing.
+  const balloon = (count: number | undefined, icon: React.ReactNode) => (
+    count
+      ? <Badge badgeContent={count} max={999} color="error" data-badge="approvals"
+          sx={{ '& .MuiBadge-badge': { fontSize: 9, height: 15, minWidth: 15, px: 0.4 } }}>
+          {icon}
+        </Badge>
+      : icon
+  )
+
   const navItem = (n: NavLeaf, on: boolean, depth: number) => withLabel(
-    n.key, n.label, depth,
+    n.key, n.badge ? `${n.label} (${n.badge} waiting)` : n.label, depth,
     <ListItemButton key={`${depth}-${n.key}`} selected={on}
       onPointerEnter={n.key === 'targets' ? preloadTargets : undefined}
       onFocus={n.key === 'targets' ? preloadTargets : undefined}
       onClick={() => { setView(n.key); setNavOpen(false) }}
       sx={{
         mx: 1, mb: 0.3, borderRadius: 1,
-        pl: isCollapsed ? 1 : 2 + depth * 1.6,
+        // A nested row has less width to spare: the indent is smaller, and
+        // its icon and lettering tighter below, so no label overflows.
+        pl: isCollapsed ? 1 : 2 + (depth + (n.sub ? 0.5 : 0)) * 1,
         justifyContent: isCollapsed ? 'center' : 'flex-start',
-        pr: isCollapsed ? 1 : 2,
+        pr: isCollapsed || depth ? 1 : 2,
         '&.Mui-selected': {
           background: alpha(neon.cyan, 0.12),
           borderLeft: `2px solid ${neon.cyan}`,
@@ -332,16 +359,16 @@ export default function App() {
         },
         '&:hover': { background: alpha(neon.pink, 0.08) },
       }}>
-      <ListItemIcon sx={{ minWidth: isCollapsed ? 0 : 34,
+      <ListItemIcon sx={{ minWidth: isCollapsed ? 0 : depth ? 28 : 34,
                           color: on ? neon.cyan : neon.muted,
                           ...(n.alert ? blink(neon.green) : {}) }}>
-        {n.icon}
+        {balloon(n.badge, n.icon)}
       </ListItemIcon>
       {!isCollapsed && (
         <ListItemText primary={n.label} slotProps={{ primary: {
           sx: { fontFamily: `'Orbitron', sans-serif`,
                 fontSize: depth ? 10.5 : 11,
-                letterSpacing: '0.12em', textTransform: 'uppercase',
+                letterSpacing: depth ? '0.04em' : '0.12em', textTransform: 'uppercase',
                 color: on ? neon.cyan : neon.muted,
                 ...(n.alert ? blink(neon.green) : {}) } } }} />
       )}
@@ -380,6 +407,9 @@ export default function App() {
       key: 'aitasks', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
       children: [
         { key: 'aitasks', label: 'Tasks', icon: <TasksIcon fontSize="small" /> },
+        { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
+        { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
+          icon: <ApprovalsIcon fontSize="small" /> },
         // The route key stays 'lineage' so existing links keep working.
         { key: 'lineage', label: 'Investigator', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
@@ -442,6 +472,8 @@ export default function App() {
     coverage: <CoverageView project={scope} />,
     lineage: <LineageView project={scope} />,
     aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
+    sessions: <SessionsView key={scope ?? 'all'} project={scope} />,
+    approvals: <ApprovalsView />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,
@@ -552,7 +584,8 @@ export default function App() {
               onClick={() => setOpenGroups((g) => ({ ...g, [n.key]: !expanded }))}
               sx={groupSx(anyOn)}>
               <ListItemIcon sx={{ minWidth: 34, color: anyOn ? neon.cyan : neon.muted }}>
-                {n.icon}
+                {/* On the group only while it hides the item that has it. */}
+                {balloon(expanded ? 0 : kids.reduce((n, k) => n + (k.badge ?? 0), 0), n.icon)}
               </ListItemIcon>
               <ListItemText primary={n.label} slotProps={{ primary: {
                 sx: { fontFamily: `'Orbitron', sans-serif`, fontSize: 11,

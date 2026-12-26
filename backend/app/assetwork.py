@@ -73,6 +73,7 @@ from .models import (
     ASSET_FILE_UNSCANNED_SQL,
     ASSET_UNFETCHED_SQL,
     PAGE_BACKLOG_SQL,
+    AgentMission,
     FindingSecret,
     Project,
     Target,
@@ -231,6 +232,31 @@ async def authorised(session: AsyncSession, idx, asset: WebAsset) -> bool:
     return any(idx.check(h).allowed for h in hosts)
 
 
+async def session_hosts(session: AsyncSession, project_id: int) -> dict[str, datetime]:
+    """Hosts an agentic session has run against, and since when."""
+    return {h.lower(): since for h, since in (await session.execute(
+        select(Target.host, func.min(AgentMission.created_at))
+        .join(AgentMission, AgentMission.target_id == Target.id)
+        .where(AgentMission.project_id == project_id,
+               AgentMission.kind == "session", AgentMission.turns_used > 0)
+        .group_by(Target.host))).all()}
+
+
+async def ghost_only(session: AsyncSession, asset: WebAsset,
+                     sessions: dict[str, datetime]) -> bool:
+    """Whether this server must not fetch `asset` itself.
+
+    Agentic testing reaches a target through a Ghost and no other way, and
+    what a session's requests turn up would otherwise be fetched from here.
+    So anything first seen on such a host after its session opened is left.
+    """
+    if not sessions:
+        return False
+    hosts = [*await _page_hosts(session, asset), _url_host(asset.url)]
+    return any(h.lower() in sessions and asset.created_at >= sessions[h.lower()]
+               for h in hosts)
+
+
 def spread_by_host(pool: list, limit: int) -> list:
     """Round-robin a candidate pool by host, up to `limit`.
 
@@ -297,9 +323,17 @@ async def fetch_project(session: AsyncSession, project_id: int, *,
     # the NETWORK half runs in parallel, which is the part that was
     # costing the time.
     todo = []
+    sessions = await session_hosts(session, project_id)
     async with httpx.AsyncClient(follow_redirects=True) as client:
         for a in rows:
             out.considered += 1
+            if await ghost_only(session, a, sessions):
+                out.unauthorised += 1
+                a.fetched_at = assetfetch.now()
+                a.fetch_error = ("found after agentic testing of this host "
+                                 "began, which reaches it only through a "
+                                 "Ghost; not fetched from this server")
+                continue
             if not await authorised(session, idx, a):
                 out.unauthorised += 1
                 # Record the ATTEMPT, so this is not reconsidered on

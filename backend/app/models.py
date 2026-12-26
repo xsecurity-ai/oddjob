@@ -384,6 +384,23 @@ class Project(Base, TimestampMixin):
     #: "is this real" now and "has it been fixed" on any later run.
     auto_poc: Mapped[str] = mapped_column(
         String(16), default="off", server_default="off")
+
+    #: Start an agentic testing session on each target once its
+    #: deterministic testing has finished (app/agentic.py). Off by default,
+    #: and deliberately not part of `kitchen_sink`.
+    agentic_testing: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: Approve what those sessions would otherwise hold for a person. It
+    #: widens nothing: scope, the rules of engagement, deny rules and
+    #: budgets apply as before. A separate decision from the one above.
+    agentic_auto_approve: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: Who switched each on. Sessions act with the first one's rights, and
+    #: an automatic approval is recorded against the second.
+    agentic_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    agentic_auto_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
     # There is deliberately no `auto_geolocate`. Geolocation already
     # runs for every project this worker touches -- it is a walk of a
     # memory-mapped file on this machine, nothing leaves, and it
@@ -5558,8 +5575,17 @@ class AgentMission(Base, TimestampMixin):
     __tablename__ = "agent_missions"
     __table_args__ = (
         # One live mission per project, enforced where a race cannot get by.
+        # Agentic sessions have their own limits (app/agentic.py).
         Index("uq_agent_missions_active", "project_id", unique=True,
-              postgresql_where=text("status IN ('running', 'waiting', 'paused')")),
+              postgresql_where=text("status IN ('running', 'waiting', 'paused') "
+                                    "AND kind = 'mission'")),
+        # One open session per target, and one per scan generation ever.
+        Index("uq_agent_sessions_open", "project_id", "target_id", unique=True,
+              postgresql_where=text(
+                  "kind = 'session' AND status IN "
+                  "('proposed', 'queued', 'running', 'waiting', 'paused')")),
+        Index("uq_agent_sessions_generation", "project_id", "target_id",
+              "scan_gen", unique=True, postgresql_where=text("kind = 'session'")),
         Index("ix_agent_missions_due", "status", "next_run_at"),
     )
 
@@ -5572,8 +5598,22 @@ class AgentMission(Base, TimestampMixin):
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
     goal: Mapped[str] = mapped_column(Text)
+    #: "mission" (a goal somebody typed, AI -> Tasks) or "session" (agentic
+    #: testing of one target, AI -> Sessions; see app/agentic.py).
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="mission", default="mission")
+    #: The one host a session is about.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: The port-scan task that began the scan generation a session answers.
+    #: Not a foreign key: it is a mark, and outlives the task row.
+    scan_gen: Mapped[int | None] = mapped_column(Integer)
+    #: Since when a session has been unable to act (approval, no Ghost).
+    #: That time is not charged against its time budget.
+    blocked_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: running | waiting (on Ghost tasks) | paused (on approval) |
-    #: done | stopped | exhausted | failed
+    #: done | stopped | exhausted | failed, and for a session before it
+    #: starts: proposed (needs approval) | queued (for a slot) | denied
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="running", default="running")
     reason: Mapped[str | None] = mapped_column(Text)
@@ -6365,7 +6405,7 @@ class ExplorationAnchor(Base, TimestampMixin):
 #: later deciders (a model self-approval, a system policy) and are not
 #: produced by this first slice -- kept in the set so the column's domain
 #: is the whole vocabulary from the start rather than widened later.
-DECIDERS = ("human", "rule", "model", "system", "turbo")
+DECIDERS = ("human", "rule", "model", "system", "turbo", "auto")
 
 #: What a rule does when it matches. `require` holds the action for a
 #: human (or turbo) to approve; `deny` refuses it, and NOTHING overrides
@@ -6491,6 +6531,10 @@ class Approval(Base, TimestampMixin):
         DateTime(timezone=True))
     #: An optional note left with a human decision.
     note: Mapped[str | None] = mapped_column(Text)
+    #: When the held call was run, or for an automatic decision, when it was
+    #: allowed through. An agentic session runs a call a person approved
+    #: itself, once, and this is what stops a restart running it again.
+    ran_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------- test accounts

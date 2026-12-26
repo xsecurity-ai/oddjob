@@ -55,11 +55,12 @@ admin = call("/api/auth/setup", "POST",
              {"username": "root", "password": "root-password-1"})[1]["access_token"]
 call("/api/projects", "POST", {"code": "RACE", "name": "Claim race"}, token=admin)
 
-# Eight ghosts at the project's default five slots each: exactly forty
-# slots, so forty tasks drain in one round if nothing is handed out
+# Eight ghosts at the project's default five slots each, one of them held for
+# AI work: exactly thirty-two for these scans, so thirty-two tasks drain in one
+# round if nothing is handed out
 # twice, and every heartbeat in a round competes for the same rows.
 GHOSTS, SLOTS = 8, 5
-TASKS = GHOSTS * SLOTS
+TASKS = GHOSTS * (SLOTS - 1)
 
 print("== enrolment ==")
 keys = []

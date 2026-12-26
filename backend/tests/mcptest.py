@@ -1595,9 +1595,14 @@ NEVER_EXPOSED = {
     "/agent": "the in-product assistant; an MCP client calling it would "
               "be a model driving a model",
     "/approvals": "the interception/approval gate -- deciding a held action "
-                  "and switching turbo on are an operator's control OVER the "
-                  "agent, so a model reaching them would be approving its own "
-                  "actions, which is the one thing the gate exists to stop",
+                  "(one or in bulk) and switching turbo on are an operator's "
+                  "control OVER the agent, so a model reaching them would be "
+                  "approving its own actions, which is the one thing the gate "
+                  "exists to stop. What is waiting can be read with "
+                  "`list_waiting_approvals`, which goes through "
+                  "/agentic-sessions and has no decide route. Switching a "
+                  "project's agentic auto-approval on is withheld for the same "
+                  "reason: `set_agentic_testing` can only switch it off",
     "/approval-rules": "the rules that gate the agent; writing them is a "
                        "project admin's decision about what the model may do, "
                        "not the model's",
@@ -1651,6 +1656,11 @@ NEVER_EXPOSED = {
                          "routed through the feat-03 gate, so there is nothing "
                          "to reach yet",
 }
+
+_mcp_text = (_pathlib.Path(__file__).resolve().parents[1] / "oddjob_mcp.py").read_text()
+check("no MCP tool can switch agentic auto-approval on",
+      re.findall(r'"agentic_auto_approve":\s*(\w+)', _mcp_text) == ["False"],
+      re.findall(r'"agentic_auto_approve":\s*(\w+)', _mcp_text))
 
 from app.main import app as _app  # noqa: E402
 

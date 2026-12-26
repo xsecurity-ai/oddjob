@@ -5,6 +5,9 @@ agent loop per pass, written into an ordinary thread. Between turns it
 waits for the Ghost tasks the mission queued and for any approval the gate
 is holding.
 
+An agentic session (app/agent/sessions.py) is run by this same worker, about
+one host, started by a standing order and waiting on approvals and Ghosts.
+
 A mission can do less than a chat, never more. It runs as the person who
 started it, under `agent.allow_writes` and their role as they are now; the
 approval gate applies with turbo off; it never passes `confirm`; its write
@@ -31,10 +34,12 @@ from ..models import (
     AgentTurn,
     Approval,
     Project,
+    Target,
     User,
+    WebAddress,
 )
 from ..security import effective_role
-from . import gate, missionctx, missionscrub, writeback
+from . import gate, missionctx, missionscrub, sessions, writeback
 from .accounting import llm_call_from_reply, usage_totals
 from .budget import fit as budget_fit
 from .providers import anthropic_chat, openai_chat
@@ -157,8 +162,11 @@ async def _news(session, m: AgentMission) -> str:
                                    Approval.decided_by == "human")
             .order_by(Approval.id))).scalars().all()
         lines += [f"Approval {a.id} {a.status}: {a.subject[:300]}. "
-                  + ("You may make exactly that call."
+                  + ("It is run for you below."
+                     if m.kind == "session" and a.status == "approved" else
+                     "You may make exactly that call."
                      if a.status == "approved" else "Do not retry it.")
+                  + (f" Note: {a.note[:300]}" if a.note else "")
                   for a in decided]
     return "\n".join(lines)
 
@@ -230,6 +238,13 @@ async def _turn(mission_id: int, token: str) -> None:
         role = (await effective_role(s, user, pr.id)
                 if user is not None and user.is_active else None)
 
+        if m.kind == "session":
+            # Before the budgets: time spent blocked is not charged to it.
+            from ..routers.settings import load_all
+            if not await sessions.before_turn(s, m, pr, await load_all(s)):
+                await s.commit()
+                return
+
         over = None
         if ROLE_ORDER.get(role or "", -1) < ROLE_ORDER["user"]:
             over = ("stopped", "whoever started it no longer has the user role")
@@ -243,7 +258,7 @@ async def _turn(mission_id: int, token: str) -> None:
             over = ("exhausted", "the token budget ran out")
         if over:
             finish(m, *over)
-            await writeback.mission_ended(s, m)
+            await _ended(s, m)
             await cancel_queued(s, m.id)
             await s.commit()
             return
@@ -262,7 +277,7 @@ async def _turn(mission_id: int, token: str) -> None:
         provider, ptoken, model, _src, base_url, cfg = chain[0]
         if not (base_url if provider == "local" else ptoken):
             finish(m, "failed", "no model is configured for this project")
-            await writeback.mission_ended(s, m)
+            await _ended(s, m)
             await s.commit()
             return
         steps = max(1, min(int(cfg.get("agent.max_steps") or 12), 50))
@@ -271,7 +286,7 @@ async def _turn(mission_id: int, token: str) -> None:
             verdict = budget.assess(await usage_totals(s, project_id=pr.id))
             if not verdict.may_start:
                 finish(m, "exhausted", verdict.reason)
-                await writeback.mission_ended(s, m)
+                await _ended(s, m)
                 await cancel_queued(s, m.id)
                 await s.commit()
                 return
@@ -281,6 +296,7 @@ async def _turn(mission_id: int, token: str) -> None:
         secrets = await missionscrub.stored(s, pr.id)
         news = missionscrub.scrub(await _news(s, m), secrets)
         # The goal every time: an old turn can be trimmed to fit the context.
+        is_session = m.kind == "session"
         prompt = f"Mission goal:\n{m.goal}"
         if m.last_turn_at is not None:
             prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
@@ -307,6 +323,7 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
+        target_id = m.target_id
         await s.commit()
 
     done: dict[str, str] = {}
@@ -323,9 +340,19 @@ async def _turn(mission_id: int, token: str) -> None:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        tools = [t for t in build(ts, pr, user, allow, role=role,
+        reads, writes, focus = READ_TOOLS, WRITE_TOOLS, None
+        if is_session:
+            from ..routers.agent import _focus
+            focus = await _focus(ts, await ts.get(Target, target_id))
+            turn = missionctx.Turn(mission_id, token, thread, focus.names)
+            reads = (READ_TOOLS - sessions.NOT_READ) | sessions.EXTRA_READ
+            writes = WRITE_TOOLS | sessions.EXTRA_WRITE
+        tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
-                 if t.name in (WRITE_TOOLS if t.writes else READ_TOOLS)]
+                 if t.name in (writes if t.writes else reads)]
+        if focus is not None:
+            tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
+                     else t for t in tools]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
             {"type": "object", "properties": {"summary": {"type": "string"}},
@@ -335,10 +362,9 @@ async def _turn(mission_id: int, token: str) -> None:
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
-            writes=WRITES_ON if allow else WRITES_OFF) + MISSION_ON + records
-        messages, _shed = budget_fit(
-            messages, int(cfg.get("agent.context_tokens") or 0), system,
-            recall_tool="read_facts")
+            writes=WRITES_ON if allow else WRITES_OFF) + (
+                sessions.SESSION_ON.format(host=focus.host) if focus is not None
+                else MISSION_ON) + records
 
         async def _reload():
             await ts.refresh(user)
@@ -368,6 +394,31 @@ async def _turn(mission_id: int, token: str) -> None:
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=False)
+        if is_session:
+            async def _auto():
+                async with SessionLocal() as s:
+                    return await sessions.auto_approver(s, project_id, target_id)
+
+            gate_ctx = gate.GateContext(
+                project_id=project_id, session_id=thread, hold=sessions.holds,
+                auto=_auto, sticky_denials=True)
+            # What was approved while it waited is run now, as it was asked.
+            async with SessionLocal() as s:
+                approved = await sessions.take_approved(s, thread)
+            by_name = {t.name: t for t in tools}
+            ran = []
+            with gate.active(gate_ctx), missionctx.active(turn):
+                for approval_id, name, args in approved:
+                    if name in by_name:
+                        ran.append(f"Approved call {approval_id} ({name}) was "
+                                   "run. It returned:\n"
+                                   + (await runner(by_name[name], args))[:8000])
+            if ran:
+                prompt += "\n\n" + "\n\n".join(ran)
+                messages[-1] = {"role": "user", "content": prompt}
+        messages, _shed = budget_fit(
+            messages, int(cfg.get("agent.context_tokens") or 0), system,
+            recall_tool="read_facts")
         for provider, ptoken, model, _src, base_url, _cfg in chain:
             try:
                 with gate.active(gate_ctx), missionctx.active(turn):
@@ -405,7 +456,7 @@ async def _turn(mission_id: int, token: str) -> None:
             else:
                 await cancel_queued(s, m.id)
             if m.status not in missionctx.ACTIVE:
-                await writeback.mission_ended(s, m)
+                await _ended(s, m)
             await s.commit()
             return
 
@@ -432,18 +483,22 @@ async def _turn(mission_id: int, token: str) -> None:
 
         m.tokens_used += call.total_tokens
         m.errors, m.in_turn, m.last_turn_at = 0, False, started
+        waiting_on_person = (m.kind == "session"
+                             and await missionctx.held(s, thread))
         if not live:
             await cancel_queued(s, m.id)      # stopped while the turn ran
-            await writeback.mission_ended(s, m)
-        elif "report" in done:
+            await _ended(s, m)
+        elif "report" in done and not waiting_on_person:
             m.report = done["report"]
             finish(m, "done", "the agent reported the goal complete")
-            await writeback.mission_ended(s, m)
+            await _ended(s, m)
             await cancel_queued(s, m.id)
         else:
             m.next_run_at = _now()
             if held := await missionctx.held(s, thread):
                 m.status, m.reason, m.idle = "paused", held, 0
+                if m.kind == "session":
+                    m.blocked_since = _now()
             elif n := await outstanding(s, m.id):
                 m.status, m.idle = "waiting", 0
                 m.reason = f"waiting for {n} Ghost task(s)"
@@ -453,8 +508,36 @@ async def _turn(mission_id: int, token: str) -> None:
                     finish(m, "stopped", "two turns in a row did nothing and "
                                          "left nothing to wait for")
             if m.status not in missionctx.ACTIVE:
-                await writeback.mission_ended(s, m)
+                await _ended(s, m)
         await s.commit()
+
+
+async def _ended(session, m: AgentMission) -> None:
+    """What follows any ending. Caller commits."""
+    if m.kind == "session":
+        m.blocked_since = None
+        await sessions.close_approvals(session, m)
+    await writeback.mission_ended(session, m)
+
+
+def _own_packets(session, tool: Tool, focus) -> Tool:
+    """`get_web_packet`, for the session's own host only: captured traffic is
+    where other hosts' logins are."""
+    async def call(web_id: int = 0, url: str = ""):
+        q = select(WebAddress.id).where(WebAddress.target_id == focus.target_id)
+        if web_id:
+            q = q.where(WebAddress.id == int(web_id))
+        elif url.strip():
+            q = q.where(WebAddress.url == url.strip())
+        else:
+            return {"error": "give `web_id` or `url`"}
+        found = (await session.execute(
+            q.order_by(WebAddress.id.desc()).limit(1))).scalar_one_or_none()
+        if found is None:
+            return {"error": f"no such exchange on {focus.host}"}
+        return await tool.fn(web_id=found)
+
+    return Tool(tool.name, tool.description, tool.schema, call, writes=tool.writes)
 
 
 async def run_one() -> bool:
@@ -479,7 +562,7 @@ async def run_one() -> bool:
                 m.next_run_at = _now() + timedelta(seconds=ERROR_SLEEP * m.errors)
                 if m.errors >= MAX_ERRORS:
                     finish(m, "failed", "the mission kept failing; see the server log")
-                    await writeback.mission_ended(s, m)
+                    await _ended(s, m)
                     await cancel_queued(s, m.id)
                 await s.commit()
     finally:
@@ -506,6 +589,8 @@ class Worker:
         log.info("mission worker started")
         while True:
             try:
+                async with SessionLocal() as s:
+                    await sessions.sweep(s)
                 await asyncio.sleep(1 if await run_one() else IDLE_SLEEP)
             except asyncio.CancelledError:
                 raise

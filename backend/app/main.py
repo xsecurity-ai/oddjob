@@ -61,6 +61,7 @@ from .routers import (
     rest,
     scans,
     services,
+    sessions,
     settings,
     skills,
     slack_http,
@@ -896,7 +897,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router, agents.router, enumerate_routes.router,
-          approvals.router, missions.router,
+          approvals.router, missions.router, sessions.router,
           browser_sessions.router,
           c2.router,
           cloud.router, cloud.site_router,
@@ -1043,7 +1044,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills", "overview", "tools", "aitasks")
+                  "skills", "overview", "tools", "aitasks", "sessions", "approvals")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

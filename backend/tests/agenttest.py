@@ -341,7 +341,9 @@ st, hb = call("/api/ghosts/heartbeat", "POST",
                "capacity": 8, "capacity_reason": "8 cores"}, key=WKEY)
 got = [t["id"] for t in (hb or {}).get("tasks", [])]
 check("it is handed several at once, not one", len(got) > 1, str(got))
-check("but never more than the project allows", len(got) == 4, str(got))
+# Three, not four: none of these is AI work, and the fourth slot is held for it.
+check("but never more than the project allows, one slot held for AI work",
+      len(got) == 3, str(got))
 check("and the single-task field still carries the first",
       (hb or {}).get("task", {}).get("id") == got[0], str(hb)[:120])
 
@@ -371,7 +373,7 @@ check("and the effective limit is the lower of the two",
       me.get("max_parallel") == 4, str(me.get("max_parallel")))
 
 check("the fleet shows WHAT is running, not just how many",
-      len(me.get("running") or []) == 4
+      len(me.get("running") or []) == 3
       and all(r.get("subject") for r in me["running"]), str(me.get("running"))[:200])
 
 print("\n== an operator can set one ghost's parallelism ==")
@@ -430,9 +432,10 @@ st, hb = call("/api/ghosts/heartbeat", "POST",
                "capacity": 4, "capacity_reason": "4 cores"}, key=OKEY)
 check("an override does not hold the agent below its own assessment",
       (hb or {}).get("max_parallel") == 4, str(hb)[:160])
-# ...and it still caps: four of eight queued go out, not eight.
+# ...and it still caps: three of eight queued go out, not eight. Three of the
+# four slots, because the last is held for AI work and these are not.
 check("the cap is honoured as a ceiling",
-      len((hb or {}).get("tasks", [])) == 4,
+      len((hb or {}).get("tasks", [])) == 3,
       f'{len((hb or {}).get("tasks", []))} task(s)')
 # Finish the work so the agent is idle again: tasks it still holds count
 # against every later heartbeat in this suite.
@@ -453,9 +456,9 @@ for _t in (hb or {}).get("tasks", []):
 st, hb = call("/api/ghosts/heartbeat", "POST",
               {"ready": True, "running_tasks": [], "slots_free": 1,
                "capacity": 1, "capacity_reason": "1 core"}, key=OKEY)
-# The cap governs dispatch: four of the eight queued go out, not one.
+# The cap governs dispatch: three of the eight queued go out, not one.
 check("an assessment reported before the override was seen is not honoured",
-      len((hb or {}).get("tasks", [])) == 4,
+      len((hb or {}).get("tasks", [])) == 3,
       f'{len((hb or {}).get("tasks", []))} task(s)')
 check("and the effective number goes down so the agent agrees next time",
       (hb or {}).get("max_parallel") == 4, str(hb)[:160])
@@ -465,10 +468,8 @@ check("and the effective number goes down so the agent agrees next time",
 st, hb = call("/api/ghosts/heartbeat", "POST",
               {"ready": True, "running_tasks": [], "slots_free": 4,
                "capacity": 4, "capacity_reason": "4 cores"}, key=OKEY)
-# All eight are claimed or done by now: four finished after beat one,
-# four claimed by beat two. Nothing left to hand out, so the check is
-# that the agent's own count (4) still governs the number it was sent
-# down -- not that it gets work it has already been given.
+# The check is that the agent's own count (4) still governs the number it
+# was sent down, whatever is left of the queue.
 check("once the agent has seen the number, its own count governs",
       (hb or {}).get("max_parallel") == 4, str(hb)[:160])
 for _t in (hb or {}).get("tasks", []):
@@ -546,8 +547,8 @@ for i in range(60):
 st, hb = call("/api/ghosts/heartbeat", "POST",
               {"ready": True, "running_tasks": [], "slots_free": 40,
                "capacity": 40, "capacity_reason": "big box"}, key=UKEY)
-check("a host that can carry 40 is given 40 -- past the old 5 and 32",
-      len((hb or {}).get("tasks", [])) == 40, len((hb or {}).get("tasks", [])))
+check("a host that can carry 40 is given 39 scans (one slot is AI's) -- past "
+      "the old 5 and 32", len((hb or {}).get("tasks", [])) == 39, len((hb or {}).get("tasks", [])))
 check("and is told 40 is its number", (hb or {}).get("max_parallel") == 40,
       str((hb or {}).get("max_parallel")))
 st, r = call("/api/ghosts/routing?project=UNL", "PUT", {"max_parallel": 3},
@@ -2664,10 +2665,11 @@ check("no more than three of the six slots go to amass",
       _kinds.count("amass") == 3, str(_kinds))
 # The other slots are not wasted on nothing — lighter work fills what
 # it can, which is all three nslookups.
+# Five of the six: the sixth slot is held for AI work, and none of this is.
 check("lighter work fills the rest",
-      _kinds.count("nslookup") == 3, str(_kinds))
-check("...so it is handed six: three amass and three nslookup",
-      len(_kinds) == 6, f"{len(_kinds)}: {_kinds}")
+      _kinds.count("nslookup") == 2, str(_kinds))
+check("...so it is handed five: three amass and two nslookup",
+      len(_kinds) == 5, f"{len(_kinds)}: {_kinds}")
 # The three amass it did not take are left QUEUED, not failed. This
 # agent will pick them up on a later beat.
 st, hb2 = call("/api/ghosts/heartbeat", "POST",
@@ -5272,20 +5274,21 @@ check("ghost_task_kinds publishes the nmap scripts modes",
 # Launch now: the task actually reaches the ghost
 # ======================================================================
 print("\n--- launch now hands the task over, slot or no slot ---")
-# Every slot busy.
+# Every slot busy. One slot, so that a scan can fill it: a wider Ghost keeps
+# its last one for AI work.
 for _i in range(2):
     call(f"/api/ghosts/{PID}/tasks?project=PORTS", "POST",
          {"kind": "nslookup", "args": {"targets": [f"l{_i}.acme.example"]}},
          token=admin)
 _lhold = [t["id"] for t in (call("/api/ghosts/heartbeat", "POST",
-                                 {"ready": True, "slots_free": 2,
-                                  "capacity": 2, "running_tasks": []},
+                                 {"ready": True, "slots_free": 1,
+                                  "capacity": 1, "running_tasks": []},
                                  key=PKEY)[1] or {}).get("tasks") or []]
 st, _lt = call("/api/ghosts/tasks?project=PORTS", "POST",
                {"kind": "nslookup", "args": {"targets": ["now.acme.example"]}},
                token=admin)
 LT = (_lt or {}).get("id")
-_full_beat = {"ready": False, "slots_free": 0, "capacity": 2,
+_full_beat = {"ready": False, "slots_free": 0, "capacity": 1,
               "running_tasks": _lhold}
 _hb = call("/api/ghosts/heartbeat", "POST", _full_beat, key=PKEY)[1] or {}
 check("an ordinary pooled task waits while every slot is busy",

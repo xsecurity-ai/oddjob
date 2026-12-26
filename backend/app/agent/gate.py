@@ -64,7 +64,7 @@ import hashlib
 import json
 import re
 import shlex
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 
 from ..models import Approval, ApprovalRule
@@ -233,6 +233,15 @@ class GateContext:
     session_id: int | None
     #: The per-thread auto-approve switch.
     turbo: bool = False
+    #: Calls this context holds whether or not a rule names them, as
+    #: (tool, args) -> why, or None. Agentic sessions use it.
+    hold: Callable[[str, dict], str | None] | None = None
+    #: Asked when a call would be held: the user an automatic approval is
+    #: recorded against, or None to wait for a person. Never reaches a deny.
+    auto: Callable[[], Awaitable[int | None]] | None = None
+    #: A call a person has refused stays refused, rather than being asked
+    #: again. For runs with nobody reading along.
+    sticky_denials: bool = False
 
 
 _ACTIVE: contextvars.ContextVar[GateContext | None] = contextvars.ContextVar(
@@ -345,8 +354,24 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
         need = next((r for r in rules if r.effect == "require"
                      and rule_matches(r.pattern_type, r.pattern, rendered,
                                       commands)), None)
-        if need is None:
+        builtin = ctx.hold(tool_name, args or {}) if ctx.hold else None
+        if need is None and builtin is None:
             return GateDecision(allow=True)
+        held_by = f"rule '{need.name}'" if need is not None else builtin
+        rule_id = need.id if need is not None else None
+
+        if ctx.sticky_denials:
+            refused = (await s.execute(
+                select(Approval).where(*lookup, Approval.status == "denied",
+                                       Approval.decided_by == "human")
+                .limit(1))).scalars().first()
+            if refused is not None:
+                return GateDecision(
+                    allow=False, approval_id=refused.id, decided_by="human",
+                    reason=("A person denied this exact action. It has not "
+                            "run and will not. Do not retry it or work "
+                            "around it."
+                            + (f" Their note: {refused.note}" if refused.note else "")))
 
         # A standing approval for this exact call in this thread lets it
         # through -- this is how "approve in the panel, then the model
@@ -358,16 +383,19 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
             return GateDecision(allow=True, approval_id=approved.id,
                                 decided_by=approved.decided_by)
 
-        if ctx.turbo:
+        auto_user = await ctx.auto() if ctx.auto else None
+        if ctx.turbo or auto_user is not None:
+            who = "turbo" if ctx.turbo else "auto"
             row = Approval(
                 project_id=ctx.project_id, session_id=ctx.session_id,
                 tool_name=tool_name, subject=subject, command=command,
-                subject_key=key, rule_id=need.id, status="approved",
-                decided_by="turbo", decided_at=utcnow())
+                subject_key=key, rule_id=rule_id, status="approved",
+                decided_by=who, decided_at=utcnow(), ran_at=utcnow(),
+                decided_by_user_id=None if ctx.turbo else auto_user)
             s.add(row)
             await s.commit()
             return GateDecision(allow=True, approval_id=row.id,
-                                decided_by="turbo")
+                                decided_by=who)
 
         # Held. One pending row per distinct call; a retry finds it.
         pending = (await s.execute(
@@ -377,12 +405,12 @@ async def decide(tool_name: str, args: dict | None) -> GateDecision | None:
             pending = Approval(
                 project_id=ctx.project_id, session_id=ctx.session_id,
                 tool_name=tool_name, subject=subject, command=command,
-                subject_key=key, rule_id=need.id, status="pending")
+                subject_key=key, rule_id=rule_id, status="pending")
             s.add(pending)
             await s.commit()
         return GateDecision(
             allow=False, approval_id=pending.id,
-            reason=(f"Held for operator approval by rule '{need.name}'. This "
+            reason=(f"Held for operator approval by {held_by}. This "
                     f"action has NOT run. It is now pending in the approvals "
                     f"panel; once an operator approves it (or turns on turbo "
                     f"for this thread) you may try the same call again. Do not "

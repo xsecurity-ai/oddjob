@@ -43,6 +43,7 @@ export function DataTable({
   kind, project, canWrite = false, extraActions, tableId, server, getRowId,
   renderDetail, expanded, onExpand,
   onSelectionChange, onRowClick, activeRowId, onRowContextMenu, exportAll, exportTable, siteWideExport,
+  selectable,
 }: {
   /** The rows belong to no project; see ExportMenu. */
   siteWideExport?: boolean
@@ -96,6 +97,8 @@ export function DataTable({
   server?: ServerTable
   /** Mirror of the selection, for a view that acts on it. */
   onSelectionChange?: (ids: number[]) => void
+  /** Tick boxes for a view with its own actions; `kind` brings them anyway. */
+  selectable?: boolean
   /** Called when a row is clicked. The caller decides what to do with
    *  it — open a modal, navigate, ... A row with no handler is not
    *  clickable. */
@@ -413,7 +416,7 @@ export function DataTable({
           onSort={onSort}
           density={view.density}
           getRowId={getRowId}
-          selectable={editable}
+          selectable={selectable || editable}
           rowSelection={selection}
           onRowSelectionChange={setSelection}
           widths={view.widths}

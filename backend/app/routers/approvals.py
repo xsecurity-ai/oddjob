@@ -1,6 +1,9 @@
 """The interception / approval gate: rules, pending decisions, turbo.
 
     GET    /api/approvals            decisions on this engagement (pending by default)
+    GET    /api/approvals/waiting    everything waiting, on every engagement you can see
+    GET    /api/approvals/waiting/count   how many that is, for the sidebar
+    POST   /api/approvals/bulk       approve or deny several at once
     POST   /api/approvals/{id}/decide  approve or deny a held action (human)
     POST   /api/approvals/turbo      turn a thread's auto-approve on or off
     GET    /api/approval-rules       the rules in force (project's own + site-wide)
@@ -18,22 +21,30 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
-from sqlalchemy import or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agent import gate
 from ..db import get_session
+from ..events import broker
 from ..models import (
+    ROLE_ORDER,
     RULE_EFFECTS,
     RULE_PATTERN_TYPES,
+    AgentMission,
     AgentSession,
     Approval,
     ApprovalRule,
     Project,
     User,
 )
-from ..security import get_current_user, require_project
+from ..security import (
+    effective_role,
+    get_current_user,
+    require_project,
+    visible_project_ids,
+)
 
 router = APIRouter(tags=["approvals"])
 
@@ -239,6 +250,37 @@ class DecideIn(BaseModel):
     note: str | None = None
 
 
+async def _settle(session: AsyncSession, a: Approval, want: str,
+                  user: User, note: str | None) -> bool:
+    """Stamp one pending row, unless somebody else just did. The caller has
+    checked that this user may, and commits."""
+    values = {"status": "approved" if want == "approve" else "denied",
+              "decided_by": "human", "decided_by_user_id": user.id,
+              "decided_at": datetime.now(UTC)}
+    if note:
+        values["note"] = note[:2000]
+    done = await session.execute(
+        update(Approval).where(Approval.id == a.id, Approval.status == "pending")
+        .values(**values).execution_options(synchronize_session=False))
+    if done.rowcount != 1:
+        return False
+    # An agentic session or a mission waiting on this carries on now rather
+    # than at its next look.
+    if a.session_id is not None:
+        await session.execute(
+            update(AgentMission).where(AgentMission.session_id == a.session_id)
+            .values(next_run_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False))
+    return True
+
+
+def _decision(raw: str) -> str:
+    want = (raw or "").strip().lower()
+    if want not in ("approve", "deny"):
+        raise HTTPException(422, "decision is 'approve' or 'deny'")
+    return want
+
+
 @router.post("/api/approvals/{approval_id}/decide",
              response_model=ApprovalOut)
 async def decide_approval(approval_id: int, body: DecideIn,
@@ -249,11 +291,12 @@ async def decide_approval(approval_id: int, body: DecideIn,
     """A human decides a held action: approve it, or deny it.
 
     Stamps `decided_by=human` with the operator's id -- the provenance
-    the gate exists to keep. Approving does not itself run the action; it
-    lets the agent's next identical attempt through (gate.decide reuses a
-    standing approval by subject key). Only a `pending` decision can be
-    settled here: re-deciding a settled one is refused rather than
-    silently rewriting who decided it.
+    the gate exists to keep. In a chat, approving does not itself run the
+    action; it lets the agent's next identical attempt through (gate.decide
+    reuses a standing approval by subject key). An agentic session runs it
+    when it resumes. Only a `pending` decision can be settled here:
+    re-deciding a settled one is refused rather than silently rewriting who
+    decided it.
     """
     a = await session.get(Approval, approval_id)
     if a is None or a.project_id != pr.id:
@@ -261,23 +304,140 @@ async def decide_approval(approval_id: int, body: DecideIn,
     if a.status != "pending":
         raise HTTPException(
             409, f"approval {approval_id} is already {a.status}")
-    want = (body.decision or "").strip().lower()
-    if want not in ("approve", "deny"):
-        raise HTTPException(422, "decision is 'approve' or 'deny'")
-    a.status = "approved" if want == "approve" else "denied"
-    a.decided_by = "human"
-    a.decided_by_user_id = user.id
-    a.decided_at = datetime.now(UTC)
-    if body.note:
-        a.note = body.note[:2000]
+    if not await _settle(session, a, _decision(body.decision), user, body.note):
+        raise HTTPException(409, f"approval {approval_id} was just decided")
     await session.commit()
     await session.refresh(a)
+    await broker.publish("approvals", action="update", project=pr.code)
     rule_name = None
     if a.rule_id:
         rule_name = (await session.execute(
             select(ApprovalRule.name).where(
                 ApprovalRule.id == a.rule_id))).scalar_one_or_none()
     return _approval_out(a, rule_name, {user.id: user.username})
+
+
+# ------------------------------------------------- the whole waiting queue
+class WaitingOut(ApprovalOut):
+    project_code: str
+    #: What is waiting: "session" (an agentic session), "mission" (a task)
+    #: or "chat".
+    source: str = "chat"
+    #: The session's or mission's id, when it is one.
+    source_id: int | None = None
+    title: str | None = None
+    #: Whether this caller may decide it (the `user` role on its project).
+    can_decide: bool = False
+
+
+class CountOut(BaseModel):
+    count: int
+
+
+def _visible(ids: list[int] | None):
+    """Pending rows on projects the caller can see. None is every project."""
+    where = [Approval.status == "pending", Approval.project_id.is_not(None)]
+    if ids is not None:
+        where.append(Approval.project_id.in_(ids))
+    return where
+
+
+@router.get("/api/approvals/waiting/count", response_model=CountOut)
+async def waiting_count(user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    ids = await visible_project_ids(session, user)
+    return CountOut(count=(await session.execute(
+        select(func.count(Approval.id)).where(*_visible(ids)))).scalar_one())
+
+
+@router.get("/api/approvals/waiting", response_model=list[WaitingOut])
+async def waiting(limit: int = Query(500, ge=1, le=2000),
+                  user: User = Depends(get_current_user),
+                  session: AsyncSession = Depends(get_session)):
+    """Everything waiting for a person, oldest first."""
+    ids = await visible_project_ids(session, user)
+    rows = (await session.execute(
+        select(Approval).where(*_visible(ids))
+        .order_by(Approval.id).limit(limit))).scalars().all()
+    if not rows:
+        return []
+    pids = {a.project_id for a in rows}
+    codes = dict((await session.execute(
+        select(Project.id, Project.code).where(Project.id.in_(pids)))).all())
+    roles = {pid: await effective_role(session, user, pid) for pid in pids}
+    threads = [a.session_id for a in rows if a.session_id]
+    titles = dict((await session.execute(
+        select(AgentSession.id, AgentSession.title)
+        .where(AgentSession.id.in_(threads)))).all())
+    runs = {m.session_id: m for m in (await session.execute(
+        select(AgentMission).where(AgentMission.session_id.in_(threads)))).scalars()}
+    rules = dict((await session.execute(
+        select(ApprovalRule.id, ApprovalRule.name).where(
+            ApprovalRule.id.in_({a.rule_id for a in rows if a.rule_id})))).all())
+    out = []
+    for a in rows:
+        run = runs.get(a.session_id)
+        out.append(WaitingOut(
+            **_approval_out(a, rules.get(a.rule_id), {}).model_dump(),
+            project_code=codes[a.project_id],
+            source=run.kind if run else "chat",
+            source_id=run.id if run else None,
+            title=titles.get(a.session_id),
+            can_decide=ROLE_ORDER.get(roles[a.project_id] or "", -1)
+            >= ROLE_ORDER["user"]))
+    return out
+
+
+class BulkIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    decision: str  # "approve" | "deny"
+    note: str | None = None
+
+
+class BulkResult(BaseModel):
+    id: int
+    ok: bool
+    error: str | None = None
+
+
+class BulkOut(BaseModel):
+    decided: int
+    results: list[BulkResult]
+
+
+@router.post("/api/approvals/bulk", response_model=BulkOut)
+async def decide_many(body: BulkIn,
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Approve or deny several. Each is checked against its own project, and
+    one the caller may not decide does not stop the others."""
+    want = _decision(body.decision)
+    roles: dict[int, str | None] = {}
+    results, touched = [], set()
+    for approval_id in dict.fromkeys(body.ids):
+        a = await session.get(Approval, approval_id)
+        role = None
+        if a is not None and a.project_id is not None:
+            if a.project_id not in roles:
+                roles[a.project_id] = await effective_role(session, user, a.project_id)
+            role = roles[a.project_id]
+        error = None
+        if role is None:
+            # The same answer for another engagement's row and for none.
+            error = "no such approval"
+        elif ROLE_ORDER[role] < ROLE_ORDER["user"]:
+            error = "the user role is required on its project"
+        elif a.status != "pending" or not await _settle(session, a, want, user, body.note):
+            error = "already decided"
+        else:
+            touched.add(a.project_id)
+        results.append(BulkResult(id=approval_id, ok=error is None, error=error))
+    await session.commit()
+    if touched:
+        for code in (await session.execute(
+                select(Project.code).where(Project.id.in_(touched)))).scalars():
+            await broker.publish("approvals", action="update", project=code)
+    return BulkOut(decided=sum(r.ok for r in results), results=results)
 
 
 class TurboIn(BaseModel):
