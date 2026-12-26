@@ -47,7 +47,16 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import dossier, logbook
-from ..agent import AgentError, Focus, build, gate, missionctx, run, token_kind
+from ..agent import (
+    AgentError,
+    Focus,
+    build,
+    gate,
+    historyscrub,
+    missionctx,
+    run,
+    token_kind,
+)
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.inteltools import LOCAL_INTEL_TOOLS
@@ -730,7 +739,22 @@ def shareable(reply, messages: list, *, threaded: bool):
         # would otherwise leave the original tool payloads in every turn.
         history = [*messages, {"role": "assistant", "content": shared_text}]
         stored_steps = _stored_intel_steps(reply.steps, shared_text)
+    if threaded:
+        # A released credential: out of the history's tool results, and out
+        # of anything that quoted it. The requester's own answer and live
+        # trace (reply.text, steps_out) are not what is stored.
+        history, secrets = historyscrub.history(history, WITHHELD)
+        secrets |= released_secrets(reply)
+        history = historyscrub.mask(history, secrets, WITHHELD)
+        shared_text = historyscrub.mask(shared_text, secrets, WITHHELD)
+        stored_steps = historyscrub.mask(stored_steps, secrets, WITHHELD)
     return shared_text, history, steps_out, stored_steps
+
+
+def released_secrets(reply) -> set[str]:
+    """The credential values this reply's tool calls were given."""
+    return historyscrub.released(
+        st.result for st in reply.steps if st.tool == historyscrub.TOOL)
 
 
 def _turn_out(t, who: dict[int, str]) -> TurnOut:

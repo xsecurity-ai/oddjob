@@ -39,7 +39,7 @@ from ..models import (
     WebAddress,
 )
 from ..security import effective_role
-from . import gate, missionctx, missionscrub, sessions, writeback
+from . import gate, historyscrub, missionctx, missionscrub, sessions, writeback
 from .accounting import llm_call_from_reply, usage_totals
 from .budget import fit as budget_fit
 from .llmcontent import add_call
@@ -220,11 +220,13 @@ async def _turn(mission_id: int, token: str) -> None:
     from ..routers.agent import (
         GHOST_ON,
         SYSTEM,
+        WITHHELD,
         WRITES_OFF,
         WRITES_ON,
         _agent_writes,
         _resolve_with_failover,
         _today,
+        released_secrets,
         shareable,
         thread_messages,
     )
@@ -490,7 +492,8 @@ async def _turn(mission_id: int, token: str) -> None:
             await cancel_queued(s, m.id)      # stopped while the turn ran
             await _ended(s, m)
         elif "report" in done and not waiting_on_person:
-            m.report = done["report"]
+            m.report = historyscrub.mask(done["report"], released_secrets(reply),
+                                         WITHHELD)
             finish(m, "done", "the agent reported the goal complete")
             await _ended(s, m)
             await cancel_queued(s, m.id)
