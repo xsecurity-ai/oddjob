@@ -51,5 +51,4 @@ set that proves the objective.
 
 Write `plan/phisher/pretext.md` (scenario, persona, CTA, send window,
 target shortlist with rationale) and create the target `User` nodes in
-the knowledge graph. This file is the input to `gophish-campaign` /
-`evilginx2-proxy` and to the mandatory `lure-deconfliction` handshake.
+the knowledge graph. This file is the input to `evilginx2-proxy` and to the mandatory `lure-deconfliction` handshake.

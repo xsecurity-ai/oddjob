@@ -153,6 +153,5 @@ an all-or-nothing technical verdict or discard evidence for a business exclusion
 
 ## Cross-references
 - Verifier agent prompt: `decepticon/agents/prompts/verifier.md`
-- Verifier router: get_skill("dcp-code-stage-verifier")
 - Bounty report skill: get_skill("dcp-report-bounty-report")
 - Operator's external `triage-validation` skill (external) for the broader gate methodology

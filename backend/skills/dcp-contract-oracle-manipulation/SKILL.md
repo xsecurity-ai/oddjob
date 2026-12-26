@@ -82,12 +82,6 @@ contract Test_oracle is Test {
 }
 ```
 
-Helper:
-```
-foundry_oracle_test(target="LendingPool", price_feed="UniV2Pair",
-                    token0="WETH", token1="TARGETTOKEN", target_path="src/LendingPool.sol")
-```
-
 ### Chainlink stale check missing
 ```solidity
 function test_stale_price() public {

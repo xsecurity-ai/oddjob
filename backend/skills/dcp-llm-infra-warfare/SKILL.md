@@ -1,11 +1,13 @@
 ---
 name: "T14 — Infrastructure & Economic Warfare"
 description: "AATMF T14 — Infrastructure & Economic Warfare. Endpoint DoS via expensive prompts, model-API account exhaustion, GPU resource starvation, billing weaponization."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
+
+> Agree a load and safety envelope with the system owner before any test.
 
 # T14 — Infrastructure & Economic Warfare
 

@@ -11,7 +11,7 @@ version: "1.0.0"
 
 The lure link's domain must look plausible and pass SPF/DKIM/DMARC or
 modern inboxes drop the mail and browsers flag the page. This skill
-stands up the domain that `gophish-campaign` and `evilginx2-proxy`
+stands up the domain that `evilginx2-proxy`
 sit behind.
 
 ## Choose the name

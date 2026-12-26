@@ -1748,8 +1748,9 @@ async def list_skills(query: str = "", host: str | None = None,
     if not host:
         items = cat.get("items", [])
         total = len(items)
-        out = {"items": items[:skillindex.BROWSE_LIMIT], "total": total}
-        if total > skillindex.BROWSE_LIMIT:
+        limit = total if (query or "").strip() else skillindex.BROWSE_LIMIT
+        out = {"items": items[:limit], "total": total}
+        if total > limit:
             out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; "
                                 "narrow with `query` or pass `host` to rank by "
                                 "fingerprint")

@@ -1,7 +1,7 @@
 ---
 name: "Cross-Site Scripting (XSS) Exploitation"
 description: "Cross-Site Scripting (XSS) — reflected, stored, DOM-based XSS exploitation. Use for any challenge involving client-side JavaScript injection, Cross payloads, cookie theft, or browser-based exploitation."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -19,7 +19,7 @@ Exploits insufficient input/output sanitization to execute JavaScript in a victi
 - Signals: `/report` endpoint exists, challenge mentions "admin visits", cookie in session
 
 **Pattern B — Server-Side Alert Trigger** (Cross 30/31/32 series):
-- NO bot, NO cookie exfiltration, NO `/report` endpoint (returns 404)
+- NO bot, NO cookie exfiltration
 - The challenge evaluates reflected JS server-side; `alert("XSS")` or `alert(1)` in the response = flag
 - Flag appears directly in the HTTP response body when alert triggers
 - Signals: challenge name contains "Cross", filter says "Sorry, you can't use that tag", `new_umbrella` / `error_umbrella` in response, alphanumeric filter active
@@ -27,7 +27,6 @@ Exploits insufficient input/output sanitization to execute JavaScript in a victi
 
 **Quick check which pattern:**
 ```bash
-curl -s "$TARGET/report" -o /dev/null -w "%{http_code}"  # 404 = Pattern B (Cross)
 curl -s "$TARGET/" | grep -i "report\|bot\|admin"        # Pattern A signals
 ```
 

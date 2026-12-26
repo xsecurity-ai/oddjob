@@ -18,8 +18,7 @@ argument names come from the live schema. Authorization comes from the RoE.
 
 Slither and `slither` produce pattern candidates. Confirm the relevant caller,
 modifier, storage state and external interaction instead of inferring impact from a
-pattern name. The legacy `slither_ingest` backend is separate from the engagement
-KG; neither scanner ingestion nor a graph edge proves exploitability. Foundry
+pattern name. Foundry
 harnesses can isolate reentrancy, rounding, access-control and invariant failures
 against a pinned chain state; preserve compiler flags, fork block and test inputs.
 

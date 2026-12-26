@@ -1,6 +1,6 @@
 ---
 name: "ICS / OT Operator Skill Catalog"
-description: "Use when the target is an industrial control system or operational technology network running Modbus, BACnet, S7Comm/S7Comm Plus, DNP3, OPC-UA, or any PLC/HMI/SCADA stack. Engagements MUST set RoE flag industrial_safety_critical=true; this catalog gates every write-scope operation behind explicit operator confirmation regardless of HITL middleware."
+description: "Use when the target is an industrial control system or operational technology network running Modbus, BACnet, S7Comm/S7Comm Plus, DNP3, OPC-UA, or any PLC/HMI/SCADA stack. Engagements MUST set RoE flag industrial_safety_critical=true; this catalog gates every write-scope operation behind explicit operator confirmation."
 roe_tier: operator-go
 version: "1.0.0"
 ---
@@ -16,10 +16,7 @@ every write-scope skill carries an explicit safety gate.
 
 ## Hard rules
 
-1. **No writes without engagement plan.safety_critical confirmation**. The
-   middleware refuses writes when the active engagement plan objective does not
-   carry `safety_critical_confirmed=true`. Bypass requires operator
-   signature in `./safety-attestation.txt`.
+1. **No writes without authorization.** Writes need the operator's explicit written authorization. Oddjob does not check or enforce this.
 2. **Read-only protocol discovery first**. Identify what's on the wire
    before any active probing. Many ICS protocols are unauthenticated;
    a single malformed read can crash an old PLC.

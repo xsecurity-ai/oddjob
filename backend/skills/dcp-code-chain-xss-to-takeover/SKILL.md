@@ -1,7 +1,7 @@
 ---
 name: "Chain: XSS to Takeover"
 description: "Build chains from XSS into account takeover or privileged action execution."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

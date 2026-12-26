@@ -12,7 +12,7 @@ version: "1.0.0"
 ## Prerequisites
 
 - Python `fpdf2` or `reportlab` in the testing host.
-- GoPhish campaign infrastructure configured (`gophish-campaign`).
+- GoPhish campaign infrastructure configured.
 - A credential-harvest landing page on a `lookalike-domain`.
 - Microsoft-branded assets (logo SVG/PNG) for template fidelity.
 - The `lure-deconfliction` handshake COMPLETE.

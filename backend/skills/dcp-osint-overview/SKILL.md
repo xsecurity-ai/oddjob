@@ -9,9 +9,8 @@ version: "1.0.0"
 
 # OSINT-Only Operator Skill Catalog
 
-This catalog is **passive**. No packets reach the target. Sandbox network
-policy must restrict outbound to known-OSINT endpoints only (Shodan,
-Censys, Hunter, GitHub API, crt.sh, Wayback, etc.).
+This catalog is **passive**. No packets reach the target. Oddjob does not restrict egress; the operator
+must isolate the testing host.
 
 ## Playbooks
 
@@ -48,23 +47,8 @@ Censys, Hunter, GitHub API, crt.sh, Wayback, etc.).
    HaveIBeenPwned for credential reuse.
 6. **Infrastructure layer**: BGP + ASN ownership; Wayback retired
    endpoints; SSL/TLS cert history.
-7. **Synthesis**: project the graph into Neo4j as a pre-engagement map.
    Active confirmation requires RoE permission and is outside this
    passive-only catalog.
-
-## Network policy
-
-```
-[osint-operator container] → outbound to: shodan.io, api.censys.io,
-                              api.hunter.io, api.github.com,
-                              crt.sh, archive.org, hibp/api/v3,
-                              maltego.com, etherscan.io, ...
-                              NO outbound to the engagement target.
-```
-
-The the testing network policy for OSINT engagements pins this allowlist. Any
-attempted egress to the actual target IP/domain triggers a SafeCommand
-refusal.
 
 ## Why split from Recon
 

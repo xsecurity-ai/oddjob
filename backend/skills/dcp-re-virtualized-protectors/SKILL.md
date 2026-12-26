@@ -23,7 +23,7 @@ and dispatch glue change too easily. Prefer incremental lifting and control-flow
 
 1. `file` and `binwalk -E` first; record format, arch, entropy, and
    protector strings.
-2. Use `bin_r2_script` or Ghidra to locate VMEnter stubs, handler-table
+2. Use radare2 or Ghidra to locate VMEnter stubs, handler-table
    references, VM context/virtual stack sections, and suspicious indirect
    dispatch loops.
 3. Recover VIP movement. For VMProtect 2, track bytecode/module loads feeding

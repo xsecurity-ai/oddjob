@@ -1,7 +1,7 @@
 ---
 name: "Chain: IDOR to Privilege Escalation"
 description: "Build chains where IDOR enables privilege escalation and high-impact control-plane actions."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

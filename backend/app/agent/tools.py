@@ -843,9 +843,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                     or term in r["name"].lower() or term in r["description"].lower()
                     or any(term in tr.lower() for tr in r["triggers"])]
         total = len(rows)
-        out = {"items": rows[:skillindex.BROWSE_LIMIT], "total": total,
+        limit = total if term else skillindex.BROWSE_LIMIT
+        out = {"items": rows[:limit], "total": total,
                "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
-        if total > skillindex.BROWSE_LIMIT:
+        if total > limit:
             out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; narrow "
                                 "with `query` or pass `host` to rank by fingerprint")
         return out

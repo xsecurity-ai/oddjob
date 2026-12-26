@@ -1,7 +1,7 @@
 ---
 name: "Chain: Credential Reuse Pivot"
 description: "Build chains where leaked or weak credentials pivot across services to privileged access."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

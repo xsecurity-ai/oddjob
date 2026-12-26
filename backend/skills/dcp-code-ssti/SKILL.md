@@ -1,7 +1,7 @@
 ---
 name: "SSTI Playbook"
 description: "Hunt server-side template injection across Jinja2/Twig/Freemarker/Velocity/Handlebars and validate progression from expression injection to code execution."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

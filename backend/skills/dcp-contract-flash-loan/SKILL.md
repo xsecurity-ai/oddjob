@@ -102,10 +102,6 @@ If using legacy ERC4626 or custom vault math, write a Foundry test that:
 3. Victim deposits 1e18 → gets 0 shares (rounding)
 4. Attacker withdraws 1 share → gets 100% of pool
 
-```
-foundry_inflation_test(vault_address="...", underlying="...", target_path="src/Vault.sol")
-```
-
 ## Severity calibration
 
 | Pattern | Severity if confirmed |

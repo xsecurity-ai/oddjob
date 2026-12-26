@@ -25,15 +25,6 @@ version: "1.0.0"
 3. Trace call graph — if any function the call target can invoke reads
    or writes the same state slot, that's a reentrancy chain.
 
-## PoC via Foundry
-```
-foundry_reentrancy_test(target="Vault", function="withdraw", target_path="src/Vault.sol")
-```
-Then:
-```bash
-cp generated.t.sol ./foundry/test/
-cd ./foundry && forge test -vvv --match-contract Test_withdraw
-```
 
 ## Success criteria
 The attacker contract balance grows by more than its initial deposit

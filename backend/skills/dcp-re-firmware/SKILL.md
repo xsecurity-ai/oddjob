@@ -12,7 +12,7 @@ version: "1.0.0"
 ## 1. Extract
 ```bash
 apt-get install -y binwalk squashfs-tools cramfsprogs
-mkdir -p ./fw && cd ./fw
+mkdir -p ./fw && cp ./firmware.bin ./fw/ && cd ./fw
 binwalk -eM ./firmware.bin
 find _firmware.bin.extracted -name "squashfs-root" -o -name "rootfs"
 ```
@@ -56,7 +56,8 @@ Look for:
 For the extracted busybox / kernel / dropbear / openssl versions:
 ```
 search_exploits  # busybox 1.27.2
-get_cve("CVE-2021-28831,CVE-2023-0464")
+get_cve("CVE-2021-28831")
+get_cve("CVE-2023-0464")
 ```
 
 ## 7. Record
