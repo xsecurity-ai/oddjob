@@ -104,6 +104,11 @@ const cloudLive = (a: GhostAgent) =>
   && !['terminating', 'terminated'].includes(a.cloud_state ?? '')
 
 /** "4m ago" — a heartbeat is only useful relative to now. */
+const isV6 = (ip?: string | null) => !!ip && ip.includes(':')
+/** The first IPv4 address known for a ghost: its own report, then ours. */
+const ipv4Of = (row: { outbound_ip?: string | null; last_ip?: string | null }) =>
+  [row.outbound_ip, row.last_ip].find((ip) => !!ip && !isV6(ip))
+
 function ago(iso: string | null): string {
   if (!iso) return 'never'
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
@@ -284,7 +289,7 @@ function CloudDetail({ agent, canCycle, canKill, cycling, cycleError,
       </Typography>
       <Typography sx={{ fontSize: 11, color: neon.muted }}>
         Public IP: <Box component="span" sx={{ color: neon.text,
-          fontFamily: 'ui-monospace, monospace' }}>{agent.outbound_ip ?? '—'}</Box>
+          fontFamily: 'ui-monospace, monospace' }}>{ipv4Of(agent) ?? agent.outbound_ip ?? '—'}</Box>
         {agent.cloud_has_eip === false && (
           <Box component="span" sx={{ color: neon.yellow }}> (no Elastic IP)</Box>
         )}
@@ -1981,9 +1986,10 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // last hop — 127.0.0.1 through a reverse tunnel — which tells an
       // operator nothing about what the client will see in their logs.
       field: 'outbound_ip', headerName: 'IPv4', width: 150,
-      valueGetter: (_v, row) => row.outbound_ip ?? row.last_ip ?? '',
+      valueGetter: (_v, row) => ipv4Of(row) ?? row.outbound_ip ?? row.last_ip ?? '',
       renderCell: (p) => {
-        const own = p.row.outbound_ip
+        // An older agent on a dual-stack host reports IPv6; the column is IPv4.
+        const own = isV6(p.row.outbound_ip) ? ipv4Of(p.row) : p.row.outbound_ip
         const seen = p.row.last_ip
         if (!own && !seen) {
           return <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
