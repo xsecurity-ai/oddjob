@@ -434,7 +434,7 @@ Set any of these to `0` to stop that loop in one process:
 ## What a model can change
 
 The built-in agent and MCP clients have the same tools for records. A name
-marked \* waits for a person by default: see
+marked \* waits for a person by default, some of them for certain calls only: see
 [Require Approval](agentic.md#require-approval). `backend/tests/toolcoverage.py`
 holds this table and fails the suite for a route that changes something and is
 in neither half of it.
@@ -443,7 +443,7 @@ in neither half of it.
 
 | | List | Read | Create | Change | Delete |
 |---|---|---|---|---|---|
-| Projects | `list_projects` | `get_project`, `project_overview` | `create_project` | `edit_project`, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
+| Projects | `list_projects` | `get_project`, `project_overview` | `create_project`\* | `edit_project`\*, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
 | Project LLM and Slack | `list_project_llm_profiles` | `get_project_llm`, `get_project_slack` |  | `edit_project_llm`\*, `set_project_llm_profiles`\*, `clear_project_llm_token`\*, `edit_project_slack`\*, `clear_project_slack_token`\* |  |
 | Project access | `list_project_access` |  | `grant_project_access`\* | `grant_project_access`\* | `revoke_project_access`\* |
 | Users | `list_users` |  | `invite_user`\* | `edit_user`\*, `resend_invite`\* | `delete_users`\* |
@@ -451,40 +451,40 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\*, `move_to_collateral`, `move_from_collateral` | `delete_scope_entries`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\*, `move_to_collateral`\*, `move_from_collateral`\* | `delete_scope_entries`\* |
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `update_targets`\*, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
-| Trash | `list_trash` |  |  | `restore_from_trash` |  |
+| Trash | `list_trash` |  |  | `restore_from_trash`\* |  |
 | Services | `list_services` |  | `add_service` | `edit_service`, `update_services`\* | `delete_services`\* |
-| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `update_findings`\*, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
+| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`\*, `update_findings`\*, `set_finding_severity`\*, `reset_finding_severity`\*, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
-| Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry` | `delete_timeline_entries`\* |
-| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry`, `update_logbook_entries`\* | `delete_logbook_entries`\* |
+| Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry`\* | `delete_timeline_entries`\* |
+| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry`\*, `update_logbook_entries`\* | `delete_logbook_entries`\* |
 | Working memory | `read_facts` |  | `record_fact` | `edit_fact` | `delete_facts`\* |
 | Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `update_web_pages`\*, `mark_login_page` | `delete_web_pages`\* |
-| Takeovers | `list_takeovers` |  |  | `edit_takeover` |  |
+| Takeovers | `list_takeovers` |  |  | `edit_takeover`\* |  |
 | WAF observations | `get_waf_observations` |  | `add_waf_observation` | `edit_waf_observation` | `delete_waf_observation`\* |
-| Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `update_credentials`\*, `set_target_credentials`\* | `delete_credentials`\* |
+| Credentials | `list_credentials` |  | `add_credential`\* | `edit_credential`\*, `update_credentials`\*, `set_target_credentials`\* | `delete_credentials`\* |
 | Test accounts | `list_test_accounts` |  |  | `retire_test_account`\* | `delete_test_accounts`\* |
 | Known Software | `list_known_software` | `get_software_intel` | `register_software` | `update_software_intel` | `delete_software`\* |
-| Repositories | `list_repositories` | `get_repository`, `list_repository_files`, `read_repository_file`, `search_repository` | `add_repository` | `pull_repository`\*, `scan_repository`, `test_from_source` (MCP) | `delete_repository`\* |
+| Repositories | `list_repositories` | `get_repository`, `list_repository_files`, `read_repository_file`, `search_repository` | `add_repository` | `pull_repository`\*, `scan_repository`, `test_from_source`\* (MCP) | `delete_repository`\* |
 | AI source checks |  | `get_source_checks` | `estimate_source_checks` |  |  |
 | Target intel | `intel_ls` | `intel_read` | `intel_change` | `intel_change` | `delete_intel_files`\* |
 | Tags | `list_tags` | `tagged_items` | `tag_items` |  | `untag_items` |
-| Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create` | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
+| Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create`\* | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
 | Report files |  |  | `report_attach` |  | `delete_report_file`\* |
 | Report types | `pack_index` | `pack_read` | `pack_create` | `pack_edit` | `pack_delete`\* |
-| Contacts | `list_contacts` |  | `add_contact` | `edit_contact` | `delete_contacts`\* |
-| Categories | `list_categories` |  | `create_category` | `edit_category`, `set_project_categories` | `delete_categories`\* |
-| Engagement templates | `list_engagement_templates` |  | `create_engagement_template` | `edit_engagement_template` | `delete_engagement_templates`\* |
+| Contacts | `list_contacts` |  | `add_contact` | `edit_contact`\* | `delete_contacts`\* |
+| Categories | `list_categories` |  | `create_category` | `edit_category`\*, `set_project_categories` | `delete_categories`\* |
+| Engagement templates | `list_engagement_templates` |  | `create_engagement_template`\* | `edit_engagement_template`\* | `delete_engagement_templates`\* |
 | Skills | `list_skills` | `get_skill` | `create_skill`\* | `edit_skill`\*, `set_skill_visibility`\* | `delete_skill`\* |
-| Ghosts | `list_ghost` |  | `enroll_ghost`\*, `deploy_cloud_ghosts`\* | `edit_ghost`, `pause_ghost`, `resume_ghost`, `cycle_ghost_ip`, `kill_ghost`\*, `terminate_cloud_ghost`\* | `delete_ghosts`\* |
+| Ghosts | `list_ghost` |  | `enroll_ghost`\*, `deploy_cloud_ghosts`\* | `edit_ghost`\*, `pause_ghost`\*, `resume_ghost`, `cycle_ghost_ip`\*, `kill_ghost`\*, `terminate_cloud_ghost`\* | `delete_ghosts`\* |
 | Held imports |  |  |  | `resume_import` | `discard_held_import`\* |
 | Browser sessions | `list_browser_sessions` |  |  |  | `close_browser_sessions`\* |
-| Listeners and shells | `list_listeners`, `list_shell_sessions` |  |  | `edit_listener`, `label_shell_session`, `close_shell_session` | `delete_listeners`\* |
+| Listeners and shells | `list_listeners`, `list_shell_sessions` |  |  | `edit_listener`\*, `label_shell_session`, `close_shell_session`\* | `delete_listeners`\* |
 | Exploration graph | `list_untested_targets`, `get_exploration_graph` | `get_exploration_step` | `add_exploration_step`, `link_exploration_steps` |  |  |
 | External MCP servers | `list_mcp_servers` |  |  |  |  |
 | AI threads | `list_ai_threads` | `read_ai_threads` |  |  |  |
-| Missions, agentic sessions | `list_missions`, `list_agentic_sessions` | `get_mission`, `get_agentic_session` | `start_agentic_session` (MCP) | `stop_mission`, `stop_agentic_session` |  |
+| Missions, agentic sessions | `list_missions`, `list_agentic_sessions` | `get_mission`, `get_agentic_session` | `start_agentic_session`\* (MCP) | `stop_mission`, `stop_agentic_session` |  |
 
 No model has a tool for these routes:
 
@@ -583,7 +583,7 @@ export or Slack message. A finding a person files or imports is not held.
 |---|---|
 | the proof needs a person's approval | held, shown as *waiting for approval* |
 | the proof reproduced it | published, `validated`, with the proof and output |
-| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence |
+| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | a person approved the script: not published, kept as a false positive with reason and evidence. Nobody did: published, `could_not_validate`, saying that an unapproved proof disputes it |
 | anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
 | no model or no capable Ghost when it arrived | published, `not_validated` |
 
@@ -598,7 +598,9 @@ keys and agents are refused. Work is paced, worst severity first, within the
 model token budget. Findings that already existed are not touched.
 
 A caller using an API key directly over HTTP counts as a person unless it
-sends `X-Oddjob-Origin: agent`, which the MCP server always does.
+sends `X-Oddjob-Origin: agent`, which the MCP server always does. Oddjob does not
+guess whether a model wrote the call. A client of your own that calls for a model
+should send the header; it only ever makes a request less trusted.
 
 `ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
 turns holding off.
@@ -609,8 +611,8 @@ turns holding off.
 a model). Each new or newly published finding gets a verdict with a reason,
 from any source including hand-filed. `true_positive` needs a reproducing
 proof or a quote found in the recorded evidence; `false_positive` needs a
-proof that positively disproved it; anything else is `needs_investigating`. It
-never changes a person's or the validator's verdict and never deletes.
+proof a person approved that positively disproved it;
+anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
 Findings that existed already are queued only by *Triage untriaged*
 (`POST /api/validation/triage`). Credential findings are left to the secret
 validators. `ODDJOB_AI_TRIAGE=0` stops the worker.

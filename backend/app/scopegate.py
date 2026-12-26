@@ -232,6 +232,11 @@ def task_hosts(args: dict | None) -> list[str]:
             for p in re.split(r"[\s,]+", v):
                 if p and (strict or targetish(p)):
                     out.append(p)
+                elif p.startswith("-") and "=" in p:
+                    # `-u=203.0.113.9`: Go's flags and nmap's both take it.
+                    val = p.split("=", 1)[1].strip("\"'")
+                    if targetish(val):
+                        out.append(val)
         elif isinstance(v, (list, tuple)):
             for item in v:
                 take(item, strict)

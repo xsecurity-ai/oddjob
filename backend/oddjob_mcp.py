@@ -3743,9 +3743,11 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     `args={"scripts": ...}` chooses the set that rides with -sV:
 
       curated  (default) Oddjob's set: default, safe, vuln, TLS, SMB,
-               mysql-/ms-sql-empty-password (LOGIN ATTEMPTS),
                smtp-open-relay and more. A plain version scan runs all of
-               these unless you say otherwise.
+               these unless you say otherwise. The checks that try a login
+               (empty MySQL and SQL Server passwords, SNMP `public`) are left
+               out of a scan asked for here, and the result says so; name
+               them in --script and the scan is refused.
       none     no --script at all.
       banner   --script banner only.
 

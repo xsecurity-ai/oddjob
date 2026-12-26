@@ -76,6 +76,7 @@ from .. import (
     katanaargs,
     listeners,
     livebrowser,
+    loginguess,
     lookuphistory,
     nmapscripts,
     nmaptimeout,
@@ -1364,12 +1365,15 @@ def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
         except ValueError:
             return None
     replay = t.kind == browserkinds.REPLAY
+    # Said while it waits too; a finished one has it in its summary.
+    waiting = (loginguess.left_out(t.kind, j(t.args))
+               if t.kind == "nmap" and not (t.summary or t.error) else None)
     return _served(TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
         status=t.status,
         summary=(browserkinds.task_note(t.status, t.summary) if replay
-                 else t.summary),
+                 else t.summary or waiting),
         exit_code=t.exit_code,
         error=(browserkinds.task_note(t.status, t.error) if replay
                else t.error),
@@ -2541,9 +2545,21 @@ def _prepare_args(kind: str, args: dict | None, project=None) -> dict:
     # here, before it can queue, rather than one instruction silently
     # winning on the agent. See app/nmapscripts.py.
     try:
-        return nmapscripts.prepare(kind, args)
+        args = nmapscripts.prepare(kind, args)
     except nmapscripts.NmapScriptsError as e:
         raise HTTPException(422, str(e)) from e
+    return _no_guessing(kind, args)
+
+
+def _no_guessing(kind: str, args: dict | None) -> dict:
+    """The arguments, unless a model is asking to guess a login with them."""
+    try:
+        return loginguess.task_args(kind, args)
+    except loginguess.LoginGuess as e:
+        raise HTTPException(
+            403, f"refused: {e}. Guessing logins is for a person to start, "
+                 f"from the Ghosts page; approving this call does not "
+                 f"release it") from e
 
 
 async def _assert_task_in_scope(session: AsyncSession, pr: Project,
@@ -5384,6 +5400,9 @@ def _restart(t: AgentTask, user: User) -> None:
     # or current scope/flow validation by being put straight back in the pool.
     if t.kind in browserkinds.BROWSER_KINDS:
         raise HTTPException(409, _BROWSER_RETRY_REFUSAL)
+    # A model may not send a person's password scan round again either.
+    if loginguess.by_model():
+        t.args = json.dumps(_no_guessing(t.kind, _task_args(t)))
     was = t.error
     t.status = "queued"
     t.agent_id = None
@@ -5463,15 +5482,21 @@ async def retry_tasks(body: BulkRetryIn,
     browser_ids = (await session.execute(
         q.with_only_columns(AgentTask.id).where(browser)
         .order_by(AgentTask.id).limit(skip_limit + 1))).scalars().all()
+    done, refused = [], {}
     for t in rows:
-        _restart(t, user)
-    done = [t.id for t in rows]
+        try:
+            _restart(t, user)
+            done.append(t.id)
+        except HTTPException as e:
+            refused[str(t.id)] = str(e.detail)
     # Named but not restarted, and why: a task that is already queued
     # or running is fine where it is, and one on another engagement or
     # gone is simply not there -- the caller asked about each by name.
-    skipped = {str(i): _BROWSER_RETRY_REFUSAL for i in browser_ids[:skip_limit]}
+    skipped = {**refused, **{
+        str(i): _BROWSER_RETRY_REFUSAL for i in browser_ids[:skip_limit]}}
     if body.ids:
-        rest = sorted(set(body.ids) - set(done) - set(browser_ids))
+        rest = sorted(set(body.ids) - set(done) - set(browser_ids)
+                      - {int(i) for i in refused})
         if rest:
             found = {t.id: t for t in (await session.execute(
                 select(AgentTask).where(AgentTask.project_id == pr.id,
@@ -8341,6 +8366,9 @@ async def submit_result(task_id: int, body: ResultIn,
         return await _late_cancelled_result(session, a, t, body)
 
     t.output, t.stderr = body.output, body.stderr
+    if note := loginguess.left_out(t.kind, _task_args(t)):
+        body = body.model_copy(update={
+            "summary": f"{body.summary or ''}\n{note}".strip()})
     t.summary, t.exit_code, t.error = body.summary, body.exit_code, body.error
     a.last_seen = now
 

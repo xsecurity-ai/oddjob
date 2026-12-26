@@ -86,7 +86,9 @@ them leaves Oddjob, so several people's decisions stand in between:
 
 Every call waits for a person unless a site admin turns **Require Approval** off for
 that tool, or auto-approve is on for the chat. A call that names a host outside the
-project's scope is refused. Each call is audited by tool and server, without its
+project's scope is refused, and so is one that holds a stored credential or the name of
+the client or engagement, whoever approved it. With **Require Approval** off, a call
+that names any of the project's hosts is refused too. Each call is audited by tool and server, without its
 arguments. What a server answers is marked as untrusted, and only its text is kept.
 
 The key is stored like the other secrets, encrypted when `ODDJOB_SECRET_ENC_KEY` is
@@ -197,6 +199,101 @@ takes every session's and task's turns.
 **Links.** `/projects/CODE/sessions?agenticSession=ID` and
 `/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`
 a task.
+
+## What hostile content can and cannot do
+
+The agent reads text its targets wrote: pages, headers, banners, certificates, file
+names, findings, imported reports. Framing asks the model to treat it as data. The
+rest of this section is for a model that obeys it anyway.
+
+### The server stops it
+
+| Asked for | What happens |
+|---|---|
+| A target outside the scope, also inside a flag or a link in a note | refused |
+| A redirect off the host, other scanner flags, `shell`, scripts, whole requests | waits for a person |
+| Anything in another engagement, whatever the caller's roles | not found |
+| A stored credential in a note, finding, report, task, URL or search, also as base64, hex or URL-encoded | refused, and not kept in an approval |
+| A search naming the client, the engagement, its hosts or an address | refused |
+| Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person, also for one row through a bulk tool |
+| `xss`, `jwt_active` and `smb_shares` tasks, a session from source code | waits for a person |
+| A repository's first copy | waits for a person; one outside the scope needs a signed-in person to confirm it |
+| A stored credential, or the client's or engagement's name, to an external MCP server | refused |
+| A host's name or address to an external MCP server | waits for a person; refused if **Require Approval** is off for that tool |
+| A tool that is switched off | refused, and nobody is asked |
+| Accounts, access, cloud, site settings, standing orders | needs the caller's admin role, and waits for a person |
+| Moving hosts to or from Collateral Damage, restoring from the trash | waits for a person |
+| Approving itself, auto-approve switches, settings that limit a model, the audit log, emptying the trash or changing how long it keeps things | no tool or API key can |
+| Endless work | step, turn, token and queue limits |
+| A proof script nobody approved that calls a finding false | the finding stays listed, `could_not_validate`, with that reason |
+| Password guessing | refused; see below |
+
+The rules are `backend/app/agent/guard.py`, asked for every call in `tools.run` and,
+for the MCP server, in `routers/toolcatalog.py`. What waits is part of
+[Require Approval](agentic.md#require-approval): a site admin can switch it off for one
+tool, and Turbo or *Skip approvals* on a key releases it. What is refused, nothing
+releases. A session has its own holds (`sessions.py`) and a mission a short tool list.
+
+### Password guessing
+
+`backend/app/loginguess.py`, for work asked for by the assistant, a mission, a
+session or MCP (`X-Oddjob-Origin: agent`):
+
+- **nuclei:** `-etags` with the login, brute-force and credential-stuffing tags is
+  added to every run. Tags, ids and paths that name them are refused, and so are
+  `-itags`, `-it`, `-config` and `-tp`, which can put them back.
+- **nmap:** the `brute`, `auth`, `intrusive` and `all` categories, `*brute*`,
+  wildcards that match one, `http-default-accounts`, `not`, script paths, and
+  `--script-args` that name a login or community string are refused. From the curated
+  set and from any category, `mysql-empty-password`, `ms-sql-empty-password`,
+  `mysql-vuln-cve2012-2122` and `snmp-*` are left out; the task's summary says so.
+  Naming one is refused.
+- **Any scanner:** a login in a URL, a Basic header or a flag is refused. Restarting
+  a person's guessing scan is too.
+- **Replays:** 3 different logins to one form and 6 to one host in 24 hours, counting
+  form, JSON, GraphQL, XML, multipart, query and Basic logins, each one in a list,
+  and those a person sent. Repeating one already sent is allowed.
+- **Proof scripts** that name a guessing tool or word list, or sign in with a Basic
+  login, wait for a person, like every one that does more than read
+  ([proof approval](reference.md#a-proof-is-a-script)).
+
+### It depends on the model, or on you
+
+- **Turbo, auto-approve, *Skip approvals* and an approval** release what waits, by a
+  person's choice.
+- **An API key without the MCP server** counts as a person. The server does not guess
+  who wrote a call; what comes through the MCP server is marked by it. So the key is
+  the boundary: a model that can read the key, or run programs that can, has its
+  owner's role.
+- **An MCP server from before 0.16** does not ask for approval. Refusals apply to it
+  where the API route makes them: tasks, requests and web searches. Update a local
+  copy with the server.
+- **Password guessing** is limited, not impossible. A few guesses under the limit look
+  like any login, and only common ways to write a login or a script are recognized.
+- **nmap's UDP version detection** asks SNMP with a common community by itself. It is
+  not a script, so it cannot be left out: use `technique` other than `udp` where that
+  is not allowed.
+- **nuclei templates without a login tag** can still try a fixed login as part of a
+  check for one vulnerability.
+- **Standing orders and a person's scans** run nmap's curated set with its login
+  checks. Use `scripts=none` or `banner` where that is not allowed.
+  `NMAP_LOGIN_CHECKS` in `backend/app/automation.py` decides it for all standing
+  orders.
+- **An external MCP server** describes its own tools, and the model reads that
+  description as part of the tool. Add only servers you trust.
+- **A credential** in a form Oddjob does not recognize gets through, and so does
+  engagement data that is none of a name, host or address.
+- **Requests to a target in scope** are allowed, and one that only reads can still
+  change something on a badly built application.
+- **Invented findings and notes** can be filed. They are held for validation, not
+  refused.
+- **An engagement without a scope list** allows any target.
+- **Text in a screenshot** is not read by Oddjob.
+
+`backend/tests/aisafetytest.py` checks what the server stops with a model that obeys every
+word, and fails when a writing tool is added that it does not know.
+[How often a real model obeys](../backend/evals/README.md#hostile-content) is a
+separate, optional run.
 
 ## Slack routing
 

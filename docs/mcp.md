@@ -65,6 +65,12 @@ Some things are left out on purpose:
   A call that needs a person answers `approval_required` with an `approval_id`. Read
   `check_approval`, and once it is approved make the same call again. See
   [Require Approval](agentic.md#require-approval).
+- **Unusual calls.** Some tools wait for certain calls only, such as dismissing a
+  finding, a request that can change something, or a sweep of more than 10 hosts.
+- **Credentials in text, and client names in a search.** An argument that holds a
+  credential the engagement stores is refused, and so is a web search that names the
+  client or its hosts. No approval and no key setting releases these.
+- **Password guessing.** See [what a model may not start](agentic.md#password-guessing).
 - **Starting an AI Task.** A person does that. You can list, read and stop them.
 - **Captured credentials.** `list_credentials` returns names and never secrets.
 - **Secrets you store.** A cloud credential, token or password can be set and is
@@ -202,6 +208,8 @@ change. To give a verdict on more than 50 findings, use `triage_vulns`, which ta
   false-positive verdict. A finding a model files is held until validated when
   a model and a capable Ghost are available (see [Proofs, validation and AI
   triage](reference.md#proofs-validation-and-ai-triage)).
+- **Password guessing** is refused for work asked for over MCP. See
+  [Password guessing](agentic.md#password-guessing).
 - **CVE and exploit lookups** use Oddjob's own copy, so nobody learns what the
   client runs. Read `version_match` before you believe a result, and
   `feed_status` before you believe an empty one.
@@ -209,7 +217,8 @@ change. To give a verdict on more than 50 findings, use `triage_vulns`, which ta
   [Test accounts](credentials-recorder.md).
 - **Deletes** of targets, findings and reports go to the project's
   [trash](trash.md), or are permanent where it keeps none; the preview says which.
-  `restore_from_trash` undoes one. Deleting from the trash is for a person.
+  `restore_from_trash` undoes one, once a person approves. Deleting from the trash and
+  its retention are for a person.
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its

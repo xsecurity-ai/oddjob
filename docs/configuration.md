@@ -110,6 +110,7 @@ may be tried again after 7 days.
 | `auto_nuclei` | `vuln`, `tech`, `both`, `confirm` or `both+confirm`. |
 | `auto_version_confirm` | Runs a nuclei check when a version matches a CVE. |
 | `auto_poc` | Has the agent write and run a script proof for findings at or above a severity. |
+| `auto_triage` | Has the model triage new findings. On by default, once a model is set. |
 | `agentic_testing` | Has the agent test each host once its scans finish: [sessions](agentic.md#agentic-testing-sessions). |
 | `kitchen_sink` | The scanning ones at their fullest. Not `auto_poc` or `agentic_testing`. |
 

@@ -110,7 +110,8 @@ expire too. The space on disk is reused after the next vacuum.
 | `GET /api/projects/{code}/trash/retention/preview?days=7` | What a value would remove |
 
 `DELETE` of a target, finding or report takes an optional `reason`, and answers with
-`trash_ids` and `retention_days`. Tools: `list_trash` and `restore_from_trash`.
+`trash_ids` and `retention_days`. Tools: `list_trash` and `restore_from_trash`,
+which waits for a person's approval because it can undo a person's delete.
 
 ## How it works
 

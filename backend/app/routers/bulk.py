@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses, bulkedit, clouds, holding, trash
 from ..bulkedit import BulkPatchResult
+from ..bulkrecords import access, usable
 from ..db import get_session
 from ..events import broker
 from ..hosts import InvalidHost, canonical_ip, validate_host
@@ -504,6 +505,8 @@ async def _project_of(session: AsyncSession, kind: str, row) -> int:
 async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     """Split rows into (allowed, refused-with-reason, codes-of-the-allowed).
 
+    A row the caller cannot see is in none of them: to them it does not exist.
+
     The codes come back because one bulk call can span engagements, and the
     change event has to go to each of them separately -- resolved here, while
     the rows are still loaded and, in the delete case, still exist.
@@ -511,13 +514,18 @@ async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     ok, bad = [], []
     codes: set[str] = set()
     cache: dict[int, str | None] = {}
+    seen = await access(session, user, rows)
     for r in rows:
+        if r.id not in seen:
+            continue
         pid = await _project_of(session, kind, r)
         if pid not in cache:
             cache[pid] = await effective_role(session, user, pid)
         role = cache[pid]
         if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            bad.append((r.id, role or "no access"))
+            # No role there, but they see it: a target shared with them.
+            bad.append((r.id, f"user required; you have {role}" if role else
+                        "another project holds this, and only its members can delete it here"))
         else:
             ok.append(r)
             pr = await session.get(Project, pid)
@@ -534,10 +542,13 @@ async def bulk_delete(body: BulkIds, request: Request,
 
     Targets and findings go to their project's trash, if it keeps one; the
     other kinds are deleted for good. A target another project also has is
-    only taken out of this one.
+    only taken out of this one. A row the caller cannot see is counted with the
+    ids that do not exist.
     """
     Model = _MODELS[body.kind]
-    rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
+    ids = set(body.ids)
+    rows = (await session.execute(
+        select(Model).where(Model.id.in_(usable(ids))))).scalars().all()
     ok, bad, codes = await _authorised(session, user, body.kind, rows)
     deleted: dict[int, trash.Deleted] = {}
     if body.kind in ("targets", "vulns"):
@@ -555,7 +566,7 @@ async def bulk_delete(body: BulkIds, request: Request,
     await session.commit()
     if deleted:
         trash.worker.wake()
-    missing = len(body.ids) - len(rows)
+    missing = len(ids) - len(ok) - len(bad)
     errors = [f"id {i}: {why}" for i, why in bad[:20]]
     if missing:
         errors.append(f"{missing} id(s) did not exist")

@@ -39,6 +39,10 @@ _OPTS.max_mem = 16 << 20
 class BadCheck(ValueError):
     """Not usable, in words for the person who wrote it."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
 
 @dataclass(frozen=True)
 class Pattern:

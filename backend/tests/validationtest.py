@@ -179,14 +179,21 @@ async def finish(vid, code, output="", status="done"):
         await s.commit()
 
 
-async def through(title, code, output="", status="done", judge=None, **kw):
-    """File a tool finding and take it all the way. -> the row."""
+async def through(title, code, output="", status="done", judge=None,
+                  read=False, **kw):
+    """File a tool finding and take it all the way. -> the row. `read`: a
+    person approved the script."""
     vid = await tool_finding(title, **kw)
     await step()
     v = await get(vid)
     if v.validation_state != holding.VALIDATING:
         return v
     await finish(vid, code, output, status)
+    if read:
+        async with SessionLocal() as s:
+            (await s.get(Poc, v.validation_poc_id,
+                         execution_options=holding.SEE)).auto_approved = False
+            await s.commit()
     if judge:
         ANSWERS["judge"] = judge
     await step()
@@ -288,7 +295,7 @@ async def main():
     v = await through("Not really there", 1,
                       "DISPROVED: the endpoint returns 404 from the app",
                       judge="VERDICT: false_positive\nREASON: the app answers 404",
-                      external_id="ext-fp")
+                      external_id="ext-fp", severity="medium", read=True)
     check("a confirmed disproof is not filed",
           v.validation_state == holding.FALSE_POSITIVE
           and "Not really there" not in listed(), v.validation_state)
@@ -302,7 +309,7 @@ async def main():
         row, created = await upsert_vuln(
             s_, v.target_id, "ext-fp",
             lambda: Vuln(target_id=v.target_id, external_id="ext-fp",
-                         title="Not really there", severity="high"),
+                         title="Not really there", severity="medium"),
             lambda r: setattr(r, "last_seen_at", datetime.now(UTC)))
         await s_.commit()
     check("a re-scan finds the record instead of filing it again",
@@ -310,6 +317,19 @@ async def main():
     await step()
     check("and does not validate it again",
           len(PROMPTS) == before and "Not really there" not in listed())
+
+    # The model that wrote the script had read text the target controls.
+    for severity in ("critical", "high", "medium", "low"):
+        title = f"Disputed {severity}"
+        v = await through(title, 1,
+                          "DISPROVED: the endpoint returns 404 from the app",
+                          judge="VERDICT: false_positive\nREASON: the app answers 404",
+                          severity=severity)
+        check(f"a {severity} one an unapproved script disproved stays listed",
+              v.validation_state == holding.COULD_NOT and title in listed()
+              and "nobody approved" in v.validation_reason
+              and "404" in v.validation_reason,
+              (v.validation_state, v.validation_reason))
 
     print("\n--- everything else still comes out ---")
     ANSWERS["poc"] = "cannot-prove: needs the source"
@@ -664,6 +684,20 @@ async def triage_rules():
     check("a disproof sets false positive and deletes nothing",
           v is not None and v.triage == "false_positive"
           and "Disproved later" in listed(), v.triage)
+
+    disputed = await tool_finding("Disputed later", severity="low")
+    async with SessionLocal() as s:
+        v = await s.get(Vuln, disputed)
+        s.add(Poc(target_id=v.target_id, vuln_id=disputed, title="p",
+                  language="bash", template="exit 1", exit_code=1,
+                  verdict="DISPROVED: fixed header present", auto_approved=True,
+                  validated_at=datetime.now(UTC)))
+        await s.commit()
+    ANSWERS["triage"] = "VERDICT: false_positive\nREASON: x"
+    await drain()
+    v = await get(disputed)
+    check("a script nobody approved does not dismiss a low one",
+          v.triage != "false_positive", v.triage)
 
     call("/api/projects/VAL", "PATCH", {"auto_triage": False}, token=admin)
     off = await tool_finding("Order off")

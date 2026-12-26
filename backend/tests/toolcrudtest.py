@@ -458,6 +458,11 @@ check("an entry Oddjob wrote cannot be edited", "itself" in str(
     mcp("root", "edit_timeline_entry", entry_id=row.id, summary="x").get("error")))
 
 print("\n== creating and editing ==")
+out = mcp("tester", "add_credential", host="c.acme.example", secret=SECRET)
+check("what a later scan would send waits for a person",
+      out.get("approval_required") and SECRET not in json.dumps(out), out)
+check("...which a site admin can change", policy("add_credential", False)[0] == 200
+      and policy("edit_contact", False)[0] == 200)
 out = mcp("tester", "add_credential", host="c.acme.example", username="svc", secret=SECRET)
 check("a credential is added and its value not returned",
       out.get("ok") and SECRET not in json.dumps(out), out)
@@ -467,6 +472,8 @@ check("a contact is added", out.get("ok"), out)
 out = mcp("lead", "edit_contact", contact_id=out["result"]["id"], phone="555-0100")
 check("...and edited, keeping the rest", out["result"]["phone"] == "555-0100"
       and out["result"]["name"] == "Pat Example", out)
+policy("add_credential", True)
+policy("edit_contact", True)
 row = db(lambda s: seed(s, "fact", A))
 out = mcp("tester", "edit_fact", fact_id=row.id, body="corrected")
 check("a fact is corrected", out["result"]["body"] == "corrected", out)
@@ -682,11 +689,15 @@ listing = mcp("root", "get_site_settings", project=None)
 check("site settings are read", listing["settings"]["site.name"]["label"] == "Site name", listing)
 out = mcp("root", "edit_site_settings", project=None,
           values={"websearch.api_key": SECRET, "site.name": "Synthetic"})
-check("a secret is stored and not returned", out.get("ok") and SECRET not in json.dumps(out)
-      and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SECRET, out)
+check("an engagement's credential is not one for the site", out.get("refused"), out)
+SITE_KEY = "synthetic-site-key-for-tests"
+out = mcp("root", "edit_site_settings", project=None,
+          values={"websearch.api_key": SITE_KEY, "site.name": "Synthetic"})
+check("a secret is stored and not returned", out.get("ok") and SITE_KEY not in json.dumps(out)
+      and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SITE_KEY, out)
 listing = mcp("root", "get_site_settings", project=None)
 check("...then shown only as set", listing["settings"]["websearch.api_key"].get("secret_set")
-      and SECRET not in json.dumps(listing))
+      and SITE_KEY not in json.dumps(listing))
 for key, value in (("agent.allow_writes", True), ("agent.egress_enforce", "warn"),
                    ("slack.chat_write_projects", "TOOLA"), ("audit.retain_days", 1)):
     out = mcp("root", "edit_site_settings", project=None, values={key: value})

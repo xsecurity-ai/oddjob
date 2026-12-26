@@ -269,7 +269,7 @@ def _render(rows: list[tuple[int, Built]], max_chars: int) -> tuple[dict[int, by
             out[rid] = json.dumps(_shorten(row, max_chars), separators=(",", ":"),
                                   default=lambda v: v.isoformat()).encode()
         except trafficcrypto.WebBodyDecryptError as e:
-            errors.append({"id": rid, "error": str(e)})
+            errors.append({"id": rid, "error": e.reason})
         except Exception:                                            # noqa: BLE001
             # One bad row must not cost the caller the others.
             log.exception("bulk read: a row could not be read")

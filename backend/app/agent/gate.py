@@ -349,6 +349,11 @@ class GateContext:
     #: A call a person has refused stays refused, rather than being asked
     #: again. For runs with nobody reading along.
     sticky_denials: bool = False
+    #: A model somebody is talking to: a chat, Slack or an MCP client. The
+    #: calls of `guard.holds` are then part of Require Approval.
+    guarded: bool = False
+    #: What `guard.refusal` has read for this turn, so it reads it once.
+    known: dict = field(default_factory=dict, compare=False)
     #: Whose model is calling. An approval outside a thread is bound to them.
     user_id: int | None = None
     #: The name of an API key whose owner let it skip approvals.
@@ -423,24 +428,24 @@ async def decide(tool_name: str, args: dict | None, *,
 
     from ..db import SessionLocal
     from ..models import utcnow
-    from ..toolrun import requires_approval
+    from ..toolrun import approval_setting, requires_approval
+    from . import guard
 
     args = args or {}
     min_role = min_role or tooldefs.min_role(tool_name)
     rendered, commands = call_subjects(tool_name, args)
     key = subject_key(ctx.session_id, tool_name, rendered)
-    lookup = [Approval.subject_key == key]
+    # Slack has no thread, so its keys are the same in every engagement: an
+    # approval in one must not release the same call in another.
+    lookup = [Approval.subject_key == key,
+              Approval.project_id == ctx.project_id]
     if ctx.session_id is None and ctx.user_id is not None:
-        # No thread to tell two callers, or two engagements, apart.
-        lookup += [Approval.requested_by_id == ctx.user_id,
-                   Approval.project_id == ctx.project_id]
+        # No thread to tell two callers apart either.
+        lookup.append(Approval.requested_by_id == ctx.user_id)
     # Keep exact-call binding and matching on the unredacted call. The
     # approval panel is not the conversation: do not put document edits,
     # search text, or other arbitrary strings into a durable approval row.
     if tool_name in LOCAL_INTEL_TOOLS:
-        # Slack has no AgentSession; a standing approval for the exact
-        # text in one engagement must not approve it in another.
-        lookup.append(Approval.project_id == ctx.project_id)
         target_id = args.get("target_id")
         target = f" target_id={target_id}" if type(target_id) is int else ""
         subject = f"{tool_name}{target} [intel arguments withheld]"
@@ -491,6 +496,12 @@ async def decide(tool_name: str, args: dict | None, *,
         policy = (tooldefs.dangerous_call(tool_name, args)
                   and await requires_approval(s, tool_name)
                   and not await settled(s, ctx.project_id, tool_name, args))
+        # Asked whatever `settled` said: that answers Require Approval, and a
+        # built-in rule still has its own question.
+        if (ctx.guarded and not policy
+                and await approval_setting(s, tool_name) is not False):
+            guarded = guard.holds(tool_name, args)
+            builtin, policy = builtin or guarded, guarded is not None
         if need is None and unsure is None and builtin is None and not policy:
             return GateDecision(allow=True)
         held_by = (f"rule '{need.name}'" if need is not None else builtin
