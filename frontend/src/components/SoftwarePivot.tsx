@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Box, Button, Typography } from '@mui/material'
 import { DataTable } from './DataTable'
+import { SubTable, type SubColumn } from './SubTable'
 import type { ColumnDef } from '../lib/columns'
 import type { SoftwareDeploymentRow } from '../lib/software'
 
@@ -26,31 +27,26 @@ function confidenceLabel(c: number | null): string {
   return c === null ? '—' : `${c}%`
 }
 
-/** A deployment line inside an expanded group: the inverse axis's value, its
+/** The columns of an expanded group: the inverse axis's value, its
  *  confidence, and a jump to that deployment's Intel. */
-function MemberLine({ m, show, onIntel }: {
-  m: SoftwareDeploymentRow; show: 'target' | 'software'; onIntel: (id: string) => void
-}) {
-  return (
-    <Box sx={{ display: 'flex', gap: 1, fontSize: 12.5, py: 0.25, alignItems: 'baseline' }}>
-      <Box sx={{ ...cell, width: 360, flex: '0 0 auto' }}
-        title={show === 'target' ? m.target : `${m.software} ${m.version}`}>
-        {show === 'target' ? m.target : <>{m.software} <Box component="span" color="text.secondary">{m.version}</Box></>}
-      </Box>
-      <Box sx={{ ...cell, width: 130, flex: '0 0 auto', color: 'text.secondary' }}
-        title={m.reported_version ? `Reported as ${m.reported_version}` : 'No reported version'}>
-        {m.reported_version ?? '—'}
-      </Box>
-      <Box sx={{ width: 70, flex: '0 0 auto', color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}
-        title={m.confidence === null ? 'Not assessed by an agent'
-          : `Agent-written confidence${m.confidence_by ? ` · ${m.confidence_by}` : ''}`}>
-        {confidenceLabel(m.confidence)}
-      </Box>
-      <Box sx={{ flex: 1 }} />
-      <Button size="small" sx={intelBtn} onClick={() => onIntel(m.id)}
-        title="Open this deployment's research Intel">Intel</Button>
-    </Box>
-  )
+function memberColumns(show: 'target' | 'software', onIntel: (id: string) => void): SubColumn<SoftwareDeploymentRow>[] {
+  return [
+    ...(show === 'target'
+      ? [{ key: 'target', header: 'Target', grow: true, value: (m: SoftwareDeploymentRow) => m.target,
+           render: (m: SoftwareDeploymentRow) => <span title={m.target}>{m.target}</span> }]
+      : [{ key: 'software', header: 'Software', grow: true, value: (m: SoftwareDeploymentRow) => m.software,
+           render: (m: SoftwareDeploymentRow) => <span title={m.software}>{m.software}</span> },
+         { key: 'version', header: 'Version', width: 120, value: (m: SoftwareDeploymentRow) => m.version,
+           render: (m: SoftwareDeploymentRow) => m.version }]),
+    { key: 'reported', header: 'Reported as', width: 150, value: (m) => m.reported_version ?? '',
+      render: (m) => m.reported_version ?? '—' },
+    { key: 'confidence', header: 'Confidence', width: 110, align: 'right', value: (m) => m.confidence ?? -1,
+      render: (m) => <span title={m.confidence === null ? 'Not assessed by an agent'
+        : `Agent-written confidence${m.confidence_by ? ` · ${m.confidence_by}` : ''}`}>{confidenceLabel(m.confidence)}</span> },
+    { key: 'intel', header: '', width: 70, align: 'right',
+      render: (m) => <Button size="small" sx={intelBtn} onClick={() => onIntel(m.id)}
+        title="Open this deployment's research Intel">Intel</Button> },
+  ]
 }
 
 /** Known Software pivoted one way or its inverse.
@@ -129,7 +125,8 @@ export function SoftwarePivot({ axis, rows, loading, error, onIntel, note }: {
             ? `${g.distinct} target(s) run ${g.software} ${g.version || 'unknown'}`
             : `${g.distinct} product version(s) on ${g.target}`}
         </Typography>
-        {members.map(m => <MemberLine key={m.id} m={m} show={show} onIntel={onIntel} />)}
+        <SubTable label={show === 'target' ? 'Targets' : 'Software'} rows={members}
+          columns={memberColumns(show, onIntel)} rowKey={m => m.id} />
       </Box>
     )
   }

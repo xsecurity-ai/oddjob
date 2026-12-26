@@ -28,6 +28,7 @@ import { SEVERITY_COLOR as SEV } from '../lib/severity'
 import { TRIAGE, TRIAGE_COLOR, shiftedCounts, triageKey } from '../lib/triage'
 import { useOptimistic } from '../lib/useOptimistic'
 import { DataTable } from './DataTable'
+import { SubTable, type SubColumn } from './SubTable'
 import { TriageButtons } from './TriageButtons'
 import { SECRET_VALIDATION_COLOR, SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { ProofCell, ProveGroupDialog, type Group } from './ProveGroup'
@@ -223,14 +224,15 @@ export function collapse(rows: Vuln[], sameAs: (v: Vuln) => string): Dup[] {
   return [...by.values()]
 }
 
-function Detail({ rows, loading, onFinding, show, sameAs, canWrite }: {
+function Detail({ rows, loading, onFinding, lead, sameAs, canWrite }: {
   rows: Vuln[]
   loading: boolean
   onFinding: (id: number) => void
   /** Whether the verdict buttons are offered. The verdict itself is
    *  shown either way. */
   canWrite: boolean
-  show: (v: Vuln) => React.ReactNode
+  /** The columns that name a row in this view. */
+  lead: SubColumn<Dup>[]
   /** What makes two rows the same thing in THIS view. By Vuln is
    *  already filtered to one title, so a host is the identity; By
    *  Target is filtered to one host, so the title is. */
@@ -251,64 +253,64 @@ function Detail({ rows, loading, onFinding, show, sameAs, canWrite }: {
       Nothing came back for this row.
     </Box>
   }
+  const columns: SubColumn<Dup>[] = [...lead]
+  if (ordered.some((v) => v.port)) {
+    columns.push({ key: 'port', header: 'Port', width: 70, align: 'right',
+      value: (v) => v.port ?? 0, render: (v) => v.port || '—' })
+  }
+  // Collapsed, not hidden. Several rows for one thing is a fact about the
+  // data -- usually an importer that ran twice, or a source that recorded it
+  // twice -- and an operator reconciling against that source needs to know.
+  if (ordered.some((v) => v.dupes > 1)) {
+    columns.push({ key: 'dupes', header: 'Rows', width: 60, align: 'right',
+      value: (v) => v.dupes,
+      render: (v) => v.dupes > 1
+        ? <Tooltip title={`${v.dupes} finding rows say this. They are the same
+                          thing here, so they are shown once; open it to see the
+                          one this links to.`}>
+            <Chip size="small" label={`×${v.dupes}`} variant="outlined"
+              sx={{ height: 16, fontSize: 10, color: neon.yellow,
+                    borderColor: alpha(neon.yellow, 0.45) }} />
+          </Tooltip>
+        : '1' })
+  }
+  // Live or not, where the finding carries a credential (#444). Blank on
+  // everything else -- "no credential" is not "not validated".
+  if (ordered.some((v) => v.secret_validation)) {
+    columns.push({ key: 'secret', header: 'Credential', width: 110,
+      value: (v) => v.secret_validation ?? '',
+      render: (v) => !!v.secret_validation && (
+        <Tooltip title="Whether the credential still works">
+          <Chip size="small"
+            label={SECRET_VALIDATION_LABEL[v.secret_validation] ?? v.secret_validation}
+            sx={{ height: 16, fontSize: 10,
+                  color: SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted,
+                  bgcolor: alpha(SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted, 0.12),
+                  border: `1px solid ${alpha(SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted, 0.45)}` }} />
+        </Tooltip>
+      ) })
+  }
+  columns.push({ key: 'triage', header: 'Triage', width: 130,
+    // The buttons sit in a row that opens the finding when clicked.
+    render: (v) => <Box onClick={(e) => e.stopPropagation()}>
+      <TriageButtons canWrite={canWrite} rows={v.members} />
+    </Box> })
   return (
-    <Stack spacing={0.2}>
-      {/* The group, all at once. Over the ROWS the server returned, not
-          the collapsed entries: a duplicate is still a finding with its
-          own verdict, and the rollup's triage column counts it. */}
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1,
-                 px: 0.6, pb: 0.4, mb: 0.2, fontSize: 10.5, color: neon.muted,
-                 borderBottom: `1px solid ${alpha(neon.muted, 0.18)}` }}>
-        <Box sx={{ flex: 1 }}>
-          {`All ${rows.length.toLocaleString()} finding${rows.length === 1 ? '' : 's'} here`}
+    <SubTable label="Findings in this row" rows={ordered} columns={columns}
+      rowKey={(v) => v.id} onRowClick={(v) => onFinding(v.id)}
+      caption={
+        // The group, all at once. Over the ROWS the server returned, not
+        // the collapsed entries: a duplicate is still a finding with its
+        // own verdict, and the rollup's triage column counts it.
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1,
+                   fontSize: 10.5, color: neon.muted }}>
+          <Box sx={{ flex: 1 }}>
+            {`All ${rows.length.toLocaleString()} finding${rows.length === 1 ? '' : 's'} here`}
+          </Box>
+          <TriageButtons group canWrite={canWrite}
+            rows={rows.map((v) => ({ id: v.id, triage: v.triage }))} />
         </Box>
-        <TriageButtons group canWrite={canWrite}
-          rows={rows.map((v) => ({ id: v.id, triage: v.triage }))} />
-      </Box>
-      {ordered.map((v) => (
-        <Box key={v.id} onClick={() => onFinding(v.id)}
-          sx={{ display: 'flex', alignItems: 'center', gap: 1,
-                px: 0.6, py: 0.4, fontSize: 11.5, borderRadius: 0.5,
-                cursor: 'pointer',
-                '&:hover': { backgroundColor: alpha(neon.cyan, 0.1) } }}>
-          {show(v)}
-          {!!v.port && (
-            <Chip size="small" label={`:${v.port}`} variant="outlined"
-              sx={{ height: 16, fontSize: 10, color: neon.muted,
-                    borderColor: alpha(neon.muted, 0.35) }} />
-          )}
-          {/* Collapsed, not hidden. Several rows for one thing is a
-              fact about the data -- usually an importer that ran
-              twice, or a source that recorded it twice -- and an
-              operator reconciling against that source needs to know
-              the rows are there. */}
-          {(v as Dup).dupes > 1 && (
-            <Tooltip title={`${(v as Dup).dupes} finding rows say this. They
-                             are the same thing here, so they are shown once;
-                             open it to see the one this links to.`}>
-              <Chip size="small" label={`×${(v as Dup).dupes}`}
-                variant="outlined"
-                sx={{ height: 16, fontSize: 10, color: neon.yellow,
-                      borderColor: alpha(neon.yellow, 0.45) }} />
-            </Tooltip>
-          )}
-          {/* Live or not, where the finding carries a credential (#444).
-              Absent on everything else -- "no credential" is not
-              "not validated". */}
-          {!!v.secret_validation && (
-            <Tooltip title="Whether the credential still works">
-              <Chip size="small"
-                label={SECRET_VALIDATION_LABEL[v.secret_validation] ?? v.secret_validation}
-                sx={{ height: 16, fontSize: 10,
-                      color: SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted,
-                      bgcolor: alpha(SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted, 0.12),
-                      border: `1px solid ${alpha(SECRET_VALIDATION_COLOR[v.secret_validation] ?? neon.muted, 0.45)}` }} />
-            </Tooltip>
-          )}
-          <TriageButtons canWrite={canWrite} rows={(v as Dup).members} />
-        </Box>
-      ))}
-    </Stack>
+      } />
   )
 }
 
@@ -440,16 +442,13 @@ export function VulnsByTarget({ project, onFinding, expand, onExpand }: {
           // the title, severity and port match.
           sameAs={(v) => `${v.title}\u0000${v.severity}\u0000${v.port ?? ''}`
                          + `\u0000${v.protocol ?? ''}`}
-          show={(v) => (
-            <>
-              <Box sx={{ width: 62, flex: '0 0 auto' }}>
-                <Severity value={v.severity} />
-              </Box>
-              <Box sx={{ flex: 1, minWidth: 0, color: neon.text,
-                         overflow: 'hidden', textOverflow: 'ellipsis',
-                         whiteSpace: 'nowrap' }}>{v.title}</Box>
-            </>
-          )} />
+          lead={[
+            { key: 'severity', header: 'Severity', width: 90,
+              value: (v) => SEV_RANK[v.severity] ?? 99,
+              render: (v) => <Severity value={v.severity} /> },
+            { key: 'title', header: 'Finding', grow: true,
+              value: (v) => v.title, render: (v) => v.title },
+          ]} />
       )}
       note={'One row per host, worst first. Expand a host to see what '
             + 'was found on it; the findings are fetched only when you do. '
@@ -596,14 +595,13 @@ export function VulnsByTitle({ project, onFinding, expand, onExpand }: {
           // is the identity — which is also what the `hosts` column
           // counts, and the two must agree.
           sameAs={(v) => `${v.host}\u0000${v.port ?? ''}\u0000${v.protocol ?? ''}`}
-          show={(v) => (
-            <Box sx={{ flex: 1, minWidth: 0,
-                       fontFamily: `'Share Tech Mono', monospace`,
-                       color: neon.cyan, overflow: 'hidden',
-                       textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {v.host}
-            </Box>
-          )} />
+          lead={[
+            { key: 'host', header: 'Host', grow: true, value: (v) => v.host,
+              render: (v) => (
+                <Box component="span" sx={{ color: neon.cyan,
+                  fontFamily: `'Share Tech Mono', monospace` }}>{v.host}</Box>
+              ) },
+          ]} />
       )}
       note={'One row per finding AT a severity — two scanners that '
             + 'disagree about the same thing are two rows, each with its '
