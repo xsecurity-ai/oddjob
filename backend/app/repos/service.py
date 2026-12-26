@@ -166,7 +166,9 @@ async def anchor(session: AsyncSession, repo: Repository) -> Target:
     label = "".join(c if c.isalnum() or c in "._:/-" else "-"
                     for c in label.lower())[:253]
     t = (await session.execute(select(Target).where(
-        Target.project_id == repo.project_id, Target.host == label)
+        # Its findings are this project's own, whoever else shares a copy.
+        Target.project_id == repo.project_id,       # holder only
+        Target.host == label)
         .limit(1))).scalars().first()
     if t is None:
         t = Target(project_id=repo.project_id, host=label, kind="repo")
