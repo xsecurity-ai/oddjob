@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
-  Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog,
+  Alert, Box, Button, Checkbox, Chip, Dialog,
   DialogActions, DialogContent, DialogTitle, FormControlLabel, List, ListItemButton,
-  ListItemText, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography,
+  Link, ListItemText, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { DataTable } from '../components/DataTable'
+import type { ColumnDef } from '../lib/columns'
 import { req, ApiError, type SkillRow, type SkillDetail, type SkillStats } from '../lib/api'
 import { neon, TAB_SX } from '../theme'
 
@@ -30,10 +32,39 @@ export function SkillsView({ siteAdmin, project }: {
     queryFn: () => req<SkillStats>('/api/skills/stats') })
   const refresh = () => Promise.all(['skills', 'skill-stats', 'skill'].map(
     (key) => qc.invalidateQueries({ queryKey: [key] })))
-  const counts = new Map(stats.data?.ranking.map((r) => [r.slug, r.calls]))
   const term = q.trim().toLowerCase()
-  const shown = (list.data?.items ?? []).filter((s) =>
-    `${s.slug} ${s.name} ${s.description} ${s.triggers.join(' ')}`.toLowerCase().includes(term))
+  const rows = useMemo(() => {
+    const counts = new Map(stats.data?.ranking.map((r) => [r.slug, r.calls]))
+    return (list.data?.items ?? [])
+      .filter((s) => `${s.slug} ${s.name} ${s.description} ${s.triggers.join(' ')}`
+        .toLowerCase().includes(term))
+      .map((s) => ({ ...s, id: s.slug, tier: s.roe_tier ?? '',
+        tasks: s.ghost_tasks.join(', '), matches: s.triggers.join(', '),
+        source: s.custom ? 'custom' : 'built-in',
+        loads: s.for_agent && s.for_mcp ? 'agent, MCP'
+          : s.for_agent ? 'agent' : s.for_mcp ? 'MCP' : 'neither',
+        calls: counts.get(s.slug) ?? 0 }))
+  }, [list.data, stats.data, term])
+  const columns = useMemo<ColumnDef[]>(() => [
+    { field: 'name', headerName: 'Skill', flex: 1, minWidth: 220,
+      // A button, so a keyboard reaches what the row click does.
+      renderCell: ({ row: s }) => (
+        <Link component="button" underline="hover" onClick={(e) => {
+          e.stopPropagation(); setOpen(s.slug)
+        }} sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
+                 whiteSpace: 'nowrap', textAlign: 'left', color: neon.cyan, font: 'inherit' }}>
+          {s.name}
+        </Link>
+      ) },
+    { field: 'description', headerName: 'Description', flex: 3, minWidth: 320 },
+    { field: 'tier', headerName: 'Tier', width: 120 },
+    { field: 'tasks', headerName: 'Ghost tasks', width: 170 },
+    { field: 'matches', headerName: 'Triggers', width: 200 },
+    { field: 'source', headerName: 'Source', width: 100 },
+    { field: 'loads', headerName: 'Loadable by', width: 120 },
+    ...(siteAdmin ? [{ field: 'calls', headerName: 'Calls', width: 90,
+                       type: 'number' as const }] : []),
+  ], [siteAdmin])
 
   return (
     <Stack sx={{ flex: 1, minHeight: 0 }}>
@@ -65,35 +96,20 @@ export function SkillsView({ siteAdmin, project }: {
           <Tab value="calls" label="Call stats" />
         </Tabs>
       )}
-      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
-        {list.error && <Alert severity="error">{why(list.error)}</Alert>}
-        {tab === 'library' || !siteAdmin ? (
-          <Box sx={{ display: 'grid', gap: 1.5,
-                     gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))' }}>
-            {shown.map((s) => (
-              <Card key={s.slug} variant="outlined">
-                <CardActionArea onClick={() => setOpen(s.slug)} sx={{ height: '100%' }}>
-                  <CardContent>
-                    <Typography sx={{ color: neon.cyan, fontSize: 14 }}>{s.name}</Typography>
-                    <Typography variant="caption" color="text.secondary">{s.slug}</Typography>
-                    <Typography variant="body2" sx={{ my: 1, fontSize: 12.5 }}>
-                      {s.description}
-                    </Typography>
-                    <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                      {s.custom && <Chip size="small" color="secondary" label="custom" />}
-                      {s.roe_tier && <Chip size="small" label={s.roe_tier} />}
-                      {!s.for_agent && <Chip size="small" label="hidden from agent" />}
-                      {!s.for_mcp && <Chip size="small" label="hidden from MCP" />}
-                      {siteAdmin && <Chip size="small" variant="outlined"
-                        label={`${counts.get(s.slug) ?? 0} calls`} />}
-                    </Stack>
-                  </CardContent>
-                </CardActionArea>
-              </Card>
-            ))}
-          </Box>
-        ) : stats.data && <Calls data={stats.data} onOpen={setOpen} />}
-      </Box>
+      {tab === 'library' || !siteAdmin ? (
+        <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
+                   flexDirection: 'column' }}>
+          <DataTable rows={rows} columns={columns} tableId="skills" siteWideExport
+            loading={list.isLoading} error={list.error}
+            initialSort={{ field: 'name', sort: 'asc' }}
+            onRowClick={(s: SkillRow) => setOpen(s.slug)} activeRowId={open} />
+        </Box>
+      ) : (
+        <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1.5 }}>
+          {list.error && <Alert severity="error">{why(list.error)}</Alert>}
+          {stats.data && <Calls data={stats.data} onOpen={setOpen} />}
+        </Box>
+      )}
       {open && <SkillDialog slug={open} row={list.data?.items.find((s) => s.slug === open)}
         siteAdmin={siteAdmin} project={project} onClose={() => setOpen(null)}
         onChanged={refresh} />}
