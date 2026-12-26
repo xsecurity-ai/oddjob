@@ -65,7 +65,9 @@ flowchart LR
 | Ghost trust | `agentcrypto.py` (identity), `agentseal.py` (encryption) |
 | Cloud Ghosts | `clouds.py`, `fleets/`, `cloudaws.py`, `autoscale.py` |
 | Ghost proxy | `proxyserver.py`, `proxyhub.py`, `socks.py`, `proxypolicy.py` |
-| Software and CVEs | `software*.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
+| Software and CVEs | `software*.py`, `assetversions.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
+| Which target a name or address means | `targetlookup.py`, `hosts.py`, `addresses.py` |
+| Seen, but not being tested | `collateral.py` |
 | Knowledge | `intel/`, `logbook.py`, `dossier.py`, `lineage.py` |
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |
@@ -97,6 +99,9 @@ Project --< Target --< Service
                   --< IntelFile, LogbookEntry, Event (the timeline)
         --< TargetShare                     a target lent to another project
         --< ProjectScope, ProjectACL, Credential, KnownSoftware, Report
+        --< DiscoveredAsset                 collateral damage; may point at a moved Target
+        --< WebAsset --< WebAssetFile       scripts and styles pages load
+        --< SoftwareCleanup                 what a cleanup removed, to restore it
         --< Agent --< AgentTask
         --< ImportJob
         --< AgentMission, Approval          AI work
@@ -117,6 +122,8 @@ Things that surprise people:
   `true_positive`, `false_positive` or `verified_benign`. The last two leave every
   count, but the row stays.
 - **`alive`** is true, false or null for "not checked".
+- **A target can be out of sight.** One moved to Collateral Damage keeps its row and
+  records; what lists targets to work on adds `collateral.listed(project)`.
 - **`Agent`** rows are Ghosts, and `ApiKey` is what an MCP client uses.
 
 ## Main flows

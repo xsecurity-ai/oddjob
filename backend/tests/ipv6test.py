@@ -142,5 +142,75 @@ st, v = call("/api/vulns?project=SIX", "POST",
 check("a finding filed against any spelling lands on the target", st == 201,
       f"status={st} {str(v)[:120]}")
 
+print("== an imported address another target holds (#46) ==")
+import asyncio  # noqa: E402
+
+from sqlalchemy import select  # noqa: E402
+
+from app.db import SessionLocal  # noqa: E402
+from app.models import Project, Target  # noqa: E402
+from app.routers.enumerate import _take_name  # noqa: E402
+
+
+def bulk(*hosts):
+    return call("/api/bulk", "POST", {"project": "SIX", "targets": [
+        {"host": h} for h in hosts]}, token=admin)
+
+
+def book(host, m="GET", b=None):
+    return call(f"/api/targets/SIX/{urllib.parse.quote(host, safe='')}/logbook",
+                m, b, token=admin)
+
+
+async def named(address, name):
+    """What a finished reverse lookup does to an address-named row."""
+    async with SessionLocal() as s:
+        pr = (await s.execute(select(Project).where(Project.code == "SIX"))).scalar_one()
+        t = (await s.execute(select(Target).where(
+            Target.project_id == pr.id, Target.host == address))).scalar_one()
+        out = await _take_name(s, pr, None, t, name, "test", wait=True)
+        await s.commit()
+        return out
+
+
+call("/api/targets?project=SIX", "POST",
+     {"host": "a.six.acme.example", "ip_addresses": ["2001:db8::30"]}, token=admin)
+st, r = bulk("2001:DB8:0::30", "2001:db8::31")
+check("an address a named target holds is still created, and the import says who holds it",
+      st == 200 and r["created"]["targets"] == 2 and len(r["notes"]) == 1
+      and "2001:db8::30" in r["notes"][0] and "a.six.acme.example" in r["notes"][0],
+      str(r)[:300])
+st, _ = book("2001:db8:0::30", "POST", {"action": "looked", "outcome": "info"})
+check("its log book answers", st == 201, f"status={st}")
+check("a lookup folds it into the holder",
+      asyncio.run(named("2001:db8::30", "a.six.acme.example")) == "merged", "")
+for spelling in ("2001:db8::30", "2001:DB8:0:0::30", "[2001:db8::30]"):
+    st, r = book(spelling)
+    check(f"...after which {spelling} resolves to the holder, log book and all",
+          st == 200 and r["total"] == 1
+          and r["items"][0]["host"] == "a.six.acme.example", f"{st} {str(r)[:160]}")
+check("a lookup renames one nobody held",
+      asyncio.run(named("2001:db8::31", "b.six.acme.example")) == "renamed", "")
+st, r = call("/api/targets/SIX/2001:db8::31", token=admin)
+check("...and its address still finds it", st == 200
+      and r["host"] == "b.six.acme.example", f"{st} {str(r)[:160]}")
+st, r = call("/api/projects/SIX/targets/2001:DB8:0::31", token=admin)
+check("...in the REST tree too, in any spelling", st == 200
+      and "b.six.acme.example" in json.dumps(r), f"{st} {str(r)[:160]}")
+st, r = call("/api/targets/SIX/2001:db8::31", "DELETE", token=admin)
+check("deleting by the address does not delete the named host",
+      st == 404 and "b.six.acme.example" in str(r), f"{st} {str(r)[:160]}")
+call("/api/targets?project=SIX", "POST",
+     {"host": "c.six.acme.example", "ip_addresses": ["2001:db8::31"]}, token=admin)
+st, r = book("2001:db8::31")
+check("an address two targets hold is not guessed at: both are named",
+      st == 404 and "b.six.acme.example, c.six.acme.example" in str(r),
+      f"{st} {str(r)[:200]}")
+call("/api/projects/SIX/scope", "POST", {"lines": ["bucket.s3.amazonaws.com"]}, token=admin)
+st, r = bulk("bucket.s3.amazonaws.com")
+check("a provider's name left out is said, not only counted",
+      st == 200 and r["created"]["targets"] == 0 and "cloud provider" in str(r["notes"]),
+      str(r)[:200])
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

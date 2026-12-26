@@ -56,6 +56,69 @@ source.
 The inventory rebuilds itself after `ODDJOB_SOFTWARE_REFRESH` seconds (`20`)
 without new data. If that conflicts with an edit somebody is making, the edit wins.
 
+### Where a library's version comes from
+
+A script or stylesheet has a `version_source`. A stronger one is never replaced by a
+weaker one:
+
+| `version_source` | Means |
+|---|---|
+| `person` | recorded by hand, with `version_evidence` |
+| `header` | the file's own opening comment, such as `/*! jQuery v3.6.0 */` |
+| `url` or empty | the file name, the path or `?v=` |
+
+A `?v=` is ignored when differently named files on the host share it, or when a page
+on the host reports that version for another product, such as the CMS. The version is
+then unknown, Known Software says so, and no CVE is matched to it. Findings already
+filed from such a version stay for you to triage.
+
+To record one yourself, use `record_library_version` or:
+
+```bash
+curl -X POST 'localhost:8000/api/web/assets/version?project=FALCON-1' \
+  -H "Authorization: Bearer msk_…" -H 'Content-Type: application/json' -d '{
+    "url": "https://app.acme.example/js/jquery.prettyPhoto.js?v=11.4.14",
+    "version": "3.1.6", "evidence": "File header: Version: 3.1.6"}'
+```
+
+Add `page`, the page that loads it, for a file no crawl has seen. An empty `version`
+takes yours back.
+
+### Files behind a redirect
+
+A finding in a script names the address that served the file, after redirects, which
+is `final_url` on the asset. Files fetched before 0.17.3 did not keep it. To correct
+their findings, queue them to be fetched and read again:
+
+```bash
+curl -X POST 'localhost:8000/api/web/assets/recheck-locations?project=FALCON-1&limit=200' \
+  -H "Authorization: Bearer msk_…"
+```
+
+This sends one request per file to the client's hosts, at the usual pace and under
+the scope check, so nothing does it for you. Repeat until `left` is 0.
+
+### Clean up file names stored as products
+
+Early versions stored bundle hashes and a site's own file names as software. An
+inventory import removes most of them by itself. For the rest, a site admin can
+preview, clean and restore. The preview changes nothing:
+
+```bash
+A='Authorization: Bearer <a site admin'"'"'s session token>'
+U=localhost:8000/api/software/cleanup
+curl -H "$A" "$U/preview?project=FALCON-1"             # leave out project for all
+curl -X POST -H "$A" -H 'Content-Type: application/json' \
+  -d '{"confirm": "FALCON-1"}' "$U?project=FALCON-1"   # repeat with "run" until done
+curl -H "$A" "$U/runs?project=FALCON-1"
+curl -H "$A" -OJ "$U/runs/<run>/export"
+curl -X POST -H "$A" "$U/runs/<run>/restore"
+```
+
+Cleaning and restoring need a person's session, not an API key. A deployment goes
+only when nobody has worked on it and every observation behind it is such a file.
+What is removed is stored with the project and can be put back.
+
 ### Fingerprint rules
 
 Rules are in

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import distinct, func, inspect, or_, select
+from sqlalchemy import and_, distinct, func, inspect, or_, select
 from sqlalchemy import false as sa_false
 
 #: `select` is also the name of a tool parameter (which hosts to pick),
@@ -41,16 +41,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
     assetsearch,
+    collateral,
     dnsrecords,
     dossier,
     holding,
     logbook,
     ranking,
     redact,
+    targetlookup,
     tooldefs,
     trafficcrypto,
 )
-from ..hosts import InvalidHost, dns_subject, validate_host
+from ..hosts import InvalidHost, dns_subject, normalise_host, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
     ROLE_ORDER,
@@ -467,10 +469,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             return sa_false()
         return in_projects(scope_ids)
 
+    def listed():
+        """Not moved to Collateral Damage in the project being looked at."""
+        return collateral.listed(pid if pid is not None else Target.project_id)
+
     async def _target(host: str) -> Target | None:
-        return (await session.execute(
-            select(Target).where(tscoped(),
-                                 Target.host == host.strip().lower()))).scalar_one_or_none()
+        # By any spelling, and an address by the target that holds it (#46).
+        return (await targetlookup.lookup(session, tscoped(), host))[0]
 
     # ------------------------------------------------------------ reads
     async def overview(**_) -> dict:
@@ -511,7 +516,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     async def list_targets(search: str = "", only_alive: bool = False,
                            only_compromised: bool = False, color: str = "",
                            limit: int = 50, offset: int = 0) -> dict:
-        stmt = select(Target).where(tscoped())
+        stmt = select(Target).where(tscoped(), listed())
         if color:
             # The operator's workflow color on the target -- the first-class
             # field, not a tag -- so "every target currently being worked"
@@ -810,7 +815,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         k = (kind or "all").strip().lower()
         if k not in ranking.KINDS:
             return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
-        res = await ranking.rank(session, tscoped(), kind=k)
+        res = await ranking.rank(session, and_(tscoped(), listed()), kind=k)
         res["targets"] = res["targets"][:max(1, min(limit, 100))]
         return res
 
@@ -1173,7 +1178,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         if severity:
             stmt = stmt.where(Vuln.severity == severity.lower())
         if host:
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         if search:
             like = f"%{search}%"
             stmt = stmt.where(or_(Vuln.title.ilike(like), Vuln.description.ilike(like)))
@@ -1196,7 +1201,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 .join(Target, Target.id == Poc.target_id)
                 .where(tscoped()))
         if host:
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         if status:
             stmt = stmt.where(Poc.status == status.strip().lower())
         total = int((await session.execute(
@@ -1517,7 +1522,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 .join(Target, Target.id == PortScanCoverage.target_id)
                 .where(tscoped()))
         if host.strip():
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
@@ -2502,8 +2507,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "them — the reverse-lookup names the scope list bars, the "
              "forward addresses outside it, the vendor buckets a page bundle "
              "names. Each carries where it was seen and `barred` (true = an "
-             "explicit out-of-scope entry named it). Filter `kind` to "
-             "fqdn|ip|cloud.",
+             "explicit out-of-scope entry named it). A row with `moved_at` was "
+             "moved here on purpose, and `target_host` is the target it still "
+             "is, findings and log book included. Filter `kind` to fqdn|ip|cloud.",
              _obj({"kind": {"type": "string",
                             "description": "fqdn | ip | cloud"},
                    "limit": {"type": "integer"},

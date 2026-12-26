@@ -45,6 +45,24 @@ More of the vocabulary and tables is in [CONTEXT.md](../CONTEXT.md).
 | `mobile` | bundle or package ID | nothing to resolve |
 | `cloud` | host name, ARN or resource path | it may have none |
 
+### Out of scope, but kept
+
+**Targets → Collateral Damage** lists what was seen and is not being tested. You can
+also move a target there, or a bare name:
+
+```bash
+curl -X POST 'localhost:8000/api/collateral/move?project=FALCON-1' \
+  -H "Authorization: Bearer msk_…" -H 'Content-Type: application/json' \
+  -d '{"hosts": ["old.acme.example"], "reason": "Run by a supplier"}'
+```
+
+- Findings, log book and history stay on the target, and it still opens by name. It
+  leaves the target lists, the ranking and the scope violations.
+- A name that is in scope is refused. With `"bar": true`, which needs project admin,
+  it goes on the out-of-scope list as well.
+- `POST /api/collateral/move-back` with the same `hosts` undoes it, including that
+  scope entry. A scope change that lets the name in brings it back by itself.
+
 ### What is not a host
 
 Wildcards, regular expressions, and anything with spaces or a slash are refused as
@@ -348,7 +366,7 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\* | `delete_scope_entries`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `move_to_collateral`, `move_from_collateral` | `delete_scope_entries`\* |
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
 | Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
 | Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
@@ -394,8 +412,9 @@ No model has a tool for these routes:
 | Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
 | Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/bulk/patch`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| A site admin's one-time repair, after reading what it would remove | `POST /api/software/cleanup`, `POST /api/software/cleanup/runs/{run}/restore` |
 | Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
-| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
+| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/assets/recheck-locations`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
 | Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
 | Which clouds may spend money by default, and going back to that default | `PUT /api/site/cloud/autoscale-policy`, `DELETE /api/site/cloud/autoscale-policy`, `DELETE /api/ghosts/cloud/autoscale-policy` |

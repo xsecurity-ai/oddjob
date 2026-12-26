@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from . import audit, holding, redact, targetshare, tooldefs
+from .hosts import normalise_host
 from .models import (
     ROLE_ORDER,
     Agent,
@@ -238,7 +239,7 @@ async def _rows(session: AsyncSession, op: Op, args: dict, caller: Caller) -> li
     named = named if isinstance(named, list) else [named]
     by_id = op.key == "target_id" or ent.key == "id"
     if op.entity == "target" and not by_id:
-        named = [str(h).strip().rstrip(".").lower() for h in named]
+        named = [normalise_host(str(h)) for h in named]
     elif op.entity == "user":
         named = [str(n).strip().lower() for n in named]
     col = getattr(ent.model, "id" if by_id else ent.key)
@@ -565,6 +566,8 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
         try:
             args = ready.args = _check(op, raw)
             await _authorised(s, op, caller)
+            if caller.focus is not None and not op.in_focus:
+                raise Refused(f"this conversation is about {caller.focus.host} only")
             if op.entity == "held import":
                 view, stamp = await _held_preview(op, args, caller)
             elif op.key:

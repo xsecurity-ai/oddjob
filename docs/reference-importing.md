@@ -125,6 +125,13 @@ curl -X POST localhost:8000/api/bulk -H "Authorization: Bearer msk_…" \
 Rows with an unusable host are skipped and listed in `errors`, and the rest are
 saved. `created`, `updated` and `skipped` add up to what you sent.
 
+`notes` says what the counts cannot. An address that is also in the
+`ip_addresses` of a named target is still created as a target of its own, and the
+note names the other one. A reverse lookup may later fold it into that target. Its
+address keeps working in every path: it opens the one target that has it, or, when
+several do, answers `404` with their names. Editing or deleting needs the target's
+own name.
+
 ## Importing from Faraday
 
 From `backend/`:

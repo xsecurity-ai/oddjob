@@ -56,7 +56,7 @@ from .. import merge as merge_mod
 from ..db import SessionLocal, get_session
 from ..domains import registrable
 from ..events import broker
-from ..hosts import InvalidHost, dns_subject, validate_host
+from ..hosts import InvalidHost, dns_subject, normalise_host, validate_host
 from ..lookups import BLOCKED, CHOICE, LOOKUP_KINDS
 from ..models import (
     AgentTask,
@@ -1458,7 +1458,7 @@ async def _two(session: AsyncSession, pr: Project, host: str,
     async def one(name: str) -> Target:
         t = (await session.execute(
             select(Target).where(in_project(pr.id),
-                                 Target.host == name.strip().lower()))
+                                 Target.host == normalise_host(name)))
              ).scalar_one_or_none()
         if t is None:
             raise HTTPException(404, f"{pr.code} has no target {name!r}")

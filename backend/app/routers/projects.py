@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, categorize, clouds, proxypolicy, scopeconflicts, slack
+from .. import addresses, audit, categorize, clouds, collateral, proxypolicy, scopeconflicts, slack
 from ..db import get_session
 from ..events import broker
 from ..models import (
@@ -776,6 +776,7 @@ async def add_scope(project: str, body: ScopeAdd,
     # in-scope host. One commit covers scope and targets together.
     await session.flush()
     spawned = await _spawn_scope_targets(session, pr, user, new_in_scope)
+    spawned += await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
     if spawned:
@@ -816,6 +817,7 @@ class ScopeEntryPatch(BaseModel):
 @router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
 async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                       pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     if await proxypolicy.lock_project(session, pr.id) is None:
         raise HTTPException(404, "project not found")
@@ -844,14 +846,18 @@ async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                 raise HTTPException(422, str(err)) from err
     if "notes" in data:
         e.notes = data["notes"]
+    back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
+    if back:
+        await broker.publish("targets", action="collateral", project=pr.code)
     return ScopeEntryOut.model_validate(e)
 
 
 @router.delete("/{project}/scope/{entry_id}", status_code=204)
 async def delete_scope(project: str, entry_id: int,
                        pr: Project = Depends(require_project("admin")),
+                       user: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
     if await proxypolicy.lock_project(session, pr.id) is None:
         raise HTTPException(404, "project not found")
@@ -859,8 +865,11 @@ async def delete_scope(project: str, entry_id: int,
     if not e or e.project_id != pr.id:
         raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
     await session.delete(e)
+    back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
+    if back:
+        await broker.publish("targets", action="collateral", project=pr.code)
 
 
 # ------------------------------------------------- enforcing it on what exists
@@ -915,7 +924,7 @@ async def _violations(session: AsyncSession, pr: Project) -> list[ViolationOut]:
     if not idx.defined:
         return []
     rows = (await session.execute(
-        select(Target).where(in_project(pr.id))
+        select(Target).where(in_project(pr.id), collateral.listed(pr.id))
         .order_by(Target.host))).scalars().all()
     bad = [(t, idx.check(t.host, t.ip_addresses)) for t in rows]
     bad = [(t, r) for t, r in bad if not r.allowed]

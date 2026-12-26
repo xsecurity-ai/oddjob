@@ -59,6 +59,9 @@ class Op:
     #: The route replaces the whole record: read it first, and send back what
     #: the caller did not mention.
     merge: bool = False
+    #: False: not in a conversation about one target, whose rows this could
+    #: not be checked against (it has no `key`).
+    in_focus: bool = True
 
     @property
     def two_step(self) -> bool:
@@ -304,7 +307,34 @@ OPS: tuple[Op, ...] = (
             "Remove scope entries. Removing an exclusion makes what it barred "
             "testable. Targets already recorded stay.",
             "/api/projects/{project}/scope/{id}", "scope entry", "admin"),
+    # Not `entity="target"`: a name may have no target. What a scope decision
+    # touches is never open to an unattended agent either way.
+    Op("move_to_collateral", "Move to collateral damage",
+       "Take out-of-scope targets or names off the target list and keep them in "
+       "Collateral Damage. Findings, log book and everything else recorded stay. "
+       "A name that is in scope is refused unless bar is true.",
+       "update", "POST", "/api/collateral/move",
+       (P("hosts", "[string]", "Host names or addresses, at most 200", True),
+        P("reason", desc="Why, for the record"),
+        P("bar", "boolean", "Also put a name that is in scope on the out-of-scope "
+                            "list. Needs admin on the project.")), in_focus=False),
+    Op("move_from_collateral", "Move back from collateral damage",
+       "List targets again that were moved to Collateral Damage, as they were. "
+       "An exclusion the move added is removed.",
+       "update", "POST", "/api/collateral/move-back",
+       (P("hosts", "[string]", "Host names or addresses, at most 200", True),),
+       in_focus=False),
     # ---------------------------------------------------------------- web
+    Op("record_library_version", "Record library version",
+       "Record the version of a script or stylesheet a page loads, with what shows "
+       "it. It replaces what the URL or the file's header said, and is matched "
+       "against CVEs. An empty version takes back a recorded one.",
+       "update", "POST", "/api/web/assets/version",
+       (P("url", desc="The file's full URL", required=True),
+        P("version", required=True),
+        P("evidence", desc="What shows it, such as the header line, quoted"),
+        P("name", desc="The library, when the file name is not its name"),
+        P("page", desc="The page that loads it. Needed for a file no crawl has seen"))),
     Op("add_web_page", "Add web page",
        "Record a URL on a target by hand.", "create", "POST", "/api/web",
        (P("target_id", "integer", required=True), P("url", required=True),
