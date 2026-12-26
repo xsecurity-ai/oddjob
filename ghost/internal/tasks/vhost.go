@@ -71,7 +71,11 @@ func runVhost(ctx context.Context, args map[string]any, workDir string) Result {
 	// found.
 	domain := str(args, "domain")
 	if domain == "" {
-		domain = strings.Split(parsed.Host, ":")[0]
+		domain = parsed.Hostname()
+		if _, v6 := addr6(domain); v6 {
+			// word.2001:db8::1 is not a name, so there is nothing to sweep.
+			return failed("vhost of an IPv6 address needs `domain`: the names to try end in it")
+		}
 	}
 
 	list, builtin, err := wordlistPath(args, workDir)

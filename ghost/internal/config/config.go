@@ -98,6 +98,9 @@ type Config struct {
 	// local answer, labelled as local.
 	PublicIPURL string
 
+	// IPv6 is auto (check it), on or off. See recon.CheckIPv6.
+	IPv6 string
+
 	// Parallel is how many tasks this Ghost runs at once. Zero means
 	// work it out from the host -- see internal/capacity, which is the
 	// default and the right answer almost always.
@@ -243,6 +246,7 @@ func Defaults() *Config {
 		WorkDir:     defaultWorkDir(),
 		MaxSilence:  12 * time.Hour,
 		PublicIPURL: recon.DefaultPublicIPURL,
+		IPv6:        "auto",
 		// On by default: see the field. GHOST_HOST_SHELL=0 turns it off.
 		HostShell: true,
 	}
@@ -305,6 +309,14 @@ func (c *Config) FromEnv() {
 			c.PublicIPURL = ""
 		default:
 			c.PublicIPURL = v
+		}
+	}
+	if v := env("IPV6"); v != "" {
+		switch v = strings.ToLower(strings.TrimSpace(v)); v {
+		case "auto", "on", "off":
+			c.IPv6 = v
+		default:
+			log.Printf("WARNING: GHOST_IPV6=%q is not auto, on or off — using %s", v, c.IPv6)
 		}
 	}
 	// Same rule as WORKDIR: the environment only fills what the flag
