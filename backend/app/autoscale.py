@@ -312,16 +312,20 @@ def _launch_failed(agent: Agent) -> bool:
     return agent.last_seen is None and agent.cloud_state == "error"
 
 
-async def launch_hold(session: AsyncSession, account_id: int, project_id: int
+async def launch_hold(session: AsyncSession, account: CloudAccount, project_id: int
                       ) -> tuple[datetime, str] | None:
     """(when to try again, why) after launches that failed in a row, or None.
 
-    Read from the rows of the launches, so a restart does not forget it. A
-    Ghost that enrolled ends the run; one still starting says nothing yet."""
+    Read from the rows of the launches, so a restart does not forget it, and by
+    provider, so that replacing the account does not either. A Ghost that
+    enrolled ends the run, and so does a person who fixed or tested the
+    account. One still starting says nothing yet."""
+    since = account.failures_cleared_at
     rows = (await session.execute(
         select(Agent).where(
-            Agent.cloud_account_id == account_id,
-            Agent.project_id == project_id, Agent.autoscaled.is_(True))
+            func.coalesce(Agent.cloud_provider, "aws") == (account.provider or "aws"),
+            Agent.project_id == project_id, Agent.autoscaled.is_(True),
+            *([] if since is None else [Agent.created_at > since]))
         .order_by(Agent.id.desc()).limit(50))).scalars()
     failed: list[Agent] = []
     for a in rows:
@@ -601,8 +605,12 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
                         now: datetime, summary: dict) -> None:
     min_n = max(1, account.autoscale_min)        # floor is never below 1
     max_n = account.autoscale_max                # None == no limit of its own
+    from . import fleetscale
     for pr in await _projects_for_account(session, account):
         eta = await project_eta_seconds(session, pr.id, now)
+        # "Try now" skips the wait once. Used up here, needed or not.
+        tried = await fleetscale.take_tries(session, pr.id, now,
+                                            account.provider or "aws")
         fleet = await _autoscaled_fleet(session, account, pr.id)
         # REAP FAILED LAUNCHES before counting anything. Such a row is not a
         # Ghost: counted as one it would hold the fleet below its floor for
@@ -759,8 +767,8 @@ async def _account_tick(session: AsyncSession, account: CloudAccount,
         want_work = wants_scale_up(eta, account.autoscale_hours) and not over_cap
         if need_floor or want_work:
             # Launches that keep failing are spaced out, up to an hour apart.
-            hold = await launch_hold(session, account.id, pr.id)
-            if hold is not None and hold[0] > now:
+            hold = await launch_hold(session, account, pr.id)
+            if hold is not None and hold[0] > now and not tried:
                 print(f"autoscale: {pr.code}: not launching before "
                       f"{hold[0]:%H:%M} UTC, after a failed launch: {hold[1]}")
                 continue

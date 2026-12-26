@@ -137,6 +137,45 @@ async def _failed(project_id: int, provider: str, now: datetime,
     await _edit_state(project_id, edit)
 
 
+#: Least time between two "Try now" for a project on one cloud, and how long
+#: one that no sweep has picked up stays valid.
+TRY_EVERY = timedelta(minutes=1)
+TRY_VALID = timedelta(minutes=5)
+_FAILURE = ("failures", "failed_at", "retry_at", "error", "blocked")
+
+
+async def request_try(session: AsyncSession, project_id: int, provider: str) -> bool:
+    """Let the next sweep skip `provider`'s wait once. False: asked for less
+    than a minute ago. The count of failures stays, so a try that fails is
+    followed by a longer wait."""
+    if await take_lease(session, f"try:{project_id}:{provider}", TRY_EVERY) is None:
+        return False
+    at = datetime.now(UTC).isoformat()
+    await _edit_state(project_id, lambda clouds, _: clouds.setdefault(
+        provider, {}).update(try_at=at))
+    return True
+
+
+async def take_tries(session: AsyncSession, project_id: int, now: datetime,
+                     only: str | None = None) -> set[str]:
+    """The clouds to try now, each handed out once."""
+    row = await session.get(AutoscaleState, project_id, populate_existing=True)
+    asked = [p for p, s in policies.loads(row.clouds if row else None, {}).items()
+             if s.get("try_at") and only in (None, p)]
+    if not asked:
+        return set()
+    out: set[str] = set()
+
+    def edit(clouds, _):
+        for p in asked:
+            at = clouds.get(p, {}).pop("try_at", None)
+            if at and now - datetime.fromisoformat(at) < TRY_VALID:
+                out.add(p)
+    await session.commit()
+    await _edit_state(project_id, edit)
+    return out
+
+
 # ---------------------------------------------------------------- tasks apart
 #: Launches and terminations in flight, so they are not garbage-collected and
 #: a Ghost is not terminated twice at once.
@@ -360,6 +399,8 @@ class _Tick:
     summary: dict
     #: Ghosts counted on per provider, every provider the fleet is in.
     have: dict[str, int] = field(default_factory=dict)
+    #: Clouds a person asked to try now, whatever is left of their wait.
+    tries: set[str] = field(default_factory=set)
 
     @property
     def on(self) -> list[Cloud]:
@@ -422,6 +463,8 @@ async def _tick(session: AsyncSession, project_id: int, now: datetime,
         return
     t = _Tick(pr, policy, await policies.clouds_of(session, pr.id, policy),
               now, summary)
+    await _forgive(session, t)
+    t.tries = await take_tries(session, pr.id, now)
     min_n, max_n = max(1, policy.min_ghosts), policy.max_ghosts
     eta = await autoscale.project_eta_seconds(session, pr.id, now)
     fleet = list((await session.execute(select(Agent).where(
@@ -445,12 +488,16 @@ async def _tick(session: AsyncSession, project_id: int, now: datetime,
     for a in autoscale._dead(fleet, now):
         end(a, f"dead: no heartbeat for "
                f"{int(autoscale.DEAD_AFTER.total_seconds() // 60)} minutes")
+    cleared = {c.account.id: c.account.failures_cleared_at for c in t.clouds
+               if c.account is not None and c.account.failures_cleared_at}
     for a in autoscale._launch_stalled(fleet, now):
         if a.cloud_state == "provisioning" and provider_of(a) in launches:
             continue                    # still being launched, slowly
         mins = int(autoscale.ENROLL_DEADLINE.total_seconds() // 60)
         reason = f"{autoscale.NEVER_ENROLLED}{mins} minutes of launch"
-        await _failed(pr.id, provider_of(a), now, f"a Ghost {reason}")
+        since = cleared.get(a.cloud_account_id)
+        if since is None or a.created_at > since:
+            await _failed(pr.id, provider_of(a), now, f"a Ghost {reason}")
         end(a, reason)
     for a in [a for a in fleet if a.last_seen is None
               and a.cloud_state in ("error", "terminated")]:
@@ -533,12 +580,18 @@ async def _tick(session: AsyncSession, project_id: int, now: datetime,
     if size < min_n:
         cause = f"below the minimum of {min_n}"
     elif max_n is not None and size >= max_n:
+        if t.tries:
+            await note(pr.id, now, "wait", f"asked to try now, but the fleet is at "
+                                           f"its maximum of {max_n}")
         return
     elif autoscale.wants_scale_up(eta, policy.hours):
         cause = f"more than {policy.hours:g}h of work is queued"
     elif wanted and policy.mode == "auto":
         cause = f"a task waits for a Ghost in {wanted[0]}"
     else:
+        if t.tries:
+            await note(pr.id, now, "wait", "asked to try now, but the fleet needs "
+                                           "no other Ghost")
         return
     await _scale_up(session, t, blocked, wanted, unknown, cause)
 
@@ -578,6 +631,25 @@ async def _wanted_regions(session: AsyncSession, pr: Project, asked: set[str]
     return shaped, [r for r in missing if r not in shaped]
 
 
+async def _forgive(session: AsyncSession, t: _Tick) -> None:
+    """Forget the failures from before a person fixed or tested the account."""
+    state = await session.get(AutoscaleState, t.pr.id, populate_existing=True)
+    seen = policies.loads(state.clouds if state else None, {})
+    done = [c for c in t.clouds
+            if policies.forgiven(seen.get(c.provider) or {}, c.account)]
+    if not done:
+        return
+
+    def edit(clouds, _):
+        for c in done:
+            s = clouds.get(c.provider, {})
+            if policies.forgiven(s, c.account):
+                for k in _FAILURE:
+                    s.pop(k, None)
+    await session.commit()
+    await _edit_state(t.pr.id, edit)
+
+
 async def _blocked(session: AsyncSession, t: _Tick,
                    launches: dict[str, datetime], stuck: set[str]
                    ) -> dict[str, str]:
@@ -600,7 +672,7 @@ async def _blocked(session: AsyncSession, t: _Tick,
             why = "a launch there has had no answer yet"
         elif why is None and p in launches:
             why = "a launch there is in progress"
-        elif why is None and s.get("retry_at") \
+        elif why is None and p not in t.tries and s.get("retry_at") \
                 and datetime.fromisoformat(s["retry_at"]) > t.now:
             why = f"backing off after a failed launch: {s.get('error')}"
         if why:
@@ -617,7 +689,7 @@ async def _blocked(session: AsyncSession, t: _Tick,
     if recovered:
         def edit(clouds, _):
             for p in recovered:
-                for k in ("failures", "failed_at", "retry_at", "error"):
+                for k in _FAILURE:
                     clouds.get(p, {}).pop(k, None)
         await _edit_state(t.pr.id, edit)
     await session.commit()
@@ -688,7 +760,11 @@ async def _scale_up(session: AsyncSession, t: _Tick, blocked: dict[str, str],
                        f"instances are running (Ghosts still draining and Ghosts "
                        f"launched by hand count)")
             return
-        if policy.mode == "manual":
+        asked = next((o for o in options if o.cloud.provider in t.tries
+                      and t.weights[o.cloud.provider]), None)
+        if asked is not None:
+            pick, why = asked, f"somebody asked to try {asked.cloud.name} now"
+        elif policy.mode == "manual":
             pick, why = choose_manual(options, blocked, t.have, t.weights, names)
             if pick is None:
                 break

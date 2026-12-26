@@ -77,7 +77,12 @@ enabled" and launches nothing until you enable it.
 
 With or without a policy, a launch that fails, or a Ghost that never connects, is
 not counted as a Ghost. The next try waits 5 minutes, doubling up to an hour, so
-a broken account cannot launch in a loop.
+a broken account cannot launch in a loop. Saving changed account settings, or an
+access test that passes, ends the wait. **Try now** beside the wait makes one try
+at once, at most once a minute, and only if the fleet needs a Ghost and is under
+its maximum. If it fails, the next wait is longer. Only a signed-in person can do
+any of these; an API key or a model that saves or tests the account leaves the
+wait as it is.
 
 ## What Oddjob creates
 

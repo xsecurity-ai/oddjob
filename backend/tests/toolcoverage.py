@@ -120,6 +120,8 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/approvals/turbo", "POST /api/approval-rules",
         "DELETE /api/approval-rules/{rule_id}", "PATCH /api/tools/{name}",
         "PATCH /api/auth/keys/{key_id}"),
+    "Skips the wait between launches that failed, so a model could launch in a loop": (
+        "POST /api/ghosts/cloud/autoscale-try",),
     "How the MCP server runs tools": ("POST /api/tools/run", "POST /api/tools/gate"),
     "A person's own sign-in and profile": (
         "POST /api/auth/setup", "POST /api/auth/login", "POST /api/auth/logout",

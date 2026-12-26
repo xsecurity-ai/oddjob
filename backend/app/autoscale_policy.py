@@ -477,6 +477,13 @@ def static_block(c: Cloud, *, account_live: int, here: int,
     return None
 
 
+def forgiven(s: dict, account: CloudAccount | None) -> bool:
+    """Whether a person fixed or tested the account after its last failure."""
+    at = account.failures_cleared_at if account is not None else None
+    failed = s.get("failed_at")
+    return bool(at and failed and datetime.fromisoformat(failed) <= at)
+
+
 async def view(session: AsyncSession, project: Project | None,
                request_url: str | None = None) -> dict:
     """What the panel and the tools show: the settings in force, each cloud's
@@ -506,7 +513,7 @@ async def view(session: AsyncSession, project: Project | None,
         seen = {}
         for c in clouds:
             if c.enabled and c.account is not None and (
-                    hold := await launch_hold(session, c.account.id, pid)):
+                    hold := await launch_hold(session, c.account, pid)):
                 seen[c.provider] = {"retry_at": hold[0].isoformat(), "error": hold[1]}
     fleet: list[Agent] = []
     pending: dict[str, datetime] = {}
@@ -537,8 +544,10 @@ async def view(session: AsyncSession, project: Project | None,
     out = []
     for c in clouds:
         p, s = c.provider, seen.get(c.provider) or {}
+        if forgiven(s, c.account):
+            s = {}
         url = policy.server_url or request_url
-        blocked = None
+        blocked, waiting = None, False
         if c.enabled and pid is not None:
             blocked = static_block(
                 c, account_live=live.get(c.account.id, 0) if c.account else 0,
@@ -546,6 +555,7 @@ async def view(session: AsyncSession, project: Project | None,
             retry = s.get("retry_at")
             if blocked is None and retry and datetime.fromisoformat(retry) > now:
                 blocked = f"backing off after a failed launch: {s.get('error')}"
+                waiting = True
             elif blocked is None:
                 blocked = s.get("blocked")
         behind = None
@@ -577,7 +587,8 @@ async def view(session: AsyncSession, project: Project | None,
             "launching": p in pending,
             "by_hand": count([a for a in fleet if not a.autoscaled], p),
             "blocked": blocked, "behind": behind,
-            "retry_at": s.get("retry_at") if blocked else None,
+            #: Only waiting after a failure: a person may ask for a try now.
+            "waiting": waiting, "retry_at": s.get("retry_at") if waiting else None,
             "usd_per_hour": price})
     site = await stored(session, None)
     on = [c for c in out if c["enabled"]]
