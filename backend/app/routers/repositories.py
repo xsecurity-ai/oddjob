@@ -486,7 +486,7 @@ async def get_repository(repo_id: int, user: User = Depends(get_current_user),
                   for ln, host, sw in links],
         "leads": leads, "dependencies": deps or 0,
         "ghosts": await _ghosts(session, pr),
-        "source_model": await service.source_model(session),
+        "source_model": await service.source_model(session, pr),
         "scanned_automatically": pr.auto_repo_scan,
     }
 
@@ -516,7 +516,7 @@ async def test_from_source(repo_id: int, body: TestIn,
     """
     from ..agent import sessions
     repo, pr = await _load(session, user, repo_id, "user")
-    if why := (await service.source_refusal(session, "agent")
+    if why := (await service.source_refusal(session, "agent", pr)
                or await service.refusal(session, pr, repo)):
         raise HTTPException(403, why)
     if not repo.snapshot:
@@ -665,7 +665,7 @@ async def scan_repository(repo_id: int, body: ScanIn,
 async def _files(session: AsyncSession, user: User, repo_id: int,
                  audience: str) -> Repository:
     repo, pr = await _load(session, user, repo_id, "user")
-    if why := (await service.source_refusal(session, audience)
+    if why := (await service.source_refusal(session, audience, pr)
                or await service.refusal(session, pr, repo)):
         raise HTTPException(403, why)
     return repo

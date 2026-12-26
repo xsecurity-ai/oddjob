@@ -163,7 +163,7 @@ async def source_block(session: AsyncSession, m: AgentMission, host: str) -> str
     if repo is None or repo.project_id != m.project_id:
         return ""
     pr = await session.get(Project, m.project_id)
-    why = await service.source_refusal(session, "agent") or \
+    why = await service.source_refusal(session, "agent", pr) or \
         await service.refusal(session, pr, repo)
     if why:
         return ("\n\nThis session was opened from a repository, but its source "

@@ -48,7 +48,7 @@ export interface RepositoryDetail extends RepositoryRow {
   pulls: PullRow[]; scans: ScanRow[]; links: RepoLink[]; leads: Record<string, number>
   dependencies: number; ghosts: GhostChoice[]; scanned_automatically: boolean
   /** Which model would read the source, and why it may not. */
-  source_model: { provider: string | null; model: string | null; local: boolean; refusal: string | null }
+  source_model: { provider: string | null; model: string | null; local: boolean; fallbacks: string[]; refusal: string | null }
 }
 export interface RepoCheck {
   provider: string; url: string; owner: string | null; name: string; scheme: string; host: string

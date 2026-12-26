@@ -545,12 +545,17 @@ async def standing_order(session: AsyncSession) -> int:
 _held: dict[int, datetime] = {}
 
 
-async def source_refusal(session: AsyncSession, audience: str) -> str | None:
+async def source_refusal(session: AsyncSession, audience: str,
+                         project: Project) -> str | None:
     """Why source code may not go to a model, or None.
 
     `audience` is who is asking: "person" (the browser), "agent" (the
     assistant, whose provider this site chose) or "mcp" (somebody's own
     client, whose model this site knows nothing about).
+
+    A project can have its own provider and a list of others to fall back
+    to. "Local only" asks that every one of them is local: the fallback is
+    tried with the same prompt.
     """
     if audience == "person":
         return None
@@ -560,20 +565,27 @@ async def source_refusal(session: AsyncSession, audience: str) -> str | None:
     if mode == "never":
         return ("reading repository files is off for models on this site "
                 "(Site Config, Agent)")
-    if mode == "local" and (audience == "mcp" or cfg.get("agent.provider") != "local"):
+    if mode == "local" and (audience == "mcp" or any(
+            p != "local" for p, _ in await _models(session, project))):
         return ("this site sends source code to a local model only, and this is "
                 "not one (Site Config, Agent)")
     return None
 
 
-async def source_model(session: AsyncSession) -> dict:
+async def _models(session: AsyncSession, project: Project) -> list[tuple[str, str]]:
+    """(provider, model) this project uses, then the ones it falls back to."""
+    from ..routers.agent import _resolve_with_failover
+    return [(c[0], c[2]) for c in await _resolve_with_failover(session, project)]
+
+
+async def source_model(session: AsyncSession, project: Project) -> dict:
     """Which model would read the source, for the notice beside the button."""
-    from ..routers.settings import load_all
-    cfg = await load_all(session)
-    provider = cfg.get("agent.provider")
-    return {"provider": provider, "model": cfg.get(f"agent.{provider}_model") or None,
-            "local": provider == "local",
-            "refusal": await source_refusal(session, "agent")}
+    models = await _models(session, project)
+    provider, model = models[0] if models else (None, None)
+    return {"provider": provider, "model": model,
+            "local": bool(models) and all(p == "local" for p, _ in models),
+            "fallbacks": [f"{p}, {m}" for p, m in models[1:]],
+            "refusal": await source_refusal(session, "agent", project)}
 
 
 async def code_map(session: AsyncSession, repo: Repository, limit: int = 150) -> dict:

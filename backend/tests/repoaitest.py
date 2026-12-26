@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from app.agent import missions
 from app.agent.providers import Reply, Step
@@ -23,6 +23,7 @@ from app.db import SessionLocal
 from app.models import (
     AgentMission,
     AgentTask,
+    LlmProfile,
     Project,
     Repository,
     RepositoryPull,
@@ -201,6 +202,12 @@ async def main():
 
     print("== who may read source ==")
 
+    async def provider(name):
+        async with SessionLocal() as s:
+            await s.execute(update(Project).where(Project.code == "RA")
+                            .values(agent_provider=name))
+            await s.commit()
+
     def file(audience):
         return call(f"/api/repositories/{rid}/file?path=src/app.py&audience={audience}",
                     token=ADMIN)[0]
@@ -214,7 +221,21 @@ async def main():
     st, d = call(f"/api/repositories/{rid}", token=ADMIN)
     check("the page says why", d["source_model"]["refusal"] and not d["source_model"]["local"],
           d["source_model"])
-    settings(agent__provider="local", agent__source_code="never")
+    settings(agent__provider="local")
+    await provider("anthropic")
+    check("a project with its own hosted model is refused too", file("agent") == 403)
+    await provider("local")
+    check("...and one with its own local model is not", file("agent") == 200)
+    async with SessionLocal() as s:
+        pid = (await s.execute(select(Project.id).where(Project.code == "RA"))).scalar_one()
+        s.add_all([LlmProfile(project_id=pid, name="a", provider="local", model="fake", priority=0),
+                   LlmProfile(project_id=pid, name="b", provider="openai", model="hosted", priority=1)])
+        await s.commit()
+    check("a hosted fallback behind a local model counts", file("agent") == 403)
+    async with SessionLocal() as s:
+        await s.execute(delete(LlmProfile))
+        await s.commit()
+    settings(agent__source_code="never")
     check("never: people only", (file("person"), file("agent"), file("mcp")) == (200, 403, 403))
     settings(agent__source_code="configured")
 

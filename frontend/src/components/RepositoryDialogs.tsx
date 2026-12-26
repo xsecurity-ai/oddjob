@@ -261,7 +261,7 @@ export function TestFromSourceDialog({ repo, targetId, onClose }: {
     push({ view: 'sessions', project: repo.project_code })
   } })
   const m = repo.source_model
-  const name = [m.provider, m.model].filter(Boolean).join(', ') || 'No model is set up'
+  const name = [[m.provider, m.model].filter(Boolean).join(', ') || 'No model is set up', ...m.fallbacks].join('; then ')
   return <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
     <DialogTitle>Test from source</DialogTitle>
     <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
