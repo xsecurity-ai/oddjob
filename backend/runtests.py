@@ -200,6 +200,9 @@ SUITES = [
     "tests/agenttest.py",
     # Server + DB: task paging past 5,000 rows, date windows and counts.
     "tests/taskpagingtest.py",
+    # Server + DB: many tasks a request, failures by reason, and the example
+    # collector.
+    "tests/taskbulktest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",
