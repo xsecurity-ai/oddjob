@@ -2057,6 +2057,8 @@ export interface AutoscaleCloud {
   by_hand: number
   blocked: string | null
   behind: string | null
+  /** Waiting after a failed launch, until `retry_at`. */
+  waiting: boolean
   retry_at: string | null
   /** An estimate from list prices, or null when none is known. */
   usd_per_hour: number | null
@@ -4172,6 +4174,10 @@ export const api = {
   setAutoscalePolicy: (project: string | undefined, body: AutoscalePolicyIn) =>
     req<AutoscalePolicy>(autoscalePolicyUrl(project),
       { method: 'PUT', body: JSON.stringify(body) }),
+  /** Skip the rest of a cloud's wait after a failed launch, for one try. */
+  tryCloudNow: (project: string, provider: CloudProvider) =>
+    req<AutoscalePolicy>('/api/ghosts/cloud/autoscale-try' + qs({ project, provider }),
+      { method: 'POST' }),
   /** A project: follow the site default. The site: remove the default. */
   dropAutoscalePolicy: (project?: string) =>
     req<AutoscalePolicy>(autoscalePolicyUrl(project), { method: 'DELETE' }),

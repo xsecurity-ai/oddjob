@@ -205,13 +205,18 @@ async def get_current_user(request: Request,
     return u
 
 
+def is_person(request: Request) -> bool:
+    """Whether this request is from somebody signed in to the UI."""
+    from .toolrun import IN_TOOL
+    return (getattr(request.state, "api_key_name", None) is None and not IN_TOOL.get()
+            and holding.ORIGIN.get() != "agent")
+
+
 async def require_person(request: Request,
                          user: User = Depends(get_current_user)) -> User:
     """Somebody signed in to the UI: not an API key, and not a tool a model
     called. What releases a model's calls is decided here and nowhere else."""
-    from .toolrun import IN_TOOL
-    if (getattr(request.state, "api_key_name", None) is not None or IN_TOOL.get()
-            or holding.ORIGIN.get() == "agent"):
+    if not is_person(request):
         raise HTTPException(403, "a person signed in to Oddjob has to do this; "
                                  "an API key or an agent cannot")
     return user

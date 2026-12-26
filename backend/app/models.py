@@ -5418,6 +5418,11 @@ class CloudAccount(Base, TimestampMixin):
     #: launched; off leaves version drift to watchtower alone.
     autoscale_recycle_stale: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: When a signed-in person last changed these settings or tested them with
+    #: success. The autoscaler does not wait because of launches that failed
+    #: before then. Never set for an API key or a model.
+    failures_cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
 
 class AutoscalePolicy(Base, TimestampMixin):
