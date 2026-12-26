@@ -75,6 +75,10 @@ async def route(session: AsyncSession, pr: Project | None,
     rows = (await session.execute(
         select(LlmConnection).where(LlmConnection.enabled.is_(True))
         .order_by(LlmConnection.id))).scalars().all()
+    # A site on a local model keeps its data here: adding a third party's
+    # connection does not send a project there. Pinning one does.
+    if configured[0] == "local":
+        rows = [r for r in rows if r.provider == "local"]
     if not rows:
         return [configured]
     every = [e for e in (configured, *(entry(r, cfg) for r in rows)) if _usable(e)]

@@ -494,6 +494,13 @@ async def main():
     check("a project with its own model is left on it", len(await chain("OTHER")) == 1,
           await chain("OTHER"))
 
+    settings(agent__provider="local")
+    call("/api/llm-connections", "POST",
+         {"name": "third party", "provider": "anthropic", "model": "m3",
+          "token": "synthetic-token-2"}, token=ADMIN)
+    check("a site on a local model sends nothing to a third party unasked",
+          "third party" not in await chain("ACME"), await chain("ACME"))
+
     print(f"\n{ok} passed, {fail} failed")
     sys.exit(1 if fail else 0)
 

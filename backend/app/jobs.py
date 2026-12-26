@@ -599,13 +599,14 @@ async def reconcile(session: AsyncSession) -> None:
 CHAT_WAIT = 20.0
 
 
-async def start_chat(project_id: int, owner_id: int | None, question: str,
+async def start_chat(project_id: int, owner_id: int | None,
                      target_id: int | None = None) -> tuple[int, int | None]:
     """A running job for one chat turn -> (job id, Ghost). Raises `NotYet`."""
     from .routers.settings import load_all
 
     async with SessionLocal() as s:
-        job = new(project_id, "chat", question or "question", owner_id=owner_id,
+        # Not the question itself: the thread already holds it, and only there.
+        job = new(project_id, "chat", "Question in chat", owner_id=owner_id,
                   target_id=target_id, priority=CHAT_PRIORITY)
         s.add(job)
         await s.commit()

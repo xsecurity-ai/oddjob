@@ -1309,7 +1309,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
     if pr is not None:
         try:
             job_id, ghost_id = await jobs.start_chat(
-                pr.id, user.id, body.message, bound.id if bound else None)
+                pr.id, user.id, bound.id if bound else None)
         except jobs.NotYet as e:
             raise HTTPException(429, f"The AI is busy: {e.reason}. Try again "
                                      "shortly.") from e

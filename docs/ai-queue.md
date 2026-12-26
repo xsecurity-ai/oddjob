@@ -82,7 +82,8 @@ The model in Site Config is one connection, called `site`. **Site Config →
 Agent → More model connections** adds others; a stored key is never shown again.
 
 * A project that chose no model of its own uses them in turn, least recently
-  used first, and falls over to the next when one fails.
+  used first, and falls over to the next when one fails. When the `site` model
+  is local, only local connections join in.
 * A project with its own provider, model, server, key or profiles keeps them.
 * A project pinned to one connection uses it and no other. If it is switched
   off, the project's AI work does not run.
