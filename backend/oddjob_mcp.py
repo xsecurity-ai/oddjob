@@ -3097,11 +3097,23 @@ async def cloud_status(project: str, provider: str | None = None) -> Any:
     `usable` (false: a secret must be re-entered). `ghost_memory_limit_mib`
     is the Go soft memory limit for new launches (null: automatic).
     Never any credential.
+
+    `autoscaling` is the fleet over every cloud: `source` (a "project" or
+    "site" policy, or "accounts": each account on its own), mode, min, max,
+    and per cloud its share, target and actual Ghosts, `blocked` / `behind`
+    (why it cannot launch or is short), and whether it is only "available, not
+    enabled". `decisions` are the latest launches and drains with reasons.
+    `usd_per_hour` is an estimate from list prices.
     """
     params = {"project": project}
     if provider:
         params["provider"] = provider
-    return await _req("GET", "/api/ghosts/cloud/effective", params=params)
+    out = await _req("GET", "/api/ghosts/cloud/effective", params=params)
+    if not _failed(out) and out.get("configured"):
+        policy = await _req("GET", "/api/ghosts/cloud/autoscale-policy",
+                            params={"project": project})
+        out["autoscaling"] = policy
+    return out
 
 
 @tool(title="Set cloud Ghost memory", agent_equivalent="set_cloud_ghost_memory_limit", writes=True)
@@ -3173,6 +3185,43 @@ async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
     return await _req("POST", f"/api/ghosts/cloud/{int(agent_id)}/cycle")
 
 
+async def _set_autoscale_policy(project, now, enabled, low, high, regions,
+                                instance_type, provider, mode, split,
+                                clouds) -> Any:
+    """`set_cloud_autoscale` with any of its multi-cloud arguments."""
+    known = [c["provider"] for c in (now.get("autoscaling") or {}).get("clouds", [])]
+    if split is not None:
+        if mode == "auto":
+            return {"error": "split is for mode \"manual\""}
+        mode = "manual"
+        if clouds is not None and set(clouds) != set(split):
+            return {"error": "clouds and split must name the same clouds"}
+        clouds = list(split)
+    if (regions is not None or instance_type) and not provider:
+        return {"error": "name the provider that regions and instance_type are for"}
+    entries: dict[str, dict] = {}
+    if clouds is not None:
+        for p in {*known, *clouds}:
+            entries[p] = {"provider": p, "enabled": p in clouds}
+            if split is not None and p in split:
+                entries[p]["share"] = split[p]
+    if provider:
+        entry = entries.setdefault(provider, {"provider": provider})
+        if regions is not None:
+            entry["regions"] = regions
+        if instance_type:
+            entry["instance_type"] = instance_type
+    body: dict = {"enabled": enabled, "clouds": list(entries.values())}
+    if mode is not None:
+        body["mode"] = mode
+    if low is not None:
+        body["min"] = low
+    if high is not None:
+        body["max"] = high or None
+    return await _req("PUT", "/api/ghosts/cloud/autoscale-policy",
+                      params={"project": project}, json=body)
+
+
 @tool(title="Set cloud autoscaling",
       agent_equivalent="set_cloud_autoscale", writes=True, destructive=True)
 async def set_cloud_autoscale(project: str, enabled: bool,
@@ -3180,10 +3229,23 @@ async def set_cloud_autoscale(project: str, enabled: bool,
                               max_ghosts: int | None = None,
                               regions: list[str] | None = None,
                               instance_type: str = "",
-                              provider: str | None = None) -> Any:
-    """Turn cloud Ghost autoscaling on or off and set the fleet's floor and
-    ceiling. Admin on the project. Ask the operator first: enabling it launches
-    and terminates billable instances on its own.
+                              provider: str | None = None,
+                              mode: str | None = None,
+                              split: dict[str, int] | None = None,
+                              clouds: list[str] | None = None) -> Any:
+    """Turn cloud Ghost autoscaling on or off, set the fleet's floor and
+    ceiling, and say which clouds it uses. Admin on the project. Ask the
+    operator first: enabling it launches and terminates billable instances on
+    its own.
+
+    Over several clouds (`mode`, `split` or `clouds`): `clouds` is the full
+    list to use, e.g. ["aws", "digitalocean"]; any other is turned off. `mode`
+    "auto" picks a cloud for each launch; "manual" follows `split`, whole
+    percentages by cloud that sum to 100, e.g. {"aws": 60, "digitalocean": 40},
+    which also names the clouds. Min and max then cover the whole fleet, and
+    `regions` and `instance_type` apply to `provider` only. Once a project has
+    such a policy, calls without these arguments edit it. No account's instance
+    cap is ever raised here.
 
     Anything omitted keeps its current value. `max_ghosts` 0 removes the
     autoscale ceiling (the account's instance cap still applies); it cannot
@@ -3196,17 +3258,24 @@ async def set_cloud_autoscale(project: str, enabled: bool,
         return now
     if not now.get("configured"):
         return {"error": "no cloud account is configured for this project"}
+    if mode is not None or split is not None or clouds is not None:
+        return await _set_autoscale_policy(
+            project, now, enabled, min_ghosts, max_ghosts, regions,
+            instance_type, provider, mode, split, clouds)
+    governed = now.get("autoscale_source", "accounts") != "accounts"
     low = now.get("autoscale_min") if min_ghosts is None else min_ghosts
     high = now.get("autoscale_max") if max_ghosts is None else (max_ghosts or None)
     cap = now.get("max_instances")
     # The API lifts the account's cap to meet a larger max. A model does not
     # get to raise its own spending limit.
-    if enabled and cap is not None and high is not None and high > cap:
+    if not governed and enabled and cap is not None and high is not None and high > cap:
         return {"error": f"max {high} is above the account's instance cap of {cap}; "
                          "a person raises the cap in the UI"}
     return await _req(
         "PUT", "/api/ghosts/cloud/autoscale",
-        params={"project": project, "provider": now.get("provider")},
+        # With a policy, a provider nobody named must not narrow "off" to it.
+        params={"project": project,
+                "provider": provider if governed else now.get("provider")},
         json={"enabled": enabled, "min": low, "max": high,
               "regions": now.get("autoscale_regions") or [] if regions is None else regions,
               "instance_type": instance_type})

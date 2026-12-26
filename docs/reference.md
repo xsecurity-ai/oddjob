@@ -164,7 +164,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale`, `memory-limit` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `/api/site/cloud/autoscale-policy` |
 | Tools | `GET /api/tools` |
 
 ## Paging the task list and other lists

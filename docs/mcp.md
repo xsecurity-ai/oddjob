@@ -154,7 +154,8 @@ replay_status("ACME", 4211)
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its
-  instance cap. `kill_ghost` terminates the instance.
+  instance cap. `set_cloud_autoscale` takes `clouds`, `mode` and `split` for a
+  fleet over several clouds. `kill_ghost` terminates the instance.
   `set_cloud_ghost_memory_limit` changes the project's own account only.
 - **Software work** starts with `software_guide`; reports start with
   `reports_guide`. Both return the full instructions.

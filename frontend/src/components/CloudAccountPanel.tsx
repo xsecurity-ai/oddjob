@@ -277,7 +277,10 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
         <Typography sx={{ fontSize: 11, color: neon.muted, ml: 0.5, mb: 1 }}>
           Launch a ghost when clearing the queue would take longer than the
           threshold; drain idle ones as the work winds down. Never below the
-          minimum, never past the account's max-instances ceiling.
+          minimum, never past the account's max-instances ceiling. This sizes
+          this one cloud, and only until an autoscaling policy (Ghosts page, or
+          the site default) covers the project: that one sizes all its clouds
+          together, and these fields are then not used.
         </Typography>
         {value.autoscale_enabled && <Stack spacing={1.5}>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
