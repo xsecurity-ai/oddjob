@@ -1301,7 +1301,9 @@ async def chat(body: ChatRequest, project: str = Query(...),
     gate_ctx = gate.GateContext(
         project_id=(pr.id if pr else None),
         session_id=(sess.id if sess else None),
-        turbo=bool(sess is not None and getattr(sess, "turbo", False)))
+        turbo=bool(sess is not None and getattr(sess, "turbo", False)),
+        turbo_by_id=sess.turbo_by_id if sess is not None else None,
+        user_id=user.id)
     # Try each profile in the failover chain until one succeeds.
     reply = None
     last_error = None

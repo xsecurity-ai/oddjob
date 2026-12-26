@@ -36,6 +36,7 @@ says plainly when none was kept. See app/reports/legacy.py.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -45,7 +46,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -266,13 +267,18 @@ async def _lint_report(session: AsyncSession, report: Report,
                        files: list[tuple[str, str | None]],
                        required: list[str]) -> dict:
     """The whole lint, as the API reports it."""
-    findings = lint.lint_markdown(
-        markdown, paths=[p for p, _ in files],
-        internal_origins=await _origin(session))
-    findings += lint.lint_sections(markdown, required)
-    findings += lint.lint_files(files)
-    findings += lint.lint_markdown(title, internal_origins=await _origin(session))
-    return lint.summarize(findings)
+    origins = await _origin(session)
+
+    def run() -> dict:
+        findings = lint.lint_markdown(
+            markdown, paths=[p for p, _ in files], internal_origins=origins)
+        findings += lint.lint_sections(markdown, required)
+        findings += lint.lint_files(files)
+        findings += lint.lint_markdown(title, internal_origins=origins)
+        return lint.summarize(findings)
+
+    # Off the event loop: a large draft must not stall everybody else.
+    return await asyncio.to_thread(run)
 
 
 async def _current_revision(session: AsyncSession, report: Report) -> ReportRevision | None:
@@ -1376,6 +1382,36 @@ async def unarchive_report(report_id: int,
     return await _out(session, report, pr.code, user)
 
 
+@router.delete("/{report_id}", status_code=204)
+async def delete_report(report_id: int,
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """Delete an archived report for good: revisions, files and history.
+
+    Archived first, so that a report in use is not one request from gone. A
+    report of the retired generator cannot be archived and goes directly.
+    """
+    report, pr = await _project_for_report(session, user, "admin", report_id, lock=True)
+    if report.archived_at is None and not legacy.is_legacy(report):
+        raise HTTPException(409, "archive this report first; only an archived "
+                                 "report can be deleted")
+    held = (await session.execute(
+        select(ReportFile.blob_id).join(
+            ReportRevision, ReportRevision.id == ReportFile.revision_id)
+        .where(ReportRevision.report_id == report.id).distinct())).scalars().all()
+    await _audit(session, user, "report.delete", report, pr.code,
+                 f"report {report.id} {report.title!r}, {report.revision} revision(s)")
+    await session.delete(report)
+    await session.flush()
+    # A file's bytes are shared by everything that attached the same ones.
+    await session.execute(delete(ReportBlob).where(
+        ReportBlob.id.in_(held),
+        ~select(ReportFile.id).where(ReportFile.blob_id == ReportBlob.id).exists())
+        .execution_options(synchronize_session=False))
+    await session.commit()
+    await _publish("delete", pr.code, report_id)
+
+
 @router.post("/{report_id}/upgrade", response_model=ReportDetail)
 async def upgrade_pack(report_id: int, pack_revision_id: int = Query(...),
                        expected_revision: int = Query(...),
@@ -1423,8 +1459,9 @@ async def download_pdf(report_id: int, revision: int | None = Query(None),
     await _guard_clean(session, report, rev)
     labels = [t.label for t in await _targets_for(session, rev.id)]
     # Target labels are part of this export, so run the same disclosure checks.
-    label_lint = lint.summarize(lint.lint_markdown("\n".join(labels),
-                                                    internal_origins=await _origin(session)))
+    origins = await _origin(session)
+    label_lint = lint.summarize(await asyncio.to_thread(
+        lint.lint_markdown, "\n".join(labels), internal_origins=origins))
     if label_lint.get("errors"):
         raise HTTPException(409, {"error": "target labels contain disclosure lint errors",
                                   "lint": label_lint})

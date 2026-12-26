@@ -132,7 +132,10 @@ export interface Route {
    *  not just the host. Absent means "the newest / a fresh one". */
   session?: number
   /** The agentic testing session open on AI -> Sessions, by id. Not
-   *  `session`: that key is a shell in the terminal, a different record. */
+   *  `session`: that key is a shell in the terminal, a different record.
+   *  Also what the launch icon on Targets and Services lands on, opened
+   *  or newly started: it carries the id here and Sessions opens that one
+   *  rather than the list. */
   agenticSession?: number
   /** The task open on AI -> Tasks, by id. */
   aitask?: number

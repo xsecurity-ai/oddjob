@@ -20,7 +20,12 @@ from ..models import Action, Project, Service, Target, User
 from ..query import apply_sort, paginate
 from ..schemas import ActionOut, ActionRequest, Page
 from ..scopegate import assert_allowed
-from ..security import assert_role_for_target, get_current_user, visible_project_ids
+from ..security import (
+    assert_role_for_target,
+    get_current_user,
+    visible_project,
+    visible_project_ids,
+)
 from ..targetshare import in_projects
 
 router = APIRouter(prefix="/api", tags=["actions"])
@@ -113,6 +118,7 @@ async def request_action(service_id: int, body: ActionRequest,
 
 @router.get("/actions", response_model=Page[ActionOut])
 async def list_actions(
+    project: str | None = Query(None),
     service_id: int | None = Query(None),
     status: str | None = Query(None),
     sort: str | None = Query("id"),
@@ -122,12 +128,16 @@ async def list_actions(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    stmt = (select(Action)
+    stmt = (select(Action, Target.host, Service.port, Project.code)
             .join(Service, Service.id == Action.service_id)
-            .join(Target, Target.id == Service.target_id))
+            .join(Target, Target.id == Service.target_id)
+            .join(Project, Project.id == Target.project_id))
     vis = await visible_project_ids(session, user)
     if vis is not None:
         stmt = stmt.where(in_projects(vis))
+    if project:
+        pr = await visible_project(session, user, project)
+        stmt = stmt.where(in_projects([pr.id]))
     if service_id is not None:
         stmt = stmt.where(Action.service_id == service_id)
     if status:
@@ -136,5 +146,10 @@ async def list_actions(
                       {"id": Action.id, "kind": Action.kind, "status": Action.status,
                        "created_at": Action.created_at})
     rows, total = await paginate(session, stmt, limit, offset)
-    return Page[ActionOut](items=[ActionOut.model_validate(r[0]) for r in rows],
+    return Page[ActionOut](items=[
+        ActionOut.model_validate(a).model_copy(update={
+            "host": host, "port": port,
+            # A shared target is held by one project and listed by another.
+            "project_code": pr.code if project else code})
+        for a, host, port, code in rows],
                            total=total, limit=limit, offset=offset)
