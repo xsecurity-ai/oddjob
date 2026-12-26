@@ -1,13 +1,15 @@
 ---
-name: "Adversary Emulation — index & methodology"
-description: "Actor-profile taxonomy, ATT&CK technique fidelity, technical prerequisites and detection interpretation for authorized adversary emulation."
+name: Adversary emulation actor index
+description: "Lists the actor profiles and explains how to read their ATT&CK mappings and prerequisites. Use first when choosing which group to emulate."
+category: Threat actors
+keywords: [threat actor, TTP, APT]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Adversary Emulation — index & methodology
+# Adversary emulation actor index
 
 **Adversary emulation** reproduces a *specific, named* threat actor's tactics,
 techniques and procedures (TTPs) — drawn from real, attributed intelligence —

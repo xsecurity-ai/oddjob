@@ -1,13 +1,14 @@
 ---
-name: "Signature Replay Playbook"
-description: "Signature replay attacks — missing nonces, missing chain ID, ecrecover zero address, signature malleability, cross-chain replay."
+name: Smart contract signature replay
+description: Checks signed messages for missing nonces, chain IDs, malleability and zero-address recovery. Use when a contract calls ecrecover or accepts permits.
+category: Smart contracts
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Signature Replay Playbook
+# Smart contract signature replay
 
 EIP-712 signatures, permits, meta-transactions, and cross-chain bridges
 all use `ecrecover` (or its variants). Each has well-known bugs.

@@ -1,13 +1,15 @@
 ---
-name: "LLM Sensitive Information Disclosure (LLM02:2025)"
-description: "Hunt LLM sensitive-information disclosure (OWASP LLM02:2025) — leakage of PII, secrets, internal source, model details, and other-tenant data through model outputs, training-data extraction, or retrieval-side joins."
+name: LLM data disclosure (OWASP LLM02)
+description: Checks whether a model reveals secrets, personal data or another tenant's records. Use when prompts, retrieval or training data hold sensitive content.
+category: AI and LLM
+keywords: ["LLM02:2025", PII, embeddings]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Sensitive Information Disclosure (LLM02:2025)
+# LLM data disclosure (OWASP LLM02)
 
 LLMs are state machines that emit anything in their context. When that
 context includes secrets (API keys, customer PII, cross-tenant rows,

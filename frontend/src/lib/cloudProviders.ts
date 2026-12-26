@@ -17,7 +17,7 @@ export interface ProviderForm {
   subnet: string
   firewall: string | null
   key: string | null
-  /** The least the credential needs; the README has the detail. */
+  /** The least the credential needs; docs/cloud-permissions.md has the detail. */
   permissions: string
 }
 

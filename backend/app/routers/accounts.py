@@ -308,8 +308,7 @@ async def _recorder_ghost(session: AsyncSession, pr: Project) -> Agent | None:
 #: FastAPI matches in declaration order, so the literal path below has to
 #: be declared BEFORE any `/{account_id}/...` pattern: otherwise "session"
 #: is read as an account id, the int conversion fails, and a URL the server
-#: clearly understands answers 422. CLAUDE.md records this shape for
-#: `/ghosts/tasks/resources`.
+#: clearly understands answers 422. CLAUDE.md has the rule.
 @router.post("/session/redeem")
 async def redeem_session(
     body: dict,

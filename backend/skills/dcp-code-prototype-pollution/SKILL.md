@@ -1,13 +1,15 @@
 ---
-name: "Prototype Pollution Playbook"
-description: "Hunt JavaScript prototype pollution (CWE-1321) — the 2023-2026 meta-vulnerability that chains into RCE, auth bypass, and SSRF on most Node.js stacks."
+name: JavaScript prototype pollution
+description: Finds unsafe merge and assign code that sets Object.prototype, then checks for reachable gadgets. Use when reviewing Node.js or browser JavaScript.
+category: Source code review
+keywords: [CWE-1321, RCE, SSRF, "__proto__"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Prototype Pollution Playbook
+# JavaScript prototype pollution
 
 Prototype pollution is the JavaScript equivalent of a universal gadget:
 plant a property on `Object.prototype` and it appears on every object in

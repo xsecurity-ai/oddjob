@@ -1,13 +1,15 @@
 ---
-name: "Oracle Manipulation Playbook"
-description: "Hunt single-block oracle manipulation — spot-price AMM oracles, manipulable TWAP, dependent calculations, missing staleness checks."
+name: Price oracle manipulation
+description: Checks whether spot prices, short TWAPs or stale feeds can be moved to profit in one block. Use when a contract reads an on-chain price.
+category: Smart contracts
+keywords: [AMM, Chainlink]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Oracle Manipulation Playbook
+# Price oracle manipulation
 
 DeFi protocols that read a price from an on-chain source are
 vulnerable when the source can be moved within a single transaction

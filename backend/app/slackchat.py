@@ -918,7 +918,9 @@ def membership_tools(session, project, actor, *, project_admin: bool,
     return [
         Tool("list_project_members",
              f"Who is on {project.code} and with what role.",
-             _obj({}), list_members),
+             _obj({}), list_members,
+             title="List project members",
+             summary="Shows who is on the engagement and each person's role."),
         Tool("add_project_member",
              f"Add an existing Oddjob user to {project.code}. They land at "
              f"`user` unless you hold admin on this engagement. Only this "
@@ -926,14 +928,17 @@ def membership_tools(session, project, actor, *, project_admin: bool,
              f"the message can change it.",
              _obj({"username": {"type": "string"},
                    "role": {"type": "string", "enum": list(ROLES)}},
-                  ["username"]), add_member, writes=True),
+                  ["username"]), add_member, writes=True,
+             title="Add project member",
+             summary="Adds an existing Oddjob user to the engagement."),
         Tool("set_project_member_role",
              f"Change someone's role on {project.code}. Requires that the "
              f"person who sent the Slack message holds admin on "
              f"{project.code}.",
              _obj({"username": {"type": "string"},
                    "role": {"type": "string", "enum": list(ROLES)}},
-                  ["username", "role"]), set_member_role, writes=True),
+                  ["username", "role"]), set_member_role, writes=True,
+             title="Set member role", summary="Changes a person's role on the engagement."),
     ]
 
 

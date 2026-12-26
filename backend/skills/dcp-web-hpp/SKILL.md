@@ -1,13 +1,15 @@
 ---
-name: "HTTP Parameter Pollution (HPP)"
-description: "HTTP Parameter Pollution — parser discrepancies between proxy/server/app, WAF bypass, auth/ACL bypass, injection delivery."
+name: HTTP parameter pollution
+description: Sends duplicate parameters to find where a proxy, filter and application disagree (HPP). Use when several layers parse the same request.
+category: Web
+keywords: [WAF bypass, ACL]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# HTTP Parameter Pollution (HPP)
+# HTTP parameter pollution
 
 Two layers (proxy/WAF, framework, app code) parse the same duplicate parameter **differently**. The WAF inspects one value, the app reads another — payload slips through. Or the framework picks one value for the auth check and a different one for the action — ACL bypass. Standalone severity is usually Low/Medium; chained into SQLi / SSRF / auth bypass it is High/Critical.
 

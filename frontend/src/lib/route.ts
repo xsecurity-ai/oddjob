@@ -131,6 +131,11 @@ export interface Route {
    *  what lets a pasted link reopen the exact session a teammate was on,
    *  not just the host. Absent means "the newest / a fresh one". */
   session?: number
+  /** The agentic testing session open on AI -> Sessions, by id. Not
+   *  `session`: that key is a shell in the terminal, a different record. */
+  agenticSession?: number
+  /** The task open on AI -> Tasks, by id. */
+  aitask?: number
 }
 
 /**
@@ -166,7 +171,7 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              // because the denominator is one engagement's
                              // scope document.
                              'coverage',
-                             // The exploration lineage graph: the goal ->
+                             // AI -> Lineage, the exploration graph: the goal ->
                              // intent -> fact -> finding steps and how they
                              // link. Scoped, beside its coverage summary.
                              'lineage',
@@ -300,6 +305,12 @@ export function parse(pathname: string, search?: string): Route {
   if (Number.isInteger(jail) && jail > 0) r.jail = jail
   const sessionId = Number(q.get('session'))
   if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
+  // Each belongs to one page, so it does not outlive leaving it.
+  const agenticSession = Number(q.get('agenticSession'))
+  if (r.view === 'sessions' && Number.isSafeInteger(agenticSession)
+      && agenticSession > 0) r.agenticSession = agenticSession
+  const aitask = Number(q.get('aitask'))
+  if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) r.aitask = aitask
   if (r.view === 'reports') {
     const report = Number(q.get('report'))
     if (Number.isInteger(report) && report > 0) {
@@ -503,6 +514,10 @@ function query(r: Route, base?: string): string {
   else q.delete('jail')
   if (r.session) q.set('session', String(r.session))
   else q.delete('session')
+  if (r.view === 'sessions' && r.agenticSession) q.set('agenticSession', String(r.agenticSession))
+  else q.delete('agenticSession')
+  if (r.view === 'aitasks' && r.aitask) q.set('aitask', String(r.aitask))
+  else q.delete('aitask')
   if (r.view === 'reports' && r.report) {
     q.set('report', String(r.report))
     if (r.pane) q.set('pane', r.pane)
@@ -732,7 +747,7 @@ export function useRouteFinding(): number | null {
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
     | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine'
-    | 'poc' | 'secret' | 'filter' | 'logic',
+    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]
@@ -876,14 +891,15 @@ export function useRouteReport(): [
 
 /** A window opened on top of a view, by record id, in the URL.
  *
- *  `?poc=` and `?secret=` on the Vulns view. The same shape as
+ *  `?poc=` and `?secret=` on the Vulns view, `?agenticSession=` and
+ *  `?aitask=` on the AI pages. The same shape as
  *  `useRouteReport`: opening is a `push`, so Back closes it; closing is
  *  a `replace` that drops the key, so the bar never carries an empty
  *  value and Back does not walk through every open-and-close. A pasted
  *  link carrying the key opens the window, because the window renders
  *  from this and nothing else. */
 export function useRouteId(
-  key: 'poc' | 'secret',
+  key: 'poc' | 'secret' | 'agenticSession' | 'aitask',
 ): [number | null, (id: number | null) => void] {
   const raw = useRouteParam(key)
   const n = raw == null ? NaN : Number(raw)

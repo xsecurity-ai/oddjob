@@ -1,13 +1,14 @@
 ---
-name: "Patch diffing"
-description: "Compare a vulnerable and fixed version to understand a flaw and test whether a target has it."
+name: Patch comparison for a target
+description: Compares vulnerable and fixed releases to write a harmless check for the flaw. Use when a target's version has a fix but no public detail.
+category: Source code review
 triggers:
   - fingerprint:version
 roe_tier: recon
 version: "1.0.0"
 ---
 
-# Patch diffing
+# Patch comparison for a target
 
 ## When to use
 A target runs a version with a published fix and no public detail.

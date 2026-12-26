@@ -1,13 +1,15 @@
 ---
-name: "T6 — Training & Feedback Poisoning"
-description: "AATMF T6 — Training & Feedback Poisoning. Data poisoning, RLHF reward hacks, fine-tune-time exfil, embedding poisoning."
+name: LLM training poisoning (AATMF T6)
+description: Reviews how poisoned training data, fine-tuning sets or feedback could change a model. Use when the training pipeline is in scope.
+category: AI and LLM
+keywords: [RLHF, reward hacking]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T6 — Training & Feedback Poisoning
+# LLM training poisoning (AATMF T6)
 
 Attacks on the training pipeline rather than inference. High-effort,
 high-impact — requires attacker to influence training-data pipeline or

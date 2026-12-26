@@ -1,13 +1,14 @@
 ---
-name: "Analyst Skill Catalog"
-description: "Root pointer for the analyst's vulnerability research playbooks and catalog of vuln-class and chain-building skills."
+name: Source review skill index
+description: Lists the source-code vulnerability, research and attack-chain skills and when each one fits. Use first when you have code to review.
+category: Source code review
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Analyst Skill Catalog
+# Source review skill index
 
 The analyst has specialised playbooks under this tree. Load the one
 matching your current hunting lane — don't load them all at once.

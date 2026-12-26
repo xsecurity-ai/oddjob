@@ -1,6 +1,8 @@
 ---
-name: "AD Operator Skill Catalog"
-description: "Active Directory attack lane — BloodHound ingestion, Kerberoasting, ADCS ESC scanning, DCSync, LAPS extraction."
+name: Active Directory skill index
+description: Points to the right Active Directory technique and explains what BloodHound data needs before you rely on it. Use first on a Windows domain.
+category: Active Directory
+keywords: [Kerberoasting, ADCS, DCSync, LAPS]
 triggers:
   - "port:88"
   - "port:389"
@@ -10,7 +12,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# AD Operator Skill Catalog
+# Active Directory skill index
 
 ## Playbooks
 | Skill | Use for |

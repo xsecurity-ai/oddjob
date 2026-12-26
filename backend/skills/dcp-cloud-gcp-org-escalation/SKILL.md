@@ -1,13 +1,15 @@
 ---
-name: "GCP Organization-Level Privilege Escalation"
-description: "GCP organization-level privilege escalation — cross-project pivoting, org policy bypass, service account impersonation chains, Terraform state secrets, and GKE cluster compromise. Escalate from single-project access to org-wide control."
+name: GCP organization privilege escalation
+description: Moves from one GCP project to organization-wide access through IAM, policy gaps, Terraform state and GKE. Use when you control a single project.
+category: Cloud and containers
+keywords: [service account impersonation, pivot]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# GCP Organization-Level Privilege Escalation
+# GCP organization privilege escalation
 
 Escalate from a single compromised GCP project to organization-wide access. GCP's hierarchical IAM (Org → Folder → Project → Resource) means permissions inherited from above are invisible at the project level. Cross-project service account impersonation, org policy constraint bypass, and Terraform state pillaging unlock lateral movement across the entire cloud estate.
 

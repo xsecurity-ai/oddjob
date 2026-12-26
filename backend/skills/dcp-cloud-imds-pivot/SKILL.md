@@ -1,13 +1,15 @@
 ---
-name: "Instance Metadata Service Pivot"
-description: "Pivot from SSRF or RCE to cloud Instance Metadata Service (IMDS) — extract IAM role creds, instance identity, user-data secrets."
+name: Cloud metadata service access
+description: Reads role credentials, identity tokens and user data from the AWS, GCP or Azure metadata service (IMDS). Use when you have SSRF or code execution in a cloud.
+category: Cloud and containers
+keywords: ["169.254.169.254", instance metadata, IAM, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Instance Metadata Service Pivot
+# Cloud metadata service access
 
 When you have SSRF, server-side fetch, or RCE on a cloud-hosted instance,
 the **metadata endpoint** is the single highest-value local pivot. Each

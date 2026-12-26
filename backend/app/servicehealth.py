@@ -31,6 +31,7 @@ import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
+from . import redact
 from .models import HealthSample, ServiceHealth
 
 log = logging.getLogger("oddjob.health")
@@ -39,9 +40,20 @@ log = logging.getLogger("oddjob.health")
 #: label a row, never to hide one.
 STALE_AFTER = timedelta(days=7)
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_URL = re.compile(r"[A-Za-z][\w+.-]*://\S+")
+
+
+def safe_text(value: str | None, limit: int = 240) -> str | None:
+    """A line of status text with no address, person or credential in it."""
+    if not value:
+        return None
+    value = redact.text(_EMAIL.sub("[address]", _URL.sub("[url]", str(value))))
+    return value[:limit]
+
 
 async def note(service: str, ok: bool, detail: str = "",
-               error: str = "") -> None:
+               error: str = "", *, latency_ms: float | None = None) -> None:
     """Record one real attempt. Never raises, and never blocks the caller.
 
     Opens its own session deliberately. The callers are `slack.post` and
@@ -75,7 +87,8 @@ async def note(service: str, ok: bool, detail: str = "",
             # answer "how many ever"; this answers "how many lately",
             # which is the question a card with a line on it is for.
             s.add(HealthSample(service=service[:32], at=now,
-                               ok=1 if ok else 0, errors=0 if ok else 1))
+                               ok=1 if ok else 0, errors=0 if ok else 1,
+                               latency_ms=latency_ms))
             await s.commit()
     except Exception as e:                       # noqa: BLE001
         # A failure to record a failure must not become a third failure.
@@ -102,6 +115,9 @@ def describe(row: ServiceHealth | None, *,
     tried" are different answers, and collapsing the third into either
     of the others is how a page comes to report green for something that
     has never run at all.
+
+    Quiet is not a fault: a mail server nobody has needed for a month
+    still worked the last time. It is said in a note, not in the state.
     """
     if row is None or (row.last_ok_at is None and row.last_error_at is None):
         return {"state": "unused", "note": never_used,
@@ -110,20 +126,22 @@ def describe(row: ServiceHealth | None, *,
 
     now = datetime.now(UTC)
     ok_at, err_at = _aware(row.last_ok_at), _aware(row.last_error_at)
+    note = None
     if ok_at is not None and (err_at is None or ok_at >= err_at):
         state = "ok"
         if now - ok_at > STALE_AFTER:
-            state = "idle"          # worked, but not lately
+            note = f"last used {(now - ok_at).days} days ago"
     else:
         state = "failing"
     return {
         "state": state,
+        "note": note,
         "last_ok": ok_at.isoformat() if ok_at else None,
         "last_error_at": err_at.isoformat() if err_at else None,
         # Shown even when the state is ok: an error an hour ago that has
         # since recovered is exactly what somebody debugging wants.
-        "last_error": row.last_error,
-        "last_detail": row.last_detail,
+        "last_error": safe_text(row.last_error),
+        "last_detail": safe_text(row.last_detail),
         "ok_count": row.ok_count or 0,
         "error_count": row.error_count or 0,
     }
@@ -193,8 +211,9 @@ def fleet_versions(versions: Iterable[str | None], *,
                    server_version: str | None = None) -> dict:
     """Which versions the ghosts are running, and how many on each.
 
-    `versions` is one entry per enrolled ghost, straight off
-    `Agent.version` — including the Nones. A ghost that has never told
+    `versions` is one entry per ghost heard from lately, straight off
+    `Agent.version` — including the Nones. The caller leaves out the rest:
+    every ghost ever enrolled is history, not a fleet. A ghost that has never told
     us its version is counted separately and never folded into a
     bucket: "we do not know what that one is running" is a third
     answer, and quietly dropping those rows would make a fleet of ten
@@ -243,12 +262,12 @@ def fleet_versions(versions: Iterable[str | None], *,
         # Yellow, not red. A split fleet and a silent ghost are both
         # things to go and look at, and neither is an outage — calling
         # them failing is how a page teaches people to ignore it.
-        state = "idle"
+        state = "attention"
     else:
         state = "ok"
 
     if total == 0:
-        note = "no ghosts are enrolled"
+        note = "no ghost has checked in within the last 24 hours"
     elif unreported and len(rows) > 1:
         note = (f"{len(rows)} versions in use, and {unreported} ghost(s) have "
                 f"not reported one")
@@ -335,6 +354,42 @@ async def record_latency(service: str, latency_ms: float) -> None:
             await s.commit()
     except Exception as e:                       # noqa: BLE001
         log.warning("could not record %s latency: %s", service, e)
+
+
+async def prune_samples() -> None:
+    """Drop history past its keep. Also done when a latency is recorded, but
+    that needs somebody to be looking at the page."""
+    from sqlalchemy import delete
+
+    from .db import SessionLocal
+    async with SessionLocal() as s:
+        await s.execute(delete(HealthSample).where(
+            HealthSample.at < datetime.now(UTC) - KEEP_SAMPLES))
+        await s.commit()
+
+
+async def recent_rates(session, services: Iterable[str], *,
+                       now: datetime | None = None) -> dict[str, dict]:
+    """-> {service: attempts and failures over the last hour and day}."""
+    from sqlalchemy import case, func
+    from sqlalchemy import select as _select
+
+    now = now or datetime.now(UTC)
+    hour = HealthSample.at >= now - timedelta(hours=1)
+    services = list(services)
+    out = {s: {"attempts_1h": 0, "errors_1h": 0, "attempts_24h": 0,
+               "errors_24h": 0} for s in services}
+    for svc, ok, err, ok1, err1 in (await session.execute(
+            _select(HealthSample.service, func.sum(HealthSample.ok),
+                    func.sum(HealthSample.errors),
+                    func.sum(case((hour, HealthSample.ok), else_=0)),
+                    func.sum(case((hour, HealthSample.errors), else_=0)))
+            .where(HealthSample.service.in_(services),
+                   HealthSample.at >= now - timedelta(hours=24))
+            .group_by(HealthSample.service))).all():
+        out[svc] = {"attempts_1h": int(ok1 + err1), "errors_1h": int(err1),
+                    "attempts_24h": int(ok + err), "errors_24h": int(err)}
+    return out
 
 
 def bucket_series(rows: Iterable[tuple[datetime, int, int, float | None]],

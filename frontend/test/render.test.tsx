@@ -529,10 +529,14 @@ const draftForm = renderToString(<QueryClientProvider client={draftQueries}>
   <NewReportBar project="ACME" onClose={() => {}} onCreated={() => {}} />
 </QueryClientProvider>)
 check('a report can start from selected findings, pasted text, or a blank document',
-  draftForm.includes('Search project findings') && draftForm.includes('Source text (optional)')
+  draftForm.includes('All findings') && draftForm.includes('Source text (optional)')
   && draftForm.includes('Customer summary') && draftForm.includes('Start blank'))
 check('AI drafting starts disabled until a source is supplied',
-  /<button\b[^>]*\bdisabled=""[^>]*>Draft with AI<\/button>/.test(draftForm))
+  /<button\b[^>]*\bdisabled=""[^>]*>Draft one report from these sources<\/button>/.test(draftForm))
+check('a blank selector says it means everything',
+  ['All findings', 'All Targets', 'Any severity', 'One report per'].every(t => draftForm.includes(t)))
+check('creating reports waits for the count',
+  /<button\b[^>]*\bdisabled=""[^>]*>Create reports<\/button>/.test(draftForm))
 
 console.log('\n== WAF evidence ==')
 {
@@ -733,7 +737,7 @@ console.log('\n== the recorder and the TLS state it shows ==')
 
   const forAccount = dialog({ account: account({ id: 9, allow_invalid_tls: true }) })
   check('recording a sign-in for an account fixes its origin',
-        forAccount.includes('https://app.acme.example'))
+        forAccount.split(/["<>]/).some((part) => part === 'https://app.acme.example'))
   check('and shows that account’s TLS setting as a statement, not a choice',
         forAccount.includes('TLS checks off')
         && forAccount.includes('change it from its row below'))

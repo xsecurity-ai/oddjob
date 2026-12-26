@@ -1,13 +1,15 @@
 ---
-name: "Mobile Application Security Reconnaissance Knowledge Base"
-description: "Mobile application security reconnaissance — APK/IPA analysis, permission enumeration, certificate validation, hardcoded secret detection, insecure storage identification, network security analysis."
+name: Mobile app package review
+description: Checks APK and IPA permissions, signing, secrets, storage, network settings and libraries. Use for a first static pass on a mobile app.
+category: Mobile
+keywords: [Android, iOS, reconnaissance]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Mobile Application Security Reconnaissance Knowledge Base
+# Mobile app package review
 
 Mobile application security reconnaissance involves static analysis of APK and IPA files to identify vulnerabilities, misconfigurations, and security weaknesses without executing the application. This skill enables autonomous agents to analyze mobile applications for security issues.
 

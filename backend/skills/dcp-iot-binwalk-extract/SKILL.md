@@ -1,13 +1,15 @@
 ---
-name: "Firmware Extraction with binwalk"
-description: "Firmware image extraction with binwalk and firmware-mod-kit — recursive archive carving, squashfs/jffs2/ubifs mounting, entropy analysis to detect packed/encrypted regions, and nested container handling. Entry point for all static filesystem analysis after a raw binary image is acquired."
+name: Firmware unpacking with binwalk
+description: Carves a raw firmware image into filesystems, including odd SquashFS, JFFS2 and UBIFS variants. Use once you have a firmware image.
+category: IoT and hardware
+keywords: [firmware-mod-kit, entropy, extraction]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Firmware Extraction with binwalk
+# Firmware unpacking with binwalk
 
 > Turn a raw binary image into a navigable filesystem tree.
 > binwalk handles most common containers; firmware-mod-kit covers

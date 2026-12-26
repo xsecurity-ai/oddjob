@@ -1,13 +1,15 @@
 ---
-name: "evilginx2 Phishlet (AiTM)"
-description: "Author and deploy an evilginx2 phishlet to reverse-proxy a real login and capture the post-authentication session cookie, defeating MFA via session-token theft."
+name: Session capture with evilginx2
+description: Sets up a reverse proxy phishing page that captures the session after MFA. Use only when phishing is authorized and deconflicted.
+category: Social engineering
+keywords: [phishlet, AiTM, adversary in the middle, session cookie]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# evilginx2 Phishlet (AiTM)
+# Session capture with evilginx2
 
 When the target enforces MFA, a static fake login page is useless —
 you need the authenticated **session cookie**. evilginx2 is an

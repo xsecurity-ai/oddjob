@@ -1,6 +1,7 @@
 ---
-name: "AI application security"
-description: "Test an application that calls a language model: prompt injection, tool misuse, data leakage and output handling."
+name: AI application testing
+description: Tests prompt injection, tool misuse, data leakage and output handling in an app that calls a language model. Use when a target has a chat box or assistant.
+category: AI and LLM
 triggers:
   - fingerprint:openai
   - fingerprint:langchain
@@ -12,7 +13,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# AI application security
+# AI application testing
 
 ## When to use
 The application has a chat box, summariser, assistant, or an API that accepts free text for a model.

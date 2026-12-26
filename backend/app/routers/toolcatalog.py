@@ -48,16 +48,19 @@ def catalog() -> list[dict]:
     # `create_project` only without one.
     anywhere = build(None, None, None, True)
     inside = build(None, SimpleNamespace(id=0, code=""), None, True, role="admin")
-    rows = {t.name: {"name": t.name, "agent": True, "mcp": [], "writes": t.writes,
+    rows = {t.name: {"name": t.name, "title": t.title, "summary": t.summary,
+                     "agent": True, "mcp": [], "writes": t.writes,
                      "description": t.description, "args": _agent_args(t.schema)}
             for t in (*anywhere, *inside)}
     for m in oddjob_mcp.MANIFEST.values():
         row = rows.get(m.agent_equivalent or m.name)
         if row is None:
             row = rows[m.name] = {
-                "name": m.name, "agent": False, "mcp": [], "writes": m.writes,
+                "name": m.name, "title": m.title, "summary": m.summary,
+                "agent": False, "mcp": [], "writes": m.writes,
                 "description": m.description, "args": []}
-        row["mcp"].append({"name": m.name, "description": m.description, "args": [
+        row["mcp"].append({"name": m.name, "title": m.title,
+                           "description": m.description, "args": [
             {"name": n, "type": p["annotation"], "required": p["required"],
              "description": ""} for n, p in m.params.items()]})
         row["writes"] = row["writes"] or m.writes

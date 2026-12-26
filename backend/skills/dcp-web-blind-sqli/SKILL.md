@@ -1,13 +1,15 @@
 ---
-name: "Blind SQL Injection — Manual WAF Bypass"
-description: "Blind SQL injection under hostile WAF — manual bypass playbook for when sqlmap fails because common tokens (SUBSTRING, IF, AND, WHERE, single quotes) are filtered. Covers token-fingerprinting probe loops, arithmetic-multiplication boolean evaluation, hex-encoded literals, and exponential-probe binary search. Loaded on top of sqli.md when the binary oracle exists but tampers can't pass the WAF."
+name: Blind SQL injection behind a WAF
+description: Extracts data by hand when a filter blocks common SQL words and sqlmap fails. Use only after a stable true/false difference is confirmed.
+category: Web
+keywords: [SQLi, SUBSTRING, WAF bypass]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Blind SQL Injection — Manual WAF Bypass
+# Blind SQL injection behind a WAF
 
 Companion to `sqli.md`. **Load this only after** you have:
 

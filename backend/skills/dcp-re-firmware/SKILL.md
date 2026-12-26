@@ -1,13 +1,15 @@
 ---
-name: "Firmware Extraction Playbook"
-description: "Router / IoT firmware extraction pipeline — unpack nested filesystems, locate web server, identify backdoor credentials."
+name: Router firmware web review
+description: Unpacks router firmware and audits its web server and CGI programs for credentials and auth flaws. Use when a router or IoT image is in scope.
+category: Reverse engineering
+keywords: [extraction, backdoor]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Firmware Extraction Playbook
+# Router firmware web review
 
 ## 1. Extract
 ```bash

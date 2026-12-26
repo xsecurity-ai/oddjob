@@ -1,13 +1,15 @@
 ---
-name: "Dark Caracal — Adversary Emulation Profile"
-description: "Adversary-emulation profile for Dark Caracal (G0070), a Lebanese state-linked cyber-espionage and surveillance actor attributed to the General Directorate of General Security (GDGS), operating since at least 2012."
+name: Dark Caracal profile
+description: "ATT&CK techniques, mobile spyware and detections for a surveillance actor linked to Lebanese intelligence. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [G0070, GDGS, Lebanon, Pallas, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Dark Caracal — Adversary Emulation Profile
+# Dark Caracal profile
 
 Dark Caracal (MITRE ATT&CK **G0070**) is a cyber-espionage and surveillance group attributed to Lebanon's **General Directorate of General Security (GDGS)**, operating since at least 2012. The group is best characterized by its **mobile-first surveillance** approach — deploying trojanized Android messaging apps (Pallas) to harvest SMS, call logs, contacts, photos, and real-time audio/video — combined with cross-platform desktop RATs (Bandook, CrossRAT) and the commercial spyware FinFisher. Dark Caracal relies on relatively simple social engineering — phishing via Facebook and WhatsApp, watering holes, and trojanized applications masquerading as popular software — rather than advanced zero-day exploitation. Despite this simplicity, the group has compromised thousands of victims across 20+ countries, exfiltrating hundreds of thousands of files and text messages. Evidence suggests the group may also operate as a **cyber-mercenary / hack-for-hire** entity, conducting campaigns on behalf of other governments (notably Kazakhstan in Operation Manul).
 
