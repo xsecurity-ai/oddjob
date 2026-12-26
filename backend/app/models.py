@@ -392,13 +392,13 @@ class Project(Base, TimestampMixin):
     #: and deliberately not part of `kitchen_sink`.
     agentic_testing: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
-    #: Approve what those sessions would otherwise hold for a person. It
-    #: widens nothing: scope, the rules of engagement, deny rules and
-    #: budgets apply as before. A separate decision from the one above.
     #: "Scan repositories": every pull is followed by the scanners, and
     #: repositories are pulled again on a schedule (repos/service.py).
     auto_repo_scan: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"))
+    #: Approve what those sessions would otherwise hold for a person. It
+    #: widens nothing: scope, the rules of engagement, deny rules and
+    #: budgets apply as before. A separate decision from the one above.
     agentic_auto_approve: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
     #: Who switched each on. Sessions act with the first one's rights, and
