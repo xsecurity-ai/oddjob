@@ -4,8 +4,6 @@ description: "Assess whether a local file inclusion can be taken to code executi
 triggers:
   - fingerprint:php
 roe_tier: active
-ghost_tasks:
-  - replay
 version: "1.0.0"
 ---
 

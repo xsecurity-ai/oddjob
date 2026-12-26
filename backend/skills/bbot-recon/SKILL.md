@@ -8,7 +8,6 @@ roe_tier: recon
 ghost_tasks:
   - amass
   - dnsx
-  - reverse_ip
   - httpx
 version: "1.0.0"
 ---

@@ -7,7 +7,6 @@ triggers:
   - fingerprint:graphql
 roe_tier: active
 ghost_tasks:
-  - replay
   - httpx
 version: "1.0.0"
 ---

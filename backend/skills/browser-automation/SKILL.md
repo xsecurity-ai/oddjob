@@ -6,8 +6,6 @@ triggers:
   - fingerprint:angular
   - fingerprint:vue
 roe_tier: active
-ghost_tasks:
-  - screenshot
 version: "1.0.0"
 ---
 

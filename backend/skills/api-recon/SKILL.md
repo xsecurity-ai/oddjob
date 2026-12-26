@@ -9,7 +9,6 @@ roe_tier: active
 ghost_tasks:
   - httpx
   - katana
-  - gobuster
 version: "1.0.0"
 ---
 

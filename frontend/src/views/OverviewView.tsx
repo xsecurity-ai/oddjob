@@ -111,7 +111,9 @@ export function OverviewView({ project }: { project: string | null }) {
           .map((p) => [p.country ?? '—', p.count, p.hosts.join(', ')])} /> },
     { key: 'ghosts', title: 'Ghosts', value: `${online}/${d.ghosts.length}`, sub: 'online',
       body: <Grid empty="No ghosts enrolled." head={['Name', 'State', 'Country']}
-        rows={d.ghosts.map((g) => [g.name, g.online ? 'online' : 'offline', g.country ?? '—'])} /> },
+        rows={d.ghosts.map((g) => [g.name,
+          g.online ? (g.busy ? 'online, working' : 'online, idle') : 'offline',
+          g.country ?? '—'])} /> },
     { key: 'usage', title: 'LLM tokens (30 days)', value: short(tokens),
       sub: `${d.usage.reduce((n, u) => n + u.calls, 0)} calls`,
       body: <TokenSeries project={project} /> },

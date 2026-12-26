@@ -2,8 +2,6 @@
 name: "Unicode look-alike testing"
 description: "Test how input checks, proxies and backends normalise look-alike and compatibility characters."
 roe_tier: active
-ghost_tasks:
-  - replay
 version: "1.0.0"
 ---
 
