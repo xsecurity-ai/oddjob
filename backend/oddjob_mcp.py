@@ -525,19 +525,22 @@ async def update_software_intel(software_id: int, revision: int,
 # ===================================================================== pocs
 @tool(agent_equivalent="list_pocs")
 async def list_pocs(project: str | None = None, host: str | None = None,
-                    status: str | None = None, limit: int = 200) -> Any:
+                    status: str | None = None, limit: int = 200, offset: int = 0) -> Any:
     """Proof-of-concept records: what was actually demonstrated.
 
     A finding says a thing is wrong; a PoC says somebody showed it.
     `status` is confirmed or unconfirmed, and the difference is the
     whole point -- an unconfirmed PoC is a script that has not yet
     proved anything.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/pocs",
                             params={"project": project, "host": host,
-                                    "status": status, "limit": limit}),
+                                    "status": status, "limit": limit,
+                                    "offset": max(0, offset)}),
                  ("host", "title", "status", "exit_code", "path", "notes"),
-                 limit)
+                 limit, max(0, offset))
 
 
 @tool(writes=True, agent_equivalent=None)
@@ -930,18 +933,21 @@ async def reports_guide() -> Any:
 
 # ================================================================== activity
 @tool(agent_equivalent="list_actions")
-async def list_actions(project: str | None = None, limit: int = 100) -> Any:
+async def list_actions(project: str | None = None, limit: int = 100, offset: int = 0) -> Any:
     """What has been DONE on an engagement, newest first.
 
     The audit trail as the UI shows it: who ran what, against which
     host, and when. Distinct from the findings -- this is the record
     of the work, not of its results, and it is how you answer "has
     anybody looked at this yet".
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/actions",
-                            params={"project": project, "limit": limit}),
+                            params={"project": project, "limit": limit,
+                                    "offset": max(0, offset)}),
                  ("at", "actor", "action", "project_code", "host", "detail"),
-                 limit)
+                 limit, max(0, offset))
 
 
 #: One reason for all four SOCKS tools, because it is one decision.
@@ -1181,21 +1187,28 @@ def _failed(x: Any) -> bool:
     return isinstance(x, dict) and "error" in x
 
 
-def _rows(page: Any, fields: tuple[str, ...], limit: int) -> Any:
+def _rows(page: Any, fields: tuple[str, ...], limit: int, offset: int = 0) -> Any:
     """Trim a paginated response to the fields that matter.
 
     A raw dump of 1,600 targets with every column is tens of thousands of
     tokens and mostly nulls; the model asked for an inventory, not a database
-    export. `total` is always reported so truncation is never silent.
+    export. `total` is always reported so truncation is never silent, and
+    `next_offset` is what to pass as `offset` for the rows after these.
     """
     if _failed(page):
         return page
     items = page.get("items", [])
+    keep = items[:max(0, limit)]
+    total = page.get("total", len(items))
+    end = offset + len(keep)
+    more = len(items) > len(keep) or end < total
     return {
-        "total": page.get("total", len(items)),
-        "returned": min(len(items), limit),
-        "truncated": len(items) > limit,
-        "items": [{k: r.get(k) for k in fields} for r in items[:limit]],
+        "total": total,
+        "returned": len(keep),
+        "truncated": more,
+        "has_more": more,
+        "next_offset": end if more and keep else None,
+        "items": [{k: r.get(k) for k in fields} for r in keep],
     }
 
 
@@ -1373,7 +1386,7 @@ async def scope_violations(project: str) -> Any:
 async def list_targets(project: str | None = None, search: str | None = None,
                        hacked: bool | None = None, alive: bool | None = None,
                        color: str | None = None,
-                       limit: int = 100) -> Any:
+                       limit: int = 100, offset: int = 0) -> Any:
     """Targets, newest counts included. `search` matches any column.
 
     `color` is the operator's workflow state on the target -- a key from
@@ -1382,13 +1395,15 @@ async def list_targets(project: str | None = None, search: str | None = None,
     targets carrying that color (e.g. every target currently being worked),
     and it rides back on each row. What a color MEANS is the project's own
     legend; set it with set_target_flags(color=...).
+
+    When `has_more`, call again with `offset=next_offset`.
     """
-    params = {"limit": 10000, "project": project, "q": search,
+    params = {"limit": 10000, "offset": max(0, offset), "project": project, "q": search,
               "hacked": hacked, "alive": alive, "color": color}
     return _rows(await _req("GET", "/api/targets", params=params),
                  ("host", "ip_address", "project_code", "alive", "hacked",
                   "color", "total_vulns", "total_criticals", "total_highs",
-                  "total_pocs", "total_ports"), limit)
+                  "total_pocs", "total_ports"), limit, max(0, offset))
 
 
 @tool(agent_equivalent="get_host")
@@ -1955,7 +1970,7 @@ async def record_fact(subject: str, body: str, kind: str = "fact",
 # --------------------------------------------------------- ports and services
 @tool(agent_equivalent="list_ports")
 async def list_ports(project: str | None = None, host: str | None = None,
-                     search: str | None = None, limit: int = 200) -> Any:
+                     search: str | None = None, limit: int = 200, offset: int = 0) -> Any:
     """Open ports only — the state is pinned server-side, not passed in.
 
     Oddjob records ONLY open ports, deliberately: one `-sU` sweep
@@ -1964,22 +1979,28 @@ async def list_ports(project: str | None = None, host: str | None = None,
     absent port here means "not recorded open", which covers both
     "closed" and "never scanned" — use list_services with a state
     filter, or the host's timeline, to tell those two apart.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/ports",
-                            params={"limit": 20000, "project": project,
+                            params={"limit": 20000, "offset": max(0, offset), "project": project,
                                     "host": host, "q": search}),
-                 ("host", "port", "protocol", "banner", "project_code"), limit)
+                 ("host", "port", "protocol", "banner", "project_code"), limit,
+                 max(0, offset))
 
 
 @tool(agent_equivalent="list_services")
 async def list_services(project: str | None = None, host: str | None = None,
-                        search: str | None = None, limit: int = 200) -> Any:
-    """Services in any state (open, closed, filtered)."""
+                        search: str | None = None, limit: int = 200, offset: int = 0) -> Any:
+    """Services in any state (open, closed, filtered).
+
+    When `has_more`, call again with `offset=next_offset`.
+    """
     return _rows(await _req("GET", "/api/services",
-                            params={"limit": 20000, "project": project,
+                            params={"limit": 20000, "offset": max(0, offset), "project": project,
                                     "host": host, "q": search}),
                  ("host", "name", "port", "protocol", "state", "banner",
-                  "project_code"), limit)
+                  "project_code"), limit, max(0, offset))
 
 
 @tool(agent_equivalent="port_summary")
@@ -2048,7 +2069,7 @@ async def list_vulns(project: str | None = None, host: str | None = None,
                      severity: str | None = None, search: str | None = None,
                      triage: str | None = None, title: str | None = None,
                      secret_validation: str | None = None,
-                     limit: int = 100) -> Any:
+                     limit: int = 100, offset: int = 0) -> Any:
     """Vulnerabilities, one row per (finding, host), without the evidence.
 
     `severity` is critical|high|medium|low|info. `triage` is
@@ -2062,16 +2083,18 @@ async def list_vulns(project: str | None = None, host: str | None = None,
     Each row carries its `id`. Read why the scanner fired with
     get_vuln(id), then record a verdict with triage_vulns or move the
     severity with set_vuln_severity.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     filters = (json.dumps([{"field": "triage", "op": "equals", "value": triage}])
                if triage else None)
     return _rows(await _req("GET", "/api/vulns",
-                            params={"limit": 20000, "project": project,
+                            params={"limit": 20000, "offset": max(0, offset), "project": project,
                                     "host": host, "severity": severity,
                                     "title": title, "q": search,
                                     "secret_validation": secret_validation,
                                     "filters": filters}),
-                 _VULN_ROW, limit)
+                 _VULN_ROW, limit, max(0, offset))
 
 
 @tool(agent_equivalent="validate_finding_secret", writes=True)
@@ -2424,7 +2447,7 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
                              search: str | None = None,
                              status_code: int | None = None,
                              login: bool | None = None,
-                             limit: int = 100) -> Any:
+                             limit: int = 100, offset: int = 0) -> Any:
     """URLs found on http(s) services.
 
     One row is one CAPTURED EXCHANGE, not one URL: the same endpoint
@@ -2438,16 +2461,18 @@ async def list_web_addresses(project: str | None = None, host: str | None = None
 
     `id` is the exchange's own id: what get_web_packet reads and what
     replay_request takes as `web_id`.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/web",
-                            params={"limit": 10000, "project": project,
+                            params={"limit": 10000, "offset": max(0, offset), "project": project,
                                     "host": host, "q": search,
                                     "status_code": status_code,
                                     "login": login}),
                  ("id", "host", "url", "method", "status_code", "title",
                   "webserver", "content_type", "has_login", "sources",
                   "project_code"),
-                 limit)
+                 limit, max(0, offset))
 
 
 @tool(agent_equivalent="list_web_urls")
@@ -2457,7 +2482,7 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
                         param: str | None = None,
                         login: bool | None = None,
                         compact: bool = False,
-                        limit: int = 100) -> Any:
+                        limit: int = 100, offset: int = 0) -> Any:
     """The same web addresses, collapsed to one row per URL.
 
     `hits` is how many exchanges were captured against it, and `methods`
@@ -2482,16 +2507,18 @@ async def list_web_urls(project: str | None = None, host: str | None = None,
     which keeps a few hundred rows inside the output limit.
 
     Example: list_web_urls("ACME", host="app.acme.example", has_params=True)
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     fields = (("id", "host", "url", "methods", "statuses") if compact else
               ("id", "host", "url", "hits", "methods", "statuses", "title",
                "webserver", "has_login", "project_code"))
     return _rows(await _req("GET", "/api/web/grouped",
-                            params={"limit": 2000, "project": project,
+                            params={"limit": 2000, "offset": max(0, offset), "project": project,
                                     "host": host, "q": search,
                                     "has_params": has_params,
                                     "param": param, "login": login}),
-                 fields, limit)
+                 fields, limit, max(0, offset))
 
 
 @tool(writes=True, agent_equivalent="mark_login_page")
@@ -2512,7 +2539,7 @@ async def mark_login_page(project: str, url: str, is_login: bool = True) -> Any:
 
 @tool(agent_equivalent="list_credentials")
 async def list_credentials(project: str | None = None, search: str | None = None,
-                           limit: int = 100) -> Any:
+                           limit: int = 100, offset: int = 0) -> Any:
     """Captured credentials — usernames and metadata only.
 
     THE SECRET IS NOT RETURNED, and that is a decision taken here rather
@@ -2526,9 +2553,12 @@ async def list_credentials(project: str | None = None, search: str | None = None
 
     `secret_captured` tells you whether there is one to go and look at,
     which is all the reasoning needs.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     page = await _req("GET", "/api/credentials",
-                      params={"limit": 5000, "project": project, "q": search})
+                      params={"limit": 5000, "offset": max(0, offset),
+                              "project": project, "q": search})
     if _failed(page):
         return page
     items = page.get("items", [])
@@ -2536,7 +2566,9 @@ async def list_credentials(project: str | None = None, search: str | None = None
     return {
         "total": page.get("total", len(items)),
         "returned": len(keep),
-        "truncated": len(items) > limit,
+        "truncated": max(0, offset) + len(keep) < page.get("total", len(items)),
+        "next_offset": (max(0, offset) + len(keep) if keep and
+                        max(0, offset) + len(keep) < page.get("total", len(items)) else None),
         "items": [{"host": c.get("host"), "username": c.get("username"),
                    "kind": c.get("kind"), "service": c.get("service"),
                    "port": c.get("port"), "validated": c.get("validated"),
@@ -2635,35 +2667,47 @@ async def import_nmap(project: str, xml: str) -> Any:
 # ------------------------------------------------------------------ timeline
 @tool(agent_equivalent="host_timeline")
 async def target_timeline(project: str, host: str, kind: str | None = None,
-                          limit: int = 100) -> Any:
+                          limit: int = 100, offset: int = 0) -> Any:
     """What was found and done to one target, newest first.
 
     `kind` filters to one of: discovered, note, scan, service, vuln, poc,
     credential, change, status, logbook.
+
+    When `has_more`, call again with `offset=next_offset`.
     """
     page = await _req("GET", f"/api/targets/{project}/{host}/timeline",
-                      params={"kind": kind, "limit": limit})
-    return _rows(page, ("at", "kind", "summary", "actor", "source", "detail"), limit)
+                      params={"kind": kind, "limit": min(limit, 1000),
+                              "offset": max(0, offset)})
+    return _rows(page, ("at", "kind", "summary", "actor", "source", "detail"), limit,
+                 max(0, offset))
 
 
 @tool(agent_equivalent="project_timeline")
 async def project_timeline(project: str, kinds: str | None = None, q: str | None = None,
-                           limit: int = 100) -> Any:
+                           limit: int = 100, offset: int = 0,
+                           since: str | None = None, until: str | None = None) -> Any:
     """Everything that happened on the engagement, newest first, in UTC.
 
     `kinds` (comma-separated) narrows to: scan, finding, host, credential,
     proof, shell, report, event. `q` searches titles, details and hosts.
     Each row's `ref` is what it is about: a scan's task id (see
     ghost_task_status), a finding's vuln id, a host name, a PoC id.
+
+    `since` (inclusive) and `until` (exclusive) are ISO 8601 with a
+    timezone; fix `until` while paging so new events do not shift pages.
+    When `has_more`, call again with `offset=next_offset`.
     """
-    params: dict[str, Any] = {"project": project, "limit": limit}
+    params: dict[str, Any] = {"project": project, "limit": min(limit, 1000),
+                              "offset": max(0, offset), "since": since,
+                              "until": until}
     ks = [k.strip() for k in (kinds or "").split(",") if k.strip()]
     if ks:
         params["filters"] = json.dumps([{"field": "kind", "op": "isAnyOf", "value": ks}])
     if q:
         params["q"] = q
     page = await _req("GET", "/api/timeline", params=params)
-    return _rows(page, ("at", "kind", "title", "host", "status", "ref", "detail"), limit)
+    return _rows(page, ("at", "kind", "title", "host", "status", "ref", "detail"), limit,
+                 max(0, offset))
 
 
 @tool(agent_equivalent="add_note", writes=True)
@@ -2718,7 +2762,8 @@ _LOGBOOK_ROW = ("id", "host", "outcome", "action", "technique", "created_at",
 @tool(agent_equivalent="list_logbook")
 async def list_logbook(project: str, host: str | None = None, outcome: str | None = None,
                        technique: str | None = None, q: str | None = None,
-                       limit: int = 50) -> Any:
+                       limit: int = 50, offset: int = 0,
+                       since: str | None = None, until: str | None = None) -> Any:
     """The log book: what has been TRIED and how it went, newest first.
 
     One host, or the whole engagement with `host` omitted. `outcome` takes
@@ -2726,15 +2771,20 @@ async def list_logbook(project: str, host: str | None = None, outcome: str | Non
     searches action, detail, technique and tags. Read it before proposing
     an attack -- a failed attempt is as valuable as a success, it tells
     you not to repeat it. Details are cut to 400 characters here.
+
+    `since` (inclusive) and `until` (exclusive) are ISO 8601 with a
+    timezone; fix `until` while paging so new entries do not shift pages.
+    When `has_more`, call again with `offset=next_offset`.
     """
     lim = max(1, min(int(limit or 50), 500))
-    params = {"outcome": outcome, "technique": technique, "q": q, "limit": lim}
+    params = {"outcome": outcome, "technique": technique, "q": q, "limit": lim,
+              "offset": max(0, offset), "since": since, "until": until}
     if host:
         page = await _req("GET", f"/api/targets/{project}/{quote(host, safe='')}/logbook",
                           params=params)
     else:
         page = await _req("GET", "/api/logbook", params={"project": project, **params})
-    out = _rows(page, _LOGBOOK_ROW, lim)
+    out = _rows(page, _LOGBOOK_ROW, lim, max(0, offset))
     if not _failed(out):
         for r in out["items"]:
             if r.get("detail") and len(r["detail"]) > 400:
@@ -3172,22 +3222,64 @@ async def ghost_queue(project: str, limit: int = 100, offset: int = 0) -> Any:
 
 
 @tool(agent_equivalent="list_ghost_tasks")
-async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0) -> Any:
-    """Ghost tasks across the whole engagement, newest first.
+async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
+                           cursor: str | None = None, since: str | None = None,
+                           until: str | None = None, time_field: str = "created",
+                           state: str | None = None, status: str | None = None,
+                           kind: str | None = None, agent_id: int | None = None,
+                           order: str | None = None) -> Any:
+    """Ghost tasks across the whole engagement, newest first, one page at a time.
 
-    Includes pooled tasks no ghost ever took. `state` is the readable
-    form — awaiting, in progress, complete, failed — and `raw_status` is
-    the stored one. `notes` carries why a task failed or why it went back
-    in the queue, which is the field worth reading first. `offset` skips the
-    newest rows; `total` counts from there, at most 5,000.
+    PAGING: the answer carries `total` (every task matching the filters),
+    `has_more` and `next_cursor`. While `has_more` is true, call again with
+    the same filters and `cursor=next_cursor`; stop when it is null. Every
+    task is reachable this way, and tasks queued meanwhile neither shift nor
+    repeat a page. `limit` is at most 5,000 a page. For counts alone use
+    ghost_task_summary. Do not report a page as the whole window.
+
+    FILTERS: `since` (inclusive) and `until` (exclusive) are ISO 8601 with a
+    timezone, e.g. 2026-01-02T00:00:00Z, applied to `time_field`: created
+    (default), started or finished; a task that never started or finished is
+    outside a window on that time. `state` is awaiting | in progress |
+    cancelling | complete | failed | cancelled; `status` is the stored word;
+    `kind` is a task kind; `agent_id` is one ghost. `order` is desc or asc.
+
+    Includes pooled tasks no ghost ever took. `notes` carries why a task
+    failed or went back in the queue, the field worth reading first.
+    `offset` skips rows; prefer `cursor`.
     """
-    return _bare(await _req("GET", "/api/ghosts/tasks",
-                            params={"project": project, "limit": 5000,
-                                    "offset": max(0, int(offset))}),
-                 ("id", "kind", "subject", "state", "raw_status", "priority",
-                  "queue_rank", "agent_id",
-                  "agent_name", "attempts", "created_at", "started_at",
-                  "finished_at", "notes", "requested_by", "sensitive"), limit)
+    page = await _req("GET", "/api/ghosts/tasks/page", params={
+        "project": project, "limit": max(1, min(int(limit), 5000)),
+        "offset": max(0, int(offset)), "cursor": cursor, "since": since,
+        "until": until, "time_field": time_field, "state": state,
+        "status": status, "kind": kind, "agent_id": agent_id, "order": order})
+    if _failed(page):
+        return page
+    fields = ("id", "kind", "subject", "state", "raw_status", "priority",
+              "queue_rank", "agent_id", "agent_name", "attempts", "created_at",
+              "started_at", "finished_at", "notes", "requested_by", "sensitive")
+    keep = page["items"] if limit > 0 else []
+    return {"total": page["total"], "returned": len(keep),
+            "truncated": page["has_more"], "has_more": page["has_more"],
+            "next_cursor": page["next_cursor"],
+            "items": [{k: r.get(k) for k in fields} for r in keep]}
+
+
+@tool(agent_equivalent="ghost_task_summary")
+async def ghost_task_summary(project: str, since: str | None = None,
+                             until: str | None = None, time_field: str = "created",
+                             kind: str | None = None,
+                             agent_id: int | None = None) -> Any:
+    """Task counts: total and by state, stored status and kind.
+
+    Counted by the database over every matching task, so it is the way to
+    report on a window without paging it. `since` (inclusive) and `until`
+    (exclusive) are ISO 8601 with a timezone, applied to `time_field`:
+    created (default), started or finished.
+    """
+    return await _req("GET", "/api/ghosts/tasks/summary", params={
+        "project": project, "since": since, "until": until,
+        "time_field": time_field, "kind": kind, "agent_id": agent_id})
 
 
 @tool(agent_equivalent="ghost_task_status")
@@ -3205,15 +3297,15 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
     not have, and strict mode held the whole import rather than creating
     them. Nothing is imported until you answer — see import_ghost_task.
     """
-    rows = await _req("GET", "/api/ghosts/tasks",
-                      params={"project": project, "limit": 5000})
-    if _failed(rows):
-        return rows
-    row = next((t for t in rows if t.get("id") == int(task_id)), None)
+    page = await _req("GET", "/api/ghosts/tasks/page",
+                      params={"project": project, "task_id": int(task_id)})
+    if _failed(page):
+        return page
+    row = next(iter(page["items"]), None)
     if row is None:
         return {"error": f"no task {task_id} on {project}",
-                "note": "the engagement-wide list was searched; a task from "
-                        "another project is not visible here even if it exists"}
+                "note": "a task from another project is not visible here even "
+                        "if it exists"}
     out = {k: row.get(k) for k in ("id", "kind", "subject", "state", "raw_status",
                                    "agent_id", "agent_name", "attempts",
                                    "created_at", "started_at", "finished_at",
@@ -3224,7 +3316,7 @@ async def ghost_task_status(project: str, task_id: int) -> Any:
                        "record and no import result yet")
         return out
     full = await _req("GET", f"/api/ghosts/{row['agent_id']}/tasks",
-                      params={"project": project, "limit": 500})
+                      params={"project": project, "task_id": int(task_id)})
     if _failed(full):
         out["detail_available"] = False
         out["detail_error"] = full

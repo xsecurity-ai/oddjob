@@ -23,6 +23,7 @@ path that drifts.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import ipaddress
 import json
@@ -44,6 +45,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -122,6 +124,7 @@ from ..models import (
     Vuln,
     WebAsset,
 )
+from ..query import parse_when
 from ..scopegate import as_host, check_task_targets, index_for, refuse, task_hosts
 from ..security import (
     effective_role,
@@ -4713,24 +4716,60 @@ def _in_state(state: str):
     return AgentTask.status.in_(raw)
 
 
-@router.get("/tasks", response_model=list[TaskRow])
-async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
-                             offset: Annotated[int, Query(ge=0)] = 0,
-                             state: Annotated[str | None, Query(
-                                 description="only tasks in this state")] = None,
-                             per_state: Annotated[int | None, Query(ge=1, le=1000,
-                                 description="the newest this many of EACH state, so a "
-                                             "long queue does not hide what finished")] = None,
-                             pr: Project = Depends(require_project("readonly")),
-                             _: User = Depends(get_current_user),
-                             session: AsyncSession = Depends(get_session)):
-    """Every task on this engagement, newest first.
+#: What `since`/`until` may be measured on.
+_TASK_TIMES = {"created": AgentTask.created_at, "started": AgentTask.started_at,
+               "finished": AgentTask.finished_at}
+TaskTimeField = Literal["created", "started", "finished"]
+TaskOrder = Literal["asc", "desc"]
 
-    The per-agent list answers "what has this scanner done"; this
-    answers "what is happening on this engagement", which is the
-    question with a queue in it. Includes tasks no agent ever took,
-    which the per-agent view by definition cannot.
-    """
+
+def _task_filters(pr: Project, *, state: str | None = None,
+                  status: str | None = None, kind: str | None = None,
+                  agent_id: int | None = None, task_id: int | None = None,
+                  since: str | None = None, until: str | None = None,
+                  time_field: str = "created") -> list:
+    """The WHERE every task list and count shares, so they cannot disagree.
+    `since` is inclusive and `until` exclusive; a task with no `time_field`
+    time (never started, not finished) is outside any window on it."""
+    column = _TASK_TIMES.get(time_field)
+    if column is None:
+        raise HTTPException(422, "time_field is created, started or finished")
+    where = [AgentTask.project_id == pr.id]
+    if state is not None:
+        where.append(_in_state(state))
+    if status is not None:
+        where.append(AgentTask.status == status)
+    if kind is not None:
+        where.append(AgentTask.kind == kind)
+    if agent_id is not None:
+        where.append(AgentTask.agent_id == agent_id)
+    if task_id is not None:
+        where.append(AgentTask.id == task_id)
+    start, end = parse_when("since", since), parse_when("until", until)
+    if start is not None:
+        where.append(column >= start)
+    if end is not None:
+        where.append(column < end)
+    return where
+
+
+def _cursor(order: str, task_id: int) -> str:
+    return base64.urlsafe_b64encode(f"t1:{order}:{task_id}".encode()).decode().rstrip("=")
+
+
+def _read_cursor(cursor: str) -> tuple[str, int]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        version, order, task_id = raw.split(":")
+        if version != "t1" or order not in ("asc", "desc"):
+            raise ValueError(raw)
+        return order, int(task_id)
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(422, "not a task cursor; pass next_cursor back unchanged") \
+            from None
+
+
+async def _settle_cancels(session: AsyncSession, pr: Project) -> None:
     # Cancels past their grace are settled here as well as on a beat:
     # a project whose every ghost is offline has nothing beating to do
     # it, and "cancelling..." for ever is the one answer that is wrong.
@@ -4742,6 +4781,24 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
                 AgentTask.status.in_(_IN_FLIGHT),
                 AgentTask.cancel_requested_at.is_not(None)))).scalars().all()):
         await session.commit()
+
+
+async def _task_slice(session: AsyncSession, where: list, *, limit: int,
+                      offset: int = 0, cursor: str | None = None,
+                      order: str | None = None) -> tuple[list, str | None]:
+    """One page of (task, has_output), and the cursor for the next, or None.
+
+    Keyset on the id: unique, assigned in creation order and never changed,
+    so a page boundary cannot fall inside a tie, and a task queued while a
+    client is paging newest-first sorts before the first page instead of
+    shifting every later one."""
+    if cursor:
+        was, last = _read_cursor(cursor)
+        if order is not None and order != was:
+            raise HTTPException(422, f"this cursor was issued for order={was}")
+        order = was
+        where = [*where, AgentTask.id < last if was == "desc" else AgentTask.id > last]
+    order = order or "desc"
     # The table lists hundreds of done tasks, and `output`/`stderr` can
     # be megabytes each (nmap XML, crawl bodies). None of them are on
     # TaskRow -- it carries a `has_output` flag, not the text -- but a
@@ -4755,22 +4812,18 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
              defer(AgentTask.summary), defer(AgentTask.import_result))
     has_out = (func.octet_length(
         func.coalesce(AgentTask.output, "")) > 0).label("has_output")
-    wanted = select(AgentTask, has_out).where(AgentTask.project_id == pr.id)
-    if state is not None:
-        wanted = wanted.where(_in_state(state))
-    elif per_state is not None:
-        ids: list[int] = []
-        # The states a reader sees, so two stored ones that read the same share a
-        # quota and "cancelling" gets its own.
-        for shown in {*_STATE.values(), "cancelling"}:
-            ids += (await session.execute(select(AgentTask.id).where(
-                AgentTask.project_id == pr.id, _in_state(shown))
-                .order_by(AgentTask.id.desc()).limit(per_state))).scalars().all()
-        wanted = wanted.where(AgentTask.id.in_(ids))
-        limit = len(ids)
     rows = (await session.execute(
-        wanted.options(*heavy)
-        .order_by(AgentTask.id.desc()).offset(offset).limit(limit))).all()
+        select(AgentTask, has_out).where(*where).options(*heavy)
+        .order_by(AgentTask.id.desc() if order == "desc" else AgentTask.id.asc())
+        # One past the page says whether there is another.
+        .offset(offset).limit(limit + 1))).all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return rows, _cursor(order, rows[-1][0].id) if more else None
+
+
+async def _task_rows(session: AsyncSession, user: User, pr: Project,
+                     rows: list) -> list[TaskRow]:
     names = {a.id: a.name for a in (await session.execute(
         select(Agent).where(Agent.project_id == pr.id))).scalars()}
     who = {u.id: u.username for u in (await session.execute(
@@ -4780,9 +4833,12 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
     # Where each waiting task sits, from the dispatcher's own ordering.
     # Over the whole queue, not just the rows on this page: "top of its
     # band" is a fact about tasks this page may not include.
+    # Skipped when nothing on this page is waiting: a client walking a long
+    # history page by page should not rank the whole queue for each.
     place = {o[0]: (*o[1:], n) for n, o in enumerate(
-        await taskqueue.queue_order(session, pr.id), 1)}
-    operator = await _operator(session, _, pr)
+        await taskqueue.queue_order(session, pr.id), 1)} \
+        if any(t.status == "queued" for t, _ in rows) else {}
+    operator = await _operator(session, user, pr)
     out = []
     for t, has_output in rows:
         args = json.loads(t.args) if t.args else {}
@@ -4806,6 +4862,156 @@ async def list_project_tasks(limit: int = Query(500, ge=1, le=5000),
             has_output=has_output,
             import_as=t.import_as), operator))
     return out
+
+
+class TaskPage(BaseModel):
+    """A page of the engagement's tasks that says whether it is all of them."""
+    items: list[TaskRow]
+    #: Every task matching the filters, not only those from this page on.
+    total: int
+    has_more: bool
+    #: Pass back as `cursor`, with the same filters. None on the last page.
+    next_cursor: str | None = None
+
+
+async def task_page(session: AsyncSession, user: User, pr: Project, *,
+                    limit: int = 500, offset: int = 0, cursor: str | None = None,
+                    order: str | None = None, **filters) -> TaskPage:
+    await _settle_cancels(session, pr)
+    where = _task_filters(pr, **filters)
+    total = (await session.execute(
+        select(func.count()).select_from(AgentTask).where(*where))).scalar_one()
+    rows, next_cursor = await _task_slice(
+        session, where, limit=limit, offset=offset, cursor=cursor, order=order)
+    return TaskPage(items=await _task_rows(session, user, pr, rows), total=total,
+                    has_more=next_cursor is not None, next_cursor=next_cursor)
+
+
+@router.get("/tasks", response_model=list[TaskRow])
+async def list_project_tasks(
+        response: Response,
+        limit: int = Query(500, ge=1, le=5000),
+        offset: Annotated[int, Query(ge=0)] = 0,
+        state: Annotated[str | None, Query(
+            description="only tasks in this state")] = None,
+        per_state: Annotated[int | None, Query(ge=1, le=1000,
+            description="the newest this many of EACH state, so a "
+                        "long queue does not hide what finished")] = None,
+        cursor: str | None = None,
+        order: TaskOrder | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Every task on this engagement, newest first.
+
+    The per-agent list answers "what has this scanner done"; this
+    answers "what is happening on this engagement", which is the
+    question with a queue in it. Includes tasks no agent ever took,
+    which the per-agent view by definition cannot.
+
+    The body is a bare list; `X-Has-More` says whether it was cut short and
+    `X-Next-Cursor` continues it. `/tasks/page` says the same in the body.
+    `since` (inclusive) and `until` (exclusive) apply to `time_field`.
+    """
+    await _settle_cancels(session, pr)
+    where = _task_filters(pr, state=state, status=status, kind=kind, agent_id=agent_id,
+                          since=since, until=until, time_field=time_field)
+    if state is None and per_state is not None:
+        if cursor:
+            raise HTTPException(422, "cursor cannot be combined with per_state")
+        ids: list[int] = []
+        more = False
+        # The states a reader sees, so two stored ones that read the same share a
+        # quota and "cancelling" gets its own.
+        for shown in {*_STATE.values(), "cancelling"}:
+            found = (await session.execute(select(AgentTask.id).where(
+                *where, _in_state(shown))
+                .order_by(AgentTask.id.desc()).limit(per_state + 1))).scalars().all()
+            more = more or len(found) > per_state
+            ids += found[:per_state]
+        where = [AgentTask.id.in_(ids)]
+        rows, _ = await _task_slice(session, where, limit=len(ids), offset=offset,
+                                    order=order)
+        next_cursor = None
+    else:
+        rows, next_cursor = await _task_slice(
+            session, where, limit=limit, offset=offset, cursor=cursor, order=order)
+        more = next_cursor is not None
+    response.headers["X-Has-More"] = "true" if more else "false"
+    if next_cursor:
+        response.headers["X-Next-Cursor"] = next_cursor
+    return await _task_rows(session, user, pr, rows)
+
+
+# Declared before `/tasks/{task_id}`, which would otherwise take "page".
+@router.get("/tasks/page", response_model=TaskPage)
+async def page_project_tasks(
+        limit: int = Query(500, ge=1, le=5000),
+        offset: Annotated[int, Query(ge=0)] = 0,
+        cursor: str | None = None,
+        order: TaskOrder | None = None,
+        state: str | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        task_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """The task list with `total`, `has_more` and `next_cursor`."""
+    return await task_page(
+        session, user, pr, limit=limit, offset=offset, cursor=cursor, order=order,
+        state=state, status=status, kind=kind, agent_id=agent_id, task_id=task_id,
+        since=since, until=until, time_field=time_field)
+
+
+async def task_summary(session: AsyncSession, pr: Project, **filters) -> dict:
+    """Counts by state, stored status and kind, all computed in SQL."""
+    where = _task_filters(pr, **filters)
+    stopping = AgentTask.cancel_requested_at.is_not(None)
+    by_state: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    total = 0
+    for raw, asked, kind, n in await session.execute(
+            select(AgentTask.status, stopping, AgentTask.kind, func.count())
+            .where(*where).group_by(AgentTask.status, stopping, AgentTask.kind)):
+        state = "cancelling" if asked and raw in _IN_FLIGHT else _STATE.get(raw, raw)
+        by_state[state] = by_state.get(state, 0) + n
+        by_status[raw] = by_status.get(raw, 0) + n
+        by_kind[kind] = by_kind.get(kind, 0) + n
+        total += n
+    return {"total": total, "by_state": by_state, "by_status": by_status,
+            "by_kind": by_kind, "time_field": filters.get("time_field", "created"),
+            "since": filters.get("since"), "until": filters.get("until")}
+
+
+@router.get("/tasks/summary", response_model=dict)
+async def summarise_project_tasks(
+        state: str | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        agent_id: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        time_field: TaskTimeField = "created",
+        pr: Project = Depends(require_project("readonly")),
+        _: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """How many tasks match, by state, status and kind, without paging them."""
+    await _settle_cancels(session, pr)
+    return await task_summary(session, pr, state=state, status=status, kind=kind,
+                              agent_id=agent_id, since=since, until=until,
+                              time_field=time_field)
 
 
 @router.get("/tasks/counts", response_model=dict[str, int])
@@ -5548,6 +5754,7 @@ async def cancel_tasks(body: BulkCancelIn,
 
 @router.get("/{agent_id}/tasks", response_model=list[TaskOut])
 async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
+                     task_id: int | None = None,
                      pr: Project = Depends(require_project("readonly")),
                      user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
@@ -5556,7 +5763,8 @@ async def list_tasks(agent_id: int, limit: int = Query(50, le=500),
     # this per-agent list does not detoast a result body it will not send.
     rows = (await session.execute(
         select(AgentTask).where(AgentTask.agent_id == agent_id,
-                                AgentTask.project_id == pr.id)
+                                AgentTask.project_id == pr.id,
+                                *([AgentTask.id == task_id] if task_id is not None else []))
         .options(defer(AgentTask.output), defer(AgentTask.stderr))
         .order_by(AgentTask.id.desc()).limit(limit))).scalars().all()
     operator = await _operator(session, user, pr)

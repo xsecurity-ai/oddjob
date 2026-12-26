@@ -50,7 +50,7 @@ from ..models import (
     User,
     Vuln,
 )
-from ..query import apply_search
+from ..query import apply_search, parse_when
 from ..schemas import Page
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
@@ -225,6 +225,8 @@ async def timeline(
     order: str = Query("desc", pattern="^(asc|desc)$"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    since: str | None = Query(None, description="ISO 8601 with timezone, inclusive"),
+    until: str | None = Query(None, description="ISO 8601 with timezone, exclusive"),
     _: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
@@ -238,6 +240,14 @@ async def timeline(
         if unknown == keep:
             return Page(items=[], total=0, limit=limit, offset=offset)
         srcs = {k: v for k, v in srcs.items() if k in keep}
+    # Inside each source, so the per-source cut and the count both see it.
+    # Direct callers that pass neither get the Query default, not a string.
+    start = parse_when("since", since if isinstance(since, str) else None)
+    end = parse_when("until", until if isinstance(until, str) else None)
+    if start is not None:
+        srcs = {k: s.where(s.selected_columns.at >= start) for k, s in srcs.items()}
+    if end is not None:
+        srcs = {k: s.where(s.selected_columns.at < end) for k, s in srcs.items()}
 
     # The common case -- no search, nothing filtered but the kind -- is
     # answered without reading every row: each source contributes only
