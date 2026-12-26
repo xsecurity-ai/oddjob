@@ -1015,6 +1015,20 @@ MCP_ONLY: dict[str, str] = {
     "set_cloud_ghost_memory_limit":
         "Project cloud account settings belong to infrastructure operators. "
         "The in-product assistant does not configure cloud launches.",
+    **dict.fromkeys(("cloud_regions", "deploy_cloud_ghosts", "cycle_ghost_ip",
+                     "set_cloud_autoscale"),
+                    "Cloud infrastructure spends the operator's money and is run by "
+                    "an operator or their own MCP client. The in-product assistant "
+                    "tasks the Ghosts that exist and provisions nothing."),
+    **dict.fromkeys(("list_missions", "get_mission", "stop_mission"),
+                    "A mission IS the in-product agent running unattended. An "
+                    "agent reading or stopping missions would be reading its own "
+                    "unattended runs or ending one somebody else is watching. "
+                    "People do it from the Chat page; MCP is the outside door."),
+    **dict.fromkeys(("overview", "usage_series"),
+                    "Dashboard data: the assistant answers the same questions with "
+                    "project_overview and list_findings, and a token usage series "
+                    "about its own calls is not evidence about the engagement."),
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
                     _PROXY_MCP_ONLY),
@@ -2792,6 +2806,8 @@ async def list_ghosts(project: str) -> Any:
       process ended: memory, limit, what was in flight) say it is not.
       Tasks it was running when it died are requeued without spending an
       attempt, so `interrupted_tasks` is work redone, not work lost.
+    * `cloud_provider`, `cloud_region`, `cloud_state`, `cloud_note`,
+      `autoscaled` — present only for a Ghost Oddjob provisioned in a cloud.
     """
     rows = await _req("GET", "/api/ghosts", params={"project": project})
     if _failed(rows):
@@ -2842,7 +2858,16 @@ async def list_ghosts(project: str) -> Any:
                        ("last_boot_at", "last_boot_at"),
                        ("last_exit", "last_exit"),
                        ("last_interrupted_at", "last_interrupted_at"),
-                       ("parallel_override", "parallel_override")):
+                       ("parallel_override", "parallel_override"),
+                       ("paused", "paused"),
+                       ("cloud_provider", "cloud_provider"),
+                       ("cloud_region", "cloud_region"),
+                       ("cloud_state", "cloud_state"),
+                       ("cloud_note", "cloud_note"),
+                       ("cloud_hint", "cloud_hint"),
+                       ("autoscaled", "autoscaled"),
+                       ("cloud_ip_cycles", "cloud_ip_cycles"),
+                       ("cloud_ip_cycled_at", "cloud_ip_cycled_at")):
             if a.get(src):
                 rec[k] = a[src]
         # Fractions where 0.0 is a real and alarming reading, so tested
@@ -2918,6 +2943,95 @@ async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | Non
         params["provider"] = provider
     return await _req("PUT", "/api/ghosts/cloud/memory-limit", params=params,
                       json={"ghost_memory_limit_mib": memory_limit_mib})
+
+
+async def _ghost_in(project: str, agent_id: int) -> dict | None:
+    """An error unless the Ghost is on this project. The cloud routes take the
+    id alone, so without this a mistyped id acts on another engagement."""
+    rows = await _req("GET", "/api/ghosts", params={"project": project})
+    if _failed(rows):
+        return rows
+    if not any(a.get("id") == int(agent_id) for a in rows):
+        return {"error": f"no ghost {agent_id} on {project}"}
+    return None
+
+
+@tool()
+async def cloud_regions(project: str, provider: str | None = None) -> Any:
+    """The regions the cloud account in force can launch in, each with how many
+    public addresses are in use and free. Admin on the project. Read it before
+    deploy_cloud_ghosts: a deploy is refused past a region's free addresses.
+    Never any credential.
+    """
+    return await _req("GET", "/api/ghosts/cloud/regions",
+                      params={"project": project, "provider": provider})
+
+
+@tool(writes=True, destructive=True)
+async def deploy_cloud_ghosts(project: str, count: int,
+                              provider: str | None = None,
+                              region: str | None = None) -> Any:
+    """Launch `count` (1-50) billable cloud Ghosts and enroll them. Admin on the
+    project. Ask the operator before calling: this spends their money.
+
+    `provider` is aws, digitalocean, gcp or azure; omitted, the first
+    configured one. `region` omitted is the account's default. The account,
+    its instance cap and its credentials are set by a person in the UI; see
+    cloud_status. Follow the launch with list_ghosts (`cloud_state`). To
+    terminate one, use kill_ghost.
+    """
+    return await _req("POST", "/api/ghosts/cloud/provision",
+                      params={"project": project, "provider": provider},
+                      json={"count": count, "region": region})
+
+
+@tool(writes=True)
+async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
+    """Give a cloud Ghost a fresh public IP now. Needs `user` on the project.
+    Connections through the old address drop. Refused for a Ghost Oddjob did
+    not provision.
+    """
+    if bad := await _ghost_in(project, agent_id):
+        return bad
+    return await _req("POST", f"/api/ghosts/cloud/{int(agent_id)}/cycle")
+
+
+@tool(writes=True, destructive=True)
+async def set_cloud_autoscale(project: str, enabled: bool,
+                              min_ghosts: int | None = None,
+                              max_ghosts: int | None = None,
+                              regions: list[str] | None = None,
+                              instance_type: str = "",
+                              provider: str | None = None) -> Any:
+    """Turn cloud Ghost autoscaling on or off and set the fleet's floor and
+    ceiling. Admin on the project. Ask the operator first: enabling it launches
+    and terminates billable instances on its own.
+
+    Anything omitted keeps its current value. `max_ghosts` 0 removes the
+    autoscale ceiling (the account's instance cap still applies); it cannot
+    be set above that cap here, which only a person raises. `regions` []
+    means every region. On a project using the site account, the first change
+    copies that account into a project override.
+    """
+    now = await cloud_status(project, provider)
+    if _failed(now):
+        return now
+    if not now.get("configured"):
+        return {"error": "no cloud account is configured for this project"}
+    low = now.get("autoscale_min") if min_ghosts is None else min_ghosts
+    high = now.get("autoscale_max") if max_ghosts is None else (max_ghosts or None)
+    cap = now.get("max_instances")
+    # The API lifts the account's cap to meet a larger max. A model does not
+    # get to raise its own spending limit.
+    if enabled and cap is not None and high is not None and high > cap:
+        return {"error": f"max {high} is above the account's instance cap of {cap}; "
+                         "a person raises the cap in the UI"}
+    return await _req(
+        "PUT", "/api/ghosts/cloud/autoscale",
+        params={"project": project, "provider": now.get("provider")},
+        json={"enabled": enabled, "min": low, "max": high,
+              "regions": now.get("autoscale_regions") or [] if regions is None else regions,
+              "instance_type": instance_type})
 
 
 @tool(writes=True, agent_equivalent="set_ghost_kind_limit")
@@ -4227,6 +4341,73 @@ async def stats(project: str | None = None) -> Any:
     """Counts across everything you can see, or one project."""
     return await _req("GET", "/api/stats",
                       params={"project": project} if project else None)
+
+
+#: What of the dashboard is worth a model's context: no map, no activity feed.
+_OVERVIEW = ("totals", "triage", "tasks", "standing", "confirmed",
+             "confirmed_hosts", "top", "running")
+
+
+@tool()
+async def overview(project: str | None = None) -> Any:
+    """The Overview dashboard as data: findings by severity (`standing` is
+    confirmed or still to triage, `confirmed` is true positives only), the
+    worst hosts (`confirmed_hosts`), the worst open findings (`top`), tasks
+    running now, and each Ghost with `online` and `busy`. All engagements you
+    can read, or one `project`.
+    """
+    d = await _req("GET", "/api/overview", params={"project": project})
+    if _failed(d):
+        return d
+    out = {k: d.get(k) for k in _OVERVIEW}
+    out["ghosts"] = [{k: g.get(k) for k in ("id", "name", "online", "busy", "country")}
+                     for g in d.get("ghosts") or []]
+    return out
+
+
+@tool()
+async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
+    """Model tokens over time (prompt, completion, cache_read, calls).
+    `bucket` is day (30 days), hour (48 hours) or minute (3 hours); every
+    step is present, so a quiet one reads as zero.
+    """
+    return await _req("GET", "/api/overview/usage",
+                      params={"bucket": bucket, "project": project})
+
+
+@tool()
+async def list_missions(project: str, limit: int = 20) -> Any:
+    """AI Tasks (missions): goals the in-product agent works at unattended,
+    newest first, with status and budget spent. `warnings` names project
+    automation and shared targets that act on a mission's results without
+    a person asking. Starting one is a person's decision, made in the UI:
+    no tool here does it.
+    """
+    rows = await _req("GET", "/api/agent/missions",
+                      params={"project": project, "limit": limit})
+    if _failed(rows):
+        return rows
+    warnings = await _req("GET", "/api/agent/missions/warnings",
+                          params={"project": project})
+    return {"missions": rows, "warnings": warnings}
+
+
+@tool()
+async def get_mission(project: str, mission_id: int) -> Any:
+    """One AI Task: its report so far, the Ghost tasks it queued, and the
+    findings and hosts that came of it.
+    """
+    return await _req("GET", f"/api/agent/missions/{int(mission_id)}",
+                      params={"project": project})
+
+
+@tool(writes=True, destructive=True)
+async def stop_mission(project: str, mission_id: int) -> Any:
+    """Stop an AI Task and cancel the tasks it has queued. Tasks a Ghost
+    already holds run to the end.
+    """
+    return await _req("POST", f"/api/agent/missions/{int(mission_id)}/stop",
+                      params={"project": project})
 
 
 @tool(agent_equivalent="explore")

@@ -933,7 +933,8 @@ project" may mean "not yours".
 
 | | |
 |---|---|
-| **Engagements** | `list_projects` `create_project` `stats` `whoami` |
+| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` |
+| **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
 | **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
@@ -952,6 +953,7 @@ project" may mean "not yours".
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
+| **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
@@ -968,6 +970,14 @@ their own cloud account with `set_cloud_ghost_memory_limit` or
 `PUT /api/ghosts/cloud/memory-limit?project=CODE` with
 `{"ghost_memory_limit_mib": 1024}`. Pass `null` as the value to restore
 automatic sizing. This does not modify an inherited site account.
+
+`deploy_cloud_ghosts`, `cycle_ghost_ip` and `set_cloud_autoscale` work on the
+account a person configured; `kill_ghost` terminates a cloud Ghost. Cloud
+credentials are never read or written over MCP, and `set_cloud_autoscale`
+will not raise the account's instance cap. AI Tasks can be listed, read and
+stopped over MCP; starting one is left to a person (the UI or the HTTP API).
+The same operations are under `/api/ghosts/cloud`, `/api/agent/missions` and
+`/api/overview`.
 
 `replay_request` sends a hand-built request from a Ghost, addressed by a
 captured exchange's `web_id` (the `id` that `list_web_urls` and
@@ -1256,7 +1266,8 @@ Three things it will not do, whatever it is asked:
 ### Missions
 
 A mission is a goal the project's agent works at with nobody typing. Start,
-watch and stop one from the Chat page, or `/api/agent/missions`. It writes
+watch and stop one from the Chat page or `/api/agent/missions`; the
+`list_missions`, `get_mission` and `stop_mission` MCP tools watch and stop. It writes
 into its own thread and runs until it reports done, spends its turn, token
 or time budget, or is stopped. One per project; nothing runs until someone
 starts one.
