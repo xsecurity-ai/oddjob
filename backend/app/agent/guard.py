@@ -5,15 +5,17 @@ to treat that as data; this file is for the model that does not. It assumes
 the worst case, a model doing exactly what a hostile page told it to, and is
 consulted where every tool call passes (`tools.run`):
 
-  * `holds`    calls a person approves first, in a chat or in Slack: what
-               widens the scope, hides a finding, stops or multiplies work,
-               or runs something the server cannot read. It is the
-               `GateContext.hold` of those two callers, so a thread's
-               auto-approve releases it, by that person's choice. Agentic
-               sessions have their own (`sessions.holds`), missions a short
-               list of tools.
+  * `holds`    calls a person approves first, in a chat, in Slack and over
+               MCP: what widens the scope, hides a finding, stops or
+               multiplies work, or runs something the server cannot read.
+               Part of Require Approval (`GateContext.guarded`): a site admin
+               can switch it off per tool on the Tools page, one approval is
+               one run, and a chat's auto-approve or an API key's switch
+               releases it. Agentic sessions have their own
+               (`sessions.holds`), missions a short list of tools.
   * `refusal`  calls nobody can approve: a stored credential in an argument,
-               and engagement data in a web search.
+               and engagement data in a web search. The same for MCP, asked
+               in `routers/toolcatalog.py` and `routers/research.py`.
 
 `tests/aisafetytest.py` lists every writing tool against this file and fails
 when a new one is in neither. Known limits are in docs/reference-agent.md.
@@ -27,7 +29,7 @@ import re
 from collections.abc import Iterable, Iterator
 from urllib.parse import quote
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 
 from .. import katanaargs, redact, roe
 from ..models import (
@@ -39,22 +41,44 @@ from ..models import (
     Target,
     Vuln,
 )
-from ..targetshare import in_project
+from ..targetshare import in_project, in_projects
 
 #: Held whatever their arguments are.
 ALWAYS = {
+    "add_credential": "credentials that later scans would send",
     "add_scope": "changes to the scope",
     "bulk_import": "bulk imports",
+    "close_shell_session": "closing a shell",
     "confirm_campaign": "starting a campaign",
+    "create_engagement_template": "presets for new engagements",
+    "cycle_ghost_ip": "changes to a Ghost's address",
     "delete_waf_observation": "deletes",
+    "edit_category": "changes every engagement sees",
+    "edit_engagement_template": "presets for new engagements",
+    "edit_ghost": "changes to the Ghosts",
+    "edit_logbook_entry": "rewriting the log book",
+    "edit_timeline_entry": "rewriting the timeline",
     "enroll_ghost": "enrolling a Ghost",
     "kill_ghost": "stopping Ghosts",
     "pack_delete": "deletes",
+    "pause_ghost": "stopping Ghosts",
     "report_bulk_create": "creating many reports",
+    "reset_finding_severity": "changing back a severity",
+    "revoke_proxy_grant": "deletes",
+    "set_cloud_ghost_memory_limit": "changes to how much runs at once",
     "set_ghost_kind_limit": "changes to how much runs at once",
     "set_ghost_parallel": "changes to how much runs at once",
     "set_ghost_routing": "changes to how much runs at once",
+    "start_agentic_session": "starting an agentic session",
 }
+#: Held for some arguments only; see `_what`.
+SOMETIMES = frozenset({
+    "add_repository", "create_project", "delete_repository", "edit_contact",
+    "edit_finding", "edit_listener", "edit_project", "edit_takeover",
+    "enumerate_ghosts", "kill_ghosts", "cancel_ghost_tasks",
+    "replay_request", "retry_ghost_tasks", "run_campaign", "run_skill",
+    "set_agentic_testing", "set_finding_severity", "task_ghost",
+    "triage_findings"})
 #: Tools whose `confirm` argument is what starts the work. The model filling
 #: it in is not a person confirming.
 CONFIRMED = frozenset({"enumerate_ghosts", "run_campaign", "run_skill"})
@@ -146,6 +170,11 @@ def _request(raw) -> str | None:
 def _what(name: str, args: dict) -> str | None:
     if name in ALWAYS:
         return ALWAYS[name]
+    if name == "enumerate_ghosts" and "project" in args:
+        # The MCP tool: no preview, so the list itself is the confirmation.
+        if len(str(args.get("hosts") or "").replace(",", " ").split()) > FEW:
+            return "starting work on many targets"
+        return _task(args)
     if name in CONFIRMED:
         return "starting work on many targets" if args.get("confirm") else None
     if name == "triage_findings":
@@ -174,10 +203,37 @@ def _what(name: str, args: dict) -> str | None:
         few = isinstance(ids, list) and 0 < len(ids) <= FEW
         return None if few and not broad else "changes to many tasks"
     if name == "replay_request":
-        return _request(args.get("raw"))
+        raw = args.get("raw")
+        if args.get("raw_b64"):
+            try:
+                raw = base64.b64decode(str(args["raw_b64"])).decode("utf-8", "replace")
+            except ValueError:
+                return "requests that cannot be read"
+        if not raw and args.get("url"):
+            return None                          # the MCP tool sends a plain GET
+        return _request(raw)
+    if name == "create_project":
+        return "the scope of a new project" if args.get("scope") else None
+    if name == "edit_project":
+        return ("renaming, closing or moving a project"
+                if set(args) & {"name", "codename", "client", "status"} else None)
+    if name == "edit_takeover":
+        return ("dismissing findings"
+                if _word(args.get("state")) in DISMISSED_TRIAGE else None)
+    if name == "edit_contact":
+        return "a contact's address" if args.get("email") or args.get("phone") else None
+    if name == "edit_listener":
+        return "opening a listener" if args.get("enabled") else None
+    if name == "set_agentic_testing":
+        return "agentic testing" if args.get("enabled") else None
     if name == "task_ghost":
         return _task(args)
     return None
+
+
+def covers(name: str) -> bool:
+    """Whether some call of this tool waits for a person."""
+    return name in ALWAYS or name in SOMETIMES
 
 
 def holds(name: str, args: dict | None) -> str | None:
@@ -260,8 +316,10 @@ def saw(name: str, out) -> None:
             _spellings(str(out.get("secret") or "")))
 
 
-async def _query_refusal(session, project_id: int | None, query: str) -> str | None:
-    """Why this search would tell a third party about the engagement."""
+async def _query_refusal(session, pids: list[int] | None, query: str) -> str | None:
+    """Why this search would tell a third party about an engagement. `pids`
+    are the ones to look at, None for all: a refusal must not tell a caller
+    about an engagement they cannot see."""
     from ..scope import BARRED, ScopeIndex
     from ..scopegate import as_host, targetish
     if len(query) > MAX_QUERY:
@@ -273,9 +331,11 @@ async def _query_refusal(session, project_id: int | None, query: str) -> str | N
         return "it holds a URL or an address"
     rows = select(ProjectScope)
     names = select(Project.code, Project.client, Project.codename)
-    if project_id is not None:
-        rows = rows.where(ProjectScope.project_id == project_id)
-        names = names.where(Project.id == project_id)
+    ours = true()
+    if pids is not None:
+        rows = rows.where(ProjectScope.project_id.in_(pids))
+        names = names.where(Project.id.in_(pids))
+        ours = in_projects(pids)
     scope = ScopeIndex((await session.execute(rows)).scalars().all())
     for term in terms:
         term = term.strip("\"'()[]{}<>,;")
@@ -288,7 +348,7 @@ async def _query_refusal(session, project_id: int | None, query: str) -> str | N
         if scope.defined and (ruling.allowed or ruling.verdict == BARRED):
             return "it names a host of the engagement"
         # The zone itself, when only names under it are listed.
-        if (await session.execute(select(Target.id).where(or_(
+        if (await session.execute(select(Target.id).where(ours, or_(
                 Target.host == host,
                 Target.host.endswith("." + host, autoescape=True)))
                 .limit(1))).first():
@@ -305,6 +365,31 @@ async def _query_refusal(session, project_id: int | None, query: str) -> str | N
     return None
 
 
+async def _refuse(s, name: str, args: dict, pids: list[int] | None,
+                  known: dict) -> str | None:
+    # The one argument a credential belongs in.
+    given = args.get("secret")
+    text = "\n".join(_strings({k: v for k, v in args.items() if k != "secret"}))
+    if "stored" not in known:
+        known["stored"] = set()
+        for pid in pids or ():
+            known["stored"] |= await _stored(s, pid)
+    seen = known.setdefault("seen", set())
+    if isinstance(given, str):
+        seen |= _spellings(given)
+    if any(v in text for v in seen | known["stored"]):
+        return ("Refused: an argument holds a credential this engagement "
+                "stores. It stays on its finding; refer to it by the "
+                "finding's id. Nothing was done.")
+    if name in OUTBOUND:
+        why = await _query_refusal(s, pids, str(args.get("query") or ""))
+        if why:
+            return (f"Refused: this would go to a third party and {why}. "
+                    f"Ask about the software: a product, a version or a "
+                    f"CVE id. Nothing was sent.")
+    return None
+
+
 async def refusal(name: str, args: dict | None, writes: bool) -> str | None:
     """Why this call may not be made at all, or None.
 
@@ -316,24 +401,24 @@ async def refusal(name: str, args: dict | None, writes: bool) -> str | None:
     if ctx is None or not (writes or name in OUTBOUND):
         return None
     from ..db import SessionLocal
-    args = args or {}
-    # The one argument a credential belongs in.
-    given = args.get("secret")
-    text = "\n".join(_strings({k: v for k, v in args.items() if k != "secret"}))
     async with SessionLocal() as s:
-        if ctx.project_id is not None and "stored" not in ctx.known:
-            ctx.known["stored"] = await _stored(s, ctx.project_id)
-        seen = ctx.known.setdefault("seen", set())
-        if isinstance(given, str):
-            seen |= _spellings(given)
-        if any(v in text for v in seen | ctx.known.get("stored", set())):
-            return ("Refused: an argument holds a credential this engagement "
-                    "stores. It stays on its finding; refer to it by the "
-                    "finding's id. Nothing was done.")
-        if name in OUTBOUND:
-            why = await _query_refusal(s, ctx.project_id, str(args.get("query") or ""))
-            if why:
-                return (f"Refused: this would go to a third party and {why}. "
-                        f"Ask about the software: a product, a version or a "
-                        f"CVE id. Nothing was sent.")
-    return None
+        pids = ([ctx.project_id] if ctx.project_id is not None
+                else await _visible(s, ctx.user_id))
+        return await _refuse(s, name, args or {}, pids, ctx.known)
+
+
+async def mcp_refusal(s, user_id: int, name: str, args: dict,
+                      project_id: int | None = None) -> str | None:
+    """The same for a call over MCP, which has no turn to remember."""
+    pids = [project_id] if project_id is not None else await _visible(s, user_id)
+    return await _refuse(s, name, args, pids, {})
+
+
+async def _visible(s, user_id: int | None) -> list[int]:
+    from ..models import User
+    from ..security import visible_project_ids
+    user = await s.get(User, user_id) if user_id is not None else None
+    ids = await visible_project_ids(s, user) if user is not None else None
+    if ids is None:
+        ids = (await s.execute(select(Project.id))).scalars()
+    return list(ids)

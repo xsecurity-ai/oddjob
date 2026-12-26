@@ -4,11 +4,12 @@
 and every candidate does get out:
 
     reproduced (exit 0)            published, `validated`, with the proof
-    positively disproved           `false_positive`: not published, kept
-                                   as the suppression record. A critical or
-                                   high one is published for a person to
-                                   decide: a model wrote the script, after
-                                   reading text the target controls
+    positively disproved, by a     `false_positive`: not published, kept
+    script a person approved       as the suppression record
+    disproved by one nobody read   published, `could_not_validate`, for a
+                                   person to decide: a model wrote the
+                                   script, after reading text the target
+                                   controls
     anything else                  published, `could_not_validate`, with
                                    the reason
 
@@ -269,14 +270,14 @@ async def _judge(pid: int, vid: int) -> str:
             poc = await session.get(Poc, v.validation_poc_id or 0,
                                     execution_options=holding.SEE)
             unread = poc is None or poc.auto_approved
-            if false and unread and v.severity in ANNOUNCE_AT:
-                # Nobody has read it. The model wrote the script that says so, after reading
-                # text the target controls. Enough to doubt a finding, not
-                # to hide one of these from everybody.
+            if false and unread:
+                # Nobody has read the script. A model wrote it after reading
+                # text the target controls: enough to doubt a finding, not to
+                # take it off the list, whatever its severity.
                 await out.publish(
                     session, v, holding.COULD_NOT,
-                    f"a proof says this is not real; at {v.severity} a person "
-                    f"decides: " + (why or "disproved by the proof"), output)
+                    "a proof nobody approved says this is not real; a person "
+                    "decides: " + (why or "disproved by the proof"), output)
             elif false:
                 await suppress(session, v, why or "disproved by the proof", output)
                 out.changed = True

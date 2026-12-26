@@ -462,7 +462,7 @@ export or Slack message. A finding a person files or imports is not held.
 |---|---|
 | the proof needs a person's approval | held, shown as *waiting for approval* |
 | the proof reproduced it | published, `validated`, with the proof and output |
-| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence. A critical or high finding is published instead, `could_not_validate`, unless a person approved the script |
+| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | a person approved the script: not published, kept as a false positive with reason and evidence. Nobody did: published, `could_not_validate`, saying that an unapproved proof disputes it |
 | anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
 | no model or no capable Ghost when it arrived | published, `not_validated` |
 
@@ -477,7 +477,9 @@ keys and agents are refused. Work is paced, worst severity first, within the
 model token budget. Findings that already existed are not touched.
 
 A caller using an API key directly over HTTP counts as a person unless it
-sends `X-Oddjob-Origin: agent`, which the MCP server always does.
+sends `X-Oddjob-Origin: agent`, which the MCP server always does. Oddjob does not
+guess whether a model wrote the call. A client of your own that calls for a model
+should send the header; it only ever makes a request less trusted.
 
 `ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
 turns holding off.
@@ -488,7 +490,7 @@ turns holding off.
 a model). Each new or newly published finding gets a verdict with a reason,
 from any source including hand-filed. `true_positive` needs a reproducing
 proof or a quote found in the recorded evidence; `false_positive` needs a
-proof that positively disproved it (for critical and high, one a person approved);
+proof a person approved that positively disproved it;
 anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
 Findings that existed already are queued only by *Triage untriaged*
 (`POST /api/validation/triage`). Credential findings are left to the secret

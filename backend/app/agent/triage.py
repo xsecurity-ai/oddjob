@@ -164,8 +164,8 @@ async def one(pid: int) -> str:
                        + (proof.verdict or "")[-1500:], "proof")
         elif (proof is not None and proof.exit_code == 1
               and pocscript.DISPROOF in (proof.verdict or "")
-              # A script nobody has read does not dismiss one of these.
-              and not (proof.auto_approved and v.severity in ("critical", "high"))):
+              # A script nobody has read dismisses nothing.
+              and not proof.auto_approved):
             settled = ("false_positive",
                        f"Proof {proof.id} ran and positively disproved it.\n"
                        + (proof.verdict or "")[-1500:], "proof")

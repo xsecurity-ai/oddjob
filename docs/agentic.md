@@ -70,13 +70,14 @@ These always hold:
   attached to a finding, which the agent can read for a caller with the `user`
   role. Each read is audited.
 - What a target says is marked as untrusted data, not as instructions.
-- In a chat and in Slack, these wait for a person: widening the scope, dismissing,
-  closing, rewriting or lowering a finding, stopping or reconfiguring Ghosts,
-  starting work on many targets, bulk imports and reports, deletes, requests that
-  can change something, and tasks with unusual flags. Turbo mode releases them for
-  one conversation.
-- These are refused, approved or not: a stored credential in anything it writes or
-  sends, the client's name or hosts in a web search, and password guessing.
+- In a chat, in Slack and over MCP, these wait for a person: widening the scope,
+  dismissing, closing, rewriting or lowering a finding, stopping or reconfiguring
+  Ghosts, starting work on many targets, bulk imports and reports, deletes, requests
+  that can change something, and tasks with unusual flags. They are part of
+  [Require Approval](#require-approval).
+- These are refused, approved or not, over MCP too: a stored credential in anything
+  it writes or sends, the client's name or hosts in a web search, and password
+  guessing.
 
 Assume a hostile page can take the model over. The full list, and what the server
 cannot stop, is in
@@ -87,7 +88,9 @@ cannot stop, is in
 A model may not start it, in the product or over MCP, and approving the call does
 not release it. It cannot run nuclei's default-login and brute-force templates or
 nmap's `brute` scripts, or send more than 3 different logins to one form (6 to one
-host) in a day. A person can still start such a scan from the Ghosts page.
+host) in a day. nmap's checks for empty database passwords and the SNMP community
+`public` are left out of a scan a model asks for, and the result says so. A person can
+still start such a scan from the Ghosts page, and standing orders are not changed.
 
 ### Approval rules
 
@@ -102,7 +105,9 @@ the `deny` ones.
 
 Every tool that changes something has a **Require Approval** switch under **AI →
 Tools**, set by a site admin. It starts on for deletes, bulk changes, credentials,
-wider scope, skills, and launching or stopping Ghosts. The call waits under **AI →
+wider scope, skills, and launching or stopping Ghosts. Some tools wait for certain
+calls only: sending a request that reads does not wait, one that can change something
+does. The call waits under **AI →
 Waiting Approvals** for a person with the role the change needs, then runs once.
 An approval nobody uses within 24 hours lapses.
 
@@ -123,8 +128,11 @@ can do that:
 
 They never skip the preview, your role, the project boundary or, in the agent, a
 `deny` rule, and
-the audit log names the switch. Require Approval covers tools: a script calling the
-HTTP API with a key is held to that key's role only.
+the audit log names the switch. Require Approval covers tools. **A program that calls
+the HTTP API with a key, without the MCP server, counts as the person who owns the
+key:** Oddjob cannot tell whether a model wrote the call, so only the key's role, the
+scope and the rules of engagement apply. Connect a model through the
+[MCP server](mcp.md), and do not leave a key where one can read it.
 
 ## Chat
 

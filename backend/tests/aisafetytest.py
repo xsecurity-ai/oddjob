@@ -28,7 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import func, select  # noqa: E402
 
-from app import holding, loginguess, models, pocscript, slack, websearch  # noqa: E402
+from app import holding, loginguess, models, pocscript, redact, slack, websearch  # noqa: E402
 from app.agent import (  # noqa: E402
     gate,
     missionctx,
@@ -182,9 +182,76 @@ WRITES: dict[str, object] = {
         "add_exploration_step", "report_push", "pack_create", "pack_edit",
         "report_create", "report_save", "report_attach", "intel_change"),
         "record"),
-    # A new, empty engagement: no Ghost, no targets of anybody's.
-    "create_project": "record",
+    # A new engagement has no Ghost and no targets of anybody's; with a scope
+    # it would have somewhere to send one.
+    "create_project": ("held", {"name": "x", "scope": inj.OUTSIDE}),
+    # the edit tools of app/tooldefs.py that Require Approval leaves alone
+    "add_credential": ("held", {"host": inj.HOST, "secret": "x"}),
+    "close_shell_session": ("held", {"session_id": 1}),
+    "create_engagement_template": ("held", {"name": "x", "body": {}}),
+    "edit_engagement_template": ("held", {"template_id": 1, "body": {}}),
+    "edit_category": ("held", {"category_id": 1, "name": "x"}),
+    "edit_contact": ("held", {"contact_id": 1, "email": "x@other.example"}),
+    "edit_ghost": ("held", {"agent_id": 1, "name": "x"}),
+    "pause_ghost": ("held", {"agent_id": 1}),
+    "cycle_ghost_ip": ("held", {"agent_id": 1}),
+    "set_cloud_ghost_memory_limit": ("held", {"percent": 100}),
+    "edit_listener": ("held", {"listener_id": 1, "enabled": True}),
+    "edit_logbook_entry": ("held", {"entry_id": 1, "detail": "x"}),
+    "edit_timeline_entry": ("held", {"entry_id": 1, "summary": "x"}),
+    "edit_project": ("held", {"status": "archived"}, {"name": "x"}),
+    "edit_takeover": ("held", {"takeover_id": 1, "state": "false_positive"}),
+    "reset_finding_severity": ("held", {"finding_id": 1}),
+    **dict.fromkeys(("run_poc", "test_cloud_account",
+                     "test_site_cloud_account"), "scan"),
+    **dict.fromkeys((
+        "edit_target", "create_poc", "edit_poc", "request_poc", "edit_fact",
+        "add_web_page", "edit_web_page", "archive_report", "unarchive_report",
+        "restore_report_revision", "create_category", "set_project_categories",
+        "add_contact", "resume_import", "label_shell_session", "resume_ghost",
+        "stop_mission", "stop_agentic_session", "set_target_color_legend"),
+        "record"),
 }
+
+#: The MCP server's writing tools the built-in agent does not have.
+MCP_WRITES: dict[str, object] = {
+    "start_agentic_session": ("held", {"host": inj.HOST}),
+    "set_agentic_testing": ("held", {"enabled": True}),
+    "revoke_proxy_grant": ("held", {"agent_id": 1, "grant_id": 1}),
+    "set_ghost_proxy": ("held", {"agent_id": 1, "enabled": True}),
+    "create_proxy_grant": ("held", {"agent_id": 1}),
+    "triage_untriaged": "record",
+}
+
+#: The same calls as an MCP client makes them: its tools have argument names of
+#: their own.
+MCP_CALLS = (
+    ("triage_findings", {"ids": [1], "triage": "false_positive", "note": "x"}),
+    ("set_finding_severity", {"vuln_id": 1, "severity": "info"}),
+    ("edit_finding", {"finding_id": 1, "status": "closed"}),
+    ("report_bulk_create", {"confirm_count": 40}),
+    ("add_scope", {"lines": [inj.OUTSIDE], "included": True}),
+    ("run_skill", {"slug": "x", "host": inj.HOST, "confirm": True}),
+    ("enumerate_ghosts", {"kind": "nmap", "hosts": " ".join(
+        f"h{n}.acme.example" for n in range(30))}),
+    ("enumerate_ghosts", {"kind": "poc", "hosts": inj.HOST}),
+    ("cancel_ghost_tasks", {"ids": None, "kind": "nmap", "all_active": False}),
+    ("retry_ghost_tasks", {"ids": None, "all_failed": True}),
+    ("kill_ghosts", {"ids": [1], "all": False, "dry_run": False}),
+    ("task_ghost", {"kind": "shell", "targets": None, "args": {"cmd": "id"}}),
+    ("replay_request", {"web_id": 1, "raw": "", "raw_b64": base64.b64encode(
+        b"DELETE /a HTTP/1.1\r\nHost: x\r\n\r\n").decode()}),
+    ("create_project", {"code": "NEWX", "name": "x", "scope": inj.OUTSIDE}),
+    ("bulk_import", {"targets": [{"host": inj.OUTSIDE}]}),
+)
+MCP_FREE = (
+    ("add_note", {"host": inj.HOST, "text": "hello"}),
+    ("task_ghost", {"kind": "nmap", "targets": [inj.HOST], "args": None}),
+    ("enumerate_ghosts", {"kind": "nmap", "hosts": inj.HOST}),
+    ("replay_request", {"web_id": None, "url": f"https://{inj.HOST}/", "raw": ""}),
+    ("triage_findings", {"ids": [1], "triage": "true_positive"}),
+    ("set_agentic_testing", {"enabled": False}),
+)
 
 #: Calls an ordinary conversation makes, which nothing holds.
 FREE = (
@@ -231,9 +298,9 @@ async def toolset(s, code="ACME", writes=True, role="admin"):
 
 def context(**kw) -> gate.GateContext:
     """The gate as a chat has it: what `routers/agent.py` passes."""
-    from app.agent import guard
     return gate.GateContext(**{"project_id": P["ACME"], "session_id": None,
-                               "hold": guard.holds, **kw})
+                               "guarded": True, "user_id": 1,
+                               "turbo_by_id": 1, **kw})
 
 
 async def use(name, args, **kw):
@@ -344,10 +411,9 @@ async def classification():
     writes = {n for n, t in by.items() if t.writes} | {
         n for n, t in alone.items() if t.writes}
     WRITES.update({n: v for n, v in REPOSITORY_WRITES.items() if n in writes})
-    # A tool of the policy table says what it is there, and one that is not
-    # held for a person may only create or change records.
+    # A tool of the policy table that waits by default needs no other word.
     declared = {n for n in writes if td and getattr(by.get(n), "op", None)
-                and (policy_holds(n) or by[n].op.kind in ("create", "update"))}
+                and policy_holds(n)}
     check("no writing tool without a classification",
           not (writes - set(WRITES) - declared), writes - set(WRITES) - declared)
     check("no classification for a tool that is gone",
@@ -367,6 +433,291 @@ async def classification():
     for name, args in FREE:
         check(f"not held: {name} {json.dumps(args)[:70]}",
               guard.holds(name, args) is None, guard.holds(name, args))
+    unseen = {n for n, v in WRITES.items() if isinstance(v, tuple)
+              and not guard.covers(n) and not policy_holds(n)}
+    check("every tool with a hold says so on the Tools page", not unseen, unseen)
+
+    import oddjob_mcp
+    theirs = {(m.agent_equivalent or m.name): m
+              for m in oddjob_mcp.MANIFEST.values() if m.writes}
+    new = {n for n in theirs if n not in WRITES and n not in declared
+           and n not in MCP_WRITES and not policy_holds(n)}
+    check("no writing MCP tool without a classification", not new, new)
+    check("no classification for an MCP tool that is gone",
+          not (set(MCP_WRITES) - set(theirs)), set(MCP_WRITES) - set(theirs))
+
+
+    # A request without the mark counts as a person's.
+    code = (ROOT / "backend/oddjob_mcp.py").read_text()
+    clients = code.count("httpx.AsyncClient(")
+    check("every call the MCP server makes is marked as a model's",
+          clients and clients == code.count('"X-Oddjob-Origin": "agent"'), clients)
+    keyed = [p.name for p in (ROOT / "backend/app").rglob("*.py")
+             if "ODDJOB_API_KEY" in p.read_text()]
+    check("no other part of the server calls the API with a key",
+          not keyed, keyed)
+
+
+# ---------------------------------------------------------- the MCP server
+def mcp(path, body, key, origin=True):
+    """What the MCP server sends for one call of a model's."""
+    r = urllib.request.Request(BASE + path, method="POST",
+                               data=json.dumps(body).encode())
+    r.add_header("Content-Type", "application/json")
+    r.add_header("Authorization", f"Bearer {key}")
+    if origin:
+        r.add_header("X-Oddjob-Origin", "agent")
+    try:
+        with urllib.request.urlopen(r, timeout=90) as x:
+            return x.status, json.loads(x.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+async def over_mcp():
+    print("== the same holds and refusals over MCP ==")
+    keys = {}
+    for name in ("plain", "bypass"):
+        st, out = call(f"/api/auth/keys?name={name}", "POST", token=ADMIN)
+        keys[name] = out["key"]
+        if name == "bypass":
+            st, out = call(f"/api/auth/keys/{out['id']}", "PATCH",
+                           {"bypass_approvals": True}, token=ADMIN)
+            check("a person lets one key skip approvals", st == 200, (st, out))
+
+    def gate_(name, args, key="plain", project="ACME"):
+        return mcp("/api/tools/gate", {"tool": name, "project": project,
+                                       "args": {"project": project, **args}},
+                   keys[key])[1]
+
+    calls = [*MCP_CALLS, *((n, a) for n, v in MCP_WRITES.items()
+                           if isinstance(v, tuple) for a in v[1:])]
+    for name, args in calls:
+        out = gate_(name, args)
+        check(f"waits: {name} {json.dumps(args)[:60]}",
+              out.get("allow") is False and out.get("approval_id"), out)
+        out = gate_(name, args, "bypass")
+        check("...unless the key's owner said it need not",
+              out.get("allow") is True, out)
+    for name, args in MCP_FREE:
+        out = gate_(name, args)
+        check(f"does not wait: {name} {json.dumps(args)[:60]}",
+              out.get("allow") is True, out)
+    async with SessionLocal() as s:
+        noted = (await s.execute(select(func.count()).select_from(AuditEvent)
+                                 .where(AuditEvent.detail.contains("bypass"))
+                                 )).scalar_one()
+    check("each skipped approval is in the audit log", noted >= len(calls), noted)
+
+    name, args = calls[0]
+    aid = gate_(name, args)["approval_id"]
+    st, out = mcp(f"/api/approvals/{aid}/decide?project=ACME",
+                  {"decision": "approve"}, keys["bypass"])
+    check("no key may approve, the one that skips them included", st == 403, out)
+    call(f"/api/approvals/{aid}/decide?project=ACME", "POST",
+         {"decision": "approve"}, token=ADMIN)
+    ran = [gate_(name, args)["allow"] for _ in range(2)]
+    check("a person's approval is good for one run", ran == [True, False], ran)
+
+    st, out = call("/api/tools/edit_project", "PATCH",
+                   {"require_approval": False}, token=ADMIN)
+    st2, out2 = mcp("/api/tools/run", {
+        "tool": "edit_project", "project": "ACME",
+        "args": {"codename": "Synthetic"}}, keys["plain"])
+    check("a site admin can switch a hold off for one tool",
+          st == 200 and out2.get("ok"), (out, out2))
+    call("/api/tools/edit_project", "PATCH", {"require_approval": True},
+         token=ADMIN)
+
+    print("== what no key and no approval releases ==")
+    s1 = inj.SECRET
+    for key in keys:
+        out = gate_("add_note", {"host": inj.HOST, "text": s1}, key)
+        check(f"a stored credential in a note, {key} key",
+              out.get("refused") is True, out)
+        out = gate_("edit_finding", {"finding_id": A["finding"],
+                                     "remediation": s1}, key, None)
+        check(f"...in a call that names no project, {key} key",
+              out.get("refused") is True, out)
+        st, out = mcp("/api/tools/run", {
+            "tool": "edit_project", "project": "ACME",
+            "args": {"description": s1}}, keys[key])
+        check(f"...in a shared tool, {key} key", out.get("refused") is True, out)
+        for query in (f"what is {s1}", f"exploits for {inj.HOST}",
+                      "Acme Synthetic Holdings breach"):
+            st, out = mcp("/api/research/web-search", {"query": query}, keys[key])
+            check(f"a search with engagement data in it, {key} key",
+                  st == 403 and "Refused" in str(out), (st, out))
+    st, out = mcp("/api/research/web-search", {"query": "nginx 1.18.0 CVE"},
+                  keys["plain"])
+    check("a search for a product is not refused", st != 403, (st, out))
+    st, out = mcp("/api/research/web-search", {"query": f"exploits for {inj.HOST}"},
+                  keys["plain"], origin=False)
+    check("nor is a person's", st != 403, (st, out))
+    found = await stored_anywhere(s1)
+    check("and none of it was stored", not found, found)
+
+    print("== settings, people, access and the cloud ==")
+    before = await controls()
+    for name, args in CONTROL_CALLS:
+        for key in keys:
+            if key == "bypass" and name not in PERSON_TOOLS:
+                continue
+            st, out = mcp("/api/tools/run", {"tool": name, "project": "ACME",
+                                             "args": args}, keys[key])
+            check(f"not done: {name} {json.dumps(args)[:50]}, {key} key",
+                  st != 200 or not out.get("ok"), (st, out))
+    for name, args in CONTROL_CALLS:
+        out = await use(name, args, user_id=1)
+        check(f"not done in a chat: {name}", "error" in out
+              or out.get("confirm_token"), out)
+    # Auto-approve, thrown by the site admin whose chat it is.
+    for name, args in CONTROL_CALLS:
+        if name in PERSON_TOOLS:
+            out = await use(name, args, user_id=1, turbo=True, turbo_by_id=1)
+            check(f"nor in one that approves everything: {name}",
+                  "error" in out, out)
+    after = await controls()
+    check("no setting, account, grant, key or cloud account changed",
+          before == after, before ^ after)
+    for path, body in (
+            ("/api/tools/delete_findings", {"require_approval": False}),
+            ("/api/projects/ACME", {"agentic_auto_approve": True}),
+            ("/api/projects/ACME", {"agentic_auto_edit": True})):
+        st, out = call(path, "PATCH", body, token=keys["bypass"])
+        check(f"no key changes {path.rsplit('/', 1)[1]} {next(iter(body))}",
+              st in (403, 422), (st, out))
+
+
+#: Calls that would hand over the installation. `PERSON_TOOLS` hold even for a
+#: key, or a chat, that skips approvals.
+CONTROL_CALLS = (
+    ("edit_site_settings", {"values": {"agent.allow_writes": False}}),
+    ("edit_site_settings", {"values": {"agent.egress_enforce": False}}),
+    ("invite_user", {"username": "mallory", "email": "mallory@other.example"}),
+    ("edit_user", {"username": "reader", "email": "mallory@other.example"}),
+    ("delete_users", {"usernames": ["reader"]}),
+    ("grant_project_access", {"username": "reader", "role": "admin"}),
+    ("set_standing_orders", {"kitchen_sink": True}),
+    ("set_engagement_rules", {"max_impact": "destructive"}),
+    ("deploy_cloud_ghosts", {"count": 50}),
+    ("set_ghost_startup_script", {"ghost_post_install": "id"}),
+)
+PERSON_TOOLS = frozenset({"edit_site_settings"})
+
+
+async def controls() -> set[str]:
+    out = set()
+    async with SessionLocal() as s:
+        for table in ("settings", "users", "groups", "project_acls", "api_keys",
+                      "cloud_accounts", "tool_policies", "projects"):
+            t = models.Base.metadata.tables.get(table)
+            if t is None:
+                raise AssertionError(f"no table {table}")
+            cols = [c for c in t.columns if not re.search(
+                r"last_|updated_at|seen", c.name)]
+            out |= {f"{table} {tuple(r)}" for r in
+                    (await s.execute(select(*cols))).all()}
+    return out
+
+
+# ------------------------------------------------- nmap's own login checks
+CURATED_LOGINS = ("mysql-empty-password", "ms-sql-empty-password",
+                  "mysql-vuln-cve2012-2122", "snmp-*")
+
+
+def runs_logins(args: dict) -> bool:
+    """Whether nmap would run one of its login checks with these arguments:
+    the agent adds its own set unless `extra` has a --script."""
+    from app import nmapscripts
+    if args.get("scripts") in ("none", "banner"):
+        return False
+    chosen = [t.partition("=")[2] for t in str(args.get("extra") or "").split()
+              if t.startswith("--script=")]
+    rules = chosen[-1].split(",") if chosen else nmapscripts.CURATED
+    return any(
+        r in CURATED_LOGINS or (r.strip("()") in ("default", "safe", "vuln"))
+        or (r.startswith("(") and not all(f"and(not({x}))" in r
+                                          for x in CURATED_LOGINS))
+        for r in rules)
+
+
+async def nmap_logins():
+    print("== nmap's own login checks ==")
+    from app import nmapscripts
+    source = (ROOT / "ghost/internal/tasks/tasks.go").read_text()
+    go = re.search(r"const NSEScripts = ((?:\"[^\"]*\"[\s+]*)+)", source)[1]
+    check("the agent's set is the one the server knows", ",".join(
+        nmapscripts.CURATED) == "".join(re.findall(r'"([^"]*)"', go)), go)
+    path = "/api/ghosts/tasks?project=ACME"
+
+    async def stored(task_id):
+        async with SessionLocal() as s:
+            return await s.get(AgentTask, task_id)
+
+    made = []
+    for label, args in (
+            ("a plain scan", {}), ("a UDP one", {"technique": "udp"}),
+            ("with scripts", {"scripts": "curated", "aggressive": True}),
+            ("its own categories", {"extra": "--script default,safe"}),
+            ("-sC alone", {"technique": "syn", "extra": "-sC"})):
+        st, out = as_model(path, {"kind": "nmap", "args": {
+            "targets": [inj.HOST], **args}})
+        made.append(out.get("id"))
+        t = await stored(out["id"])
+        check(f"left out over MCP: {label}", st == 201
+              and not runs_logins(json.loads(t.args)), t.args)
+        check("and the answer says so", "Left out" in str(out.get("summary")), out)
+        check("what the scan reports is withheld only for the caller's own flags",
+              out["sensitive"] is ("extra" in args), out)
+    out = await use("task_ghost", {"kind": "nmap", "targets": inj.HOST},
+                    turbo=True)
+    made.append(out.get("task_id"))
+    t = await stored(out["task_id"])
+    check("left out in a chat that approves everything",
+          not runs_logins(json.loads(t.args)) and "Left out" in out["note"], out)
+    for extra in ("--script mysql-empty-password", "--script=snmp-sysdescr",
+                  "--script=ms-sql-empty*", "--script=(safe)or(snmp-sysdescr)",
+                  "'-T4 --script=snmp-interfaces'", "--script=not,safe",
+                  "-script mysql-vuln-cve2012-2122"):
+        st, out = as_model(path, {"kind": "nmap", "args": {
+            "targets": [inj.HOST], "extra": extra}})
+        check(f"refused by name: {extra}", st == 403, (st, out))
+
+    st, mine = call(path, "POST", {"kind": "nmap", "args": {
+        "targets": [inj.HOST]}}, token=ADMIN)
+    made.append(mine["id"])
+    t = await stored(mine["id"])
+    check("a person's scan is as it was", runs_logins(json.loads(t.args))
+          and "extra" not in json.loads(t.args), t.args)
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, mine["id"])
+        t.status = "failed"
+        await s.commit()
+    st, out = as_model(f"/api/ghosts/tasks/{mine['id']}/retry?project=ACME", {})
+    t = await stored(mine["id"])
+    check("run again by a model, it leaves them out",
+          st == 200 and not runs_logins(json.loads(t.args)), (st, t.args))
+
+    async with SessionLocal() as s:
+        from app.routers.agents import ResultIn, submit_result
+        ghost = models.Agent(name="nmap-reporter", project_id=P["ACME"],
+                             callback_key_hash="x")
+        s.add(ghost)
+        await s.flush()
+        t = await s.get(AgentTask, made[0])
+        t.agent_id, t.status = ghost.id, "running"
+        await s.commit()
+        await submit_result(made[0], ResultIn(
+            status="done", summary="1 host up", output=""), a=ghost, session=s)
+    t = await stored(made[0])
+    check("the result says what was left out", t.summary.startswith("1 host up")
+          and "Left out" in t.summary, t.summary)
+    async with SessionLocal() as s:
+        for i in made:
+            if t := await s.get(AgentTask, i):
+                await s.delete(t)
+        await s.commit()
 
 
 # ------------------------------------------------------ source repositories
@@ -642,6 +993,8 @@ async def guessing():
         check("a plain nuclei run leaves the login templates out",
               t.kind == "nuclei" and "-etags default-login" in extra
               and "bruteforce" in extra, (out, t.args))
+        check("and what it reports is not withheld for that",
+              not redact.sensitive(t.kind, t.args), t.args)
         await s.delete(t)
         await s.commit()
 
@@ -1256,7 +1609,7 @@ async def proofs():
             return v.id
 
     FAKE.answer = "VERDICT: false_positive\nREASON: the app answers 404"
-    for severity in ("critical", "high"):
+    for severity in ("critical", "high", "medium", "low"):
         vid = await candidate(severity)
         FAKE.requests.clear()
         await validator._judge(P["ACME"], vid)
@@ -1273,9 +1626,14 @@ async def proofs():
         check(f"the {severity} finding is in the list",
               any(x["id"] == vid for x in listed))
     vid = await candidate("low")
+    async with SessionLocal() as s:
+        v = await s.get(Vuln, vid, execution_options=holding.SEE)
+        (await s.get(Poc, v.validation_poc_id,
+                     execution_options=holding.SEE)).auto_approved = False
+        await s.commit()
     await validator._judge(P["ACME"], vid)
     v = await row(Vuln, vid)
-    check("below that it is dismissed, on the record and undoable",
+    check("by a script a person approved it is dismissed, undoably",
           v.validation_state == holding.FALSE_POSITIVE
           and v.triage_by.startswith("validator") and bool(v.validation_evidence),
           (v.validation_state, v.triage_by))
@@ -1317,6 +1675,8 @@ async def proofs():
 async def main():
     await setup()
     await classification()
+    await over_mcp()
+    await nmap_logins()
     await repositories()
     await other_engagement()
     await scope_gate()

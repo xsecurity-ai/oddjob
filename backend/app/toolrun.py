@@ -868,11 +868,17 @@ async def call(op: Op, raw: dict, caller: Caller) -> dict:
 
 
 # ------------------------------------------------------------------ policy
-async def requires_approval(session: AsyncSession, name: str) -> bool:
-    """The Require Approval setting of a tool, by its catalog name."""
+async def approval_setting(session: AsyncSession, name: str) -> bool | None:
+    """What a site admin set for a tool, or None for the default."""
     from .models import ToolPolicy
     row = await session.get(ToolPolicy, name)
-    return row.require_approval if row else tooldefs.default_approval(name)
+    return row.require_approval if row else None
+
+
+async def requires_approval(session: AsyncSession, name: str) -> bool:
+    """The Require Approval setting of a tool, by its catalog name."""
+    said = await approval_setting(session, name)
+    return tooldefs.default_approval(name) if said is None else said
 
 
 async def policies(session: AsyncSession) -> dict[str, bool]:

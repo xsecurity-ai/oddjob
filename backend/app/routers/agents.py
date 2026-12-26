@@ -1312,12 +1312,15 @@ def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
         except ValueError:
             return None
     replay = t.kind == browserkinds.REPLAY
+    # Said while it waits too; a finished one has it in its summary.
+    waiting = (loginguess.left_out(t.kind, j(t.args))
+               if t.kind == "nmap" and not (t.summary or t.error) else None)
     return _served(TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
         status=t.status,
         summary=(browserkinds.task_note(t.status, t.summary) if replay
-                 else t.summary),
+                 else t.summary or waiting),
         exit_code=t.exit_code,
         error=(browserkinds.task_note(t.status, t.error) if replay
                else t.error),
@@ -8104,6 +8107,9 @@ async def submit_result(task_id: int, body: ResultIn,
         return await _late_cancelled_result(session, a, t, body)
 
     t.output, t.stderr = body.output, body.stderr
+    if note := loginguess.left_out(t.kind, _task_args(t)):
+        body = body.model_copy(update={
+            "summary": f"{body.summary or ''}\n{note}".strip()})
     t.summary, t.exit_code, t.error = body.summary, body.exit_code, body.error
     a.last_seen = now
 

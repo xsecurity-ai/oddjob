@@ -3172,7 +3172,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                             if out.sensitive else _subject(out.kind, out.args)),
                 "assigned_to": chosen.name if chosen else
                                "the project pool — routing will pick an agent",
-                "note": "queued; results import when the agent reports back"}
+                "note": "queued; results import when the agent reports back. "
+                        + (out.summary or "")}
 
     async def replay_request(web_id: int, raw: str, timeout: float = 20.0,
                              verify_tls: bool = False) -> dict:
@@ -4628,9 +4629,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                            "host, e.g. install's `tools` list "
                                            "or a nuclei template; merged under "
                                            "targets/ports. nmap: `scripts` is "
-                                           "curated (default: vuln, "
-                                           "empty-password logins and more "
-                                           "ride with -sV) | none (no "
+                                           "curated (default: vuln, TLS, "
+                                           "SMB and more ride with -sV; what "
+                                           "tries a login is left out) | none (no "
                                            "--script) | banner (--script "
                                            "banner only); none/banner refuse "
                                            "aggressive and an extra naming "

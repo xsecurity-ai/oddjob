@@ -34,6 +34,10 @@ which:
 | `banner` | `--script banner` only |
 | `none` | nothing |
 
+In a scan the assistant or an MCP client asks for, the checks that try a login are left
+out: both `empty-password` scripts, `mysql-vuln-cve2012-2122` and `snmp-*`. The task's
+summary says so. A scan you start and standing orders run them.
+
 Use `none` or `banner` when the rules of engagement say "version or banner only".
 With either, `aggressive` and an `extra` containing `--script`, `-sC` or `-A` are
 refused.

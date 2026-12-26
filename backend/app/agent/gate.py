@@ -261,6 +261,9 @@ class GateContext:
     #: A call a person has refused stays refused, rather than being asked
     #: again. For runs with nobody reading along.
     sticky_denials: bool = False
+    #: A model somebody is talking to: a chat, Slack or an MCP client. The
+    #: calls of `guard.holds` are then part of Require Approval.
+    guarded: bool = False
     #: What `guard.refusal` has read for this turn, so it reads it once.
     known: dict = field(default_factory=dict, compare=False)
     #: Whose model is calling. An approval outside a thread is bound to them.
@@ -335,7 +338,8 @@ async def decide(tool_name: str, args: dict | None, *,
 
     from ..db import SessionLocal
     from ..models import utcnow
-    from ..toolrun import requires_approval
+    from ..toolrun import approval_setting, requires_approval
+    from . import guard
 
     args = args or {}
     min_role = min_role or tooldefs.min_role(tool_name)
@@ -403,6 +407,10 @@ async def decide(tool_name: str, args: dict | None, *,
         builtin = ctx.hold(tool_name, args) if ctx.hold else None
         policy = (tooldefs.dangerous_call(tool_name, args)
                   and await requires_approval(s, tool_name))
+        if (ctx.guarded and not policy
+                and await approval_setting(s, tool_name) is not False):
+            guarded = guard.holds(tool_name, args)
+            builtin, policy = builtin or guarded, guarded is not None
         if need is None and builtin is None and not policy:
             return GateDecision(allow=True)
         held_by = (f"rule '{need.name}'" if need is not None else builtin

@@ -1046,10 +1046,9 @@ async def model_chat(session, project, system: str, tools, *, user=None):
         # there is no thread turbo attaches to -- session_id None, turbo
         # off; deny/require still bite. See app/agent/gate.py.
         from .agent import gate as _gate
-        from .agent import guard as _guard
         gate_ctx = _gate.GateContext(
             project_id=(project.id if project else None),
-            session_id=None, turbo=False, hold=_guard.holds,
+            session_id=None, turbo=False, guarded=True,
             user_id=user.id if user is not None else None)
         await _end()
         with _gate.active(gate_ctx):

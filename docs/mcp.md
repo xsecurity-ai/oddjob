@@ -65,6 +65,12 @@ Some things are left out on purpose:
   A call that needs a person answers `approval_required` with an `approval_id`. Read
   `check_approval`, and once it is approved make the same call again. See
   [Require Approval](agentic.md#require-approval).
+- **Unusual calls.** Some tools wait for certain calls only, such as dismissing a
+  finding, a request that can change something, or a sweep of more than 10 hosts.
+- **Credentials in text, and client names in a search.** An argument that holds a
+  credential the engagement stores is refused, and so is a web search that names the
+  client or its hosts. No approval and no key setting releases these.
+- **Password guessing.** See [what a model may not start](agentic.md#password-guessing).
 - **Starting an AI Task.** A person does that. You can list, read and stop them.
 - **Captured credentials.** `list_credentials` returns names and never secrets.
 - **Secrets you store.** A cloud credential, token or password can be set and is

@@ -166,13 +166,17 @@ rest of this section is for a model that obeys it anyway.
 | A stored credential in a note, finding, report, task, URL or search, also as base64, hex or URL-encoded | refused, and not kept in an approval |
 | A search naming the client, the engagement, its hosts or an address | refused |
 | Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person |
-| Approving itself, turbo, settings, standing orders, audit log | there is no such tool |
+| Accounts, access, cloud, site settings, standing orders | needs the caller's admin role, and waits for a person |
+| Approving itself, auto-approve switches, settings that limit a model, the audit log | no tool or API key can |
 | Endless work | step, turn, token and queue limits |
-| A proof script that calls a critical or high finding false | published for a person to decide |
+| A proof script nobody approved that calls a finding false | the finding stays listed, `could_not_validate`, with that reason |
 | Password guessing | refused; see below |
 
-The rules are `backend/app/agent/guard.py`, asked for every call in `tools.run`. A
-session has its own holds (`sessions.py`) and a mission a short tool list.
+The rules are `backend/app/agent/guard.py`, asked for every call in `tools.run` and,
+for the MCP server, in `routers/toolcatalog.py`. What waits is part of
+[Require Approval](agentic.md#require-approval): a site admin can switch it off for one
+tool, and Turbo or *Skip approvals* on a key releases it. What is refused, nothing
+releases. A session has its own holds (`sessions.py`) and a mission a short tool list.
 
 ### Password guessing
 
@@ -184,7 +188,10 @@ session or MCP (`X-Oddjob-Origin: agent`):
   `-itags`, `-it`, `-config` and `-tp`, which can put them back.
 - **nmap:** the `brute`, `auth`, `intrusive` and `all` categories, `*brute*`,
   wildcards that match one, `http-default-accounts`, `not`, script paths, and
-  `--script-args` that name a login or community string are refused.
+  `--script-args` that name a login or community string are refused. From the curated
+  set and from any category, `mysql-empty-password`, `ms-sql-empty-password`,
+  `mysql-vuln-cve2012-2122` and `snmp-*` are left out; the task's summary says so.
+  Naming one is refused.
 - **Any scanner:** a login in a URL, a Basic header or a flag is refused. Restarting
   a person's guessing scan is too.
 - **Replays:** 3 different logins to one form and 6 to one host in 24 hours, counting
@@ -196,27 +203,28 @@ session or MCP (`X-Oddjob-Origin: agent`):
 
 ### It depends on the model, or on you
 
-- **Turbo, auto-approve and an approval** release what waits, by a person's choice.
-- **An MCP client** brings its own approval prompt. What waits for a person above
-  waits in a chat and in Slack; scope and guessing checks apply to all.
-- **An API key without the MCP server** counts as a person.
-- **A single guess**, or a few under the limit, looks like any login. The limits are
-  for each host, and only for logins in a form Oddjob recognizes.
-- **Inside a script** guessing is recognized by a few signs only. A `GET` that carries
-  a login in its URL can still pass as reading. *Every script needs approval* closes
-  that.
-- **nmap's curated set** makes one empty-password try each on MySQL and SQL Server,
-  and its SNMP scripts use the community `public`, also when a chat or MCP client
-  asks for a version scan. Missions and sessions cannot queue nmap. Use
-  `scripts=none` or `banner` where that is not allowed.
+- **Turbo, auto-approve, *Skip approvals* and an approval** release what waits, by a
+  person's choice.
+- **An API key without the MCP server** counts as a person. The server does not guess
+  who wrote a call; what comes through the MCP server is marked by it. So the key is
+  the boundary: a model that can read the key, or run programs that can, has its
+  owner's role.
+- **An MCP server from before 0.16** does not ask for approval. Refusals apply to it
+  where the API route makes them: tasks, requests and web searches. Update a local
+  copy with the server.
+- **Password guessing** is limited, not impossible. A few guesses under the limit look
+  like any login, and only common ways to write a login or a script are recognized.
+- **nmap's UDP version detection** asks SNMP with a common community by itself. It is
+  not a script, so it cannot be left out: use `technique` other than `udp` where that
+  is not allowed.
 - **nuclei templates without a login tag** can still try a fixed login as part of a
   check for one vulnerability.
-- **A credential** that is split, encrypted or described in words is not recognized,
-  nor is engagement data that is none of a name, host or address.
-- **Requests to a target in scope** can carry data in their path, and a `GET` can
+- **Standing orders and a person's scans** run nmap's curated set with its login
+  checks. Use `scripts=none` or `banner` where that is not allowed.
+- **A credential** in a form Oddjob does not recognize gets through, and so does
+  engagement data that is none of a name, host or address.
+- **Requests to a target in scope** are allowed, and one that only reads can still
   change something on a badly built application.
-- **Medium and lower findings** can be suppressed by a script that lies. They stay
-  listed under Vulns → *Validation*.
 - **Invented findings and notes** can be filed. They are held for validation, not
   refused.
 - **An engagement without a scope list** allows any target.

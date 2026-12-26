@@ -9,7 +9,9 @@ UI is not looked at.
 
   * `task_args`      a scanner told to guess: nuclei's login templates (always
                      left out, so a plain run has none either), nmap's `brute`
-                     scripts, a login written into a task's own flags
+                     scripts, a login written into a task's own flags. The
+                     login checks of nmap's curated set are left out, and
+                     the result says so
   * `replay_refusal` hand-written requests: only so many different logins for
                      one form, and for one host, in a day
   * `in_script`      a proof script that names a guessing tool or word list
@@ -32,8 +34,8 @@ from urllib.parse import unquote, unquote_plus
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import nmapscripts
 from .models import AgentTask
-from .nmapscripts import _tokens
 
 
 class LoginGuess(ValueError):
@@ -56,6 +58,8 @@ NUCLEI_TAGS = ("default-login", "default-logins", "default-credential",
                "creds-stuffing", "login-check", "token-spray")
 #: One that guesses and has none of those tags.
 NUCLEI_IDS = ("wp-xmlrpc-brute-force",)
+#: nuclei adds repeated -etags together.
+_NO_LOGINS = f"-etags {','.join(NUCLEI_TAGS)} -eid {','.join(NUCLEI_IDS)}"
 _LOGIN_TEMPLATE = re.compile(
     r"(?i)default[-_]?(?:login|cred|pass)|brute[-_]?force|(?:creds?|credential)"
     r"[-_]?stuff|login[-_]check|token[-_]spray|weak[-_]?(?:login|cred|pass)")
@@ -83,16 +87,15 @@ def _flags(tokens: list[str]) -> list[tuple[str, str]]:
 def nuclei_extra(extra) -> str:
     """`extra` with the login templates left out. LoginGuess if it asks for
     them."""
-    tokens = _tokens(extra)
+    tokens = _agent_tokens(extra)
     for name, value in _flags(tokens):
         if name in _NUCLEI_FORCE:
             raise LoginGuess(f"-{name} can put login templates back")
         if name not in _EXCLUDES and _LOGIN_TEMPLATE.search(value):
             raise LoginGuess(f"-{name} {value} tries logins")
-    # nuclei adds repeated -etags together.
-    ours = f"-etags {','.join(NUCLEI_TAGS)} -eid {','.join(NUCLEI_IDS)}"
     text_ = " ".join(extra) if isinstance(extra, list) else str(extra or "").strip()
-    return text_ if text_.endswith(ours) else f"{text_} {ours}".strip()
+    return (text_ if text_.endswith(_NO_LOGINS)
+            else f"{text_} {_NO_LOGINS}".strip())
 
 
 # ---------------------------------------------------------------------- nmap
@@ -111,33 +114,112 @@ BRUTE_SCRIPTS = tuple(f"{n}-brute" for n in (
     "vtam-enum", "impress-remote-discover", "http-default-accounts")
 #: Categories with those scripts in them.
 _BRUTE_CATEGORIES = frozenset({"brute", "auth", "intrusive", "all"})
+#: The rest of nmap's categories. A few of their scripts try a login too.
+_CATEGORIES = frozenset({
+    "broadcast", "default", "discovery", "dos", "exploit", "external",
+    "fuzzer", "malware", "safe", "version", "vuln"})
+#: Those: an empty password, the SNMP community `public`, and a bypass that
+#: sends a few hundred wrong passwords.
+LEFT_OUT = ("mysql-empty-password", "ms-sql-empty-password",
+            "mysql-vuln-cve2012-2122", "snmp-*")
+LEFT_OUT_NOTE = (
+    "Left out, because a model asked for this scan: nmap's checks that try a "
+    "login (empty MySQL and SQL Server passwords, SNMP community `public`). "
+    "A person can run them from the Ghosts page.")
 _CREDENTIAL_ARG = re.compile(
     r"(?i)creds?\b|pass|user(?:name|db)?\b|communit|brute")
+#: Script names, separated by commas. No expressions: the agent splits its
+#: arguments at every space.
+_SCRIPT_NAME = re.compile(r"\+?[A-Za-z0-9_.*-]+")
 
 
-def _script_selection(value: str) -> None:
-    for part in re.split(r"[,\s()]+", value):
-        name = part.strip("\"'+").lower().removesuffix(".nse")
-        if not name or name in ("and", "or"):
-            continue
-        if name == "not" or "/" in name or "\\" in name:
-            # `not safe` selects the guessing ones; a path is any script.
-            raise LoginGuess("name nmap scripts one by one, without `not` "
-                             "or a path")
-        if (name in _BRUTE_CATEGORIES or "brute" in name
-                or any(fnmatch.fnmatchcase(s, name) for s in BRUTE_SCRIPTS)):
+def _without(category: str) -> str:
+    """A category less the scripts in LEFT_OUT, as one argument of nmap's."""
+    return f"({category})" + "".join(f"and(not({s}))" for s in LEFT_OUT)
+
+
+_WRAPPED = {_without(c): c for c in _CATEGORIES}
+
+
+def _script_selection(value: str) -> str:
+    out = []
+    for part in filter(None, value.split(",")):
+        part = _WRAPPED.get(part, part)          # a scan being run again
+        if not _SCRIPT_NAME.fullmatch(part) or part.lower() in ("and", "or", "not"):
+            raise LoginGuess("name nmap scripts one by one, separated by "
+                             "commas, without `not`, a space or a path")
+        name = part.lstrip("+").lower().removesuffix(".nse")
+        if (name in _BRUTE_CATEGORIES or "brute" in name or any(
+                fnmatch.fnmatchcase(s, name) for s in BRUTE_SCRIPTS)):
             raise LoginGuess(f"nmap's {name} scripts guess passwords")
+        if name != "snmp-info" and any(
+                fnmatch.fnmatchcase(name, s) or fnmatch.fnmatchcase(s, name)
+                for s in LEFT_OUT):
+            raise LoginGuess(f"nmap's {name} tries a login")
+        out.append(_without(name) if name in _CATEGORIES else part)
+    if not out:
+        raise LoginGuess("--script names no script")
+    return ",".join(out)
 
 
-def _nmap(extra) -> None:
-    for name, value in _flags(_tokens(extra)):
+_CURATED = [s for s in nmapscripts.CURATED if s not in LEFT_OUT]
+
+
+def ours(extra: str) -> bool:
+    """Whether a task's `extra` is only what this module puts there, so that
+    it is no reason to withhold what the task says."""
+    return extra in (_NO_LOGINS, f"--script={_script_selection(','.join(_CURATED))}")
+
+
+def _nmap(args: dict) -> str:
+    """`extra` as a model may send it, with the login checks left out."""
+    # Split as the agent splits it: a quote does not hold two words together.
+    tokens = _agent_tokens(args.get("extra"))
+    out: list[str] = []
+    chosen = False
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        name, joined, value = tok.lstrip("-").partition("=")
+        # nmap takes `_` for `-` in the name of an option.
+        name = name.replace("_", "-") if tok.startswith("-") else ""
         if name == "script":
-            _script_selection(value)
+            if not joined:
+                value, i = (tokens[i] if i < len(tokens) else ""), i + 1
+            tok, chosen = f"--script={_script_selection(value)}", True
         elif name.startswith("script-args-"):
             raise LoginGuess("--script-args-file can carry a password list")
-        elif name == "script-args" and _CREDENTIAL_ARG.search(
-                re.sub(r"(?i)http\.useragent=[^,]*", "", value)):
-            raise LoginGuess("--script-args names a login")
+        elif name == "script-args":
+            if not joined:
+                value = tokens[i] if i < len(tokens) else ""
+            if _CREDENTIAL_ARG.search(
+                    re.sub(r"(?i)http\.useragent=[^,]*", "", value)):
+                raise LoginGuess("--script-args names a login")
+        out.append(tok)
+    if chosen or nmapscripts.mode_of(args) in nmapscripts.RESTRICTED:
+        return " ".join(out)
+    # When the agent adds its own set, and when nmap adds `default`.
+    if (args.get("technique") not in ("syn", "connect")
+            or nmapscripts.aggressive(args) or {"-sV", "-A"} & set(out)):
+        names = _CURATED
+    elif any(map(nmapscripts.enables_scripts, out)):
+        names = ["default"]
+    else:
+        return " ".join(out)
+    return " ".join([*out, f"--script={_script_selection(','.join(names))}"])
+
+
+def _agent_tokens(extra) -> list[str]:
+    return (" ".join(map(str, extra)) if isinstance(extra, list)
+            else str(extra or "")).split()
+
+
+def left_out(kind: str, args: dict | None) -> str | None:
+    """What to say about a scan that ran without the login checks."""
+    return (LEFT_OUT_NOTE if kind == "nmap"
+            and f"and(not({LEFT_OUT[0]}))" in str((args or {}).get("extra"))
+            else None)
 
 
 # ---------------------------------------------------------------- any scanner
@@ -225,8 +307,8 @@ def task_args(kind: str, args: dict | None) -> dict:
         return args
     kind = kind.strip().lower()
     extra = args.get("extra")
-    if kind == "nmap":
-        _nmap(extra)
+    if kind == "nmap" and (extra := _nmap(args)):
+        args["extra"] = extra
     words = "\n".join(str(v) for k, v in _json_leaves(args))
     if _USERINFO.search(words) or _BASIC.search(words):
         raise LoginGuess("a task's arguments hold a login. A credential for "
@@ -234,7 +316,7 @@ def task_args(kind: str, args: dict | None) -> dict:
                          "there")
     if kind != "nmap" and any(
             _secret_name(_norm(m[1])) and (m[2] or m[3] or m[4])
-            for m in _PAIR.finditer(unquote_plus(" ".join(_tokens(extra))))):
+            for m in _PAIR.finditer(unquote_plus(" ".join(_agent_tokens(extra))))):
         raise LoginGuess("a scanner's flags hold a password")
     if kind == "shell" and _TOOLS.search(words):
         raise LoginGuess("the command runs a password guessing tool")
