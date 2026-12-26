@@ -1,6 +1,7 @@
 ---
-name: "API security testing"
-description: "Test an API for broken object and function authorization, mass assignment, and weak authentication."
+name: API authorization testing
+description: Tests object and function authorization, mass assignment and token handling across roles. Use when endpoints are known and you have test accounts.
+category: API
 triggers:
   - fingerprint:swagger
   - fingerprint:openapi
@@ -11,7 +12,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# API security testing
+# API authorization testing
 
 ## When to use
 Endpoints are known and you have at least one account, ideally two at different privilege levels.

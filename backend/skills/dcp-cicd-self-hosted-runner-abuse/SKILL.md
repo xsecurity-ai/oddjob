@@ -1,13 +1,15 @@
 ---
-name: "Self-Hosted Runner Abuse"
-description: "Self-hosted runner abuse — non-ephemeral runner persistence, fork-PR job execution on self-hosted, runner-label targeting, secret/token theft from runner env, lateral movement from runner into internal network and cloud metadata services."
+name: Self-hosted CI runner abuse
+description: Tests runners for reuse between jobs, token theft and reach into the internal network. Use when a CI/CD workflow runs on self-hosted machines.
+category: CI/CD
+keywords: [GitHub Actions, fork, persistence, cloud metadata, lateral movement]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Self-Hosted Runner Abuse
+# Self-hosted CI runner abuse
 
 Self-hosted runners are attacker dreams: long-lived machines inside the target's network, with the build user's filesystem, often persistent between jobs, frequently reachable to internal services and cloud metadata. **Default GitHub policy on public repos is to NOT run workflows from first-time contributors without approval — but the gate is per-repo and frequently relaxed.**
 

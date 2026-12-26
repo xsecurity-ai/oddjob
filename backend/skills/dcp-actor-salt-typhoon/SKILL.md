@@ -1,13 +1,15 @@
 ---
-name: "Salt Typhoon (Earth Estries, GhostEmperor, FamousSparrow) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for Salt Typhoon (G1045 / Earth Estries / GhostEmperor / FamousSparrow / UNC2286 / RedMike / OPERATOR PANDA), a PRC state-sponsored cyber-espionage actor targeting telecommunications and critical infrastructure worldwide."
+name: Salt Typhoon profile
+description: "ATT&CK techniques, tools and detections for a Chinese state group that compromises telecom networks. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Earth Estries, GhostEmperor, FamousSparrow, UNC2286, RedMike, OPERATOR PANDA, G1045, PRC, China, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Salt Typhoon (Earth Estries, GhostEmperor, FamousSparrow) — Adversary Emulation Profile
+# Salt Typhoon profile
 
 Salt Typhoon (MITRE ATT&CK **G1045**) is a People's Republic of China (PRC) state-backed cyber-espionage group that has been active since at least 2019, with operations traced back to 2021 targeting network infrastructure worldwide. The group is best known for its sustained, large-scale compromises of major U.S. and global telecommunications providers and ISPs, exploiting edge network devices — particularly Cisco IOS XE routers — for long-term covert access. Salt Typhoon is characterized by its focus on network-layer operations (router compromise, GRE/IPsec tunneling, traffic interception via SPAN/ERSPAN), heavy use of living-off-the-land techniques on network devices, a broad custom malware arsenal (DEMODEX kernel rootkit, GhostSpider modular backdoor, SnappyBee/Deed RAT, Crowdoor, ZINGDOOR, HemiGate, MASOL RAT), and exploitation of N-day vulnerabilities in edge appliances from Cisco, Ivanti, Fortinet, Sophos, and Palo Alto Networks. The group's operations ultimately enable Chinese intelligence services to identify and track targets' communications and movements globally.
 

@@ -1,13 +1,15 @@
 ---
-name: "DCSync Playbook"
-description: "Abuse replication rights (DS-Replication-Get-Changes + GetChangesAll) to dump krbtgt and arbitrary user NT hashes from a DC."
+name: DCSync credential replication
+description: Uses directory replication rights to pull password hashes, including krbtgt, from a domain controller. Use when an account holds replication rights.
+category: Active Directory
+keywords: [DS-Replication-Get-Changes, GetChangesAll, NT hash, Active Directory]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# DCSync Playbook
+# DCSync credential replication
 
 DCSync is not a vulnerability — it's a legitimate AD feature for
 domain controllers to replicate. The "vulnerability" is when a

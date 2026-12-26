@@ -99,11 +99,27 @@ async def _draft_target_ids(session: AsyncSession, project_id: int, body: DraftR
     return derived
 
 
+async def usable_model(session: AsyncSession, project: Project
+                       ) -> tuple[str, str, str, str | None]:
+    """The model a draft would use now, or 503/409 saying why there is none."""
+    from .agent import _resolve_with_failover
+
+    chain = await _resolve_with_failover(session, project)
+    configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
+    if configuration is None:
+        raise HTTPException(503, "No model provider is configured for report drafting.")
+    provider, token, model, _source, base_url, cfg = configuration
+    budget = Budget.from_config(cfg, hard_step_cap=1)
+    if budget.active:
+        verdict = budget.assess(await usage_totals(session, project_id=project.id))
+        if not verdict.may_start:
+            raise HTTPException(409, verdict.reason)
+    return provider, token, model, base_url
+
+
 async def create_draft(body: DraftReport, project_id: int, user_id: int,
                        session: AsyncSession) -> store.ReportDetail:
     """Use an owned request/tool session; release its read transaction before inference."""
-    from .agent import _resolve_with_failover
-
     ids = list(dict.fromkeys(body.finding_ids))
     notes = drafting.defensive_notes(body.text or "")
     if not ids and not notes:
@@ -155,16 +171,7 @@ async def create_draft(body: DraftReport, project_id: int, user_id: int,
     if not findings and not notes:
         raise HTTPException(422, "the selected sources did not contain usable defensive text")
 
-    chain = await _resolve_with_failover(session, project)
-    configuration = next((c for c in chain if (c[4] if c[0] == "local" else c[1])), None)
-    if configuration is None:
-        raise HTTPException(503, "No model provider is configured for report drafting.")
-    provider, token, model, _source, base_url, cfg = configuration
-    budget = Budget.from_config(cfg, hard_step_cap=1)
-    if budget.active:
-        verdict = budget.assess(await usage_totals(session, project_id=project_id))
-        if not verdict.may_start:
-            raise HTTPException(409, verdict.reason)
+    provider, token, model, base_url = await usable_model(session, project)
     # Release the connection and pack lock. Only plain values cross the model call.
     await session.rollback()
     started = datetime.now(UTC)

@@ -1,13 +1,15 @@
 ---
-name: "SSRF Hunting Playbook"
-description: "Hunt Server-Side Request Forgery (CWE-918) through taint analysis from user-controlled URLs to HTTP client sinks. Covers cloud metadata pivoting, DNS rebinding, gopher smuggling, and the IMDSv1 → IAM role chain that turns SSRF into RCE."
+name: SSRF (source code)
+description: Traces user-controlled URLs to HTTP clients and reviews filters for bypasses such as DNS rebinding. Use when you have source that fetches URLs.
+category: Source code review
+keywords: [server-side request forgery, CWE-918, IMDSv1, gopher]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SSRF Hunting Playbook
+# SSRF (source code)
 
 SSRF is one of the highest-yield vuln classes for 0-day work because
 (a) it's often medium severity in isolation but chains to critical when

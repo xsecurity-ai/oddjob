@@ -1,13 +1,15 @@
 ---
-name: "Firmware Acquisition"
-description: "Systematic firmware extraction from IoT and embedded targets — vendor portals, OTA interception, SPI flash dumping with flashrom/CH341A, eMMC chip-off, and UART/JTAG console dumps. Covers the full acquisition chain from zero hardware access to a raw binary ready for static analysis."
+name: Firmware acquisition from devices
+description: Gets a firmware image from vendor downloads, updates, UART, JTAG or flash chips, least invasive first. Use when you have a device but no image.
+category: IoT and hardware
+keywords: [OTA, SPI flash, flashrom, CH341A, eMMC, SWD]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Firmware Acquisition
+# Firmware acquisition from devices
 
 > Acquire a binary image of the target's firmware before any static analysis.
 > Work through the acquisition tiers in order — cheapest and least invasive first.

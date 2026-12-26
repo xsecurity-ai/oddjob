@@ -70,13 +70,18 @@ from ..targetshare import in_project, in_projects
 from ..timeline import record
 from . import writeback
 from .inteltools import LOCAL_INTEL_TOOLS, IntelTools
-from .untrusted import frame
+from .untrusted import clip, frame
 
 
 class Tool:
     def __init__(self, name: str, description: str, schema: dict,
-                 fn: Callable, writes: bool = False):
+                 fn: Callable, writes: bool = False, *,
+                 title: str = "", summary: str = ""):
         self.name = name
+        # What the Tools page shows a person. `description` is written for
+        # the model, and is the only one it is sent.
+        self.title = title
+        self.summary = summary
         self.description = description
         self.schema = schema
         self.fn = fn
@@ -836,12 +841,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                             "method" if rows else
                             "nothing recorded for this host matched a technique "
                             "trigger — scan it, or list without a host to browse"}
-        rows = skillindex.index(catalogue)
-        term = (query or "").strip().lower()
-        if term:
-            rows = [r for r in rows if term in r["slug"].lower()
-                    or term in r["name"].lower() or term in r["description"].lower()
-                    or any(term in tr.lower() for tr in r["triggers"])]
+        term = (query or "").strip()
+        rows = skillindex.index(skillindex.search(catalogue, term))
         total = len(rows)
         limit = total if term else skillindex.BROWSE_LIMIT
         out = {"items": rows[:limit], "total": total,
@@ -1614,13 +1615,30 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.agents import required_tools
         return await _via(required_tools, _=user)
 
-    async def list_ghost_tasks(limit: int = 100) -> dict:
-        from ..routers.agents import list_project_tasks
+    async def list_ghost_tasks(limit: int = 100, cursor: str = "", since: str = "",
+                               until: str = "", time_field: str = "created",
+                               state: str = "", kind: str = "",
+                               agent_id: int = 0) -> dict:
+        from ..routers.agents import task_page
         if (bad := _need_project()):
             return bad
-        return {"tasks": await _via(
-            list_project_tasks, limit=max(1, min(int(limit), 5000)),
-            pr=project, _=user, session=session)}
+        page = await _via(
+            task_page, session=session, user=user, pr=project,
+            limit=max(1, min(int(limit), 5000)), cursor=cursor or None,
+            since=since or None, until=until or None, time_field=time_field or "created",
+            state=state or None, kind=kind or None, agent_id=agent_id or None)
+        if "error" in page:
+            return page
+        return {"tasks": page.pop("items"), **page}
+
+    async def ghost_task_summary(since: str = "", until: str = "",
+                                 time_field: str = "created") -> dict:
+        from ..routers.agents import task_summary
+        if (bad := _need_project()):
+            return bad
+        return await _via(task_summary, session=session, pr=project,
+                          since=since or None, until=until or None,
+                          time_field=time_field or "created")
 
     async def feed_status() -> dict:
         from ..routers.vulnfeeds import feed_status as _fs
@@ -1643,7 +1661,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.health import site_health as _sh
         if rank < ROLE_ORDER.get("admin", 99):
             return {"error": "site health is for site admins"}
-        return await _via(_sh, _=user, session=session)
+        return await _via(_sh, brief=True, _=user, session=session)
 
     async def import_formats() -> dict:
         from ..routers.scans import formats
@@ -2066,15 +2084,21 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Ghost agents on this engagement: where each is deployed, "
              "whether it can raw-socket scan, what tools it has, and what "
              "it is working on.",
-             _obj({}), list_ghost),
+             _obj({}), list_ghost,
+             title="List Ghosts",
+             summary="Shows each Ghost, where it runs, its tools and its current work."),
         Tool("list_projects",
              "The engagements you can see, with a target count for each. "
              "Use this first when asked about more than one engagement, or "
              "to break a total down by project.",
-             _obj({}), list_projects),
+             _obj({}), list_projects,
+             title="List projects",
+             summary="Lists the engagements you can see, with their target counts."),
         Tool("project_overview", "Counts across the whole engagement: targets, "
              "services, findings by severity, web addresses, C2 implants. Start here.",
-             _obj({}), overview),
+             _obj({}), overview,
+             title="Show project totals",
+             summary="Shows the engagement's totals for hosts, services and findings."),
         Tool("list_targets", "List or search hosts in this engagement.",
              _obj({"search": {"type": "string", "description": "match host, IP, OS or notes"},
                    "only_alive": {"type": "boolean"},
@@ -2083,13 +2107,16 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                              "with this workflow color (a palette key: red, "
                              "green, blue, ...)"},
                    "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
-             list_targets),
+             list_targets,
+             title="List targets", summary="Lists or searches the engagement's hosts."),
         Tool("get_host", "Host details: services, findings, web addresses, a compact "
              "target intel brief (use intel_ls/read for more), and its log book digest -- "
              "what has already been tried there and how it went, failures first. "
              "Read `logbook` before proposing an attack so you do not repeat "
              "one that already failed.",
-             _obj({"host": {"type": "string"}}, ["host"]), get_host),
+             _obj({"host": {"type": "string"}}, ["host"]), get_host,
+             title="Get host details",
+             summary="Shows a host's services, findings, web pages and what has been tried."),
         Tool("get_waf_observations",
              "A host's recorded WAF evidence: one row per endpoint per act "
              "of looking, with the product, what happened (reachable|partial"
@@ -2110,7 +2137,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                                 "blocked", "unknown"]},
                    "limit": {"type": "integer"},
                    "offset": {"type": "integer"}}, ["host"]),
-             list_waf_observations),
+             list_waf_observations,
+             title="List WAF observations",
+             summary="Shows the recorded evidence of a firewall in front of a host."),
         Tool("get_finding_secret",
              "The actual credential value behind a secret finding, by "
              "finding id. The values ARE stored -- `list_findings` and "
@@ -2118,19 +2147,24 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "returns what it is, so you can say what it unlocks. Needs "
              "`user` role and is written to the audit log.",
              _obj({"finding_id": {"type": "integer"}},
-                  ["finding_id"]), get_finding_secret),
+                  ["finding_id"]), get_finding_secret,
+             title="Reveal finding secret",
+             summary="Returns the stored value of a leaked credential."),
         Tool("get_finding",
              "One finding in full, by id: the description (the scanner's "
              "evidence, e.g. NSE output), remediation, triage verdict, "
              "lifecycle, proof state, and every other host carrying the "
              "same issue. Read this before triaging.",
              _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
-             get_finding),
+             get_finding,
+             title="Get finding",
+             summary="Shows one finding in full, with its evidence and verdict."),
         Tool("list_findings", "Search the findings. Filter by severity or host.",
              _obj({"severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
                    "search": {"type": "string"}, "host": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_findings),
+                   "limit": {"type": "integer"}}), list_findings,
+             title="List findings", summary="Searches findings by severity, host or text."),
         Tool("list_pocs", "Proof-of-concept records: what was actually "
              "DEMONSTRATED, as opposed to what a scanner reported. "
              "`exit_code` is 0 reproduced, 1 not reproduced, 2 could not "
@@ -2139,31 +2173,41 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "status": {"type": "string",
                               "enum": ["confirmed", "unconfirmed",
                                        "not_reproduced"]},
-                   "limit": {"type": "integer"}}), list_pocs),
+                   "limit": {"type": "integer"}}), list_pocs,
+             title="List proofs of concept",
+             summary="Shows which issues were demonstrated, and the result of each test."),
         Tool("list_actions", "Active probes requested against this "
              "engagement's services, newest first. The record of the WORK "
              "rather than of its results -- this is how you answer "
              "'has anybody looked at this yet'.",
              _obj({"kind": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_actions),
+                   "limit": {"type": "integer"}}), list_actions,
+             title="List requested probes",
+             summary="Shows the active checks requested against services."),
         Tool("list_services", "Search services and open ports. `only_unknown` "
              "finds open ports whose service could not be identified.",
              _obj({"port": {"type": "integer"}, "service": {"type": "string"},
                    "only_unknown": {"type": "boolean"}, "limit": {"type": "integer"}}),
-             list_services),
+             list_services,
+             title="List services",
+             summary="Searches services and open ports across the engagement."),
         Tool("port_summary", "How many services on each port, across the WHOLE "
              "project. Use this for 'most common ports' and any other counting "
              "question — list_services returns at most 200 rows, and counting "
              "those gives a wrong answer for the project.",
              _obj({"top": {"type": "integer"},
-                   "protocol": {"type": "string"}}), port_summary),
+                   "protocol": {"type": "string"}}), port_summary,
+             title="Count open ports",
+             summary="Counts how many services use each port across the project."),
         Tool("list_web_addresses", "Search URLs found on http(s) services. "
              "`login=true` keeps only pages that show a login form — the "
              "credential entry points.",
              _obj({"search": {"type": "string"}, "status_code": {"type": "integer"},
                    "login": {"type": "boolean",
                              "description": "only pages with a login form"},
-                   "limit": {"type": "integer"}}), list_web),
+                   "limit": {"type": "integer"}}), list_web,
+             title="List web pages",
+             summary="Searches captured web pages, including those with a login form."),
         # The files the pages LOAD. `list_web_addresses` holds URLs
         # and titles and no file content at all, so without these a
         # question about hardcoded keys has nowhere to look.
@@ -2187,7 +2231,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                             "mode=secrets"},
                    "mode": {"type": "string", "enum": ["secrets", "text"]},
                    "limit": {"type": "integer"}}),
-             search_web_assets),
+             search_web_assets,
+             title="Search web asset contents",
+             summary="Searches inside stored scripts and stylesheets."),
         Tool("list_web_assets",
              "The inventory of static files the project's pages pull in, "
              "with versions. Use for 'what libraries are we on', 'what do "
@@ -2202,7 +2248,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "third_party": {"type": "boolean"},
                    "fetched_only": {"type": "boolean"},
                    "limit": {"type": "integer"}}),
-             list_web_assets),
+             list_web_assets,
+             title="List web assets",
+             summary="Lists the scripts and other static files that pages load, with "
+                     "versions."),
         Tool("get_web_asset",
              "Read one static file, by `asset_id` or exact `url`. Returns "
              "a WINDOW, not the whole file — a minified bundle is often a "
@@ -2213,7 +2262,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "offset": {"type": "integer"},
                    "length": {"type": "integer",
                               "description": "max 20000 characters"}}),
-             get_web_asset),
+             get_web_asset,
+             title="Read web asset",
+             summary="Reads part of one stored script, stylesheet or other static file."),
         Tool("get_web_packet",
              "The raw request and response recorded for one URL, by "
              "`web_id` or exact `url`. Use it to read the evidence behind "
@@ -2221,27 +2272,36 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "`packet_kept` false means the URL is known from a tool that "
              "reported a status without keeping the exchange.",
              _obj({"web_id": {"type": "integer"}, "url": {"type": "string"}}),
-             get_web_packet),
+             get_web_packet,
+             title="Read web exchange",
+             summary="Shows the raw request and response captured for one URL."),
         Tool("list_scope",
              "What this engagement is authorised to touch. Exclusions are "
              "in the same list with `included` false, and an exclusion "
              "always beats an inclusion. Use it before saying whether "
              "something is in scope.",
              _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
-             list_scope),
+             list_scope,
+             title="List scope",
+             summary="Shows what the engagement may test and what it must not."),
         Tool("scan_coverage",
              "Which port-scan techniques have run against which ports. "
              "syn < connect < version: a host swept with -sS has NOT been "
              "version-detected. Use for 'what have we actually scanned' "
              "and before claiming a host is finished.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}),
-             scan_coverage),
+             scan_coverage,
+             title="Show scan coverage",
+             summary="Shows which ports were scanned, and how thoroughly."),
         Tool("whoami", "Who the assistant is acting as, and what it may do.",
-             _obj({}), whoami),
+             _obj({}), whoami,
+             title="Show current user",
+             summary="Shows whose account is in use and what it may do."),
         Tool("list_ports", "Open ports as a flat list, one row per port. "
              "`port_summary` counts them; this one shows them.",
              _obj({"search": {"type": "string"}, "host": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_ports),
+                   "limit": {"type": "integer"}}), list_ports,
+             title="List open ports", summary="Lists every open port, one per row."),
         Tool("list_web_urls",
              "URLs, one row each, with the methods and statuses seen. The "
              "inventory view. `list_web_addresses` is one row per captured "
@@ -2255,7 +2315,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "param": {"type": "string"},
                    "login": {"type": "boolean",
                              "description": "only pages with a login form"}}),
-             list_web_urls),
+             list_web_urls,
+             title="List URLs",
+             summary="Lists each URL once, with the methods and statuses seen."),
         Tool("explore",
              "Every host answering on one port, or running one service, "
              "across the engagement. Use for 'who else has 3389 open'.",
@@ -2263,21 +2325,29 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "value": {"type": "string",
                              "description": "a port number, or a service name"},
                    "protocol": {"type": "string"}},
-                  ["dimension", "value"]), explore),
+                  ["dimension", "value"]), explore,
+             title="Find hosts by port or service",
+             summary="Lists every host that has one port open or runs one service."),
         Tool("scope_violations",
              "Targets this engagement holds that its own scope list would "
              "refuse. Changes nothing — it is the question 'are we inside "
              "what we were authorised to do'.",
-             _obj({}), scope_violations),
+             _obj({}), scope_violations,
+             title="Find out-of-scope targets",
+             summary="Lists stored targets that the scope list would refuse."),
         Tool("domain_roots",
              "Registrable domains this engagement covers, commonest first. "
              "What domain enumeration would be pointed at.",
-             _obj({}), domain_roots),
+             _obj({}), domain_roots,
+             title="List root domains",
+             summary="Shows the main domains the engagement covers."),
         Tool("domain_candidates",
              "Hostnames seen alongside targets that are not targets yet, "
              "and whether each has been accepted, rejected or neither.",
              _obj({"state": {"type": "string"}, "root": {"type": "string"}}),
-             domain_candidates),
+             domain_candidates,
+             title="List domain candidates",
+             summary="Shows discovered hostnames that are not targets yet."),
         Tool("list_collateral",
              "Collateral damage: FQDNs, IP addresses and cloud buckets this "
              "engagement DISCOVERED but is not testing because scope refused "
@@ -2289,46 +2359,90 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"kind": {"type": "string",
                             "description": "fqdn | ip | cloud"},
                    "limit": {"type": "integer"}}),
-             list_collateral),
+             list_collateral,
+             title="List out-of-scope discoveries",
+             summary="Shows discovered hosts and buckets that scope does not allow testing."),
         Tool("ghost_queue", "Work waiting to run on this engagement, in the "
              "order it will go out — by priority band, then the project "
              "pool and each agent's own queue in dispatch order. "
              "`total` is the real depth and `by_kind` counts it; at most "
              "1,000 rows are listed, and `truncated` says when more wait.",
-             _obj({"limit": {"type": "integer"}}), ghost_queue),
+             _obj({"limit": {"type": "integer"}}), ghost_queue,
+             title="Show Ghost queue",
+             summary="Lists the Ghost work that is waiting, in the order it will run."),
         Tool("ghost_routing", "Which agents are eligible for this project's "
              "work, and how much is waiting for one.",
-             _obj({}), ghost_routing),
+             _obj({}), ghost_routing,
+             title="Show Ghost routing",
+             summary="Shows which Ghosts can take the project's work."),
         Tool("ghost_task_kinds", "The task kinds agents can run, which "
              "tool each needs installed, and per-kind `options` such as "
              "nmap's `scripts` mode (curated | none | banner).",
-             _obj({}), ghost_task_kinds),
-        Tool("list_ghost_tasks", "Every task on this engagement, newest "
-             "first. Use for 'what is happening' and 'what failed'.",
-             _obj({"limit": {"type": "integer"}}), list_ghost_tasks),
+             _obj({}), ghost_task_kinds,
+             title="List Ghost task types",
+             summary="Lists the scans and jobs that Ghosts can run, and their options."),
+        Tool("list_ghost_tasks",
+             "Tasks on this engagement, newest first, one page at a time. The "
+             "answer carries `total`, `has_more` and `next_cursor`: while "
+             "`has_more` is true, call again with the same filters and "
+             "`cursor=next_cursor`, or say the list is partial. `since` "
+             "(inclusive) and `until` (exclusive) are ISO 8601 with a timezone "
+             "and apply to `time_field` (created, started or finished). For "
+             "counts, use ghost_task_summary instead of paging.",
+             _obj({"limit": {"type": "integer"}, "cursor": {"type": "string"},
+                   "since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]},
+                   "state": {"type": "string"}, "kind": {"type": "string"},
+                   "agent_id": {"type": "integer"}}), list_ghost_tasks,
+             title="List Ghost tasks",
+             summary="Lists Ghost tasks in the engagement, newest first, one page at a time."),
+        Tool("ghost_task_summary",
+             "How many tasks there are, total and by state, status and kind, "
+             "over all of them or a window: `since` (inclusive) and `until` "
+             "(exclusive), ISO 8601 with a timezone, on `time_field` (created, "
+             "started or finished).",
+             _obj({"since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]}}),
+             ghost_task_summary,
+             title="Count Ghost tasks",
+             summary="Counts Ghost tasks by state, status and type, in total or by date range."),
         Tool("feed_status", "Whether the exploit and CVE feeds have synced, "
              "and when. A feed that never synced means a lookup returning "
              "nothing is 'not held', NOT 'does not exist'.",
-             _obj({}), feed_status),
+             _obj({}), feed_status,
+             title="Check vulnerability feeds",
+             summary="Shows whether the exploit and CVE data has synced, and when."),
         Tool("get_cve", "One CVE from the local table, with its score and "
              "description.",
-             _obj({"cve_id": {"type": "string"}}, ["cve_id"]), get_cve),
+             _obj({"cve_id": {"type": "string"}}, ["cve_id"]), get_cve,
+             title="Get CVE details",
+             summary="Shows one CVE with its score and description."),
         Tool("service_leads",
              "CVEs and exploits matching a product/version/banner, without "
              "needing a host. Use to judge a version string.",
              _obj({"product": {"type": "string"}, "version": {"type": "string"},
                    "name": {"type": "string"}, "banner": {"type": "string"},
-                   "limit": {"type": "integer"}}), service_leads),
+                   "limit": {"type": "integer"}}), service_leads,
+             title="Find leads for a version",
+             summary="Lists CVEs and exploits that match a product and version."),
         Tool("import_formats", "The report formats this install can import.",
-             _obj({}), import_formats),
+             _obj({}), import_formats,
+             title="List import formats",
+             summary="Lists the scanner report formats that can be imported."),
         Tool("site_health",
              "How this Oddjob install is doing — database, feeds, agents. "
              "About the tool, not the engagement. Site admins only.",
-             _obj({}), site_health),
+             _obj({}), site_health,
+             title="Check Oddjob health",
+             summary="Shows the state of the database, data feeds and Ghosts."),
         Tool("list_credentials", "Captured credentials. Usernames and metadata "
              "only — the secrets themselves are never returned.",
              _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
-             list_credentials),
+             list_credentials,
+             title="List credentials",
+             summary="Lists captured credentials without showing the secrets."),
         Tool("list_test_accounts",
              "Provisioned test accounts on this engagement's own "
              "applications: what each is for, whether it is a signup (which "
@@ -2342,15 +2456,21 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "origin": {"type": "string",
                               "description": "only accounts on this origin, "
                                              "e.g. https://app.acme.example"}}),
-             list_test_accounts),
+             list_test_accounts,
+             title="List test accounts",
+             summary="Shows the test accounts available and whether each can sign in."),
         Tool("ghost_task_status",
              "How a queued Ghost task is getting on, whether its results need a decision, "
              "and a browser task's bounded structural visit result.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
-             ghost_task_status),
+             ghost_task_status,
+             title="Check Ghost task",
+             summary="Shows how one Ghost task is going and what it returned."),
         Tool("host_timeline", "What was found and done to one host, newest first.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}, ["host"]),
-             timeline),
+             timeline,
+             title="Show host timeline",
+             summary="Lists what was found and done on one host, newest first."),
         Tool("project_timeline",
              "Everything that happened on the engagement, newest first, in UTC: "
              "Ghost scans finishing, findings, hosts discovered, credentials, "
@@ -2359,7 +2479,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "`q` searches titles and hosts. A scan's `ref` is its task id.",
              _obj({"kinds": {"type": "string"}, "q": {"type": "string"},
                    "limit": {"type": "integer"}}),
-             project_timeline),
+             project_timeline,
+             title="Show project timeline",
+             summary="Lists everything that happened in the engagement, newest first."),
         Tool("target_dossier",
              "Everything recorded about one host in one size-bounded text: log "
              "book, findings with triage and proof results, services, scan "
@@ -2367,7 +2489,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Read it before doing anything with a host you have not been "
              "given the record of.",
              _obj({"host": {"type": "string"},
-                   "max_chars": {"type": "integer"}}, ["host"]), target_dossier),
+                   "max_chars": {"type": "integer"}}, ["host"]), target_dossier,
+             title="Read host dossier",
+             summary="Shows everything recorded about one host in one text."),
         Tool("rank_targets",
              "Which hosts are worth going after first — the highest-value "
              "targets, where to start — with the reason for each: findings "
@@ -2378,7 +2502,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "captured URL.",
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
-             rank_targets),
+             rank_targets,
+             title="Rank targets",
+             summary="Orders hosts by how promising they are, and says why."),
         Tool("plan_campaign",
              "A DRY-RUN plan across this engagement's top-ranked hosts: the "
              "skills each host's fingerprint matches and the Ghost tasks they "
@@ -2388,7 +2514,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "The orchestrator's view of 'what next', in one call.",
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
-             plan_campaign),
+             plan_campaign,
+             title="Plan campaign",
+             summary="Previews the skills and scans that suit the top-ranked hosts."),
         Tool("fanout_campaign",
              "Split the campaign plan into DISJOINT host shards for parallel "
              "sub-agents (no host in two shards), each with a slice of the "
@@ -2398,7 +2526,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]},
                    "workers": {"type": "integer"}}),
-             fanout_campaign),
+             fanout_campaign,
+             title="Split campaign into groups",
+             summary="Divides planned work into separate host groups that share one "
+                     "traffic budget."),
         Tool("find_by_technology",
              "Hosts running a given technology — php, wordpress, nginx, "
              "jboss. Matches service product, version and banner, and "
@@ -2406,7 +2537,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"technology": {"type": "string",
                                   "description": "e.g. php, wordpress, nginx"},
                    "limit": {"type": "integer"}}, ["technology"]),
-             find_by_technology),
+             find_by_technology,
+             title="Find hosts by technology",
+             summary="Lists hosts that run a given product or framework."),
         Tool("list_skills",
              "Attack-technique playbooks the operator ships: identify → "
              "exploit → verify → report for a class of target. Pass a host to "
@@ -2417,7 +2550,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                              "description": "search slug/name/description/triggers"},
                    "host": {"type": "string",
                             "description": "rank for this target's fingerprint"}}),
-             list_skills),
+             list_skills,
+             title="List skills",
+             summary="Lists or searches skills, or ranks them for one host."),
         Tool("get_skill",
              "One technique playbook in full, by slug (from list_skills). "
              "Read it before working a target of that class; it carries the "
@@ -2425,7 +2560,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"slug": {"type": "string"},
                    "file": {"type": "string",
                             "description": "one of the skill's other files"}},
-                  ["slug"]), get_skill),
+                  ["slug"]), get_skill,
+             title="Read skill", summary="Opens one skill's full instructions."),
         Tool("read_facts",
              "This engagement's WORKING MEMORY: what has been observed, "
              "tried and noted by any worker. Filter by `subject` (substring) "
@@ -2434,7 +2570,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"subject": {"type": "string",
                                "description": "what it is about, e.g. a host"},
                    "kind": {"type": "string",
-                            "enum": ["fact", "intent", "hint"]}}), read_facts),
+                            "enum": ["fact", "intent", "hint"]}}), read_facts,
+             title="Read working memory",
+             summary="Shows the facts, plans and hints that earlier work recorded."),
         Tool("exploit_leads",
              "Public exploits and CVEs that might apply to a host's "
              "services, or to a product and version. Matched against a "
@@ -2442,11 +2580,14 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"host": {"type": "string"},
                    "product": {"type": "string"},
                    "version": {"type": "string"},
-                   "limit": {"type": "integer"}}), exploit_leads),
+                   "limit": {"type": "integer"}}), exploit_leads,
+             title="Find exploit leads",
+             summary="Lists public exploits and CVEs that may apply to a host or product."),
         Tool("search_exploits",
              "searchsploit, against the local Exploit-DB copy.",
              _obj({"query": {"type": "string"}, "limit": {"type": "integer"}},
-                  ["query"]), search_exploits),
+                  ["query"]), search_exploits,
+             title="Search exploits", summary="Searches the local copy of Exploit-DB."),
         # Phrased for the questions people actually ask. The agent could
         # already QUEUE a reverse-IP or nslookup lookup and then had no
         # way to read what came back, so "what did that find?" and "add
@@ -2461,7 +2602,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "the results that resolve themselves from the ones that "
              "genuinely need a person to choose, and says why for each. "
              "Read-only.",
-             _obj({"limit": {"type": "integer"}}), lookup_results),
+             _obj({"limit": {"type": "integer"}}), lookup_results,
+             title="List DNS lookup results",
+             summary="Shows finished DNS lookups and what saving each one would do."),
         Tool("list_tags",
              "Every free-text tag used in this engagement, with how many "
              "targets, findings (vulns) and services carry each. Use for "
@@ -2470,7 +2613,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                             "enum": ["", "target", "vuln", "service"]},
                    "q": {"type": "string",
                          "description": "only tags containing this text"}}),
-             list_tags),
+             list_tags,
+             title="List tags",
+             summary="Shows every tag in use and how many items carry it."),
         Tool("tagged_items",
              "Everything carrying one tag: targets, findings (vulns) and "
              "services, or only one `type`. The tag is matched exactly as "
@@ -2479,7 +2624,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"tag": {"type": "string"},
                    "type": {"type": "string",
                             "enum": ["", "target", "vuln", "service"]},
-                   "limit": {"type": "integer"}}, ["tag"]), tagged_items),
+                   "limit": {"type": "integer"}}, ["tag"]), tagged_items,
+             title="List tagged items", summary="Shows everything that carries one tag."),
         Tool("list_test_recordings",
              "Recordings made on this engagement's own applications: what each "
              "one was (signup or signin), its origin, how many trace events it "
@@ -2489,7 +2635,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"origin": {"type": "string",
                               "description": "only recordings on this origin"},
                    "limit": {"type": "integer"}}),
-             list_test_recordings),
+             list_test_recordings,
+             title="List sign-in recordings",
+             summary="Lists recorded sign-up and sign-in sessions."),
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
@@ -2539,7 +2687,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             _obj({"name": {"type": "string"}, "code": {"type": "string"},
                   "client": {"type": "string"}, "description": {"type": "string"}},
                  ["name"]),
-            create_empty_project, writes=True)]
+            create_empty_project, writes=True,
+            title="Create project",
+            summary="Starts a new engagement, with a scope list if you have one.")]
     if not allow_writes:
         return reads
 
@@ -3623,6 +3773,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           direction=(direction or "").strip().lower(),
                           pr=project, user=user, session=session)
 
+    async def unpin_ghost_task(task_id: int) -> dict:
+        from ..routers.agents import unpin_task
+        if (bad := _needs("user")):
+            return bad
+        return await _via(unpin_task, task_id=int(task_id), pr=project,
+                          user=user, session=session)
+
     async def retry_ghost_task(task_id: int) -> dict:
         from ..routers.agents import retry_task
         if (bad := _needs("user")):
@@ -3841,7 +3998,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                   "description": "link an existing signin account"},
                    "steps": {"type": "array", "items": {"type": "object"}}},
                   ["recording_id", "label", "steps"]),
-             save_test_signin_flow, writes=True),
+             save_test_signin_flow, writes=True,
+             title="Save test sign-in",
+             summary="Turns a recording into a repeatable sign-in and tests it."),
         Tool("get_test_session",
              "Queue a Ghost to verify a recorded sign-in and renew it if needed. "
              "Optionally visit one plain same-origin path (no queries, fragments "
@@ -3850,17 +4009,21 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "document status and bounded visible form/link/control counts.",
              _obj({"account_id": {"type": "integer"},
                    "visit_path": {"type": "string"}, "agent_id": {"type": "integer"}},
-                  ["account_id"]), get_test_session, writes=True),
+                  ["account_id"]), get_test_session, writes=True,
+             title="Check test account session",
+             summary="Asks a Ghost to verify a saved sign-in and renew it if needed."),
         Tool("tag_items",
              "Put free-text tags on targets, findings (vulns) or services. "
              "Targets by `hosts` or `ids`; findings and services by `ids` "
              "(from list_vulns / list_services / tagged_items). Tags are kept "
              "exactly as written. Re-adding an existing tag is a no-op.",
-             _tag_schema, tag_items, writes=True),
+             _tag_schema, tag_items, writes=True,
+             title="Add tags", summary="Puts tags on targets, findings or services."),
         Tool("untag_items",
              "Take free-text tags off targets, findings (vulns) or services. "
              "Same arguments as tag_items.",
-             _tag_schema, untag_items, writes=True),
+             _tag_schema, untag_items, writes=True,
+             title="Remove tags", summary="Takes tags off targets, findings or services."),
         Tool("set_target_flags",
              "Change a host's own fields: mark it compromised, set its "
              "notes, correct its kind, or set its workflow color. Also the "
@@ -3890,7 +4053,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "waf_notes": {"type": "string",
                                  "description": "evidence notes; '' clears"}},
                   ["host"]),
-             set_target_flags, writes=True),
+             set_target_flags, writes=True,
+             title="Update target status",
+             summary="Sets a host's color, notes, type, compromise state or WAF result."),
         Tool("validate_finding_secret",
              "Ask a Ghost to check whether one secret finding's credential "
              "is live, using the allow-listed GET-only validator for its "
@@ -3901,7 +4066,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "(valid/invalid/undetermined/skipped) and the re-scored "
              "severity land on the finding.",
              _obj({"finding_id": {"type": "integer"}}, ["finding_id"]),
-             validate_finding_secret, writes=True),
+             validate_finding_secret, writes=True,
+             title="Check whether secret is live",
+             summary="Asks a Ghost to test a leaked credential with a read-only request."),
         Tool("mark_login_page",
              "Flag a URL as a login page so it shows in the Login Forms "
              "view, or clear the flag with `is_login=false`. Use it when "
@@ -3916,7 +4083,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "is_login": {"type": "boolean",
                                 "description": "default true; false clears "
                                                "the flag"}},
-                  ["url"]), mark_login_page, writes=True),
+                  ["url"]), mark_login_page, writes=True,
+             title="Mark login page",
+             summary="Flags a URL as a login page, or removes the flag."),
         Tool("add_waf_observation",
              "Record that one endpoint was filtered and what happened there "
              "(reachable, partial or blocked), with the product if known. "
@@ -3942,7 +4111,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                    "description": "ISO-8601; omit if unknown"},
                    "note": {"type": "string"},
                    "web_address_id": {"type": "integer"}},
-                  ["host", "endpoint"]), add_waf_observation, writes=True),
+                  ["host", "endpoint"]), add_waf_observation, writes=True,
+             title="Add WAF observation",
+             summary="Records how a firewall treated a request to one endpoint."),
         Tool("edit_waf_observation",
              "Correct one recorded WAF observation by its `id` from "
              "get_waf_observations or add_waf_observation. Only the named "
@@ -3967,7 +4138,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "clear": {"type": "string",
                              "description": "comma-separated fields to empty"}},
                   ["host", "observation_id"]),
-             edit_waf_observation, writes=True),
+             edit_waf_observation, writes=True,
+             title="Edit WAF observation", summary="Corrects one recorded WAF observation."),
         Tool("delete_waf_observation",
              "Withdraw one WAF observation recorded by mistake, by its `id`. "
              "The withdrawal stays in the project's audit trail and writes "
@@ -3977,7 +4149,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"host": {"type": "string"},
                    "observation_id": {"type": "integer"}},
                   ["host", "observation_id"]),
-             delete_waf_observation, writes=True),
+             delete_waf_observation, writes=True,
+             title="Delete WAF observation",
+             summary="Withdraws one WAF observation that was recorded by mistake."),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
              "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
@@ -3995,7 +4169,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "cvss_vector": {"type": "string",
                                    "description": "CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"}},
                   ["finding_id"]),
-             edit_finding, writes=True),
+             edit_finding, writes=True,
+             title="Edit finding",
+             summary="Changes a finding's text, severity, status or CVSS score."),
         Tool("triage_findings",
              "Record a verdict on findings by id: needs_investigating, "
              "true_positive, false_positive or verified_benign. Give a "
@@ -4010,7 +4186,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                               "enum": ["needs_investigating", "true_positive",
                                        "false_positive", "verified_benign"]},
                    "note": {"type": "string"}}, ["finding_ids", "triage"]),
-             triage_findings, writes=True),
+             triage_findings, writes=True,
+             title="Triage findings",
+             summary="Records whether findings are real, false or still open."),
         Tool("set_finding_severity",
              "Move a finding's severity off what the scanner reported, with "
              "a `reason` that goes on the host's timeline beside the change. "
@@ -4020,7 +4198,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
                    "reason": {"type": "string"}}, ["finding_id", "severity"]),
-             set_finding_severity, writes=True),
+             set_finding_severity, writes=True,
+             title="Set finding severity",
+             summary="Changes a finding's severity and records the reason."),
         Tool("edit_service",
              "Edit a service's name, product, version, banner, state or notes. "
              "`service_id` is the `id` from get_host's services.",
@@ -4031,7 +4211,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "banner": {"type": "string"},
                    "state": {"type": "string"},
                    "notes": {"type": "string"}}, ["service_id"]),
-             edit_service, writes=True),
+             edit_service, writes=True,
+             title="Edit service",
+             summary="Changes a service's name, product, version or notes."),
         Tool("add_service",
              "Record software you fingerprinted by hand (a banner, a login "
              "build string, a TLS certificate, a SIP Server header) as a "
@@ -4051,7 +4233,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "cpe": {"type": "string"},
                    "evidence": {"type": "string"},
                    "source": {"type": "string"}}, ["host", "port", "product"]),
-             add_service, writes=True),
+             add_service, writes=True,
+             title="Add service",
+             summary="Records software that was identified by hand on a host."),
         Tool("add_scope",
              "Add entries to what this engagement is authorised against. "
              "`included=false` adds an EXCLUSION, which beats any "
@@ -4061,24 +4245,32 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                               "description": "hosts, CIDRs or wildcards, "
                                              "space or comma separated"},
                    "included": {"type": "boolean"}}, ["values"]),
-             add_scope, writes=True),
+             add_scope, writes=True,
+             title="Add scope entries",
+             summary="Adds hosts or ranges the engagement may test, or must not."),
         Tool("enumerate_domains",
              "Hand domains to Ghost for subdomain enumeration. What comes "
              "back arrives as candidates to accept, not as targets.",
              _obj({"domains": {"type": "string"},
                    "mode": {"type": "string", "enum": ["passive", "active"]},
                    "agent": {"type": "string"}}), enumerate_domains,
-             writes=True),
+             writes=True,
+             title="Enumerate domains",
+             summary="Asks a Ghost to find subdomains of the domains you name."),
         Tool("promote_domain_candidates",
              "Turn discovered hostnames into targets. They are scope-gated "
              "on the way in.",
              _obj({"names": {"type": "string"}}, ["names"]),
-             promote_domain_candidates, writes=True),
+             promote_domain_candidates, writes=True,
+             title="Accept domain candidates",
+             summary="Turns discovered hostnames into targets when scope allows them."),
         Tool("reject_domain_candidates",
              "Mark discovered hostnames as not worth pursuing, so they "
              "stop being offered.",
              _obj({"names": {"type": "string"}}, ["names"]),
-             reject_domain_candidates, writes=True),
+             reject_domain_candidates, writes=True,
+             title="Reject domain candidates",
+             summary="Marks discovered hostnames as not worth testing."),
         Tool("cancel_ghost_task",
              "Cancel a Ghost task. A queued one is removed from the queue; a "
              "RUNNING one is terminated gracefully on its ghost (SIGTERM to "
@@ -4086,7 +4278,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "reads 'cancelling' until it stops, and keeps its partial output "
              "unimported. Never retried.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
-             cancel_ghost_task, writes=True),
+             cancel_ghost_task, writes=True,
+             title="Cancel Ghost task", summary="Stops one queued or running Ghost task."),
         Tool("cancel_ghost_tasks",
              "Cancel many Ghost tasks at once: named in `ids`, or by `kind` / "
              "`agent_id`, narrowed by `which` (any, queued, running); `all` "
@@ -4101,11 +4294,14 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                              "enum": ["any", "queued", "running"]},
                    "all_active": {"type": "boolean"},
                    "limit": {"type": "integer"}}, []),
-             cancel_ghost_tasks, writes=True),
+             cancel_ghost_tasks, writes=True,
+             title="Cancel several Ghost tasks",
+             summary="Stops many Ghost tasks, chosen by ID, type or Ghost."),
         Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, "
              "use Renew from Credentials or record again.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
-             retry_ghost_task, writes=True),
+             retry_ghost_task, writes=True,
+             title="Retry Ghost task", summary="Puts one failed task back in the queue."),
         Tool("set_ghost_task_priority",
              "Put queued tasks in a priority band: critical, high, normal or "
              "low. Every critical task goes out before any high one, and so "
@@ -4118,7 +4314,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                 "enum": ["critical", "high", "normal",
                                          "low"]}},
                   ["task_ids", "priority"]),
-             set_ghost_task_priority, writes=True),
+             set_ghost_task_priority, writes=True,
+             title="Set task priority",
+             summary="Moves queued tasks to a higher or lower priority."),
         Tool("move_ghost_task",
              "Move a queued task within its queue: top, up, down or bottom. "
              "It moves among tasks of the same priority in the same queue "
@@ -4128,7 +4326,17 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "direction": {"type": "string",
                                  "enum": ["top", "up", "down", "bottom"]}},
                   ["task_id", "direction"]),
-             move_ghost_task, writes=True),
+             move_ghost_task, writes=True,
+             title="Move queued Ghost task",
+             summary="Moves a waiting task up or down its queue."),
+        Tool("unpin_ghost_task",
+             "Return a queued task that is addressed to one ghost to the "
+             "project pool, so any ghost can take it. For work waiting on a "
+             "ghost that is disabled or gone.",
+             _obj({"task_id": {"type": "integer"}}, ["task_id"]),
+             unpin_ghost_task, writes=True,
+             title="Release pinned Ghost task",
+             summary="Lets any Ghost take a waiting task that was tied to one Ghost."),
         Tool("retry_ghost_tasks",
              "Put many failed tasks back in the queue: name them in `ids`, "
              "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "
@@ -4140,21 +4348,27 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "error_contains": {"type": "string"},
                    "all_failed": {"type": "boolean"},
                    "limit": {"type": "integer"}}),
-             retry_ghost_tasks, writes=True),
+             retry_ghost_tasks, writes=True,
+             title="Retry several Ghost tasks",
+             summary="Puts many failed tasks back in the queue."),
         Tool("set_ghost_parallel",
              "Set how many tasks one ghost may run at once (0 hands the "
              "decision back to the ghost). The project ceiling still "
              "applies. Needs admin.",
              _obj({"agent_id": {"type": "integer"}, "n": {"type": "integer"}},
                   ["agent_id", "n"]),
-             set_ghost_parallel, writes=True),
+             set_ghost_parallel, writes=True,
+             title="Set Ghost task limit",
+             summary="Sets how many tasks one Ghost may run at once."),
         Tool("set_ghost_routing",
              "Set the engagement's ceiling on tasks per ghost (max_parallel, "
              "0 = none) and/or routing mode (mesh, primary, geo). Needs "
              "admin.",
              _obj({"max_parallel": {"type": "integer"},
                    "mode": {"type": "string"}}),
-             set_ghost_routing, writes=True),
+             set_ghost_routing, writes=True,
+             title="Set Ghost routing",
+             summary="Sets how work is shared between the project's Ghosts."),
         Tool("import_ghost_task",
              "Import a finished task's output by hand, for one that came "
              "back but was not filed — usually because the format had to "
@@ -4162,7 +4376,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"agent_id": {"type": "integer"},
                    "task_id": {"type": "integer"},
                    "import_as": {"type": "string"}},
-                  ["agent_id", "task_id"]), import_ghost_task, writes=True),
+                  ["agent_id", "task_id"]), import_ghost_task, writes=True,
+             title="Import Ghost task output",
+             summary="Imports a finished task's results when that did not happen by itself."),
         Tool("set_ghost_kind_limit",
              "Cap how many tasks of one kind any single ghost runs at once "
              "on this engagement, e.g. nuclei_dast at 1 when ghosts are "
@@ -4170,7 +4386,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"kind": {"type": "string"},
                    "max_per_ghost": {"type": "integer"}},
                   ["kind", "max_per_ghost"]),
-             set_ghost_kind_limit, writes=True),
+             set_ghost_kind_limit, writes=True,
+             title="Limit a task type",
+             summary="Caps how many tasks of one type a Ghost runs at once."),
         Tool("import_report",
              "Import a scan report pasted as text — nmap XML, nuclei "
              "JSONL, gobuster and the rest; `fmt=auto` detects it. "
@@ -4179,7 +4397,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"content": {"type": "string"},
                    "fmt": {"type": "string"},
                    "mode": {"type": "string", "enum": ["strict", "open"]}},
-                  ["content"]), import_report, writes=True),
+                  ["content"]), import_report, writes=True,
+             title="Import scan report",
+             summary="Imports a pasted scanner report and detects its format."),
         Tool("create_project",
              "Start a new engagement, optionally with its scope list. "
              "Needs admin.",
@@ -4188,7 +4408,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "scope": {"type": "string",
                              "description": "one entry per line or comma "
                                             "separated"}}, ["code"]),
-             create_project, writes=True),
+             create_project, writes=True,
+             title="Create project",
+             summary="Starts a new engagement, with a scope list if you have one."),
         Tool("bulk_import",
              "Create or update many rows in one pass, as a JSON object "
              "keyed by kind (targets, services, vulns, pocs). For a "
@@ -4196,18 +4418,22 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "validate one thing at a time and say what happened to it.",
              _obj({"rows": {"type": "string",
                             "description": "JSON object keyed by kind"}},
-                  ["rows"]), bulk_import, writes=True),
+                  ["rows"]), bulk_import, writes=True,
+             title="Bulk import records",
+             summary="Creates or updates many targets, services, findings or proofs at once."),
         Tool("import_nmap",
              "Import nmap XML specifically. `import_report` does the same "
              "for every tool and detects the format; this exists because "
              "it predates that one and scripts point at it.",
              _obj({"xml": {"type": "string"}}, ["xml"]),
-             import_nmap, writes=True),
+             import_nmap, writes=True,
+             title="Import Nmap scan", summary="Imports an Nmap XML report."),
         Tool("kill_ghost",
              "Stop an agent: disable its credential and cancel its "
              "unstarted work, keeping everything it found. Needs admin.",
              _obj({"agent_id": {"type": "integer"}}, ["agent_id"]),
-             kill_ghost, writes=True),
+             kill_ghost, writes=True,
+             title="Stop Ghost", summary="Disables one Ghost and cancels its waiting work."),
         Tool("kill_ghosts",
              "Stop many agents at once: name them in `ids`, or set `all` to "
              "disable every active Ghost. Cloud Ghosts (whose kill also "
@@ -4217,7 +4443,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "all": {"type": "boolean"},
                    "include_cloud": {"type": "boolean"},
                    "dry_run": {"type": "boolean"}}),
-             kill_ghosts, writes=True),
+             kill_ghosts, writes=True,
+             title="Stop several Ghosts",
+             summary="Disables many Ghosts at once and cancels their waiting work."),
         Tool("run_skill",
              "Run a skill on the engagement's ghosts: queues its Ghost tasks "
              "for a host ahead of normal work. ghosts='' lets routing pick one, "
@@ -4228,7 +4456,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"slug": {"type": "string"}, "host": {"type": "string"},
                    "ghosts": {"type": "string"},
                    "confirm": {"type": "boolean"}}, ["slug", "host"]),
-             run_skill, writes=True),
+             run_skill, writes=True,
+             title="Run skill", summary="Queues a skill's scans against one host."),
         Tool("task_ghost",
              "Queue any task on a Ghost agent, run at interactive priority "
              "so it overtakes the scan backlog. Name an agent to pin the "
@@ -4270,7 +4499,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                 "enum": ["critical", "high", "normal", "low"],
                                 "description": "default high: someone is "
                                                "waiting on it"}},
-                  ["kind"]), task_ghost, writes=True),
+                  ["kind"]), task_ghost, writes=True,
+             title="Run Ghost task", summary="Queues one scan or job on a Ghost."),
         Tool("replay_request",
              "Send an edited HTTP request from inside the client's estate "
              "and store the answer — the arbitrary-request primitive for "
@@ -4288,7 +4518,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                           "headers, blank line, body"},
                    "timeout": {"type": "number"},
                    "verify_tls": {"type": "boolean"}},
-                  ["web_id", "raw"]), replay_request, writes=True),
+                  ["web_id", "raw"]), replay_request, writes=True,
+             title="Send edited HTTP request",
+             summary="Sends a changed copy of a captured request through a Ghost."),
         Tool("enumerate_ghosts",
              "Queue enumeration across the project's own targets — one "
              "task per host, picked by selection rather than listed by "
@@ -4317,7 +4549,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "priority": {"type": "string",
                                 "enum": ["critical", "high", "normal", "low"],
                                 "description": "default normal"}},
-                  ["kind"]), enumerate_ghosts, writes=True),
+                  ["kind"]), enumerate_ghosts, writes=True,
+             title="Enumerate targets with Ghosts",
+             summary="Previews or queues scans across a chosen set of the project's hosts."),
         Tool("enroll_ghost",
              "Create a new Ghost agent for this engagement and return the "
              "one-time command to run on the host. Admin only.",
@@ -4326,10 +4560,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                  "enum": ["linux", "darwin", "windows"]},
                    "connection_mode": {"type": "string",
                                        "enum": ["callback", "call_in"]}},
-                  ["name"]), enroll_ghost, writes=True),
+                  ["name"]), enroll_ghost, writes=True,
+             title="Enroll Ghost",
+             summary="Creates a Ghost and returns the command that starts it on a host."),
         Tool("add_note", "Append a note to a host's timeline.",
              _obj({"host": {"type": "string"}, "note": {"type": "string"}},
-                  ["host", "note"]), add_note, writes=True),
+                  ["host", "note"]), add_note, writes=True,
+             title="Add host note", summary="Adds a note to a host's timeline."),
         Tool("record_fact",
              "Write to this engagement's WORKING MEMORY so a later worker — or "
              "a later you, past a context limit — can read it back with "
@@ -4340,7 +4577,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "body": {"type": "string"},
                    "kind": {"type": "string",
                             "enum": ["fact", "intent", "hint"]}},
-                  ["subject", "body"]), record_fact, writes=True),
+                  ["subject", "body"]), record_fact, writes=True,
+             title="Save to working memory",
+             summary="Records a fact, plan or hint for later work to use."),
         Tool("run_campaign",
              "Run plan_campaign's plan. confirm=false (default) queues nothing "
              "and returns the plan; confirm=true queues the auto-eligible "
@@ -4351,7 +4590,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]},
                    "confirm": {"type": "boolean"}}),
-             run_campaign, writes=True),
+             run_campaign, writes=True,
+             title="Run campaign",
+             summary="Queues the low-risk part of a campaign plan and holds the rest."),
         Tool("confirm_campaign",
              "The per-task human go: queue the active-tier (confirm) campaign "
              "tasks you approve INDIVIDUALLY. run_campaign holds the confirm "
@@ -4370,17 +4611,22 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                        "required": ["host", "skill", "kind"]}},
                    "limit": {"type": "integer"},
                    "kind": {"type": "string", "enum": ["all", "web"]}}),
-             confirm_campaign, writes=True),
+             confirm_campaign, writes=True,
+             title="Approve campaign tasks",
+             summary="Queues the campaign tasks that a person approved one by one."),
         Tool("add_target", "Add a host to this engagement. It is recorded as "
              "not probed, because adding it checks nothing.",
              _obj({"host": {"type": "string"}, "notes": {"type": "string"}},
-                  ["host"]), add_target, writes=True),
+                  ["host"]), add_target, writes=True,
+             title="Add target",
+             summary="Adds a host to the engagement without scanning it."),
          Tool("add_finding", FINDING_OR_INTEL,
              _obj({"host": {"type": "string"}, "title": {"type": "string"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
                    "description": {"type": "string"}},
-                  ["host", "title"]), add_finding, writes=True),
+                  ["host", "title"]), add_finding, writes=True,
+              title="Add finding", summary="Files one security issue against a host."),
         Tool("add_secret_finding", "Record a credential and its finding in one "
              "call: the value is kept beside the finding (never in the "
              "description) so the proof worker and Reveal can use it.",
@@ -4390,7 +4636,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                 "enum": ["critical", "high", "medium", "low", "info"]},
                    "description": {"type": "string"},
                    "detector": {"type": "string"}},
-                  ["host", "title", "secret"]), add_secret_finding, writes=True),
+                  ["host", "title", "secret"]), add_secret_finding, writes=True,
+             title="Add secret finding",
+             summary="Files a leaked credential, with its value stored apart from the "
+                     "description."),
         Tool("apply_lookup_results",
              "Add the lookup results: write every finished DNS lookup whose "
              "answer is not in doubt into the inventory — addresses onto "
@@ -4401,12 +4650,15 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "ones: those come back under `still_needs_a_person` with the "
              "candidates, to be offered rather than chosen. Scope is "
              "enforced on every name and address, exactly as in the UI.",
-             _obj({}), apply_lookup_results, writes=True),
+             _obj({}), apply_lookup_results, writes=True,
+             title="Apply lookup results",
+             summary="Saves finished DNS lookups to the inventory."),
     ] + _lb_writes + [tool for tool in report_tools + target_intel_tools if tool.writes]
 
 
 async def run(tool: Tool, args: dict,
-              scrub: Callable[[str], str] | None = None) -> str:
+              scrub: Callable[[str], str] | None = None,
+              limit: int | None = None) -> str:
     """Call a tool and return its framed JSON result, or a readable error.
 
     A tool that raises must not end the conversation: the model can often
@@ -4439,11 +4691,18 @@ async def run(tool: Tool, args: dict,
     `scrub` masks the serialised payload. It is applied here, before the
     framing and before the length cut, because either one stops the payload
     being decodable JSON.
+
+    `limit` cuts the result shorter than the usual 60,000 characters and says
+    that it did, for an unattended turn (app/agent/turnbudget.py).
     """
     from . import egress, gate
 
     def wrap(body: str) -> str:
-        return frame((scrub(body) if scrub else body)[:60000])
+        body = scrub(body) if scrub else body
+        if limit is None:
+            return frame(body[:60000])
+        return clip(frame(body), limit,
+                    "cut: ask for less, or for one item, to see the rest")
 
     decision = await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:

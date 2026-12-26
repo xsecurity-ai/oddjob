@@ -233,6 +233,38 @@ def _only_published(state) -> None:
         with_loader_criteria(Poc, Poc.held.is_(False), include_aliases=True))
 
 
+def published_only(session, stmt) -> list:
+    """The same filter as WHERE clauses, for a query made of bare tables.
+
+    `_only_published` attaches to the ORM entities a statement selects. A
+    count over `get_final_froms()` selects none, so it would count rows
+    whose list does not show them.
+    """
+    from sqlalchemy.sql.selectable import Join
+
+    from .models import Poc, Vuln
+    if session.info.get(INCLUDE) or stmt.get_execution_options().get(INCLUDE):
+        return []
+    # Joins only. A table inside a joined subquery is not in the outer FROM,
+    # and naming it here would cross join the count with it.
+    tables, todo = set(), list(stmt.get_final_froms())
+    while todo:
+        f = todo.pop()
+        if isinstance(f, Join):
+            todo += [f.left, f.right]
+        else:
+            tables.add(f)
+    out = []
+    if Vuln.__table__ in tables:
+        c = Vuln.__table__.c.validation_state
+        out.append(or_(c.is_(None), c.not_in(HIDDEN)))
+    # Only when proofs are what is being counted: beside findings they are
+    # an outer join, where a filter would drop every finding with no proof.
+    elif Poc.__table__ in tables:
+        out.append(Poc.__table__.c.held.is_(False))
+    return out
+
+
 def install() -> None:
     if not event.contains(Session, "before_flush", _before_flush):
         event.listen(Session, "before_flush", _before_flush)

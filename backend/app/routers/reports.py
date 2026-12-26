@@ -734,6 +734,19 @@ async def create_report(body: CreateReport,
                      "so clone a starter in Report types first")
     pack_rev = await _project_pack_revision(session, pr.id, pack_revision_id)
     targets = await _target_labels(session, pr.id, body.target_ids)
+    report = await _insert_report(
+        session, pr, user, title=title, markdown=body.markdown or "",
+        severity=body.severity, pack_rev=pack_rev, targets=targets)
+    await session.commit()
+    await session.refresh(report)
+    await _publish("create", pr.code, report.id)
+    return await _detail(session, report, pr, user)
+
+
+async def _insert_report(session: AsyncSession, pr: Project, user: User, *, title: str,
+                         markdown: str, severity: str | None, pack_rev: ReportPackRevision,
+                         targets: list[tuple[int, str]]) -> Report:
+    """Add one authored report and its first revision. The caller commits."""
     number = await _allocate_number(session, pr)
     report = Report(project_id=pr.id, title=title, slug=_slug_of(title),
                     revision=0, pack_revision_id=pack_rev.id, created_by=user.id,
@@ -741,10 +754,8 @@ async def create_report(body: CreateReport,
     session.add(report)
     await session.flush()
     revision = ReportRevision(
-        report_id=report.id, revision=1, title=title,
-        markdown=body.markdown or "",
-        severity=body.severity,
-        sha256=hashlib.sha256((body.markdown or "").encode()).hexdigest(),
+        report_id=report.id, revision=1, title=title, markdown=markdown,
+        severity=severity, sha256=hashlib.sha256(markdown.encode()).hexdigest(),
         pack_revision_id=pack_rev.id, author=_name(user), source="create",
         change_note="created")
     session.add(revision)
@@ -753,14 +764,11 @@ async def create_report(body: CreateReport,
     _add_targets(session, revision.id, targets)
     await _event(session, report, "create", user, revision=1)
     required = [str(s) for s in (pack_rev.manifest.get("required_sections") or [])]
-    summary = await _lint_report(session, report, revision.markdown, title, [], required)
+    summary = await _lint_report(session, report, markdown, title, [], required)
     _store_lint(report, summary)
     await _audit(session, user, "report.create", report, pr.code,
                  f"{title!r} under pack revision {pack_rev.id}")
-    await session.commit()
-    await session.refresh(report)
-    await _publish("create", pr.code, report.id)
-    return await _detail(session, report, pr, user)
+    return report
 
 
 async def _default_pack_revision(session: AsyncSession, project_id: int) -> int | None:

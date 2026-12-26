@@ -30,6 +30,7 @@ value and context do not go into a prompt.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -267,6 +268,12 @@ class Worker:
             return
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
 
 
 worker = Worker()

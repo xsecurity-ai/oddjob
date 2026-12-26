@@ -1,13 +1,15 @@
 ---
-name: "Prompt Injection Playbook"
-description: "Hunt LLM prompt injection and tool-call hijacking in modern AI-integrated applications (CWE-1427). Covers indirect injection via RAG, tool abuse, exfiltration chains, and jailbreak-to-RCE pivots on agentic systems."
+name: Prompt injection (source code)
+description: Traces untrusted text into model prompts and tools, including documents, RAG and tool descriptions. Use when you have source for an LLM application.
+category: AI and LLM
+keywords: [CWE-1427, jailbreak, indirect injection]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Prompt Injection Playbook
+# Prompt injection (source code)
 
 Every product shipping an LLM interface in 2026 has this surface. The
 bug bounty payouts are high because nobody has a clean defense, and the

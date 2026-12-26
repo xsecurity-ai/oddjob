@@ -1,13 +1,15 @@
 ---
-name: "ADCS Abuse via Certipy"
-description: "ADCS abuse via Certipy — find vulnerable templates (ESC1-ESC15), request a certificate, authenticate as the target, dump the krbtgt. Full chain in 4 commands. Covers ESC1 (any SAN), ESC2 (any-purpose EKU), ESC3 (enrollment-agent), ESC4 (vulnerable ACL), ESC8 (NTLM relay to CA), ESC9/10/11/13."
+name: AD CS abuse with Certipy
+description: Finds weak certificate templates (ESC1 to ESC15) and turns them into domain access with Certipy. Use when a domain runs certificate services.
+category: Active Directory
+keywords: [ADCS, Active Directory Certificate Services, ESC2, ESC3, ESC4, ESC8, ESC9, ESC10, ESC11, ESC13, SAN, EKU, NTLM relay, krbtgt]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ADCS Abuse via Certipy
+# AD CS abuse with Certipy
 
 `certipy` (Oliver Lyak / ly4k) is the single best tool for ADCS attack. Full domain compromise from a low-priv user in 4 commands, given a vulnerable template.
 

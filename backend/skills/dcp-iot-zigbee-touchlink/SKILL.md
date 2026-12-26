@@ -1,13 +1,15 @@
 ---
-name: "Zigbee Touchlink Commissioning Abuse"
-description: "Touchlink commissioning abuse on Zigbee Light Link (ZLL) devices using the well-known ZLL transport key, ZCL command injection (toggle/move/step), network key extraction, and factory reset via touchlink. Toolchain covers KillerBee, zbstumbler, zbreplay, and Sonoff Zigbee 3.0 Dongle E running Wireshark live capture."
+name: Zigbee Touchlink testing
+description: Tests Zigbee lights for Touchlink takeover, command injection and factory reset. Use when Zigbee Light Link devices are in scope and in range.
+category: IoT and hardware
+keywords: [ZLL, ZCL, KillerBee, zbstumbler, commissioning]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Zigbee Touchlink Commissioning Abuse
+# Zigbee Touchlink testing
 
 > Zigbee Light Link (ZLL) defines a Touchlink commissioning mechanism
 > intended for close-proximity pairing (≤20 cm). The procedure relies on

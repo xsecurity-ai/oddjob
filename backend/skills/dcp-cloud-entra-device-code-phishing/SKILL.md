@@ -1,13 +1,15 @@
 ---
-name: "Entra Device-Code & Illicit-Consent Phishing"
-description: "Entra ID OAuth device-code phishing for token theft, illicit consent grant via malicious app registration with delegated Graph scopes, refresh-token replay, and primary-refresh-token (PRT) abuse concepts."
+name: Entra device code and consent phishing
+description: Obtains Entra ID tokens through device code sign-in or a malicious app consent. Use only when the rules of engagement allow phishing.
+category: Cloud and containers
+keywords: [Azure AD, OAuth, illicit consent, Graph, refresh token, primary refresh token, PRT]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra Device-Code & Illicit-Consent Phishing
+# Entra device code and consent phishing
 
 Steal Entra ID tokens without ever owning the password. Two primary primitives:
 1. **Device-code phishing** — abuse the OAuth 2.0 device authorization grant: target enters YOUR code on the real MS login page.

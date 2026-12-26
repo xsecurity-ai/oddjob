@@ -56,7 +56,7 @@ export function ApprovalsView() {
     { field: 'project_code', headerName: 'Project', width: 100 },
     { field: 'title', headerName: 'From', width: 210,
       renderCell: ({ row: a }) => a.title ?? SOURCE[a.source] },
-    { field: 'tool_name', headerName: 'Asks to', width: 180,
+    { field: 'tool_name', headerName: 'Asks to', width: 260,
       renderCell: ({ row: a }) => (a.tool_name === 'run_poc_script' ? (
         <>
           {asks(a)}

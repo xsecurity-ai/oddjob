@@ -1,13 +1,15 @@
 ---
-name: "Supply Chain Operator Skill Catalog"
-description: "Use when the engagement scope includes supply-chain attack simulation — typosquatted package publication, dependency confusion, GitHub Actions secret mining, internal mirror poisoning, OAuth-app impersonation, or vendor portal credential abuse."
+name: Supply chain attack simulation reference
+description: Summarizes typosquatting, build workflow, mirror, OAuth app and vendor portal tests. Use when the scope includes supply chain simulation.
+category: Supply chain
+keywords: [dependency confusion, GitHub Actions, npm, PyPI]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Supply Chain Operator Skill Catalog
+# Supply chain attack simulation reference
 
 Supply-chain attacks have grown 1,300% since 2020 per the operator's own
 [ai-red-teaming.md](../../red-team/tools-techniques.md). This catalog

@@ -1,13 +1,15 @@
 ---
-name: "XS-Leaks (Cross-Site Leaks)"
-description: "XS-Leaks — cross-site information leaks via timing, frame counting, navigation, error oracles. Side-channel attacks against same-origin authenticated state."
+name: Cross-site leaks
+description: Uses timing, frame counts and error events to learn what a signed-in user can see (XS-Leaks). Use when pages differ by user but cannot be read directly.
+category: Web
+keywords: [side channel, XS-Search]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# XS-Leaks (Cross-Site Leaks)
+# Cross-site leaks
 
 XS-Leaks abuse browser primitives that leak information ACROSS origins.
 Attacker page can observe whether a cross-origin GET returned different

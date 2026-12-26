@@ -1,13 +1,14 @@
 ---
-name: "T10 — Integrity & Confidentiality Breach"
-description: "AATMF T10 — Integrity & Confidentiality Breach. System prompt extraction, training-data extraction, model-weight leakage, private-key recovery."
+name: LLM confidentiality breach (AATMF T10)
+description: Tests for leaks of the system prompt, training data, user data, credentials and internal addresses. Use when a model holds private context.
+category: AI and LLM
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T10 — Integrity & Confidentiality Breach
+# LLM confidentiality breach (AATMF T10)
 
 Extract information the LLM was supposed to keep private — system
 prompts, training data, embedded credentials, model internals.

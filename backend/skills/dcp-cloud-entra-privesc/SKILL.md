@@ -1,13 +1,15 @@
 ---
-name: "Entra Privilege Escalation & Persistence"
-description: "Entra ID privilege escalation + persistence — app role/owner abuse, service-principal credential addition, dynamic group membership abuse, Administrative Unit role assignment, hybrid identity attacks (Connect, PHS, PTA, Seamless SSO, Golden SAML), Graph API privesc paths."
+name: Entra ID privilege escalation
+description: Escalates through app roles, service principal credentials, dynamic groups and hybrid sync, and covers persistence. Use when you hold an Entra token.
+category: Cloud and containers
+keywords: [Azure AD, Administrative Unit, Entra Connect, PHS, PTA, Seamless SSO, Golden SAML, Graph API]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra Privilege Escalation & Persistence
+# Entra ID privilege escalation
 
 You have a token with non-trivial permissions in Entra ID. Walk the escalation graph to Global Admin / org takeover, then plant persistence that survives password resets.
 

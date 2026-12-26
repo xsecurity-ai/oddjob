@@ -463,6 +463,9 @@ async def approvals():
     check("it waits for approval, unpublished",
           v.validation_state == holding.AWAITING and "Needs a writer" not in listed()
           and v.validation_task_id is None, (v.validation_state, v.validation_reason))
+    page = call("/api/vulns?project=VAL&limit=500", token=admin)[1]
+    check("and a paged list does not count what it does not show",
+          page["total"] == len(page["items"]), (page["total"], len(page["items"])))
     check("saying why", "DELETE" in v.validation_reason, v.validation_reason)
     rows = call("/api/approvals/waiting", token=admin)[1]
     mine = next((r for r in rows if a and r["id"] == a.id), {})

@@ -45,7 +45,7 @@ turns one on:
 How much either buys is measured, not assumed: `tests/gcbench.py` builds a
 synthetic heap of the production shape and reports the worst GC pause and
 the worst event-loop lag with each setting. The numbers are in
-`docs/observability.md`.
+`docs/performance.md`.
 """
 from __future__ import annotations
 

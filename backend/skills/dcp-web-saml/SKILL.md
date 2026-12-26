@@ -1,6 +1,8 @@
 ---
-name: "SAML Attack Playbook"
-description: "SAML 2.0 attacks — XSW (XML Signature Wrapping) variants 1-8, comment injection, signature stripping, assertion forgery, IdP metadata abuse."
+name: SAML testing
+description: Tests signature wrapping and stripping, comment injection, replay and metadata trust. Use when an application signs users in through SAML SSO.
+category: Web
+keywords: [XSW, XML signature wrapping, IdP]
 triggers:
   - "fingerprint:saml"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SAML Attack Playbook
+# SAML testing
 
 SAML is XML-based SSO used heavily in enterprise. Signatures protect
 assertions but XML's structural flexibility creates many opportunities

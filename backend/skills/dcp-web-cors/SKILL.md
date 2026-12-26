@@ -1,13 +1,14 @@
 ---
-name: "CORS Misconfiguration Playbook"
-description: "CORS misconfiguration exploitation — reflected origin, null origin, trusted-subdomain abuse, regex-validation bypass, and credentialed cross-origin data theft."
+name: CORS misconfiguration
+description: Tests reflected, null and loosely matched origins and proves a cross-origin read. Use when an API returns Access-Control-Allow-Origin headers.
+category: Web
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CORS Misconfiguration Playbook
+# CORS misconfiguration
 
 A permissive `Access-Control-Allow-Origin` (ACAO) becomes critical the moment it
 is paired with `Access-Control-Allow-Credentials: true` (ACAC) — any origin the

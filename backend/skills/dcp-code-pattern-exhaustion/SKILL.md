@@ -1,13 +1,15 @@
 ---
-name: "Pattern Exhaustion"
-description: "Systematic pattern exhaustion methodology. Load after finding any confirmed vulnerability to search for all instances of the same root cause pattern across the codebase."
+name: Repeated flaw search
+description: Turns one confirmed flaw into a search for the same root cause across the codebase. Use right after confirming any source-code vulnerability.
+category: Source code review
+keywords: [variant analysis]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Pattern Exhaustion
+# Repeated flaw search
 
 When you find a vulnerability, you have found a PATTERN. The same developer
 who wrote one broken auth check likely wrote twenty. The same framework that

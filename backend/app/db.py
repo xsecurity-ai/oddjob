@@ -214,28 +214,37 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         rev, populated = await conn.run_sync(_state)
-
-        if rev is None and not populated:
-            # Brand new. Build from the migrations so the schema and its
-            # history agree from the first run.
-            await conn.run_sync(_upgrade)
-        elif rev is None and populated:
+        if rev is None and populated:
             # Predates Alembic. Adopt it at the baseline rather than
-            # trying to create tables that are already there.
+            # trying to create tables that are already there. Same
+            # transaction as its drift check, so a database that is not
+            # really at the baseline is refused without being stamped.
             await conn.run_sync(_stamp, head)
+            await conn.run_sync(_check_drift)
             print(f"adopted an existing database at revision {head[:12]}")
-        elif rev != head:
-            if AUTO_MIGRATE:
-                await conn.run_sync(_upgrade)
-                print(f"migrated {rev[:12] if rev else 'base'} -> {head[:12]}")
-            else:
-                raise RuntimeError(
-                    f"the database is at revision {rev}, the code expects "
-                    f"{head}. Run `uv run alembic upgrade head`, or set "
-                    f"ODDJOB_AUTO_MIGRATE=1 to apply it at startup.")
+            return
 
-        # Belt and braces: catches a model edited without a migration
-        # generated for it, which Alembic cannot know about.
+    if rev != head:
+        # `rev is None` here means brand new: build it from the migrations
+        # so the schema and its history agree from the first run.
+        if rev is not None and not AUTO_MIGRATE:
+            raise RuntimeError(
+                f"the database is at revision {rev}, the code expects "
+                f"{head}. Run `uv run alembic upgrade head`, or set "
+                f"ODDJOB_AUTO_MIGRATE=1 to apply it at startup.")
+        # connect(), not begin(): Alembic must own the transaction. A
+        # migration that builds an index CONCURRENTLY leaves it through
+        # autocommit_block(), which asserts when the transaction was
+        # opened by somebody else -- so inside begin() no database could
+        # be migrated past b4f0fdbcb408 by the app.
+        async with engine.connect() as conn:
+            await conn.run_sync(_upgrade)
+        if rev is not None:
+            print(f"migrated {rev[:12]} -> {head[:12]}")
+
+    # Belt and braces: catches a model edited without a migration
+    # generated for it, which Alembic cannot know about.
+    async with engine.connect() as conn:
         await conn.run_sync(_check_drift)
 
 

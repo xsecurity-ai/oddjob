@@ -1,13 +1,14 @@
 ---
-name: "Reentrancy Playbook"
-description: "Hunt and validate reentrancy bugs — classic cross-function, same-function, read-only, and cross-contract variants."
+name: Smart contract reentrancy
+description: Finds external calls made before state updates, including read-only and cross-contract cases. Use when a contract calls out or sends tokens.
+category: Smart contracts
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Reentrancy Playbook
+# Smart contract reentrancy
 
 ## Variants
 1. **Classic** — external call before state update (The DAO)

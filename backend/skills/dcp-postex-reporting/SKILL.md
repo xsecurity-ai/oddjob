@@ -1,13 +1,15 @@
 ---
-name: "Post-Exploitation Reporting Knowledge Base"
-description: "Post-exploitation finding documentation — credential access, privilege escalation, lateral movement reports, detection gap analysis, attack path documentation, CVSS v4.0 scoring."
+name: Post-exploitation finding write-up
+description: Gives templates for credential, escalation, movement and exfiltration findings with detection gaps. Use when documenting work after initial access.
+category: Reporting
+keywords: [CVSS, report]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Post-Exploitation Reporting Knowledge Base
+# Post-exploitation finding write-up
 
 Post-exploitation findings require richer documentation than reconnaissance findings because they demonstrate real-world impact, test Blue Team detection capabilities, and map the full kill chain traversal. This skill provides phase-specific templates and detection gap analysis guidance aligned with PTES, CREST, and TIBER-EU standards.
 

@@ -529,10 +529,14 @@ const draftForm = renderToString(<QueryClientProvider client={draftQueries}>
   <NewReportBar project="ACME" onClose={() => {}} onCreated={() => {}} />
 </QueryClientProvider>)
 check('a report can start from selected findings, pasted text, or a blank document',
-  draftForm.includes('Search project findings') && draftForm.includes('Source text (optional)')
+  draftForm.includes('All findings') && draftForm.includes('Source text (optional)')
   && draftForm.includes('Customer summary') && draftForm.includes('Start blank'))
 check('AI drafting starts disabled until a source is supplied',
-  /<button\b[^>]*\bdisabled=""[^>]*>Draft with AI<\/button>/.test(draftForm))
+  /<button\b[^>]*\bdisabled=""[^>]*>Draft one report from these sources<\/button>/.test(draftForm))
+check('a blank selector says it means everything',
+  ['All findings', 'All Targets', 'Any severity', 'One report per'].every(t => draftForm.includes(t)))
+check('creating reports waits for the count',
+  /<button\b[^>]*\bdisabled=""[^>]*>Create reports<\/button>/.test(draftForm))
 
 console.log('\n== WAF evidence ==')
 {

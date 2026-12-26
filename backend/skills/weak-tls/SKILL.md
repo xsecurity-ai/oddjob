@@ -1,6 +1,8 @@
 ---
-name: Weak TLS / deprecated protocols
-description: A host negotiates SSLv3/TLSv1.0/TLSv1.1 or a POODLE-class cipher. Confirm it is actually offered — a scanner heuristic is not proof.
+name: Weak TLS protocols and ciphers
+description: Confirms with a real handshake that a server offers SSLv3, TLS 1.0, TLS 1.1 or a weak cipher. Use when a scan flags deprecated TLS.
+category: Web
+keywords: [TLSv1.0, TLSv1.1, POODLE, SSL]
 triggers:
   - port:443
   - port:21
@@ -15,7 +17,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# Weak TLS / deprecated protocols
+# Weak TLS protocols and ciphers
 
 ## Identify
 A TLS endpoint — 443, an FTPS 21/990, a mail 465/993 — that a sweep flags

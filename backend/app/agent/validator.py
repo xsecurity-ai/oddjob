@@ -33,6 +33,7 @@ can deliver thousands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -565,6 +566,12 @@ class Worker:
             return
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
 
 
 worker = Worker()
