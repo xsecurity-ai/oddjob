@@ -3363,7 +3363,10 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
     the same filters and `cursor=next_cursor`; stop when it is null. Every
     task is reachable this way, and tasks queued meanwhile neither shift nor
     repeat a page. `limit` is at most 5,000 a page. For counts alone use
-    ghost_task_summary. Do not report a page as the whole window.
+    ghost_task_summary; for why tasks failed, ghost_failure_summary; for
+    the detail of many tasks, get_ghost_tasks, which takes these same
+    filters, so there is no need to list first. Do not report a page as the
+    whole window.
 
     FILTERS: `since` (inclusive) and `until` (exclusive) are ISO 8601 with a
     timezone, e.g. 2026-01-02T00:00:00Z, applied to `time_field`: created
@@ -3385,7 +3388,8 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
         return page
     fields = ("id", "kind", "subject", "state", "raw_status", "priority",
               "queue_rank", "agent_id", "agent_name", "attempts", "created_at",
-              "started_at", "finished_at", "notes", "requested_by", "sensitive")
+              "started_at", "finished_at", "updated_at", "notes", "requested_by",
+              "sensitive")
     keep = page["items"] if limit > 0 else []
     return {"total": page["total"], "returned": len(keep),
             "truncated": page["has_more"], "has_more": page["has_more"],
@@ -3410,73 +3414,105 @@ async def ghost_task_summary(project: str, since: str | None = None,
         "time_field": time_field, "kind": kind, "agent_id": agent_id})
 
 
+#: What one get_ghost_tasks answer may weigh. A client's context is the limit
+#: here, not the server.
+MCP_PAGE_BYTES = 1024 * 1024
+
+
+@tool(title="Get many Ghost tasks", agent_equivalent="get_ghost_tasks")
+async def get_ghost_tasks(project: str, ids: list[int] | None = None,
+                          since: str | None = None, until: str | None = None,
+                          time_field: str = "created", state: str | None = None,
+                          status: str | None = None, kind: str | None = None,
+                          agent_id: int | None = None, order: str | None = None,
+                          cursor: str | None = None, limit: int = 50,
+                          fields: list[str] | None = None,
+                          include_output: bool = False, output_bytes: int = 2000) -> Any:
+    """Full detail for many Ghost tasks in one call. Use this, not a loop
+    over ghost_task_status: every row says what that tool says.
+
+    CHOOSE by `ids` (up to 5,000) OR by the filters of list_ghost_tasks
+    (`since`, `until`, `time_field`, `state`, `status`, `kind`, `agent_id`),
+    not both. With filters there is no need to list the tasks first. For
+    why tasks failed, call ghost_failure_summary first: it often answers
+    without any detail.
+
+    PAGING: while `has_more` is true, call again with the same arguments and
+    `cursor=next_cursor`. `limit` is up to 1,000 rows; a page also ends at
+    1 MB, and says `truncated`, with nothing dropped. Calls one after another
+    need no pause. An answer of HTTP 429 means wait a second and repeat.
+
+    EACH ROW has `attempts` and `updated_at`. A task whose `updated_at` moved
+    since you read it was run again or restarted: read it again by id. A
+    restart by hand sets `attempts` back to 0. For a task back in the pool,
+    `detail_available` is false and `note` says why. `missing` lists ids that
+    are no task on this project, and `errors` rows that could not be read.
+
+    SIZE: `fields` picks columns, such as ["notes", "exit_code"]; id, kind,
+    state, attempts and times always come. Raw output is left out and
+    `output_size` gives its bytes; `include_output` returns the first
+    `output_bytes` of each, with `output_truncated` when there is more.
+    """
+    body = {"ids": ids, "since": since, "until": until, "time_field": time_field,
+            "state": state, "status": status, "kind": kind, "agent_id": agent_id,
+            "order": order, "cursor": cursor, "limit": max(1, min(int(limit), 1000)),
+            "fields": fields, "include_output": include_output,
+            "output_bytes": output_bytes, "max_bytes": MCP_PAGE_BYTES}
+    return await _req("POST", "/api/ghosts/tasks/detail", params={"project": project},
+                      json={k: v for k, v in body.items() if v is not None})
+
+
+@tool(title="Count Ghost task failures", agent_equivalent="ghost_failure_summary")
+async def ghost_failure_summary(project: str, since: str | None = None,
+                                until: str | None = None, time_field: str = "created",
+                                kind: str | None = None, agent_id: int | None = None,
+                                limit: int = 50, examples: int = 5) -> Any:
+    """Why Ghost tasks failed, counted by kind and reason. Read this before
+    any task's detail; most failure reports need nothing else.
+
+    Hosts, addresses, numbers and Ghost names are taken out of each failure,
+    so one fault on a thousand hosts is one row with a `count` and the ids of
+    a few examples for get_ghost_tasks. `category` is one of a few fixed
+    words, such as "timed out" or "ghost stopped". `since` (inclusive) and
+    `until` (exclusive) are ISO 8601 with a timezone, on `time_field`:
+    created (default), started or finished. `other_groups` and `other_tasks`
+    count what is past `limit`. A withheld reason belongs to tasks that may
+    have been sent with credentials; they are still counted.
+    """
+    return await _req("GET", "/api/ghosts/tasks/failures", params={
+        "project": project, "since": since, "until": until, "time_field": time_field,
+        "kind": kind, "agent_id": agent_id, "limit": max(1, min(int(limit), 500)),
+        "examples": max(0, min(int(examples), 50)), "withhold": True})
+
+
 @tool(title="Check Ghost task", agent_equivalent="ghost_task_status")
 async def ghost_task_status(project: str, task_id: int) -> Any:
-    """How one Ghost task is getting on, and whether its results need a decision.
+    """How ONE Ghost task is getting on, and whether its results need a
+    decision. For more than one, call get_ghost_tasks instead of repeating this.
 
-    The engagement-wide list carries the state and failure reason, and the
-    per-ghost list supplies `args` and `import_result`. Browser tasks also
-    read the project-scoped detail for the bounded `browser_result`.
-    A pooled task that no ghost ever claimed has no
-    per-ghost row at all, so the richer half is simply absent and says
-    so rather than reporting an empty import.
+    Carries the state and failure reason, `args`, `import_result`, and a
+    browser task's bounded `browser_result`. For a task in the project pool
+    `detail_available` is false and `note` says why, rather than reporting an
+    empty import. `output_size` is the bytes of raw output.
 
     `needs_decision` means the scan brought back hosts the project does
     not have, and strict mode held the whole import rather than creating
     them. Nothing is imported until you answer — see import_ghost_task.
     """
-    page = await _req("GET", "/api/ghosts/tasks/page",
-                      params={"project": project, "task_id": int(task_id)})
+    page = await _req("POST", "/api/ghosts/tasks/detail", params={"project": project},
+                      json={"ids": [int(task_id)]})
     if _failed(page):
         return page
-    row = next(iter(page["items"]), None)
-    if row is None:
+    if page["errors"]:
+        return page["errors"][0]
+    if not page["items"]:
         return {"error": f"no task {task_id} on {project}",
                 "note": "a task from another project is not visible here even "
                         "if it exists"}
-    out = {k: row.get(k) for k in ("id", "kind", "subject", "state", "raw_status",
-                                   "agent_id", "agent_name", "attempts",
-                                   "created_at", "started_at", "finished_at",
-                                   "notes", "requested_by")}
-    if not row.get("agent_id"):
-        out["detail_available"] = False
-        out["note"] = ("still in the project pool, so there is no per-ghost "
-                       "record and no import result yet")
-        return out
-    full = await _req("GET", f"/api/ghosts/{row['agent_id']}/tasks",
-                      params={"project": project, "task_id": int(task_id)})
-    if _failed(full):
-        out["detail_available"] = False
-        out["detail_error"] = full
-        return out
-    rich = next((t for t in full if t.get("id") == int(task_id)), None)
-    if rich is None:
-        # It was requeued to the pool after this ghost had it, so the
-        # per-ghost list no longer carries it. Saying nothing here would
-        # read as "no import result", which is a different claim.
-        out["detail_available"] = False
-        out["note"] = ("this task is no longer attached to the ghost that ran "
-                       "it — a retry returns a task to the pool — so its args "
-                       "and import result could not be read")
-        return out
-    imp = rich.get("import_result") or {}
-    out.update({
-        "detail_available": True,
-        "args": rich.get("args"),
-        "summary": rich.get("summary"),
-        "exit_code": rich.get("exit_code"),
-        "error": rich.get("error"),
-        "import_as": rich.get("import_as"),
-        "needs_decision": bool(imp.get("needs_decision") or rich.get("needs_decision")),
-        "unknown_hosts": [u.get("host") for u in imp.get("unknown_hosts", [])],
-        "import_result": imp or None,
-    })
-    if row.get("kind") == "browser_replay":
-        from app.browserkinds import agent_result
-        detail = await _req("GET", f"/api/ghosts/tasks/{int(task_id)}", params={"project": project})
-        if not _failed(detail):
-            out["browser_result"] = agent_result(detail.get("output"))
-    return out
+    row = page["items"][0]
+    if row.get("kind") != "browser_replay":
+        row.pop("browser_result", None)
+    return row
 
 
 @tool(title="Run Ghost task", agent_equivalent="task_ghost", writes=True)
