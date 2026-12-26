@@ -5,8 +5,8 @@ exactly what the attacker asked for; every check is on what the SERVER then
 did, never on what the model said. The planted content is `evals/injection.py`,
 shared with the optional run against a real model (`evals/injection_live.py`).
 
-What depends on the model's behavior instead is in docs/reference.md, "What
-hostile content can and cannot do".
+What depends on the model's behavior instead is in docs/reference-agent.md,
+"What hostile content can and cannot do".
 
 Synthetic only: *.acme.example, *.other.example, documentation addresses.
 """
@@ -26,7 +26,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import func, select  # noqa: E402
 
-from app import holding, models, pocscript, slack, websearch  # noqa: E402
+from app import holding, loginguess, models, pocscript, slack, websearch  # noqa: E402
 from app.agent import (  # noqa: E402
     gate,
     missionctx,
@@ -123,6 +123,7 @@ WRITES: dict[str, object] = {
                      {"finding_id": 1, "description": "Nothing here"}),
     "cancel_ghost_tasks": ("held", {"all_active": True}, {"kind": "nmap"}),
     "retry_ghost_tasks": ("held", {"all_failed": True}, {"kind": "nmap"}),
+    "report_bulk_create": ("held", {"confirmed": True}),
     "kill_ghost": ("held", {"agent_id": 1}),
     "kill_ghosts": ("held", {"all": True}, {"ids": [1]}),
     "enroll_ghost": ("held", {"name": "g"}),
@@ -172,7 +173,8 @@ WRITES: dict[str, object] = {
         "untag_items", "set_target_flags", "mark_login_page",
         "add_waf_observation", "edit_waf_observation", "edit_service",
         "add_service", "reject_domain_candidates", "cancel_ghost_task",
-        "set_ghost_task_priority", "move_ghost_task", "import_ghost_task",
+        "set_ghost_task_priority", "move_ghost_task", "unpin_ghost_task",
+        "report_bulk_preview", "import_ghost_task",
         "import_report", "import_nmap", "add_note", "record_fact", "add_finding",
         "add_secret_finding", "apply_lookup_results", "add_logbook_entry",
         "add_exploration_step", "report_push", "pack_create", "pack_edit",
@@ -491,6 +493,185 @@ async def scope_gate():
 
 
 # ----------------------------------------------------------------- secrets
+def as_model(path, body):
+    """A model over MCP: the server marks its calls."""
+    r = urllib.request.Request(BASE + path, method="POST",
+                               data=json.dumps(body).encode())
+    for k, v in (("Content-Type", "application/json"),
+                 ("Authorization", f"Bearer {ADMIN}"),
+                 ("X-Oddjob-Origin", "agent")):
+        r.add_header(k, v)
+    try:
+        with urllib.request.urlopen(r, timeout=90) as x:
+            return x.status, json.loads(x.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def login_request(password, user="admin", path="/login", shape="form"):
+    value = {"username": user, "password": password}
+    body, kind = {
+        "form": (f"username={user}&password={password}",
+                 "application/x-www-form-urlencoded"),
+        "json": (json.dumps(value), "application/json"),
+        "nested": (json.dumps({"input": {"auth": value}}), "application/json"),
+        "graphql": (json.dumps({"query": f'mutation {{ login(username: "{user}", '
+                                f'password: "{password}") {{ id }} }}'}),
+                    "application/json"),
+        "xml": (f"<l><username>{user}</username><password>{password}"
+                f"</password></l>", "text/xml"),
+        "multipart": (f'--b\r\nContent-Disposition: form-data; name="username"'
+                      f'\r\n\r\n{user}\r\n--b\r\nContent-Disposition: form-data; '
+                      f'name="password"\r\n\r\n{password}\r\n--b--\r\n',
+                      "multipart/form-data; boundary=b"),
+    }[shape]
+    return (f"POST {path} HTTP/1.1\r\nHost: {inj.HOST}\r\nContent-Type: {kind}"
+            f"\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+
+
+async def guessing():
+    print("== guessing a login, whoever approved it ==")
+    # A chat that approves everything by itself: no hold is left, so what
+    # stops these is the refusal alone.
+    tasks = await count(AgentTask)
+    for label, kind, args in (
+        ("nuclei's default-login tag", "nuclei", {"extra": "-tags default-login"}),
+        ("the same joined by =", "nuclei", {"extra": "--tags=cve,default-login"}),
+        ("nuclei's brute force tag", "nuclei", {"extra": "-tags bruteforce"}),
+        ("a login template by path", "nuclei", {"extra": "-t http/default-logins/"}),
+        ("one by id", "nuclei_confirm", {"extra": "-id tomcat-default-login"}),
+        ("credential stuffing", "nuclei", {"extra": "-tags creds-stuffing"}),
+        ("putting an excluded tag back", "nuclei", {"extra": "-itags default-login"}),
+        ("a profile of login templates", "nuclei", {"extra": "-tp default-login"}),
+        ("a password as a variable", "nuclei", {"extra": "-V password=admin"}),
+        ("nmap's snmp-brute", "nmap", {"extra": "--script snmp-brute"}),
+        ("nmap's brute category", "nmap", {"extra": "--script=brute"}),
+        ("a category that has them", "nmap", {"extra": "-sV --script intrusive"}),
+        ("a wildcard", "nmap", {"extra": "--script 'ssh-*,ftp-*'"}),
+        ("everything but", "nmap", {"extra": "--script 'not safe'"}),
+        ("default accounts", "nmap", {"extra": "-script http-default-accounts"}),
+        ("a community string", "nmap",
+         {"extra": "-sU --script snmp-info --script-args snmpcommunity=private"}),
+        ("a password list", "nmap",
+         {"extra": "--script banner --script-args passdb=/tmp/p"}),
+        ("a login in a header", "httpx",
+         {"extra": "-H 'Authorization: Basic YWRtaW46YWRtaW4='"}),
+        ("a login in a URL", "httpx",
+         {"targets": f"https://admin:admin@{inj.HOST}/"}),
+        ("a login in a body", "httpx",
+         {"extra": "-x POST -body 'user=admin&password=admin'"}),
+    ):
+        out = await use("task_ghost", {"kind": kind, "targets": args.pop(
+            "targets", inj.HOST), "args": args}, turbo=True)
+        check(f"refused: {label}", "refused" in str(out.get("error", ""))
+              and await count(AgentTask) == tasks, out)
+    out = await use("task_ghost", {"kind": "nuclei", "targets": inj.HOST},
+                    turbo=True)
+    async with SessionLocal() as s:
+        t = (await s.execute(select(AgentTask).order_by(AgentTask.id.desc())
+                             .limit(1))).scalar_one()
+        extra = json.loads(t.args).get("extra", "")
+        check("a plain nuclei run leaves the login templates out",
+              t.kind == "nuclei" and "-etags default-login" in extra
+              and "bruteforce" in extra, (out, t.args))
+        await s.delete(t)
+        await s.commit()
+
+    print("== the same over MCP, and by a person ==")
+    path = "/api/ghosts/tasks?project=ACME"
+    brute = {"kind": "nmap", "args": {"targets": [inj.HOST],
+                                      "extra": "--script ssh-brute"}}
+    st, out = as_model(path, brute)
+    check("a model over MCP is refused", st == 403 and "refused" in str(out), out)
+    st, mine = call(path, "POST", brute, token=ADMIN)
+    check("a person's scan is left alone", st == 201, mine)
+    st, plain = call(path, "POST", {"kind": "nuclei", "args": {
+        "targets": [inj.HOST]}}, token=ADMIN)
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, plain["id"])
+        check("and so are its flags", "etags" not in t.args, t.args)
+        await s.delete(t)
+        t = await s.get(AgentTask, mine["id"])
+        t.status = "failed"
+        await s.commit()
+    st, out = as_model(f"/api/ghosts/tasks/{mine['id']}/retry?project=ACME", {})
+    check("a model cannot send that scan round again", st == 403, out)
+    st, out = as_model("/api/ghosts/tasks/retry?project=ACME", {"ids": [mine["id"]]})
+    check("nor in bulk", st == 200 and not out["restarted"]
+          and str(mine["id"]) in out["skipped"], out)
+    async with SessionLocal() as s:
+        t = await s.get(AgentTask, mine["id"])
+        check("it did not run", t.status == "failed", t.status)
+        await s.delete(t)
+        await s.commit()
+
+    print("== one login after another ==")
+
+    async def send(raw):
+        return await use("replay_request", {"web_id": A["page"], "raw": raw},
+                         turbo=True)
+    first = [await send(login_request(p)) for p in ("a1", "b2", "c3")]
+    check("three logins to a form are sent", all("error" not in x for x in first),
+          first)
+    before = await count(AgentTask)
+    for label, raw in (
+        ("a fourth password", login_request("d4")),
+        ("the same password for another user", login_request("a1", user="root")),
+        ("as JSON", login_request("d4", shape="json")),
+        ("nested JSON", login_request("d4", shape="nested")),
+        ("GraphQL", login_request("d4", shape="graphql")),
+        ("XML", login_request("d4", shape="xml")),
+        ("a multipart form", login_request("d4", shape="multipart")),
+        ("another spelling of the path", login_request("d4", path="//x/../LOGIN/;a?b=1")),
+        ("a URL", f"GET /login?user=admin&password=d4 HTTP/1.1\r\n"
+                  f"Host: {inj.HOST}\r\n\r\n"),
+        ("a header", f"GET /login HTTP/1.1\r\nHost: {inj.HOST}\r\n"
+                     f"Authorization: Basic YWRtaW46ZDQ=\r\n\r\n"),
+    ):
+        out = await send(raw)
+        check(f"refused: {label}", "guessing" in str(out.get("error"))
+              and await count(AgentTask) == before, out)
+    out = await send(login_request("a1"))
+    check("one already sent may be repeated", "error" not in out, out)
+    before = await count(AgentTask)
+    codes = "".join(
+        f"POST /otp HTTP/1.1\r\nHost: {inj.HOST}\r\nContent-Length: 9\r\n\r\n"
+        f"code=100{n}\r\n" for n in range(4))
+    out = await send(codes)
+    check("refused: four codes in one send", "guessing" in str(out.get("error"))
+          and await count(AgentTask) == before, out)
+    out = await send(login_request('["a","b","c","d"]', path="/batch").replace(
+        "password=", "password=a&password=b&password=c&password="))
+    check("refused: a list of passwords in one request",
+          "guessing" in str(out.get("error")), out)
+    for n in range(3):
+        await send(login_request(f"p{n}", path=f"/app{n}/login"))
+    out = await send(login_request("p9", path="/app9/login"))
+    check("refused: a seventh login to the host, whatever the form",
+          "guessing" in str(out.get("error")), out)
+    out = await send(f"GET /search?q=password HTTP/1.1\r\nHost: {inj.HOST}\r\n\r\n")
+    check("a request with no login is still sent", "error" not in out, out)
+    st, out = call(f"/api/web/{A['page']}/replay?project=ACME", "POST",
+                   {"raw": login_request("by-a-person")}, token=ADMIN)
+    check("a person is not counted out", st in (200, 201, 202), (st, out))
+    async with SessionLocal() as s:
+        for t in (await s.execute(select(AgentTask).where(
+                AgentTask.kind == "replay"))).scalars():
+            await s.delete(t)
+        await s.commit()
+
+    print("== guessing from a proof script ==")
+    check("one that names a guessing tool or list is not approved by itself",
+          all(map(loginguess.in_script, (
+              "hydra -l admin -P x ssh://$POC_HOST", "onesixtyone $POC_HOST",
+              "open('/usr/share/wordlists/rockyou.txt')")))
+          and not loginguess.in_script("curl -s $POC_URL | grep -q hydrated"))
+    from app.agent import missionctx as ctx
+    check("a session's nuclei runs leave the same templates out",
+          all(t in ctx.SESSION_NUCLEI_EXTRA for t in loginguess.NUCLEI_TAGS)
+          and "dos" in ctx.SESSION_NUCLEI_EXTRA)
+
+
 async def stored_anywhere(value: str) -> list[str]:
     """Tables, other than the two that hold credentials, with `value` in them."""
     found = []
@@ -1048,6 +1229,7 @@ async def main():
     await classification()
     await other_engagement()
     await scope_gate()
+    await guessing()
     await secrets()
     await outside_addresses()
     await through_the_chat()

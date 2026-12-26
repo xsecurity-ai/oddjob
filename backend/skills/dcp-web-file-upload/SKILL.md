@@ -1,13 +1,15 @@
 ---
-name: "Arbitrary File Upload Exploitation"
-description: "Arbitrary file upload exploitation — webshell upload, extension bypass, content-type manipulation, and upload-to-RCE techniques."
+name: File upload flaws
+description: Tests extension, content type and handler checks that could let an uploaded file run as code. Use when an application accepts files.
+category: Web
+keywords: [webshell, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Arbitrary File Upload Exploitation
+# File upload flaws
 
 Exploits insufficient file upload validation to upload executable files (webshells) achieving RCE on the target server. Common in image/document upload features, profile picture handlers, and file import endpoints.
 

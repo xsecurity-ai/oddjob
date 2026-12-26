@@ -1,13 +1,14 @@
 ---
-name: "Technical methods and evidence"
-description: "Evidence-led iot operator technical methods and evidence interpretation for the relevant environment."
+name: IoT evidence notes
+description: Explains what firmware, hardware, radio and backend observations do and do not prove. Use when judging an IoT finding.
+category: IoT and hardware
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Technical methods and evidence
+# IoT evidence notes
 
 Use the relevant existing technique skills for implementation details. These notes
 explain technical prerequisites and evidentiary limits; they do not define an

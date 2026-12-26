@@ -1,6 +1,8 @@
 ---
-name: "Siemens S7 PLC Attack"
-description: "Siemens S7 PLC attack — TCP/102 ISO-TP+S7-COMM, snap7 / python-snap7 enumeration, DB/M/E/A area read+write, PLC stop/start/run, password bypass (S7-300/400 vs S7-1200/1500 differences), CVE chain (e.g., Stuxnet's legacy primitives, CVE-2019-10936)."
+name: Siemens S7 PLC testing
+description: "Enumerates S7 controllers, reads memory areas and covers protection levels and stop or start risks. Use on TCP 102; writes need explicit approval."
+category: Industrial control systems
+keywords: [TCP/102, snap7, python-snap7, S7-300, S7-400, S7-1200, S7-1500, Stuxnet, CVE-2019-10936, OT]
 triggers:
   - "port:102"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Siemens S7 PLC Attack
+# Siemens S7 PLC testing
 
 S7Comm runs over ISO-on-TCP (RFC 1006), TCP/102. Siemens PLCs (S7-300, S7-400, S7-1200, S7-1500) speak it.
 
@@ -72,6 +74,7 @@ c.plc_cold_start()    # Restart with full init
 | S7-1500 | Password + challenge | CVE-2019-10936 (info leak), then offline crack |
 
 ```python
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # S7-1200/1500 password auth via snap7's set_session_password
 c.set_session_password("changeme")
 # Common defaults: "0000000", "siemens", "100", blank, vendor name
@@ -102,6 +105,7 @@ python3 leak.py 10.0.0.50
 If you have network access to TIA Portal (the engineering workstation) instead of just the PLC, you can:
 - Steal the project file (`.ap16`) — contains every PLC's logic, comments, possibly password hashes
 - Replace the project being deployed to inject persistent logic changes
+- PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 - Default TIA Portal SQL — port 1433 with default sa / no password on older installs
 
 ## References

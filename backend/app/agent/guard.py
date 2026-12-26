@@ -16,7 +16,7 @@ consulted where every tool call passes (`tools.run`):
                and engagement data in a web search.
 
 `tests/aisafetytest.py` lists every writing tool against this file and fails
-when a new one is in neither. Known limits are in docs/reference.md.
+when a new one is in neither. Known limits are in docs/reference-agent.md.
 """
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ ALWAYS = {
     "enroll_ghost": "enrolling a Ghost",
     "kill_ghost": "stopping Ghosts",
     "pack_delete": "deletes",
+    "report_bulk_create": "creating many reports",
     "set_ghost_kind_limit": "changes to how much runs at once",
     "set_ghost_parallel": "changes to how much runs at once",
     "set_ghost_routing": "changes to how much runs at once",

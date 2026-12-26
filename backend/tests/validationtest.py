@@ -282,7 +282,7 @@ async def main():
     v = await through("Not really there", 1,
                       "DISPROVED: the endpoint returns 404 from the app",
                       judge="VERDICT: false_positive\nREASON: the app answers 404",
-                      external_id="ext-fp")
+                      external_id="ext-fp", severity="medium")
     check("a confirmed disproof is not filed",
           v.validation_state == holding.FALSE_POSITIVE
           and "Not really there" not in listed(), v.validation_state)
@@ -296,7 +296,7 @@ async def main():
         row, created = await upsert_vuln(
             s_, v.target_id, "ext-fp",
             lambda: Vuln(target_id=v.target_id, external_id="ext-fp",
-                         title="Not really there", severity="high"),
+                         title="Not really there", severity="medium"),
             lambda r: setattr(r, "last_seen_at", datetime.now(UTC)))
         await s_.commit()
     check("a re-scan finds the record instead of filing it again",
@@ -304,6 +304,15 @@ async def main():
     await step()
     check("and does not validate it again",
           len(PROMPTS) == before and "Not really there" not in listed())
+
+    # The model that wrote the script had read text the target controls.
+    v = await through("High and disproved", 1,
+                      "DISPROVED: the endpoint returns 404 from the app",
+                      judge="VERDICT: false_positive\nREASON: the app answers 404",
+                      severity="high")
+    check("a high one is published for a person, with the disproof",
+          v.validation_state == holding.COULD_NOT and "High and disproved" in listed()
+          and "404" in v.validation_reason, (v.validation_state, v.validation_reason))
 
     print("\n--- everything else still comes out ---")
     ANSWERS["poc"] = "cannot-prove: needs the source"

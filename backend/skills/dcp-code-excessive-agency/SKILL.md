@@ -1,13 +1,15 @@
 ---
-name: "LLM Excessive Agency (LLM06:2025)"
-description: "Hunt LLM excessive agency (OWASP LLM06:2025) — agentic systems granted too many tools, too broad permissions per tool, or unsupervised authority to act on the user / business behalf, producing financial loss, data loss, or destructive operations from a single bad token."
+name: LLM excessive agency (OWASP LLM06)
+description: Reviews the tools, permissions and approval steps an AI agent has for harmful combinations. Use when a model can act for a user or business.
+category: AI and LLM
+keywords: ["LLM06:2025"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Excessive Agency (LLM06:2025)
+# LLM excessive agency (OWASP LLM06)
 
 A model that can ``send_email`` can mass-mail customers; a model that
 can ``execute_sql`` can drop tables; a model that can both ``read_inbox``

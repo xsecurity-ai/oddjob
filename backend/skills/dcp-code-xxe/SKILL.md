@@ -1,13 +1,15 @@
 ---
-name: "XXE Playbook"
-description: "Hunt XML External Entity flaws in parsers and validate file read / SSRF impact with strict negative controls."
+name: XXE (source code)
+description: Reviews XML parsers in Java, Python and .NET for external entity loading and proves file read or SSRF. Use when you have source that parses XML.
+category: Source code review
+keywords: [XML external entity]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# XXE Playbook
+# XXE (source code)
 
 ## Find parser sinks
 - Java: `DocumentBuilderFactory`, `SAXParserFactory`, `XMLInputFactory`

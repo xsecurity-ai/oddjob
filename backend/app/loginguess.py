@@ -1,0 +1,321 @@
+"""No password guessing for work a model asked for.
+
+A guess locks real people out and is refused by many rules of engagement, so
+it is a person's decision. A skill says so in words; this is the check for a
+model that does not listen, because a page or a skill told it otherwise. It
+applies to a task or request asked for by the assistant, by a mission or
+session, or over MCP, whoever approved the call. Work a person starts in the
+UI is not looked at.
+
+  * `task_args`      a scanner told to guess: nuclei's login templates (always
+                     left out, so a plain run has none either), nmap's `brute`
+                     scripts, a login written into a task's own flags
+  * `replay_refusal` hand-written requests: only so many different logins for
+                     one form, and for one host, in a day
+  * `in_script`      a proof script that names a guessing tool or word list
+                     waits for a person
+
+What it cannot see is in docs/reference-agent.md.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import fnmatch
+import hashlib
+import json
+import posixpath
+import re
+from datetime import UTC, datetime, timedelta
+from urllib.parse import unquote, unquote_plus
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .models import AgentTask
+from .nmapscripts import _tokens
+
+
+class LoginGuess(ValueError):
+    """The task would guess a login."""
+
+
+def by_model() -> bool:
+    """Whether a model asked for the work in progress."""
+    from . import audit, holding
+    from .agent import gate, missionctx
+    return (gate.current() is not None or missionctx.current() is not None
+            or audit.current_actor() == "agent"
+            or holding.ORIGIN.get() == "agent")
+
+
+# -------------------------------------------------------------------- nuclei
+#: The tags nuclei-templates puts on what tries a login or a found key.
+NUCLEI_TAGS = ("default-login", "default-logins", "default-credential",
+               "default-credentials", "bruteforce", "brute-force",
+               "creds-stuffing", "login-check", "token-spray")
+#: One that guesses and has none of those tags.
+NUCLEI_IDS = ("wp-xmlrpc-brute-force",)
+_LOGIN_TEMPLATE = re.compile(
+    r"(?i)default[-_]?(?:login|cred|pass)|brute[-_]?force|(?:creds?|credential)"
+    r"[-_]?stuff|login[-_]check|token[-_]spray|weak[-_]?(?:login|cred|pass)")
+#: These put an excluded template back, or bring settings of their own.
+_NUCLEI_FORCE = frozenset({
+    "itags", "include-tags", "it", "include-templates", "config", "tp",
+    "profile"})
+_EXCLUDES = frozenset({"etags", "exclude-tags", "eid", "exclude-id", "et",
+                       "exclude-templates"})
+
+
+def _flags(tokens: list[str]) -> list[tuple[str, str]]:
+    """(name without dashes, value) for each flag; a bare word has no name."""
+    out: list[tuple[str, str]] = []
+    for i, tok in enumerate(tokens):
+        if not tok.startswith("-") or tok.strip("-") == "":
+            continue
+        name, joined, value = tok.lstrip("-").partition("=")
+        if not joined and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            value = tokens[i + 1]
+        out.append((name, value))
+    return out
+
+
+def nuclei_extra(extra) -> str:
+    """`extra` with the login templates left out. LoginGuess if it asks for
+    them."""
+    tokens = _tokens(extra)
+    for name, value in _flags(tokens):
+        if name in _NUCLEI_FORCE:
+            raise LoginGuess(f"-{name} can put login templates back")
+        if name not in _EXCLUDES and _LOGIN_TEMPLATE.search(value):
+            raise LoginGuess(f"-{name} {value} tries logins")
+    # nuclei adds repeated -etags together.
+    ours = f"-etags {','.join(NUCLEI_TAGS)} -eid {','.join(NUCLEI_IDS)}"
+    text_ = " ".join(extra) if isinstance(extra, list) else str(extra or "").strip()
+    return text_ if text_.endswith(ours) else f"{text_} {ours}".strip()
+
+
+# ---------------------------------------------------------------------- nmap
+#: nmap's `brute` category, plus the one that tries default accounts.
+BRUTE_SCRIPTS = tuple(f"{n}-brute" for n in (
+    "afp ajp backorifice cassandra cics-user cvs deluge-rpc dicom domcon dpap "
+    "drda ftp http http-form http-iis-short-name http-joomla http-proxy "
+    "http-wordpress iax2 imap informix ipmi irc irc-sasl iscsi ldap membase "
+    "metasploit-msgrpc metasploit-xmlrpc mikrotik-routeros mmouse mongodb "
+    "ms-sql mysql nessus nessus-xmlrpc netbus nexpose nje-node nje-pass nping "
+    "omp2 openvas-otp oracle oracle-sid pcanywhere pgsql pop3 redis rexec "
+    "rlogin rpcap rsync rtsp-url sip smb smtp snmp socks svn vmauthd vnc xmpp"
+).split()) + (
+    "citrix-brute-xml", "cvs-brute-repository", "oracle-brute-stealth",
+    "cics-enum", "cics-user-enum", "lu-enum", "mysql-enum", "tso-enum",
+    "vtam-enum", "impress-remote-discover", "http-default-accounts")
+#: Categories with those scripts in them.
+_BRUTE_CATEGORIES = frozenset({"brute", "auth", "intrusive", "all"})
+_CREDENTIAL_ARG = re.compile(
+    r"(?i)creds?\b|pass|user(?:name|db)?\b|communit|brute")
+
+
+def _script_selection(value: str) -> None:
+    for part in re.split(r"[,\s()]+", value):
+        name = part.strip("\"'+").lower().removesuffix(".nse")
+        if not name or name in ("and", "or"):
+            continue
+        if name == "not" or "/" in name or "\\" in name:
+            # `not safe` selects the guessing ones; a path is any script.
+            raise LoginGuess("name nmap scripts one by one, without `not` "
+                             "or a path")
+        if (name in _BRUTE_CATEGORIES or "brute" in name
+                or any(fnmatch.fnmatchcase(s, name) for s in BRUTE_SCRIPTS)):
+            raise LoginGuess(f"nmap's {name} scripts guess passwords")
+
+
+def _nmap(extra) -> None:
+    for name, value in _flags(_tokens(extra)):
+        if name == "script":
+            _script_selection(value)
+        elif name.startswith("script-args-"):
+            raise LoginGuess("--script-args-file can carry a password list")
+        elif name == "script-args" and _CREDENTIAL_ARG.search(
+                re.sub(r"(?i)http\.useragent=[^,]*", "", value)):
+            raise LoginGuess("--script-args names a login")
+
+
+# ---------------------------------------------------------------- any scanner
+#: A name that holds a password, a code or a community string.
+_SECRET_NAME = re.compile(
+    r"(?:pass|pw|psw|pin|code|community|mfa|secret)|"
+    r".*(?:password|passwd|pwd|passphrase|passcode|pincode|otp|totp|"
+    r"verificationcode|securitycode|mfacode|authcode|logincode|smscode|"
+    r"communitystring)")
+_USER_NAME = re.compile(
+    r"(?:user|username|userid|uid|login|log|email|mail|account|name)|"
+    r".*(?:username|userid|loginid|useremail)")
+_PAIR = re.compile(
+    r"""["']?([A-Za-z_][\w.$:\[\]-]{0,80})["']?[ \t]*[:=][ \t]*"""
+    r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^"'&;,\s<>}\])]*))""")
+_XML = re.compile(r"<(?:\w+:)?(\w{1,80})(?:\s[^<>]*)?>([^<>]*)</")
+_PART = re.compile(r"""(?i)name="([^"\r\n]+)"[^\n]*\n(?:[^\n]+\n)*\n([^\n]*)""")
+_BASIC = re.compile(
+    r"(?im)\b(?:proxy-)?authorization[\"']?[ \t]*[:=][ \t]*[\"']?basic[ \t]+"
+    r"([A-Za-z0-9+/=_-]*)")
+_USERINFO = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s@:]+:[^/\s@]*@")
+#: Command line tools whose purpose is guessing, and the usual lists.
+_TOOLS = re.compile(
+    r"(?i)\b(?:hydra|medusa|ncrack|patator|crowbar|crackmapexec|netexec|nxc|"
+    r"kerbrute|onesixtyone|wpscan|brutespray|sshpass|rockyou|"
+    r"seclists?/passwords|default-passwords)\b")
+
+
+def _norm(name: str) -> str:
+    name = re.split(r"[.$:\[]", name.rstrip("]"))[-1]
+    return re.sub(r"[^a-z]", "", name.lower())
+
+
+def _json_leaves(value, name: str = ""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _json_leaves(v, str(k))
+    elif isinstance(value, list):
+        for v in value:
+            yield from _json_leaves(v, name)
+    elif value is not None:
+        yield name, str(value)
+
+
+def _pairs(body: str):
+    """(name, value) for whatever shape the login was written in."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        doc = None
+    if isinstance(doc, (dict, list)):
+        for name, value in _json_leaves(doc):
+            yield name, value
+            if name == "query":                 # GraphQL, values written in
+                yield from ((m[1], m[2] or m[3] or m[4] or "")
+                            for m in _PAIR.finditer(value))
+        return
+    for m in _PART.finditer(body):
+        yield m[1], m[2]
+    for m in _XML.finditer(body):
+        yield m[1], m[2]
+    for chunk in body.split("&"):
+        name, eq, value = chunk.partition("=")
+        if eq and "\n" not in name:
+            yield unquote_plus(name), unquote_plus(value)
+
+
+def task_args(kind: str, args: dict | None) -> dict:
+    """A task's arguments as a model may send them. LoginGuess if not."""
+    args = dict(args or {})
+    if not by_model():
+        return args
+    kind = kind.strip().lower()
+    extra = args.get("extra")
+    if kind == "nmap":
+        _nmap(extra)
+    words = "\n".join(str(v) for k, v in _json_leaves(args))
+    if _USERINFO.search(words) or _BASIC.search(words):
+        raise LoginGuess("a task's arguments hold a login. A credential for "
+                         "a host belongs in Credentials; scans use it from "
+                         "there")
+    if kind != "nmap" and any(
+            _SECRET_NAME.fullmatch(_norm(m[1])) and (m[2] or m[3] or m[4])
+            for m in _PAIR.finditer(unquote_plus(" ".join(_tokens(extra))))):
+        raise LoginGuess("a scanner's flags hold a password")
+    if kind == "shell" and _TOOLS.search(words):
+        raise LoginGuess("the command runs a password guessing tool")
+    if kind.startswith("nuclei"):
+        args["extra"] = nuclei_extra(extra)
+    return args
+
+
+# ------------------------------------------------------------------- replays
+#: Different logins a model may send in a day. A person's count too: what
+#: matters to the account is how many arrived.
+PER_LOGIN = 3
+PER_HOST = 6
+WINDOW = timedelta(hours=24)
+_REQUEST_LINE = re.compile(
+    r"(?m)^([A-Z]{3,10}) (\S+) HTTP/\d", re.ASCII)
+
+
+def _endpoint(target: str) -> str:
+    """One name for one form, however its path is spelled."""
+    path = unquote(re.sub(r"^\w+://[^/]*", "", target).split("?", 1)[0])
+    path = "/".join(p.split(";", 1)[0] for p in path.split("/"))
+    return posixpath.normpath("/" + path.strip("/").lower())
+
+
+def _digest(*parts) -> str:
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def attempts(raw: str) -> set[tuple[str, str]]:
+    """The logins in these request bytes: (endpoint, digest of the login).
+
+    Every request in them, since a second can follow the first, and every
+    value where one request lists several.
+    """
+    raw = (raw or "").replace("\r\n", "\n")
+    starts = list(_REQUEST_LINE.finditer(raw))
+    out: set[tuple[str, str]] = set()
+    for i, m in enumerate(starts):
+        chunk = raw[m.end():starts[i + 1].start() if i + 1 < len(starts) else None]
+        head, _, body = chunk.partition("\n\n")
+        where = _endpoint(m[2])
+        for b in _BASIC.finditer(head):
+            out.add((where, _digest("basic", b[1])))
+        secrets: dict[str, list[str]] = {}
+        users: dict[str, list[str]] = {}
+        for name, value in [*_pairs(m[2].partition("?")[2]), *_pairs(body.strip())]:
+            key = _norm(name)
+            if _SECRET_NAME.fullmatch(key):
+                secrets.setdefault(key, []).append(value)
+            elif _USER_NAME.fullmatch(key):
+                users.setdefault(key, []).append(value)
+        both = {**users, **secrets}
+        for n in range(max(map(len, both.values()), default=0) if secrets else 0):
+            out.add((where, _digest(*sorted(
+                (k, v[min(n, len(v) - 1)]) for k, v in both.items()))))
+    return out
+
+
+async def replay_refusal(session: AsyncSession, project_id: int, host: str,
+                         raw: str) -> str | None:
+    """Why a model may not send this request, or None."""
+    if not by_model():
+        return None
+    new = attempts(raw)
+    if not new:
+        return None
+    # Two at once would each see the other's as not sent yet.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                          {"k": f"login:{project_id}:{host}"})
+    sent: set[tuple[str, str]] = set()
+    for args in (await session.execute(
+            select(AgentTask.args).where(
+                AgentTask.project_id == project_id, AgentTask.kind == "replay",
+                AgentTask.created_at >= datetime.now(UTC) - WINDOW))).scalars():
+        try:
+            doc = json.loads(args or "{}")
+            if str(doc.get("host", "")).lower() == host.lower():
+                sent |= attempts(base64.b64decode(
+                    doc.get("raw_b64") or "").decode("utf-8", "replace"))
+        except (ValueError, binascii.Error):
+            continue
+    total = sent | new
+    if new <= sent:
+        return None
+    if len(total) > PER_HOST or any(
+            sum(e == where for e, _ in total) > PER_LOGIN for where, _ in new):
+        return (f"this would be password guessing: a model may send at most "
+                f"{PER_LOGIN} different logins to one form and {PER_HOST} to "
+                f"one host in a day. A person can go on from the web page's "
+                f"replay view")
+    return None
+
+
+def in_script(script: str) -> bool:
+    """Whether a proof script names a guessing tool or a password list."""
+    return _TOOLS.search(script or "") is not None

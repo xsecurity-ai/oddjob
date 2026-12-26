@@ -1,13 +1,15 @@
 ---
-name: "WebSocket Attack Surface"
-description: "WebSocket exploitation — origin-bypass (CSWSH cross-site WebSocket hijacking), missing per-message auth, message-type confusion, msg-flood DoS, ws→wss downgrade, hidden RPC routes in the WS frame layer."
+name: WebSocket testing
+description: Tests cross-site hijacking (CSWSH), missing per-message authorization and hidden message types. Use when a target upgrades connections to WebSocket.
+category: API
+keywords: [Socket.IO, SignalR, RPC, origin]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# WebSocket Attack Surface
+# WebSocket testing
 
 ## Detect
 

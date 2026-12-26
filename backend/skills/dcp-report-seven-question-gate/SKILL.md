@@ -1,13 +1,15 @@
 ---
-name: "Seven-Question Assessment Reference"
-description: "Seven-question finding assessment covering technical evidence, scope, program eligibility, duplicate evidence, reproducibility, and title quality as separate dimensions."
+name: Seven checks before reporting
+description: Asks seven questions about scope, impact, proof, severity, reproduction, duplicates and title. Use before submitting or filing a finding.
+category: Reporting
+keywords: [triage, bug bounty]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Seven-Question Assessment Reference
+# Seven checks before reporting
 
 These questions assess different dimensions of a finding. Technical validity
 depends on independent reproduction and evidence; scope, program eligibility,

@@ -2286,7 +2286,7 @@ class WebAddress(Base, TimestampMixin):
     #:
     #: server_default again: a Python-side default emits `ADD COLUMN ...
     #: NOT NULL` with no DDL default, which no database accepts against a
-    #: populated table. Second time this has bitten; it is in the README.
+    #: populated table. Second time this has bitten; it is in CLAUDE.md.
     truncated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
     #: When the asset scanners last read this response body. NULL
@@ -2918,6 +2918,8 @@ class LlmCall(Base, TimestampMixin):
         # The session FK is deleted through when a thread is removed, and
         # the per-session call-log reads on it.
         Index("ix_llm_calls_session", "session_id"),
+        # The health page totals the last day across every project.
+        Index("ix_llm_calls_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -5757,7 +5759,16 @@ class AgentTask(Base, TimestampMixin):
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
-    __table_args__ = (Index("ix_agent_tasks_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("ix_agent_tasks_agent_status", "agent_id", "status"),
+        # The engagement's task list: keyset pages, and date windows.
+        Index("ix_agent_tasks_project_id_id", "project_id", "id"),
+        Index("ix_agent_tasks_project_created", "project_id", "created_at"),
+        Index("ix_agent_tasks_project_started", "project_id", "started_at"),
+        Index("ix_agent_tasks_project_finished", "project_id", "finished_at"),
+        # "What finished in the last hour", asked by every health poll.
+        Index("ix_agent_tasks_finished", "finished_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     #: Null while the task is waiting for the project's routing policy

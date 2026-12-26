@@ -1,13 +1,15 @@
 ---
-name: "NoSQL Injection"
-description: "NoSQL injection — MongoDB operator injection ($ne, $gt, $where, $regex), CouchDB / Firebase / Redis attack patterns, auth bypass, blind extraction."
+name: NoSQL injection
+description: Tests MongoDB operators and CouchDB, Firebase and Redis inputs for sign-in bypass or data access. Use when a target stores data in NoSQL.
+category: Web
+keywords: ["$ne", "$gt", "$where", "$regex"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# NoSQL Injection
+# NoSQL injection
 
 NoSQL stores parse JSON / native objects. When user input becomes part
 of a query object (not just a value), control flows into the query.

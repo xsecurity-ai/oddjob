@@ -81,8 +81,7 @@ export function DataTable({
   /** Master-detail. Supplying this adds a chevron gutter, and the
    *  result is rendered UNDER the row across every column.
    *
-   *  The grid did not do this for a long time and CLAUDE.md said so;
-   *  the two Vulns rollups are what made it worth having, because
+   *  The grid did not do this for a long time; the two Vulns rollups are what made it worth having, because
    *  "the same style table" and "expands" were both the requirement
    *  and a hand-rolled list beside the real tables is neither. */
   renderDetail?: (row: any) => ReactNode

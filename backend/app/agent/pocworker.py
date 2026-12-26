@@ -41,7 +41,7 @@ from datetime import UTC, datetime
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, holding, pocscript, proofselect
+from .. import dossier, holding, loginguess, pocscript, proofselect
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import host_port, url_host
@@ -388,7 +388,8 @@ async def _store(session: AsyncSession, b: _Brief, language: str,
               title=f"Proof: {b.title}"[:500], status="unconfirmed",
               template=script, language=language, target_url=url,
               needs_secret=b.auth, held=held)
-    if not b.auth and not await requires_approval(session):
+    if (not b.auth and not loginguess.in_script(script)
+            and not await requires_approval(session)):
         pocscript.auto_approve(poc)
     session.add(poc)
     await session.flush()

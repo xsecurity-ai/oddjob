@@ -1,13 +1,14 @@
 ---
-name: "Template scanning"
-description: "Run nuclei templates against an in-scope target and turn matches into verified leads."
+name: Nuclei template scanning
+description: Chooses safe templates for a known service and turns matches into verified leads. Use when active scanning of a web service is allowed.
+category: Reconnaissance
 roe_tier: active
 ghost_tasks:
   - nuclei
 version: "1.0.0"
 ---
 
-# Template scanning
+# Nuclei template scanning
 
 ## When to use
 A web service is known and the rules of engagement allow active scanning.

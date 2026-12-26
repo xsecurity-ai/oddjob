@@ -1,13 +1,15 @@
 ---
-name: "VMProtect / VMP2 / Themida Workflow"
-description: "VMProtect, VMP2, Themida, and CodeVirtualizer reversing workflow using Radare2/Ghidra facts and Back Engineering Labs research guidance."
+name: VMProtect and Themida analysis
+description: Recovers virtual machine entry points, handlers and control flow facts by hand. Use when code is virtualized and normal unpacking fails.
+category: Reverse engineering
+keywords: [VMP2, CodeVirtualizer, radare2, Ghidra]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# VMProtect / VMP2 / Themida Workflow
+# VMProtect and Themida analysis
 
 Use this for VMProtect 2, VMP2 tooling questions, Themida, CodeVirtualizer,
 and other VM-based protectors. Do not promise automatic devirtualization.

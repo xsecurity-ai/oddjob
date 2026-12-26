@@ -158,6 +158,8 @@ SUITES = [
     # No server and no database: the skill loader/validator and the shipped
     # skill tree (usage guides + technique skills), a pure parser over text.
     "tests/skillstest.py",
+    # No server: the naming rule for every shipped skill and every tool.
+    "tests/labelstest.py",
     # No server and no database: the skill index + fingerprint ranking, pure.
     "tests/skillindextest.py",
     # No server and no database: proof-method selection, pure.
@@ -183,6 +185,7 @@ SUITES = [
     "tests/webtest.py",
     "tests/sockstest.py",
     "tests/reporttest.py",
+    "tests/reportbulktest.py",
     "tests/reportpackdeletetest.py",
     "tests/skillsapitest.py",
     "tests/facttest.py",
@@ -195,6 +198,8 @@ SUITES = [
     # per-project verbosity) and the pure verbosity-filter matrix.
     "tests/slackcmdtest.py",
     "tests/agenttest.py",
+    # Server + DB: task paging past 5,000 rows, date windows and counts.
+    "tests/taskpagingtest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",
@@ -536,6 +541,12 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # `project_cycle` and `triage.one` by hand.
            "ODDJOB_VALIDATION_WORKER": "0",
            "ODDJOB_AI_TRIAGE": "0",
+           # Three loops a suite drives by hand rather than races: settling
+           # abandoned tasks, downloading MaxMind databases, and asking model
+           # servers whether they answer. test_health_refresh.py covers them.
+           "ODDJOB_FLEET_SWEEP": "0",
+           "ODDJOB_GEOIP_REFRESH": "0",
+           "ODDJOB_AI_CHECK": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under

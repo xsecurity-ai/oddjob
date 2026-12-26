@@ -34,6 +34,7 @@ from .. import (
     assetscan,
     assetsearch,
     assetwork,
+    loginguess,
     redact,
     roe,
     takeover,
@@ -999,6 +1000,9 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
     # for the host it is about. A person's replay is not asked.
     if why := await missionctx.replay_refusal(session, known.host):
         raise HTTPException(403, why)
+    if why := await loginguess.replay_refusal(session, target.project_id,
+                                              known.host, wire):
+        raise HTTPException(403, f"refused: {why}")
 
     ghost, where = await pick_ghost(session, target.project_id,
                                     only=body.agent_id)

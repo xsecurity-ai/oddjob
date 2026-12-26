@@ -1,13 +1,15 @@
 ---
-name: "WPA-Enterprise / 802.1X / EAP"
-description: "WPA/WPA2/WPA3-Enterprise (802.1X/EAP) rogue-RADIUS evil-twin for MSCHAPv2 capture, GTC downgrade, and PEAP relay. MSCHAPv2 capture equals a NetNTLM hash — the primary wireless on-ramp to Active Directory."
+name: WPA-Enterprise testing
+description: Uses a rogue RADIUS server to test certificate checks and capture MSCHAPv2 exchanges. Use when a Wi-Fi network signs users in through 802.1X or EAP.
+category: Wireless
+keywords: [WPA2-Enterprise, WPA3-Enterprise, GTC, PEAP, NetNTLM, evil twin]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# WPA-Enterprise / 802.1X / EAP
+# WPA-Enterprise testing
 
 > MSCHAPv2 over PEAP/EAP-TTLS is the dominant enterprise Wi-Fi
 > credential type in corporate environments. A captured

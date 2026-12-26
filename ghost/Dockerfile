@@ -464,8 +464,8 @@ ENV GHOST_WORKDIR=/var/lib/ghost/work
 #
 # What actually constrains this container is the RUN invocation, not a
 # USER line: `--cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_ADMIN`
-# leaves root holding two capabilities out of about forty. See the
-# README and docker-compose.yml, which both do this.
+# leaves root holding two capabilities out of about forty. See
+# docs/ghosts.md and docker-compose.yml, which both do this.
 #
 # nosemgrep: missing-user, missing-user-entrypoint
 #

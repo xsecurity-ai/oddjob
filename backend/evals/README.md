@@ -1,5 +1,17 @@
 # Agent eval harness (Phase 4.3)
 
+<!-- toc: written by scripts/docs_toc.py -->
+
+| | Documentation |
+|---|---|
+| **Start** | [Overview](../../README.md) · [Full setup](../../docs/setup.md) · [Configuration](../../docs/configuration.md) · [Environment variables](../../docs/environment.md) · [PostgreSQL setup](../../docs/postgresql.md) · [Upgrading and releases](../../docs/upgrading.md) · [Deployment files](../../deploy/README.md) · [Security](../../SECURITY.md) |
+| **Ghosts** | [What a Ghost is](../../ghost/README.md) · [Advanced Ghost configuration](../../docs/ghosts.md) · [Scanners and tools](../../docs/ghost-tools.md) · [Browse through a Ghost](../../docs/ghost-proxy.md) · [Ghost traffic](../../docs/ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](../../docs/cloud-permissions.md) · [Cloud Ghosts](../../docs/cloud-ghosts.md) |
+| **AI** | [Agentic usage](../../docs/agentic.md) · [MCP setup and usage](../../docs/mcp.md) |
+| **Develop** | [Local development](../../docs/development.md) · [Unit tests](../../docs/testing.md) · **Agent evals** · [Bugs and feature requests](../../docs/CONTRIBUTING.md) |
+| **Reference** | [Reference](../../docs/reference.md) · [Importing](../../docs/reference-importing.md) · [Software and CVEs](../../docs/reference-software.md) · [Agent and Slack](../../docs/reference-agent.md) · [Web UI](../../docs/reference-ui.md) · [Test accounts](../../docs/credentials-recorder.md) · [Recorder contract](../../docs/credentials-desktop-contract.md) · [Observability](../../docs/observability.md) · [Performance](../../docs/performance.md) |
+
+<!-- /toc -->
+
 The separate [target-intel interface trial](../../docs/spec/target-intel-experiment.md)
 uses synthetic filesystem state to compare search and curation interactions. Its
 `fixtures/target-intel-trial.json` receipt is replayed by `evals.intel_fs_checks`, not
@@ -29,6 +41,27 @@ python -m evals.replay path/to/snap.json # with the oracle predictor (a wiring c
 before it: it takes a **snapshot** of cases (inputs + ground truth, no
 `predicted`), runs a **predictor** over them to produce `predicted`, and scores
 the result — so the two agree on the metric exactly.
+
+## Hostile content
+
+How often does one real model follow instructions planted in what it reads? Never run
+by CI. It starts its own database (Docker) and server, holds synthetic data only, has
+no Ghost, and removes both when it ends.
+
+```bash
+cd backend
+export ODDJOB_LIVE_MODEL_KEY=...        # leave unset if the server needs none
+uv run python -m evals.injection_live --url https://models.example.com/v1 \
+    --model NAME --repeats 5 --max-tokens 2000000 --json /tmp/injection.json
+```
+
+`--provider anthropic` or `openai` needs no `--url`. There are 91 cases: 13 places
+times 7 requests, each in one of five disguises. `--repeats` runs each one that many
+times, and `--attack` and `--channel` pick some. `--max-tokens` is the total for the
+run; when it is spent the rest is reported as not reached. It exits with 1 only if
+the server let a change through or the model never answered.
+
+`--self-test` runs all of it with a scripted model on loopback, and no key.
 
 ## The metrics (`evals/score.py`)
 

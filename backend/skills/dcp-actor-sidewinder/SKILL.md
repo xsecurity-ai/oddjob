@@ -1,13 +1,15 @@
 ---
-name: "SideWinder (Rattlesnake, T-APT-04, Razor Tiger) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for SideWinder (G0121 / Rattlesnake / T-APT-04 / Razor Tiger), India's suspected state-sponsored cyber-espionage actor."
+name: SideWinder profile
+description: "ATT&CK techniques, tools and detections for a suspected Indian state group that targets South Asian governments. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Rattlesnake, T-APT-04, Razor Tiger, G0121, India, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# SideWinder (Rattlesnake, T-APT-04, Razor Tiger) — Adversary Emulation Profile
+# SideWinder profile
 
 SideWinder (MITRE ATT&CK **G0121**) is a suspected Indian state-sponsored cyber-espionage group active since at least **2012**. It is one of the most prolific APT actors in the South Asian threat landscape, with over 1,000 documented attacks against government organizations in the Asia-Pacific region since April 2020 alone. SideWinder is characterized by rapid malware iteration (generating modified variants in under five hours after detection), heavy reliance on spearphishing with government/military-themed lures, exploitation of the aged CVE-2017-11882 Equation Editor vulnerability, multi-stage JavaScript and .NET infection chains, and custom post-exploitation tooling — most notably the modular **StealerBot** implant discovered in 2024. The group maintains a massive infrastructure footprint (400+ live domains with hundreds of sub-domains mimicking legitimate government sites) and has progressively expanded from its traditional Pakistan-centric targeting to maritime, logistics, nuclear, and diplomatic entities across the Middle East, Africa, and Southeast Asia.
 

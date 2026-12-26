@@ -1,13 +1,15 @@
 ---
-name: "Server-Side Request Forgery (SSRF)"
-description: "Server-Side Request Forgery (SSRF) — exploiting server-side URL fetching to access internal services, cloud metadata (AWS/GCP/Azure), internal APIs, and port scanning. Covers IP bypass techniques, DNS rebinding, Gopher protocol smuggling, and redirect-based bypass."
+name: SSRF (web)
+description: Tests URL and import features for access to internal services, local files and cloud metadata. Use when a live server fetches an address you supply.
+category: Web
+keywords: [server-side request forgery, IMDS, DNS rebinding, gopher]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Server-Side Request Forgery (SSRF)
+# SSRF (web)
 
 Exploits server-side URL fetching to access internal services, cloud metadata, or internal APIs not reachable from external networks.
 

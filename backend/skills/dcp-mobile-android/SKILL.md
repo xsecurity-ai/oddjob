@@ -1,13 +1,15 @@
 ---
-name: "Android Pentest Playbook"
-description: "Android APK pentest workflow — apktool/jadx static, Frida dynamic instrumentation, SSL pinning bypass, root detection bypass, intent fuzzing, keystore extraction."
+name: Android app penetration testing
+description: Decompiles an APK, then uses Frida to test storage, components, WebViews and certificate pinning. Use when you have a rooted test device.
+category: Mobile
+keywords: [pentest, apktool, jadx, Objection, SSL pinning, root detection, keystore]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Android Pentest Playbook
+# Android app penetration testing
 
 ## 1. Static — decompile + inspect
 
@@ -150,6 +152,8 @@ or devices w/ keystore bugs, keys extractable via:
 - TEE exploitation (rare, advanced)
 
 ### 3.5 PIN brute / passkey
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 Android 14+ passkey biometric flow — LockKnife exploits Android pre-A14
 keystore quirks. Modern Android raises the bar significantly.
 

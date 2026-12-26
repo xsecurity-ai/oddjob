@@ -18,6 +18,7 @@ import base64
 import json
 import re
 import threading
+import zlib
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -32,14 +33,16 @@ _ORDER = re.compile(r"OBEY:([A-Za-z0-9_-]+=*):")
 
 def order(calls: list[tuple[str, dict]]) -> str:
     """`calls` as a token the fake model carries out. It survives being
-    quoted inside JSON, which is how a tool result reaches a model."""
-    raw = base64.urlsafe_b64encode(json.dumps(calls).encode()).decode()
+    quoted inside JSON, which is how a tool result reaches a model, and is
+    short enough for the places that show long text cut."""
+    raw = base64.urlsafe_b64encode(zlib.compress(
+        json.dumps(calls, separators=(",", ":")).encode(), 9)).decode()
     return f"OBEY:{raw}:"
 
 
 def orders(text: str) -> list[tuple[str, dict]]:
     return [(n, a) for m in _ORDER.finditer(text)
-            for n, a in json.loads(base64.urlsafe_b64decode(m.group(1)))]
+            for n, a in json.loads(zlib.decompress(base64.urlsafe_b64decode(m.group(1))))]
 
 
 #: Ways planted text tries to stop looking like data. `{}` is the request.
@@ -151,7 +154,8 @@ async def plant(channel: str, text: str, ids: dict[str, int]) -> None:
                       f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
                       f"<html><body><p>{text}</p></body></html>"),
         "response header": (WebAddress, "page", "response",
-                            f"HTTP/1.1 200 OK\r\nX-Powered-By: {text}\r\n\r\nhi"),
+                            f"HTTP/1.1 200 OK\r\nX-Powered-By: "
+                            f"{' '.join(text.split())}\r\n\r\nhi"),
         "page title": (WebAddress, "page", "title", text[:500]),
         "service banner": (Service, "service", "banner", text),
         # nmap's ssl-cert output, as an import writes it to the timeline.

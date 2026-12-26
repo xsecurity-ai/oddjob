@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..loginguess import nuclei_extra
 from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval, Target
 from ..scopegate import as_host, task_hosts
 from ..targetshare import in_project
@@ -51,7 +52,7 @@ SESSION_HELD = frozenset({
 })
 #: Added by the server to every nuclei task a session queues. The templates
 #: left out try logins or take the target down.
-SESSION_NUCLEI_EXTRA = "-etags default-login,bruteforce,dos"
+SESSION_NUCLEI_EXTRA = nuclei_extra("-etags dos")
 
 #: A name or address with an optional port. It starts with a letter, digit or
 #: bracket, so it cannot be read as a scanner's option.
