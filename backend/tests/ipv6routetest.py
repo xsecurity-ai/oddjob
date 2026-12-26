@@ -150,7 +150,7 @@ done(six, *got)
 print("== things change ==")
 check("a beat without the fields changes nothing", beat(six) is not None
       and row("six")["ipv6_ok"] is True)
-beat(six, ipv6_ok=False, ipv6_note="timed out")
+beat(six, ipv6_ok=False, ipv6_note="timed out " * 100)
 check("IPv6 that stops working is recorded", row("six")["ipv6_ok"] is False
       and row("six")["outbound_ipv6"] is None)
 check("the pinned Ghost gains IPv6 and gets its task",

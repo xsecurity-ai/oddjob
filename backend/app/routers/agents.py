@@ -895,16 +895,17 @@ class EnrollIn(BaseModel):
 
 class IPv6In(BaseModel):
     """What a Ghost found out about its own IPv6. All None from a build
-    too old to look."""
+    too old to look. Cut to fit, not refused: a refusal would lose the beat."""
     ipv6_ok: bool | None = None
-    outbound_ipv6: str | None = Field(None, max_length=45)
-    ipv6_note: str | None = Field(None, max_length=600)
+    outbound_ipv6: str | None = None
+    ipv6_note: str | None = None
 
     def store(self, a: Agent) -> None:
         """Only what changed: a quiet beat writes nothing."""
         for k in ("ipv6_ok", "outbound_ipv6", "ipv6_note"):
             v = getattr(self, k)
-            v = v if isinstance(v, bool) else v or None
+            if isinstance(v, str):
+                v = v[:45 if k == "outbound_ipv6" else 600] or None
             if getattr(a, k) != v:
                 setattr(a, k, v)
 
