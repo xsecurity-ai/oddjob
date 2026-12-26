@@ -577,7 +577,9 @@ async def the_tasks_page():
         s.add_all([AgentTask(project_id=pid, kind="httpx", status=state,
                              mission_id=mid,
                              args=json.dumps({"targets": [host_]}))
-                   for state, host_ in (("queued", "198.51.100.92"),
+                   for state, host_ in (("done", "https://198.51.100.90/"),
+                                        ("done", "198.51.100.90:443"),
+                                        ("queued", "198.51.100.92"),
                                         ("cancelled", "198.51.100.93"))])
         await s.commit()
     listed = get(mid)
@@ -614,6 +616,18 @@ async def the_tasks_page():
                    TargetShare(target_id=theirs, project_id=pid)])
         await s.commit()
     w = call(warn, token=ADMIN)[1]
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        pr.auto_nmap, pr.kitchen_sink = "off", True
+        await s.commit()
+    sink = call(warn, token=ADMIN)[1]["automation"]
+    check("the kitchen sink counts as automation",
+          {"port scanning", "web crawling", "nuclei scanning"} <= set(sink)
+          and "automatic proofs" not in sink, sink)
+    async with SessionLocal() as s:
+        pr = await s.get(Project, pid)
+        pr.auto_nmap, pr.kitchen_sink = "tcp", False
+        await s.commit()
     check("standing orders and shares in both directions",
           w == {"automation": ["port scanning"], "shared_targets": 2}, w)
 

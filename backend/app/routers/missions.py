@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import targetshare
 from ..agent import missions
 from ..agent.missionctx import ACTIVE, _bare_target, writing_many
+from ..automation import KITCHEN_SINK
 from ..db import get_session
 from ..models import (
     AgentMission,
@@ -24,6 +25,7 @@ from ..models import (
     User,
     Vuln,
 )
+from ..scopegate import as_host
 from ..security import get_current_user, require_project
 from .agent import _resolve_with_failover
 
@@ -138,7 +140,9 @@ async def _out_many(session: AsyncSession, pr: Project,
             select(AgentTask.mission_id, AgentTask.args).where(
                 AgentTask.mission_id.in_(ids), AgentTask.project_id == pr.id,
                 RAN))).all():
-        scanned.setdefault(mission_id, set()).update(_targets(args))
+        # By host: a name, a URL and a host:port are one target.
+        scanned.setdefault(mission_id, set()).update(
+            as_host(t).lower() for t in _targets(args))
     found = dict((await session.execute(
         _findings_of(pr, Vuln.mission_id, func.count(Vuln.id))
         .where(Vuln.mission_id.in_(ids)).group_by(Vuln.mission_id))).all())
@@ -178,8 +182,11 @@ async def list_missions(limit: int = Query(20, ge=1, le=100),
 async def mission_warnings(pr: Project = Depends(require_project("readonly")),
                            session: AsyncSession = Depends(get_session)):
     """What a person should know before starting a mission here."""
+    policy = {field: getattr(pr, field) for field, _ in AUTOMATION}
+    if pr.kitchen_sink:      # turns policies on without changing their settings
+        policy.update({k: v for k, v in KITCHEN_SINK.items() if k in policy})
     on = [label for field, label in AUTOMATION
-          if getattr(pr, field) not in (False, None, "", "off")]
+          if policy[field] not in (False, None, "", "off")]
     return MissionWarnings(
         automation=on,
         shared_targets=await targetshare.shared_count(session, pr.id))
