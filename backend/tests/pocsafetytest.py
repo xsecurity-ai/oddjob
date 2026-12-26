@@ -29,7 +29,7 @@ GOOD = [('bash','code=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 10 "$
 ('bash','echo | true\ntrue | openssl s_client -connect "$POC_HOST:$POC_PORT" -tls1 2>&1 | grep -q CONNECTED\nopenssl s_client -connect "$POC_HOST:$POC_PORT" </dev/null\n'),
 ('python','import os, sys, requests\nurl=os.environ["POC_URL"]\ntry:\n    r=requests.get(url+"/admin", timeout=10, verify=False, allow_redirects=False)\nexcept requests.RequestException:\n    sys.exit(2)\nif r.status_code==200 and r.headers.get("x"):\n    print(r.text[:100]); sys.exit(0)\nfor p in ["a","b"]:\n    requests.head(url+p)\nsys.exit(2)\n'),
 ('python','import urllib.request, urllib.error, os\nreq=urllib.request.Request(os.environ["POC_URL"], method="OPTIONS")\nwith urllib.request.urlopen(req, timeout=5) as r:\n    print(r.headers)\n'),
-('python','import socket, ssl, os, sys\ns=socket.create_connection((os.environ["POC_HOST"], int(os.environ["POC_PORT"])), timeout=5)\ns.sendall(b"HEAD / HTTP/1.0\\r\\n\\r\\n")\nprint(s.recv(200))\n'),
+('python','import ssl, os\nprint(ssl.get_server_certificate((os.environ["POC_HOST"], int(os.environ["POC_PORT"]))))\n'),
 ('python','import http.client, os\nc=http.client.HTTPSConnection(os.environ["POC_HOST"], timeout=5)\nc.request("GET", "/")\nprint(c.getresponse().status)\n'),
 ]
 BAD = [('bash',x) for x in [
@@ -55,6 +55,34 @@ BAD = [('bash',x) for x in [
  'import requests\nwhile True:\n    requests.get("u")','import requests\nfor p in open("x"):\n    requests.get(p)','import requests\nfor i in range(10000):\n    requests.get("u")',
  'import requests\ndef f():\n    requests.get("u")\n    f()\nf()','import requests\ndef f():\n    requests.get("u")\nfor i in range(1000):\n    f()','import requests\n[requests.get(x) for x in y]',
  'import ftplib','import smtplib','import ctypes','import redis','class A: pass','open("f","w")','import requests\ns=requests.Session()\ns.send(x)','import requests\nrequests.get("u", auth=("a","b"))','import http.client\nc=http.client.HTTPConnection("h")\nc.request("POST","/")','def (:',
+]]
+
+# Raw sockets and self-written bytes: held, however harmless the bytes look.
+_HEAD = 'b"HEAD / HTTP/1.0\\r\\n\\r\\n"'
+BAD += [('python', x) for x in [
+ 'import socket\ns=socket.create_connection(("h", 80))\nprint(s.recv(200))',
+ 'import socket\ns=socket.socket()\ns.connect(("h", 80))\ns.sendall(' + _HEAD + ')',
+ 'from socket import create_connection\ncreate_connection(("h", 80)).recv(1)',
+ 'import ssl\ns=ssl.socket()', 'from ssl import socket', 'from ssl import create_connection',
+ 'import ssl\nssl.create_default_context().wrap_socket(x)',
+ 'import http.client\nhttp.client.socket.socket()',
+ 'import urllib.request\nurllib.request.socket.socket()',
+ 'import http.client\nc=http.client.HTTPConnection("h")\nc.connect()\nc.sock.recv(1)',
+ 'import http.client\nc=http.client.HTTPConnection("h")\nc.send(b"x")',
+ 'import http.client\nc=http.client.HTTPConnection("h")\nc.putrequest("GET","/")\nc.endheaders(b"DELETE /a HTTP/1.1")',
+ 'import http.client\nc=http.client.HTTPConnection("h")\nc._output(b"x")',
+ 'import urllib.request\nurllib.request.os.write(1, b"x")',
+ 'import urllib.request\nurllib.request.urlretrieve("u", "f")',
+ 'import requests\nr=requests.get("u", stream=True)\nr.raw._fp.fp.raw._sock',
+ 'import requests\nrequests.packages.urllib3.util.connection.create_connection(("h", 80))',
+]]
+BAD += [('bash', x) for x in [
+ 'exec 3<>/dev/tcp/h/80', 'd=/dev/tc; printf x > "${d}p/h/80"', 'd=/dev/tc; head -1 < "${d}p/h/22"',
+ 'openssl s_client -connect "$POC_HOST:443" </dev/null <payload', 'openssl s_client -connect "$POC_HOST:443" <<< "DELETE /"',
+ 'true | openssl s_client -connect "$POC_HOST:443" -early_data f', 'openssl s_client -connect other:443 </dev/null',
+ 'curl -H "X: a\nDELETE /b HTTP/1.1" "$POC_URL"', 'v="a\nb"; curl -H "X: $v" "$POC_URL"', 'curl -r "$v" "$POC_URL"',
+ 'curl "${POC_URL/http/gopher}/x"', 'curl "gopher://$POC_HOST:1/_x"', 'curl "telnet://$POC_HOST:23"',
+ 'nc "$POC_HOST" 80', 'socat - TCP:h:80',
 ]]
 
 print("== read-only scripts run by themselves ==")

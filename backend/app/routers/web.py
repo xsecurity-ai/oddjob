@@ -997,8 +997,10 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
                             f"a replay on {code} was refused: {why}")
 
     # An unattended run reaches here only as an agentic session, and only
-    # for the host it is about. A person's replay is not asked.
-    if why := await missionctx.replay_refusal(session, known.host):
+    # for the host it is about -- and, for one confined to a service, only
+    # for the port the bytes actually dial, which `dial_port` is. A
+    # person's replay is not asked.
+    if why := await missionctx.replay_refusal(session, known.host, dial_port):
         raise HTTPException(403, why)
     if why := await loginguess.replay_refusal(session, target.project_id,
                                               known.host, wire):

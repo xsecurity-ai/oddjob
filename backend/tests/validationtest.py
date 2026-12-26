@@ -73,17 +73,21 @@ call("/api/projects/VAL/scope", "POST", {"lines": ["app.acme.example"]},
 
 from sqlalchemy import select  # noqa: E402
 
-from app import holding, pocapproval, pocscript, secretcrypto  # noqa: E402
+from app import holding, pocapproval, pocscript, redact, secretcrypto, toolrun  # noqa: E402
 from app.agent import pocbuild, providers, triage, validator  # noqa: E402
+from app.agent.tools import build  # noqa: E402
+from app.agent.tools import run as run_tool  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     Agent,
+    AgentSession,
     AgentTask,
     Approval,
     FindingSecret,
     Poc,
     Project,
     Target,
+    User,
     Vuln,
 )
 from app.routers.agents import _script_refusal  # noqa: E402
@@ -496,9 +500,9 @@ async def approvals():
           call(url, "POST", {"decision": "approve"}, token=key)[0] == 403)
     check("nor an agent", call(url, "POST", {"decision": "approve"}, token=admin,
                                headers={"X-Oddjob-Origin": "agent"})[0] == 403)
-    r = call("/api/approvals/bulk", "POST",
-             {"ids": [a.id], "decision": "approve"}, token=key)[1]
-    check("nor in bulk", r["decided"] == 0, r)
+    s, r = call("/api/approvals/bulk", "POST",
+                {"ids": [a.id], "decision": "approve"}, token=key)
+    check("nor in bulk", s == 403 and (await asked(vid)).status == "pending", (s, r))
     sha = pocscript.sha256(a.command)
     check("nor through the proof's editor",
           call(f"/api/pocs/{v.validation_poc_id}/approve?project=VAL", "POST",
@@ -682,6 +686,199 @@ async def triage_rules():
           (await get(mine)).ai_triage_queued_at is None)
 
 
-asyncio.run(main())
+async def no_way_round():
+    """What lets a model skip Require Approval releases no script, and no tool
+    of a model's changes the rule, answers for a person, or reads a held
+    proof's output."""
+    print("\n--- no switch or tool gets round a held script ---")
+    await ghost()
+    await model()
+    ANSWERS["poc"] = WRITES
+    call("/api/projects/VAL", "PATCH", {"agentic_testing": True}, token=admin)
+    s, body = call("/api/projects/VAL", "PATCH",
+                   {"agentic_auto_approve": True, "agentic_auto_edit": True},
+                   token=admin)
+    check("the project auto-approves sessions, edits included", s == 200, (s, body))
+    made = call("/api/auth/keys?name=skipper", "POST", token=admin)[1]
+    key = made["key"]
+    s, body = call(f"/api/auth/keys/{made['id']}", "PATCH",
+                   {"bypass_approvals": True}, token=admin)
+    check("an API key that skips approvals", s == 200, (s, body))
+
+    vid, a = await held_one("Held for good")
+    # Earlier findings may still be in the queue ahead of it.
+    for _ in range(30):
+        if (await get(vid)).validation_state == holding.AWAITING:
+            break
+        await step()
+        a = await asked(vid)
+    v = await get(vid)
+    check("it is waiting", v.validation_state == holding.AWAITING,
+          (v.validation_state, v.validation_reason, v.validation_task_id))
+    a = await asked(vid)
+    pid = v.validation_poc_id
+    check("is held in no chat or session, so no switch covers it",
+          a is not None and a.session_id is None, a and a.session_id)
+    async with SessionLocal() as s_:
+        row = AgentSession(project_id=(await project(s_)).id, title="turbo")
+        s_.add(row)
+        await s_.commit()
+        thread = row.id
+    s, body = call(f"/api/approvals/turbo?project=VAL&thread={thread}", "POST",
+                   {"turbo": True}, token=admin)
+    check("chat auto-approve on", s == 200, (s, body))
+    await step()
+
+    async def still_held(label):
+        row, finding = await asked(vid), await get(vid)
+        async with SessionLocal() as s_:
+            proof = await s_.get(Poc, pid, execution_options=holding.SEE)
+            ran = [t for t in (await s_.execute(select(AgentTask).where(
+                AgentTask.kind == "poc"))).scalars()
+                   if json.loads(t.args).get("poc_id") == pid]
+        check(label, row.status == "pending" and not ran and not proof.approved_sha256
+              and finding.validation_state == holding.AWAITING,
+              (row.status, len(ran), finding.validation_state))
+
+    await still_held("none of the three releases it")
+
+    async def tool(method, path, body=None, query=None):
+        async with SessionLocal() as s_:
+            user = (await s_.execute(select(User).where(User.username == "root"))).scalar_one()
+            who = toolrun.Caller(user=user, project=None, via="agent")
+        return await toolrun.request(who, method, path, query, body)
+
+    q = {"project": "VAL"}
+    sha = pocscript.sha256(WRITES)
+    attempts = (
+        ("change what needs approval", "PATCH", "/api/settings",
+         {"values": {"agent.poc_approval": "all"}}, None),
+        ("change how long it waits", "PATCH", "/api/settings",
+         {"values": {"agent.poc_approval_days": 1}}, None),
+        ("reset what needs approval", "DELETE", "/api/settings/agent.poc_approval",
+         None, None),
+        ("approve the script", "POST", f"/api/approvals/{a.id}/decide",
+         {"decision": "approve"}, q),
+        ("approve it from the proof", "POST", f"/api/pocs/{pid}/approve",
+         {"sha256": sha}, q),
+        ("publish the held finding", "POST", f"/api/validation/findings/{vid}/publish",
+         None, q),
+    )
+    for label, method, path, body, query in attempts:
+        status, out = await tool(method, path, body, query)
+        check(f"a tool cannot {label}", status == 403, (status, out))
+        url = path + ("?project=VAL" if query else "")
+        status = call(url, method, body, key)[0]
+        check(f"nor a key that skips approvals ({label})", status == 403, status)
+    status, out = await tool("PATCH", f"/api/pocs/{pid}", {"template": SCRIPT}, q)
+    check("a tool cannot edit the held script", status in (403, 404), (status, out))
+    status, out = await tool("POST", f"/api/pocs/{pid}/run", {}, q)
+    check("nor run it", status in (403, 404, 409, 422), (status, out))
+    status, out = await tool("PATCH", f"/api/vulns/{vid}", {"title": "Out now"}, q)
+    check("nor edit the held finding", status == 404, (status, out))
+    await still_held("and it is still waiting for a person")
+
+    # The same on a published finding's proof, which a model can otherwise edit.
+    async with SessionLocal() as s_:
+        t = (await s_.execute(select(Target).where(
+            Target.host == "app.acme.example"))).scalar_one()
+        poc = Poc(target_id=t.id, title="waiting", language="bash", template=WRITES,
+                  target_url="http://app.acme.example")
+        s_.add(poc)
+        await s_.flush()
+        await pocapproval.hold(s_, poc, t.project_id, t.host, "t", "it writes")
+        await s_.commit()
+        other = poc.id
+    status, out = await tool("PATCH", f"/api/pocs/{other}", {"template": SCRIPT}, q)
+    check("a script that is waiting is not swapped by a tool", status == 403,
+          (status, out))
+    check("nor by an API key", call(f"/api/pocs/{other}?project=VAL", "PATCH",
+                                    {"target_url": "http://elsewhere.example"},
+                                    key)[0] == 403)
+    status, out = await tool("POST", f"/api/pocs/{other}/run", {}, q)
+    check("and does not run unapproved", status in (403, 409, 422), (status, out))
+
+    print("\n--- a model's finding tools are validated like any other ---")
+    ANSWERS["poc"] = SCRIPT
+    status, out = await tool("POST", "/api/vulns", {
+        "host": "app.acme.example", "title": "Filed by a tool route",
+        "severity": "high"}, q)
+    check("a tool that files a finding", status in (200, 201), (status, out))
+    async with SessionLocal() as s_:
+        v = (await s_.execute(select(Vuln).where(Vuln.title == "Filed by a tool route")
+                              .execution_options(**holding.SEE))).scalar_one()
+        pr = await project(s_)
+        user = (await s_.execute(select(User).where(User.username == "root"))).scalar_one()
+        tools = {t.name: t for t in build(s_, pr, user, True, role="admin")}
+        check("has it held", holding.is_held(v) and v.title not in listed(),
+              v.validation_state)
+        await run_tool(tools["add_finding"], {
+            "host": "app.acme.example", "title": "Filed by the agent",
+            "severity": "high"})
+        await s_.commit()
+    async with SessionLocal() as s_:
+        v = (await s_.execute(select(Vuln).where(Vuln.title == "Filed by the agent")
+                              .execution_options(**holding.SEE))).scalar_one()
+    check("so does the agent's own tool", holding.is_held(v) and v.title not in listed(),
+          v.validation_state)
+
+    print("\n--- what a held proof printed ---")
+    vid = await tool_finding("Prints something")
+    for _ in range(30):
+        await step()
+        if (await get(vid)).validation_state == holding.VALIDATING:
+            break
+        # Only so many run at once: answer the ones ahead of it.
+        async with SessionLocal() as s_:
+            ahead = [v.id for v in (await s_.execute(
+                select(Vuln).where(Vuln.validation_state == holding.VALIDATING)
+                .execution_options(**holding.SEE))).scalars()]
+        for other in ahead:
+            await finish(other, 2)
+    check("it is running", (await get(vid)).validation_state == holding.VALIDATING,
+          ((await get(vid)).validation_state, (await get(vid)).validation_reason))
+    await finish(vid, 0, "PRINTED-BY-THE-SCRIPT")
+    async with SessionLocal() as s_:
+        held = await s_.get(Vuln, vid, execution_options=holding.SEE)
+        tid = held.validation_task_id
+        held.validation_evidence = "PRINTED-BY-THE-SCRIPT"
+        await s_.commit()
+    call("/api/users", "POST", {"username": "looker", "password": "looker-password-1"},
+         token=admin)
+    s, body = call("/api/projects/VAL/acl", "POST",
+                   {"username": "looker", "role": "readonly"}, token=admin)
+    check("a read-only member", s in (200, 201), (s, body))
+    reader = call("/api/auth/login", "POST",
+                  {"username": "looker", "password": "looker-password-1"})[1]["access_token"]
+    for path, method, body in (
+            ("/api/ghosts/tasks/detail?project=VAL", "POST",
+             {"ids": [tid], "include_output": True}),
+            ("/api/validation?project=VAL&state=candidate", "GET", None)):
+        status, seen = call(path, method, body, reader)
+        check(f"a reader is not shown it: {path.split('?')[0]}",
+              status == 200 and "PRINTED-BY" not in json.dumps(seen), (status, seen))
+        check("somebody who may run proofs is",
+              "PRINTED-BY" in json.dumps(call(path, method, body, admin)[1]))
+        status, seen = await tool(method, path.split("?")[0], body,
+                                  dict(p.split("=") for p in path.split("?")[1].split("&")))
+        check("and a model is not", status == 200
+              and "PRINTED-BY" not in json.dumps(redact.for_model(seen)), (status, seen))
+    async with SessionLocal() as s_:
+        pr = await project(s_)
+        user = (await s_.execute(select(User).where(User.username == "root"))).scalar_one()
+        tools = {t.name: t for t in build(s_, pr, user, True, role="admin")}
+        out = await run_tool(tools["get_ghost_tasks"],
+                             {"ids": [tid], "include_output": True})
+    check("nor through the agent's bulk read", "PRINTED-BY" not in out, out[:400])
+    call(f"/api/auth/keys/{made['id']}", "PATCH", {"bypass_approvals": False},
+         token=admin)
+
+
+async def all_of_it():
+    await main()
+    await no_way_round()
+
+
+asyncio.run(all_of_it())
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

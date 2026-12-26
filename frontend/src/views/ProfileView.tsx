@@ -202,6 +202,11 @@ export function ProfileView() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['api-keys'] }),
   })
 
+  const bypass = useMutation({
+    mutationFn: (v: { id: number; on: boolean }) => api.setApiKeyBypass(v.id, v.on),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['api-keys'] }),
+  })
+
   const roles = Object.entries(me!.projects)
 
   return (
@@ -406,15 +411,30 @@ export function ProfileView() {
                 {k.revoked
                   ? <Chip size="small" label="revoked" sx={{ height: 18, fontSize: 10 }} />
                   : (
+                    <>
+                    <FormControlLabel sx={{ mr: 0 }}
+                      label={<Typography sx={{ fontSize: 11.5 }}>Skip approvals</Typography>}
+                      control={<Switch size="small" checked={k.bypass_approvals}
+                        disabled={bypass.isPending}
+                        onChange={(e) => bypass.mutate({ id: k.id, on: e.target.checked })} />} />
                     <Tooltip title="Revoke">
                       <IconButton size="small" onClick={() => revoke.mutate(k.id)}
                         sx={{ color: neon.muted, '&:hover': { color: neon.red } }}>
                         <DeleteIcon sx={{ fontSize: 16 }} />
                       </IconButton>
                     </Tooltip>
+                    </>
                   )}
               </Stack>
             ))}
+            {bypass.error && <Alert severity="error">{bypass.error.message}</Alert>}
+            {(keys.data ?? []).some((k) => !k.revoked) && (
+              <Typography sx={{ fontSize: 11.5, color: neon.muted }}>
+                Skip approvals: MCP tools called with that key run without waiting for a person,
+                deletes and admin changes included, within your own role. Each one is recorded
+                in the audit log.
+              </Typography>
+            )}
             {(keys.data ?? []).length === 0 && (
               <Typography sx={{ fontSize: 12, color: alpha(neon.muted, 0.7) }}>No keys yet.</Typography>
             )}

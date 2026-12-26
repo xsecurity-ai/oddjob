@@ -9,6 +9,15 @@ import type { ColumnDef } from '../lib/columns'
 import { push, useRouteId } from '../lib/route'
 import { neon } from '../theme'
 
+/** The scoped-target label an agentic session reads as: just the host for
+ *  a host-wide one, host and port for one confined to a service. */
+function scopeLabel(s: AgenticSession): string {
+  const host = s.target ?? '(removed)'
+  return s.service_port
+    ? `${host}:${s.service_port}/${s.service_protocol ?? 'tcp'}`
+    : host
+}
+
 const COLOR: Record<string, string> = {
   proposed: neon.yellow, queued: neon.muted, running: neon.cyan, waiting: neon.purple,
   paused: neon.yellow, done: neon.green, failed: neon.pink, denied: neon.pink,
@@ -55,6 +64,7 @@ export function SessionsView({ project }: { project: string | null }) {
     refetchInterval: (q) => (q.state.data?.some((s) => s.open) ? 5000 : 30000),
   })
   const rows = useMemo(() => sessions.data ?? [], [sessions.data])
+
   const columns = useMemo<ColumnDef<AgenticSession>[]>(() => [
     { field: 'status', headerName: 'Status', width: 140,
       renderCell: ({ row: s }) => <Status status={s.status} /> },
@@ -63,7 +73,7 @@ export function SessionsView({ project }: { project: string | null }) {
       renderCell: ({ row: s }) => (
         <Link component="button" underline="hover" sx={{ color: 'inherit', font: 'inherit' }}
           onClick={() => setOpen(s.id)}>
-          {s.target ?? '(removed)'}
+          {scopeLabel(s)}
         </Link>
       ) },
     { field: 'reason', headerName: 'Why it is where it is', flex: 1, minWidth: 240,
@@ -156,7 +166,7 @@ function Detail({ named, id, onBack }: { named: string | null; id: number; onBac
             {s.project_code} · {s.target && (
               <Link component="button" underline="hover"
                 onClick={() => push({ view: 'targets', project, host: s.target! })}>
-                {s.target}
+                {scopeLabel(s)}
               </Link>
             )}
           </Typography>

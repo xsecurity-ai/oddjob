@@ -40,6 +40,7 @@ from ..security import (
     hash_password,
     is_site_admin_member,
     new_api_key,
+    require_person,
     require_project,
     require_site_admin,
     verify_password,
@@ -561,15 +562,28 @@ async def invite_user(body: UserInvite, actor: User = Depends(get_current_user),
                 for (pr, _role), a in zip(grants, acls, strict=True)])
 
 
+async def last_admin(session: AsyncSession, user_id: int) -> bool:
+    """Whether this account is the only active site admin. Locks the group, so
+    two requests cannot each remove the other's last one."""
+    group = (await session.execute(select(Group).where(
+        Group.name == SITE_ADMIN_GROUP).with_for_update()
+        .execution_options(populate_existing=True))).scalar_one_or_none()
+    active = {u.id for u in group.users if u.is_active} if group else set()
+    return active == {user_id}
+
+
 @router.patch("/users/{username}", response_model=UserOut)
 async def update_user(username: str, body: UserUpdate,
-                      _: User = Depends(require_site_admin),
+                      actor: User = Depends(require_site_admin),
                       session: AsyncSession = Depends(get_session)):
     u = (await session.execute(
         select(User).where(User.username == username.lower()))).scalar_one_or_none()
     if not u:
         raise HTTPException(404, f"no user {username!r}")
     data = body.model_dump(exclude_unset=True)
+    if data.get("is_active") is False and await last_admin(session, u.id):
+        raise HTTPException(409, f"{u.username!r} is the last active site admin")
+    changed = ", ".join(sorted(data)) or "nothing"
     if "password" in data and data["password"]:
         u.password_hash = hash_password(data.pop("password"))
     data.pop("password", None)
@@ -579,6 +593,8 @@ async def update_user(username: str, body: UserUpdate,
         await _rename(session, u, data.pop("username"))
     for k, v in data.items():
         setattr(u, k, v)
+    await audit.record(session, "ui", "user.update", user=actor,
+                       detail=f"{username.lower()}: changed {changed}")
     await session.commit()
     return UserOut.model_validate(u)
 
@@ -597,8 +613,11 @@ async def delete_user(username: str, actor: User = Depends(require_site_admin),
     if await is_site_admin_member(session, u.id):
         admins = (await session.execute(
             select(Group).where(Group.name == SITE_ADMIN_GROUP))).scalar_one_or_none()
-        if admins and len(admins.users) <= 1:
-            raise HTTPException(409, f"{username!r} is the only {SITE_ADMIN_GROUP} member")
+        if (admins and len(admins.users) <= 1) or await last_admin(session, u.id):
+            raise HTTPException(
+                409, f"{username!r} is the only active {SITE_ADMIN_GROUP} member")
+    await audit.record(session, "ui", "user.delete", user=actor,
+                       detail=f"deleted {u.username}")
     await session.delete(u)
     await session.commit()
 
@@ -624,7 +643,7 @@ async def create_group(body: GroupCreate, _: User = Depends(require_site_admin),
 
 
 @router.post("/groups/{name}/members/{username}", response_model=GroupOut)
-async def add_member(name: str, username: str, _: User = Depends(require_site_admin),
+async def add_member(name: str, username: str, actor: User = Depends(require_site_admin),
                      session: AsyncSession = Depends(get_session)):
     g = (await session.execute(select(Group).where(Group.name == name))).scalar_one_or_none()
     u = (await session.execute(
@@ -633,19 +652,22 @@ async def add_member(name: str, username: str, _: User = Depends(require_site_ad
         raise HTTPException(404, "no such group or user")
     if u not in g.users:
         g.users.append(u)
+        await audit.record(session, "ui", "group.member", user=actor,
+                           detail=f"added {u.username} to {g.name}")
         await session.commit()
     return GroupOut.model_validate(g)
 
 
 @router.delete("/groups/{name}/members/{username}", status_code=204)
-async def remove_member(name: str, username: str, _: User = Depends(require_site_admin),
+async def remove_member(name: str, username: str, actor: User = Depends(require_site_admin),
                         session: AsyncSession = Depends(get_session)):
     g = (await session.execute(select(Group).where(Group.name == name))).scalar_one_or_none()
     u = (await session.execute(
         select(User).where(User.username == username.lower()))).scalar_one_or_none()
     if not g or not u:
         raise HTTPException(404, "no such group or user")
-    if g.name == SITE_ADMIN_GROUP and len(g.users) <= 1:
+    if g.name == SITE_ADMIN_GROUP and (
+            len(g.users) <= 1 or await last_admin(session, u.id)):
         # Emptying site-admins leaves nobody able to administer users or
         # grant project access — unrecoverable without editing the database.
         raise HTTPException(
@@ -653,17 +675,21 @@ async def remove_member(name: str, username: str, _: User = Depends(require_site
                  f"add another before removing {username!r}")
     if u in g.users:
         g.users.remove(u)
+        await audit.record(session, "ui", "group.member", user=actor,
+                           detail=f"removed {u.username} from {g.name}")
         await session.commit()
 
 
 @router.delete("/groups/{name}", status_code=204)
-async def delete_group(name: str, _: User = Depends(require_site_admin),
+async def delete_group(name: str, actor: User = Depends(require_site_admin),
                        session: AsyncSession = Depends(get_session)):
     if name == SITE_ADMIN_GROUP:
         raise HTTPException(409, f"{SITE_ADMIN_GROUP} is reserved and cannot be deleted")
     g = (await session.execute(select(Group).where(Group.name == name))).scalar_one_or_none()
     if not g:
         raise HTTPException(404, f"no group {name!r}")
+    await audit.record(session, "ui", "group.delete", user=actor,
+                       detail=f"deleted {g.name}")
     await session.delete(g)
     await session.commit()
 
@@ -767,6 +793,7 @@ async def grant(project: str, body: AclGrant,
 @router.delete("/projects/{project}/acl/{acl_id}", status_code=204)
 async def revoke(project: str, acl_id: int,
                  pr: Project = Depends(require_project("admin")),
+                 user: User = Depends(get_current_user),
                  session: AsyncSession = Depends(get_session)):
     a = await session.get(ProjectACL, acl_id)
     if not a or a.project_id != pr.id:
@@ -781,6 +808,8 @@ async def revoke(project: str, acl_id: int,
     elif a.group_id:
         _g = await session.get(Group, a.group_id)
         who = f"group:{_g.name}" if _g else None
+    await audit.record(session, "ui", "project.member", user=user,
+                       project_code=pr.code, detail=f"{who} -> no access")
     await session.delete(a)
     await session.commit()
     await broker.publish("acl", action="revoke", project=pr.code)
@@ -805,6 +834,29 @@ async def create_key(name: str, user: User = Depends(get_current_user),
     session.add(k)
     await session.commit()
     return ApiKeyCreated(**ApiKeyOut.model_validate(k).model_dump(), key=raw)
+
+
+class KeyPatch(BaseModel):
+    bypass_approvals: bool
+
+
+@router.patch("/auth/keys/{key_id}", response_model=ApiKeyOut)
+async def edit_key(key_id: int, body: KeyPatch,
+                   user: User = Depends(require_person),
+                   session: AsyncSession = Depends(get_session)):
+    """Let tools called with this key skip Require Approval, or stop that.
+    Its owner only: the calls run with their rights."""
+    k = await session.get(ApiKey, key_id)
+    if k is None or k.user_id != user.id or k.revoked:
+        raise HTTPException(404, f"no api key {key_id}")
+    if k.bypass_approvals != body.bypass_approvals:
+        k.bypass_approvals = body.bypass_approvals
+        await audit.record(
+            session, "ui", "key.bypass_approvals", user=user,
+            detail=f"approval bypass switched "
+                   f"{'on' if k.bypass_approvals else 'off'} for API key {k.name!r}")
+        await session.commit()
+    return ApiKeyOut.model_validate(k)
 
 
 @router.delete("/auth/keys/{key_id}", status_code=204)

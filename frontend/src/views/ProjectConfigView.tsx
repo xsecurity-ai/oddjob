@@ -21,7 +21,7 @@ import { useOptimistic } from '../lib/useOptimistic'
 import { neon, glow } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
-import { CloudAccountEditor, effectiveKey } from '../components/CloudAccountPanel'
+import { CloudAccountEditor } from '../components/CloudAccountPanel'
 import { AutoscalingPanel } from '../components/AutoscalingPanel'
 
 /**
@@ -99,16 +99,6 @@ export function ProjectConfigView({ project }: { project: string | null }) {
   const cloudsQ = useQuery({
     queryKey: ['cloud-providers'],
     queryFn: () => api.cloudProviders(),
-  })
-  // Which AWS account a provision would use, for the autoscaling panel
-  // surfaced under "Ghost config". Admin-only, like the section it feeds:
-  // the panel's writes need admin and the effective GET is a `user` route,
-  // so gating the query on admin keeps a non-admin from a pointless 200.
-  // A hook, so it sits above the early returns with the others.
-  const effectiveQ = useQuery({
-    queryKey: effectiveKey(project ?? ''),
-    queryFn: () => api.cloudEffective(project as string),
-    enabled: !!project && isAdmin(project),
   })
   const [countries, setCountries] = useState('')
   const [confirm, setConfirm] = useState<ScopeApplyResult | null>(null)
@@ -771,9 +761,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         Autoscaling
       </Typography>
       {/* The same component the Ghosts fleet page renders — surfaced
-          here, not reimplemented, and the data model stays on the AWS
-          account. */}
-      <AutoscalingPanel project={data.project.code} effective={effectiveQ.data} />
+          here, not reimplemented. */}
+      <AutoscalingPanel project={data.project.code} startOpen />
       <Paper variant="outlined" sx={{ p: 2, mt: 2.5,
                                       borderColor: alpha(neon.pink, 0.35) }}>
         <Typography sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 12,

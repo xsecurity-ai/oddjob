@@ -8,7 +8,7 @@ import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
 
 const SOURCE = { session: 'Agentic session', mission: 'Task', chat: 'Chat',
-  proof: 'Validation' } as const
+  tool: 'MCP or Slack', proof: 'Validation' } as const
 
 /** What is being asked, in a sentence rather than the gate's own record. */
 function asks(a: WaitingApproval): string {
@@ -54,9 +54,9 @@ export function ApprovalsView() {
 
   const columns = useMemo<ColumnDef<WaitingApproval>[]>(() => [
     { field: 'project_code', headerName: 'Project', width: 100 },
-    { field: 'title', headerName: 'From', width: 210,
+    { field: 'title', headerName: 'From', width: 160,
       renderCell: ({ row: a }) => a.title ?? SOURCE[a.source] },
-    { field: 'tool_name', headerName: 'Asks to', width: 260,
+    { field: 'tool_name', headerName: 'Asks to', width: 230,
       renderCell: ({ row: a }) => (a.tool_name === 'run_poc_script' ? (
         <>
           {asks(a)}
@@ -64,7 +64,11 @@ export function ApprovalsView() {
             onClick={(e) => { e.stopPropagation(); setReading(a) }}>Read it</Button>
         </>
       ) : asks(a)) },
-    { field: 'subject', headerName: 'Exactly', flex: 1, minWidth: 260,
+    { field: 'preview', headerName: 'What it would do', flex: 1, minWidth: 200,
+      renderCell: ({ row: a }) => (
+        <Box sx={{ whiteSpace: 'pre-line', fontSize: 11.5 }}>{a.preview ?? ''}</Box>
+      ) },
+    { field: 'subject', headerName: 'Exactly', flex: 1, minWidth: 160,
       renderCell: ({ row: a }) => (
         <Tooltip title={a.subject}>
           <Box component="span" sx={{ fontFamily: 'monospace', fontSize: 11.5, overflow: 'hidden',
@@ -73,10 +77,10 @@ export function ApprovalsView() {
           </Box>
         </Tooltip>
       ) },
-    { field: 'rule_name', headerName: 'Held by', width: 150,
+    { field: 'rule_name', headerName: 'Held by', width: 135,
       renderCell: ({ row: a }) => a.rule_name
-        ?? (a.tool_name === 'start_agentic_session' ? 'standing order' : 'built-in rule') },
-    { field: 'requested_at', headerName: 'Waiting since', width: 200,
+        ?? (a.tool_name === 'start_agentic_session' ? 'standing order' : 'Require Approval') },
+    { field: 'requested_at', headerName: 'Waiting since', width: 170,
       renderCell: ({ row: a }) => (a.requested_at ? new Date(a.requested_at).toLocaleString() : '') },
     { field: 'id', headerName: 'Decide', width: 170, sortable: false,
       renderCell: ({ row: a }) => (a.can_decide ? (
@@ -86,7 +90,9 @@ export function ApprovalsView() {
           <Button size="small" color="error" disabled={isPending}
             onClick={() => mutate({ ids: [a.id], decision: 'deny' })}>Deny</Button>
         </Stack>
-      ) : <Typography sx={{ fontSize: 11.5, color: neon.muted }}>read only</Typography>) },
+      ) : <Typography sx={{ fontSize: 11.5, color: neon.muted }}>
+        {{ user: 'read only', admin: 'needs a project admin', site: 'needs a site admin' }[a.min_role]}
+      </Typography>) },
   ], [mutate, isPending])
 
   return (

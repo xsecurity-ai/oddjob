@@ -75,6 +75,7 @@ from ..security import (
     assert_role_for_target,
     effective_role,
     get_current_user,
+    require_person,
     require_project,
     visible_project_ids,
 )
@@ -3145,7 +3146,8 @@ async def get_poc(poc_id: int, project: str = Query(...),
 
 
 @router.patch("/pocs/{poc_id}", response_model=PocDetail)
-async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
+async def edit_poc(poc_id: int, body: PocEdit, request: Request,
+                   project: str = Query(...),
                    pr: Project = Depends(require_project("user")),
                    user: User = Depends(get_current_user),
                    session: AsyncSession = Depends(get_session)):
@@ -3164,6 +3166,9 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
     """
     poc, target = await _poc_for(session, poc_id, pr)
     changed = False
+    if (body.template is not None or body.target_url is not None) \
+            and await pocapproval.pending(session, poc.id):
+        await require_person(request, user)
     if body.template is not None:
         language = body.language or (
             poc.language if pocscript.is_script(poc.language)
@@ -3331,10 +3336,10 @@ class PocApproveIn(BaseModel):
 
 
 @router.post("/pocs/{poc_id}/approve", response_model=PocDetail)
-async def approve_poc(poc_id: int, body: PocApproveIn, request: Request,
+async def approve_poc(poc_id: int, body: PocApproveIn,
                       project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
-                      user: User = Depends(get_current_user),
+                      user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
     """Approve a script proof's exact text, so it may run.
 
@@ -3343,9 +3348,6 @@ async def approve_poc(poc_id: int, body: PocApproveIn, request: Request,
     it. No agent or MCP tool calls this -- a model may write a script,
     and a person decides whether it runs. See app/pocscript.py.
     """
-    if getattr(request.state, "api_key_name", None) or holding.ORIGIN.get() == "agent":
-        raise HTTPException(403, "a script can only be approved by a person "
-                                 "signed in; an API key or an agent cannot")
     poc, target = await _poc_for(session, poc_id, pr)
     if not pocscript.is_script(poc.language):
         raise HTTPException(422, "a legacy nuclei template is never run, so "

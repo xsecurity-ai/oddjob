@@ -45,6 +45,14 @@ SESSION_KINDS = TASK_KINDS | frozenset({
     "nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast", "katana",
     "screenshot",
 })
+#: What a session scoped to one SERVICE may queue: `SESSION_KINDS` without
+#: the host-wide discovery kinds (`masscan`, `portscan`, `amass`, `dnsx`,
+#: `nslookup`, `reverse_ip`) -- a port this session is confined to has
+#: already been found, and those look at the whole host, not one port.
+SERVICE_SESSION_KINDS = frozenset({
+    "httpx", "testssl", "gobuster", "vhost", "nuclei", "nuclei_tech",
+    "nuclei_confirm", "nuclei_dast", "katana", "screenshot",
+})
 #: What a session holds for a person (or its project's auto-approval) before
 #: sending: the requests that push on the target rather than look at it.
 SESSION_HELD = frozenset({
@@ -99,6 +107,9 @@ class Turn:
     #: Set for an agentic session: every name its one target answers to.
     #: None for a mission, which is not about one host.
     names: frozenset[str] | None = None
+    #: Set for a session scoped to one SERVICE on that host; None for a
+    #: host-wide session (and always None for a mission).
+    port: int | None = None
 
 
 _TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
@@ -171,8 +182,12 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
     turn = _TURN.get()
     if turn is None:
         return None
-    what = "a mission" if turn.names is None else "an agentic session"
-    allowed = TASK_KINDS if turn.names is None else SESSION_KINDS
+    if turn.names is None:
+        what, allowed = "a mission", TASK_KINDS
+    elif turn.port is not None:
+        what, allowed = "a session confined to one service", SERVICE_SESSION_KINDS
+    else:
+        what, allowed = "an agentic session", SESSION_KINDS
     if kind not in allowed:
         return (f"{what} may not queue {kind!r}. It may queue: "
                 f"{', '.join(sorted(allowed))}. Note it for a person.")
@@ -190,6 +205,11 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
         if off := [t for t in named if not _is_one_of(t, turn.names)]:
             return (f"this session is about one host; {', '.join(off)} is "
                     f"not it")
+        if turn.port is not None:
+            ports = str((args or {}).get("ports") or "").strip()
+            if ports and ports != str(turn.port):
+                return (f"this session is confined to port {turn.port}; "
+                        f"`ports` must be left out or exactly {turn.port}")
     if why := await halted(session, turn, lock=True):
         return f"not queued: {why}"
     return None
@@ -202,13 +222,23 @@ def _is_one_of(target: str, names: frozenset[str]) -> bool:
 def session_args(kind: str, args: dict) -> dict:
     """A task's arguments as an agentic session is allowed to send them."""
     turn = _TURN.get()
-    if turn is None or turn.names is None or not kind.startswith("nuclei"):
+    if turn is None or turn.names is None:
         return args
-    return {**args, "extra": SESSION_NUCLEI_EXTRA}
+    out = dict(args)
+    if kind.startswith("nuclei"):
+        out["extra"] = SESSION_NUCLEI_EXTRA
+    # A session confined to one service always names its port, whether or
+    # not the model thought to: the one left to guess at is the one a
+    # scanner would try every port on.
+    if turn.port is not None and not str(out.get("ports") or "").strip():
+        out["ports"] = str(turn.port)
+    return out
 
 
-async def replay_refusal(session: AsyncSession, host: str) -> str | None:
-    """Why this turn may not send a hand-written request to `host`."""
+async def replay_refusal(session: AsyncSession, host: str,
+                         port: int | None = None) -> str | None:
+    """Why this turn may not send a hand-written request to `host` (on
+    `port`, when known)."""
     turn = _TURN.get()
     if turn is None:
         return None
@@ -216,6 +246,9 @@ async def replay_refusal(session: AsyncSession, host: str) -> str | None:
         return "a mission may not replay requests"
     if host.strip("[]").lower() not in turn.names:
         return f"this session is about one host; {host} is not it"
+    if turn.port is not None and port is not None and port != turn.port:
+        return (f"this session is confined to port {turn.port}; "
+                f"{host}:{port} is not it")
     if why := await halted(session, turn, lock=True):
         return f"not queued: {why}"
     return None

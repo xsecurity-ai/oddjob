@@ -6363,14 +6363,22 @@ def _waf(code, role, tool_name, **kw):
     return _aio.run(_waftool(code, role, tool_name, **kw))
 
 
+def _waf_delete(**kw):
+    """Both steps of a delete."""
+    first = _waf("WAFT", "user", "delete_waf_observation", **kw)
+    return _waf("WAFT", "user", "delete_waf_observation", **kw,
+                confirm_token=first.get("confirm_token"))
+
+
 # ---- the shape of the surface, before anything is written
 check("get_waf_observations is a READ, offered with writes off",
       "get_waf_observations" in _ro
       and getattr(_rw.get("get_waf_observations"), "writes", True) is False)
-for _n in ("add_waf_observation", "edit_waf_observation",
-           "delete_waf_observation"):
+for _n in ("add_waf_observation", "edit_waf_observation"):
     check(f"{_n} is a write, not offered read-only",
           _n not in _ro and getattr(_rw.get(_n), "writes", False) is True, _n)
+check("delete_waf_observation is not offered read-only",
+      "delete_waf_observation" not in _ro)
 check("set_target_flags carries the three WAF fields",
       {"observed_waf", "reachability", "waf_notes"}
       <= set(_rw["set_target_flags"].schema["properties"]),
@@ -6459,8 +6467,7 @@ check("...`unknown` matches a record that says nothing",
       (_l or {}).get("total") == 1
       and (_l or {}).get("items", [{}])[0].get("observed_result") is None,
       str(_l)[:200])
-_waf("WAFT", "user", "delete_waf_observation", host="edge.acme.example",
-     observation_id=_third["id"])
+_waf_delete(host="edge.acme.example", observation_id=_third["id"])
 check("...and no response, header or body travels with a row",
       not any(k in json.dumps(_l)
               for k in ('"response"', '"request"', '"headers"', '"body"',
@@ -6523,15 +6530,14 @@ _ghost = _waf("WAFT", "user", "delete_waf_observation",
               host="edge.acme.example", observation_id=99999999)
 check("...and another's id answers exactly like one that never existed",
       "error" in (_ghost or {})
-      and "no WAF observation" in (_ghost or {}).get("error", ""),
+      and "no such WAF observation" in (_ghost or {}).get("error", ""),
       str(_ghost)[:160])
 
 # ---- withdraw, and what is left behind
-_del = _waf("WAFT", "user", "delete_waf_observation",
-            host="edge.acme.example", observation_id=_second["id"])
+_del = _waf_delete(host="edge.acme.example", observation_id=_second["id"])
 check("delete_waf_observation withdraws one record",
-      (_del or {}).get("deleted") == _second["id"]
-      and (_del or {}).get("endpoint") == "/api/status", str(_del)[:200])
+      (_del or {}).get("deleted") == 1
+      and "/api/status" in str(_del), str(_del)[:200])
 _l = _waf("WAFT", "user", "get_waf_observations", host="edge.acme.example")
 check("...and only that one", (_l or {}).get("total") == 1, str(_l)[:160])
 

@@ -87,6 +87,11 @@ export function ReportRowMenu({ target, tab, isAdmin,
     mutationFn: (id: number) => api.unarchiveReport(id),
     onSuccess: () => { onClose(); qc.invalidateQueries({ queryKey: ['reports'] }); onArchived() },
   })
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteReport(id),
+    onSuccess: () => { onClose(); qc.invalidateQueries({ queryKey: ['reports'] }); onArchived() },
+    onError: (e: Error) => window.alert(e.message),
+  })
   const item = { fontSize: TYPE.cell, minWidth: 210 }
   return (
     <Menu open={!!target} onClose={onClose}
@@ -125,6 +130,15 @@ export function ReportRowMenu({ target, tab, isAdmin,
         Move down in report order
       </MenuItem>}
       <Divider sx={{ borderColor: alpha(neon.purple, 0.2), my: 0.4 }} />
+      {tab === 'archive' && (
+        <MenuItem disabled={!r || !isAdmin || remove.isPending} sx={{ ...item, color: neon.red }}
+          onClick={() => {
+            if (r && window.confirm(`Delete “${r.title}” with every revision and file? `
+              + 'This cannot be undone.')) remove.mutate(r.id)
+          }}>
+          Delete for good
+        </MenuItem>
+      )}
       {tab === 'archive' ? (
         <MenuItem disabled={!r || !isAdmin} onClick={() => { if (r) unarchive.mutate(r.id) }}
           sx={item}>

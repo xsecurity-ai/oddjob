@@ -98,6 +98,34 @@ site. `require` asks for approval; `deny` refuses. Manage them with
 Approvals**. Turbo mode approves the `require` rules for one conversation, never
 the `deny` ones.
 
+### Require Approval
+
+Every tool that changes something has a **Require Approval** switch under **AI →
+Tools**, set by a site admin. It starts on for deletes, bulk changes, credentials,
+wider scope, skills, and launching or stopping Ghosts. The call waits under **AI →
+Waiting Approvals** for a person with the role the change needs, then runs once.
+An approval nobody uses within 24 hours lapses.
+
+A delete takes two calls. The first deletes nothing and answers with what would go
+and a `confirm_token`. The second repeats the call with the token. A token works
+once, for that person, project and list, and not if the rows changed. A list holds
+at most 50 ids.
+
+These skip the wait. None is on until a person turns it on, and no tool or API key
+can do that:
+
+| Switch | Covers |
+|---|---|
+| **Turbo**, on one chat | Every tool offered in that chat, **deletes and admin changes included**. One turned on before Require Approval existed does not cover these until it is turned on again. |
+| **Skip approvals**, on an API key (Profile) | Every MCP tool the key's owner may use, **deletes and admin changes included**. |
+| **Auto-approve agentic testing**, on a project | What a session does to its target. Not the edit and delete tools. |
+| **Let sessions edit and delete records**, on a project | Editing and deleting what is recorded about targets, in those sessions. |
+
+They never skip the preview, your role, the project boundary or, in the agent, a
+`deny` rule, and
+the audit log names the switch. Require Approval covers tools: a script calling the
+HTTP API with a key is held to that key's role only.
+
 ## Chat
 
 Ask from the panel in the header or **AI → Chat**. Every tool call can be
@@ -143,10 +171,26 @@ a session that tests that host further.
 - **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
   does not widen scope, rules, deny rules or budgets, and a host shared with
   another project still asks.
+- **Let sessions edit and delete records** (`agentic_auto_edit`) is separate and
+  off by default. With it on, a session with auto-approve may also change and
+  delete what is recorded about targets. It never covers users, Ghosts, scope or
+  settings. Turning auto-approve off turns it off.
 - Everything goes out through a Ghost. With none online, the session waits.
 - There is one session for each host and port scan, and two run at a time in a
   project. Each may take 20 turns, 240 minutes and 500,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
+
+A grey robot icon beside a target's session icon, on **Targets**, and to the
+left of the host column on **Services**, starts one by hand instead of
+waiting for the standing order: the Targets icon on everything known about
+the whole host, the Services icon confined to that one service. A manual
+start goes through the same approval gate as an automatic one, and the icon
+lights up and opens the running or queued session instead of starting a
+second one while its scope -- the whole host, or that one service -- already
+has one open. If a host or service's session ends before it does much, the
+standing order's own retry (and the next manual start on that scope) takes
+over the same scan generation and stays confined to the scope that session
+was: a retry of a service-scoped session never widens to the whole host.
 
 Routes and roles are in the
 [reference](reference-agent.md#agentic-testing-sessions).
