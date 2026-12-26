@@ -1191,6 +1191,7 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
     from sqlalchemy import func, select
 
     from .models import Agent, AgentTask
+    from .tasking import NOT_TESTED
     from .taskqueue import level_name, queue_order
 
     if not _need(authz.role, "readonly"):
@@ -1216,7 +1217,8 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
         recent = dict((await session.execute(
             select(AgentTask.status, func.count())
             .where(AgentTask.project_id == pr.id, AgentTask.finished_at >= day,
-                   AgentTask.status.in_(("done", "failed", "cancelled")))
+                   AgentTask.status.in_(("done", "failed", "cancelled",
+                                         NOT_TESTED)))
             .group_by(AgentTask.status))).all())
         kinds = (await session.execute(
             select(AgentTask.kind, func.count())
@@ -1229,7 +1231,9 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
         lines = [f"*Tasks for {pr.code}*",
                  f"*Queued:* {counts.get('queued', 0)} · *Running:* {running}",
                  f"*Last 24 h:* {recent.get('done', 0)} done · "
-                 f"{recent.get('failed', 0)} failed · {recent.get('cancelled', 0)} cancelled"]
+                 f"{recent.get('failed', 0)} failed · {recent.get('cancelled', 0)} cancelled"
+                 + (f" · {recent[NOT_TESTED]} not tested" if recent.get(NOT_TESTED)
+                    else "")]
         if kinds:
             lines.append("*Queued by kind:* " + " · ".join(f"{k} {n}" for k, n in kinds))
         if oldest is not None:

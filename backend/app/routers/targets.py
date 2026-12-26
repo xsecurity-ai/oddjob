@@ -106,7 +106,7 @@ from ..targetshare import (
     projects_of,
     share_codes,
 )
-from ..tasking import tasked_subjects
+from ..tasking import NOT_TESTED_KINDS, not_tested, tasked_subjects
 from ..timeline import describe_changes, record
 from ..triagecounts import counts_toward_totals
 from ..webtargets import (
@@ -965,6 +965,7 @@ async def unscanned(technique: str | None = None,
 
     return {"hosts": hosts, "count": len(hosts),
             "out_of_scope": refused, "considered": len(rows),
+            "web_not_tested": await not_tested(session, pr.id),
             "kitchen_sink": bool(kitchen_sink)}
 
 
@@ -1047,6 +1048,11 @@ async def web_pending(mode: str = "both",
             "considered": len(pending), "mode": want,
             "tasks": sum(len(r["owes"]) for r in urls),
             "by_kind": by_kind, "kitchen_sink": bool(kitchen_sink),
+            # Run, so not owed, and not covered: the site answers a name that
+            # does not exist as it does a real one.
+            "not_tested": await not_tested(
+                session, pr.id, tuple(k for k in WEB_KINDS[want]
+                                      if k in NOT_TESTED_KINDS)),
             "repeats": repeats}
 
 
@@ -1181,6 +1187,7 @@ async def _unscanned_by_technique(session: AsyncSession, pr: Project,
     return {"technique": technique, "hosts": [h["host"] for h in hosts],
             "gaps": hosts, "count": len(hosts),
             "out_of_scope": refused, "considered": len(rows),
+            "web_not_tested": await not_tested(session, pr.id),
             "ports_asked": span(want_ranges)}
 
 

@@ -135,7 +135,13 @@ from ..security import (
     verify_key,
 )
 from ..targetshare import in_project
-from ..tasking import outstanding_subjects, tasked_subjects
+from ..tasking import (
+    NOT_TESTED,
+    finished_as,
+    has_findings,
+    outstanding_subjects,
+    tasked_subjects,
+)
 from ..taskqueue import (
     PRIORITY_HIGH,
     PRIORITY_LAUNCH,
@@ -4676,8 +4682,8 @@ class TaskRow(BaseModel):
     id: int
     kind: str
     subject: str
-    #: awaiting | in progress | complete | failed. The stored words are
-    #: queued/claimed/running/done/failed; these are what an operator
+    #: awaiting | in progress | complete | not tested | failed. The stored words
+    #: are queued/claimed/running/done/not_tested/failed; these are what an operator
     #: reading a table means by them.
     state: str
     raw_status: str
@@ -4757,7 +4763,7 @@ class TaskDetail(TaskRow):
 #: would be a distinction nobody is acting on.
 _STATE = {"queued": "awaiting", "claimed": "in progress",
           "running": "in progress", "done": "complete", "failed": "failed",
-          "cancelled": "cancelled"}
+          "cancelled": "cancelled", NOT_TESTED: "not tested"}
 
 
 def _state(t: AgentTask) -> str:
@@ -5214,14 +5220,15 @@ async def retry_task(task_id: int,
     looked at why, they can send it round again. The counter resets —
     they have made a judgement the counter was standing in for.
 
-    Only a failed task. One that is queued is already going to run,
-    and one in flight would then exist twice. Browser work must be
-    requested from Credentials, where account and scope are rechecked.
+    Only a failed task, or one that could not test its site. One that is
+    queued is already going to run, and one in flight would then exist
+    twice. Browser work must be requested from Credentials, where account
+    and scope are rechecked.
     """
     t = await session.get(AgentTask, task_id)
     if t is None or t.project_id != pr.id:
         raise HTTPException(404, "no such task")
-    if t.status != "failed":
+    if t.status not in ("failed", NOT_TESTED):
         raise HTTPException(
             409, f"task {task_id} is {_STATE.get(t.status, t.status)}, not "
                  f"failed. Only a failed task can be restarted — this one is "
@@ -5336,7 +5343,11 @@ async def retry_tasks(body: BulkRetryIn,
                  "`error_contains`, or set `all_failed` to restart every "
                  "failed task on the engagement")
     q = select(AgentTask).where(AgentTask.project_id == pr.id,
-                                AgentTask.status == "failed")
+                                # A site that could not be tested would
+                                # answer the same, so only by name.
+                                AgentTask.status.in_(
+                                    ("failed", NOT_TESTED) if body.ids
+                                    else ("failed",)))
     if body.ids:
         q = q.where(AgentTask.id.in_(body.ids))
     if body.kind:
@@ -5373,7 +5384,8 @@ async def retry_tasks(body: BulkRetryIn,
                 t = found.get(i)
                 skipped[str(i)] = ("no such task" if t is None else
                                    f"{_STATE.get(t.status, t.status)}, not "
-                                   f"failed" if t.status != "failed" else
+                                   f"failed"
+                                   if t.status not in ("failed", NOT_TESTED) else
                                    "did not match the filter")
     await session.commit()
     if done:
@@ -8109,7 +8121,7 @@ async def submit_result(task_id: int, body: ResultIn,
         if t.kind == "poc":
             await _log_cancelled_poc(session, t, a)
     elif body.status == "done":
-        t.status = "done"
+        t.status = finished_as(t.kind, body.error)
         t.finished_at = now
         if finished_anyway:
             t.cancel_requested_at = t.cancel_acked_at = None
@@ -8448,7 +8460,7 @@ async def submit_result(task_id: int, body: ResultIn,
         from .. import importwork
         importwork.worker.wake()
         imported = {**(imported or {}), "deferred": True}
-    if t.status == "done" and t.import_as and (t.output or "").strip():
+    if has_findings(t) and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         from .. import importwork
         # Parsing a scan file is the expensive, memory-heavy part of this

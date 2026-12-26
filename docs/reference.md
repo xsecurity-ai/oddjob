@@ -188,6 +188,10 @@ rows. `limit` is at most 5,000 a page.
 filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
 SQL. Use it for report figures instead of paging.
 
+`not tested` (stored as `not_tested`) is a web brute force that ran and
+[could not tell](ghost-tools.md#gobuster-and-virtual-hosts) a real page from a
+missing one. Count it apart from `complete` and `failed`.
+
 The log book routes and `GET /api/timeline` also take `since` and `until`. The
 MCP tools for targets, findings, PoCs, ports, services, web addresses and URLs,
 credentials, actions, the log book and both timelines take `offset`, and answer

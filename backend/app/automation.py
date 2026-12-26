@@ -110,8 +110,10 @@ from .scope import ScopeIndex
 from .scopegate import as_host, index_for
 from .targetshare import in_project
 from .tasking import (
+    RETEST_AFTER,
     amass_mode,
     amass_mode_history,
+    not_tested,
     outstanding_subjects,
     tasked_subjects,
 )
@@ -419,6 +421,9 @@ class Snapshot:
     #: (kind, subject) this project has ever tasked. See "one attempt
     #: per subject" in the module docstring.
     tasked: set[tuple[str, str]] = field(default_factory=set)
+    #: (kind, subject) whose last run could not tell a real page from a
+    #: missing one. In `tasked` as well until `tasking.RETEST_AFTER`.
+    not_tested: set[tuple[str, str]] = field(default_factory=set)
     #: {(zone, mode)} amass has ever been handed, mode-aware. amass is the
     #: one kind the policy runs twice per subject -- a passive and an
     #: active pass -- so a zone-only key (as in `tasked`, which the rest
@@ -648,6 +653,14 @@ def gaps(s: Snapshot) -> list[Gap]:
                     if (kind, x.lower()) not in s.tasked
                     and cleared(s.scope, kind, x)])
 
+    def untested(policy: str, kind: str) -> None:
+        """Tasked, so not owed, and not covered either. Said on its own line
+        because waiting does not clear it."""
+        add(policy, f"URL(s) {kind} could not test; tried again after "
+            f"{RETEST_AFTER.days} days",
+            len([x for k, x in s.not_tested & s.tasked
+                 if k == kind and cleared(s.scope, kind, x)]))
+
     if s.auto_amass:
         # A passive and an active pass are owed per zone, counted
         # independently so the report drops to zero only when both have
@@ -670,10 +683,13 @@ def gaps(s: Snapshot) -> list[Gap]:
             (s.auto_httpx, "httpx", "URL(s) never probed")):
         if flag:
             add(f"auto_{kind}", label, owed(kind, s.web_urls))
+    if s.auto_vhost:
+        untested("auto_vhost", "vhost")
     if s.auto_web in WEB_KINDS:
         for kind in WEB_KINDS[s.auto_web]:
             add("auto_web", f"URL(s) with no {kind} run",
                 owed(kind, s.web_urls))
+            untested("auto_web", kind)
     if s.auto_nuclei in NUCLEI_KINDS:
         for kind in NUCLEI_KINDS[s.auto_nuclei]:
             # `nuclei_confirm` is owed only where a version was
@@ -1084,6 +1100,8 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
     # a passive and an active pass per zone and `tasked` (zone-only) would
     # collapse them. See `Snapshot.amass_tasked` and `plan`.
     amass_tasked = await amass_mode_history(session, pr.id, in_flight=False)
+    stumped = {(r["kind"], r["subject"].lower())
+               for r in await not_tested(session, pr.id)}
 
     # Everywhere web discovery could be pointed. A crawl and a
     # content-discovery run both need a URL to start from -- "scan
@@ -1144,6 +1162,7 @@ async def snapshot(session: AsyncSession, pr: Project) -> Snapshot:
         kitchen_sink=bool(getattr(pr, "kitchen_sink", False)),
         targets=targets, not_dns_named=not_dns_named, addresses=addresses,
         searched=searched, tasked=tasked, amass_tasked=amass_tasked,
+        not_tested=stumped,
         scope_zones=scope_zones, web_urls=web_urls, seeds=seeds,
         suspected=suspected,
         # Loaded here with the rest of the estate so `gaps` can ask it
