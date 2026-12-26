@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..agent import missions
+from ..agent import missions, missionscrub, writeback
 from ..agent.missionctx import ACTIVE, writing
 from ..db import get_session
 from ..models import AgentMission, AgentSession, Project, User
@@ -120,6 +120,8 @@ async def stop_mission(mission_id: int,
     if m.status in ACTIVE:
         missions.finish(m, "stopped", f"stopped by {user.username}")
         await missions.cancel_queued(session, m.id)
+        await writeback.mission_ended(session, m,
+                                      await missionscrub.stored(session, pr.id))
     await session.commit()
     await session.refresh(m)
     return await _out(session, m)

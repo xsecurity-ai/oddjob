@@ -13,10 +13,20 @@ import urllib.request
 from sqlalchemy import select
 
 from app import dossier
-from app.agent import remediate
+from app.agent import remediate, writeback
 from app.agent.tools import build, run
 from app.db import SessionLocal
-from app.models import AgentTask, LogbookEntry, Project, Target, User
+from app.models import (
+    AgentMission,
+    AgentSession,
+    AgentTask,
+    LogbookEntry,
+    Project,
+    Target,
+    User,
+    Vuln,
+    utcnow,
+)
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -94,7 +104,26 @@ check("it keeps to its size", st == 200 and len(got["record"]) <= 2000,
       len(got["record"]))
 
 
+def regressions():
+    print("== the edges ==")
+    import time
+    start = time.monotonic()
+    dossier._words("a-" * 100_000 + "0" * 100_000)
+    check("finding hosts in a long string is quick", time.monotonic() - start < 1)
+    check("ports and schemes are stripped",
+          {"a.acme.example", "198.51.100.7"} <= set(dossier._words(
+              "see https://a.acme.example:8443/x and 198.51.100.7:22.")))
+    check("aliases are decoded, not spelled out",
+          dossier._names(Target(host="a.acme.example",
+                                hostnames='["www.acme.example"]', addresses=[]))
+          == ["a.acme.example", "www.acme.example"])
+
+
 async def main():
+    regressions()
+    call("/api/facts?project=ACME", "POST",
+         {"kind": "fact", "subject": HOST + "0", "body": "belongs-to-seventy"},
+         token=ADMIN)
     async with SessionLocal() as s:
         pr = (await s.execute(select(Project).where(Project.code == "ACME"))).scalar_one()
         user = (await s.execute(select(User).where(User.username == "root"))).scalar_one()
@@ -113,7 +142,26 @@ async def main():
               HOST in first.get("target_record", {}), list(first))
         check("once", "target_record" not in again, list(again))
 
+        check("a longer address's fact is not this host's",
+              "belongs-to-seventy" not in await dossier.build(s, target, [pr.id]))
+
+        print("== an id points at its host ==")
+        finding = (await s.execute(select(Vuln.id).where(
+            Vuln.target_id == target.id).limit(1))).scalar_one()
+        touched: set[int] = set()
+        fresh = {t.name: t for t in build(s, pr, user, True, role="admin",
+                                          touched=touched)}
+        got = json.loads(_body(await run(fresh["get_finding"], {"finding_id": finding})))
+        check("get_finding carries the record",
+              HOST in got.get("target_record", {}) and touched == {target.id}, list(got))
+
         print("== no duplicates ==")
+        for url in ("/login", "/admin", "/admin"):
+            await run(tools["add_logbook_entry"],
+                      {"host": HOST, "action": "same check", "outcome": "failure",
+                       "url": url})
+        check("another URL is another attempt", len((await s.execute(
+            select(LogbookEntry.id).where(LogbookEntry.action == "same check"))).all()) == 2)
         for _ in range(2):
             await run(tools["add_finding"], {"host": HOST, "title": "Open TRACE"})
             await run(tools["record_fact"], {"subject": HOST, "body": "same"})
@@ -159,6 +207,27 @@ async def main():
     check("its failure is the same entry, inconclusive",
           len(rows) == 1 and rows[0].outcome == "inconclusive"
           and "failed" in rows[0].action, (st, res, [(r.action, r.outcome) for r in rows]))
+
+    print("== a mission leaves itself on the hosts it touched ==")
+    async with SessionLocal() as s:
+        thread = AgentSession(project_id=pr.id, opened_by_id=user.id, title="m")
+        s.add(thread)
+        await s.flush()
+        m = AgentMission(project_id=pr.id, session_id=thread.id, owner_id=user.id,
+                         goal="look around", status="running", max_turns=1,
+                         max_tokens=1000, deadline=utcnow(), next_run_at=utcnow())
+        s.add(m)
+        await s.flush()
+        tid_ = (await s.execute(select(Target.id).where(Target.host == HOST))).scalar_one()
+        await writeback.mission_touched(s, m, [tid_])
+        m.status, m.report = "done", "nothing exposed"
+        await writeback.mission_ended(s, m)
+        await s.commit()
+        rows = (await s.execute(select(LogbookEntry).where(
+            LogbookEntry.auto_key == f"mission:{m.id}:{tid_}"))).scalars().all()
+    check("one entry, ending with the report", len(rows) == 1
+          and "ended: done" in rows[0].action and "nothing exposed" in rows[0].detail,
+          [(r.action, r.detail) for r in rows])
 
     print("== a worker's prompt has it ==")
     call("/api/settings", "PATCH", {"values": {

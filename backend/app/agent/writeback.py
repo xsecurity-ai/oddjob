@@ -88,12 +88,7 @@ async def finished(session: AsyncSession, task_id: int) -> None:
                   "cancelled": "Cancelled before it finished. "}[t.status] + said
         action = f"{t.kind} {t.status}, queued by the assistant (task {t.id})"
         for e in rows:
-            await logbook.update(session, e, {"action": action, "outcome": outcome,
-                                              "detail": detail}, actor=e.actor)
-            await session.execute(
-                update(ExplorationNode).where(ExplorationNode.logbook_id == e.id,
-                                              ExplorationNode.node_type == "fact")
-                .values(title=action, outcome=outcome))
+            await _rewrite(session, e, action=action, outcome=outcome, detail=detail)
         await session.commit()
     except Exception:                                    # noqa: BLE001
         await session.rollback()
@@ -112,27 +107,51 @@ async def no_proof(session: AsyncSession, *, target_id: int, project_id: int,
         vuln_id=vuln_id)
 
 
+async def mission_touched(session: AsyncSession, m: AgentMission,
+                          target_ids: list[int],
+                          secrets: list[str] | None = None) -> None:
+    """Note a mission on each host its tools pointed at. Caller commits."""
+    for tid in target_ids[:MAX_HOSTS]:
+        await logbook.record_auto(
+            session, target_id=tid, project_id=m.project_id,
+            key=f"mission:{m.id}:{tid}", source="assistant", actor=f"mission {m.id}",
+            action=f"mission {m.id} worked on this host", outcome="info",
+            technique="mission",
+            detail=f"Goal: {redact.text(m.goal, secrets or [])[:500]}")
+
+
 async def mission_ended(session: AsyncSession, m: AgentMission,
                         secrets: list[str] | None = None) -> None:
     """Leave how a mission ended on the hosts it worked. Caller commits."""
     from .. import dossier
     try:
-        ids = [t.id for t in await dossier.mentioned(
+        named = [t.id for t in await dossier.mentioned(
             session, m.goal, [m.project_id], limit=MAX_HOSTS)]
-        keys = (await session.execute(
+        tasked = (await session.execute(
             select(LogbookEntry.target_id)
             .join(AgentTask, AgentTask.id == LogbookEntry.task_id)
             .where(AgentTask.mission_id == m.id,
                    LogbookEntry.auto_key.like("ai-task:%"))
             .distinct().limit(MAX_HOSTS))).scalars().all()
+        await mission_touched(session, m, list(dict.fromkeys([*named, *tasked])),
+                              secrets)
         said = redact.text(m.report or m.reason or "", secrets or [])
-        for tid in list(dict.fromkeys([*ids, *keys]))[:MAX_HOSTS]:
-            await logbook.record_auto(
-                session, target_id=tid, project_id=m.project_id,
-                key=f"mission:{m.id}:{tid}", source="assistant",
-                actor=f"mission {m.id}",
-                action=f"mission {m.id} ended: {m.status}", outcome="info",
-                technique="mission",
-                detail=f"Goal: {redact.text(m.goal, secrets or [])[:500]}\n\n{said[:4000]}")
+        action = f"mission {m.id} ended: {m.status}"
+        detail = f"Goal: {redact.text(m.goal, secrets or [])[:500]}\n\n{said[:4000]}"
+        rows = (await session.execute(select(LogbookEntry).where(
+            LogbookEntry.auto_key.like(f"mission:{m.id}:%")))).scalars().all()
+        for e in rows:
+            await _rewrite(session, e, action=action, outcome="info", detail=detail)
     except Exception:                                    # noqa: BLE001
         log.warning("mission %s not logged on its targets", m.id, exc_info=True)
+
+
+async def _rewrite(session: AsyncSession, e: LogbookEntry, *, action: str,
+                   outcome: str, detail: str) -> None:
+    """Update an automatic entry and the graph node that mirrors it."""
+    await logbook.update(session, e, {"action": action, "outcome": outcome,
+                                      "detail": detail}, actor=e.actor)
+    await session.execute(
+        update(ExplorationNode).where(ExplorationNode.logbook_id == e.id,
+                                      ExplorationNode.node_type == "fact")
+        .values(title=action, outcome=outcome))

@@ -83,7 +83,8 @@ class _Cleaner:
         return s if len(s) <= n else s[:n - 1] + "…"
 
     def free(self, value: object, n: int = LINE) -> str:
-        """Text a person or a tool wrote at length."""
+        """Any text a person, a tool or the target wrote, however short.
+        `self(...)` alone is for lines assembled from parts already cleaned."""
         if self.withhold and value:
             return redact.MASK
         return self(value, n)
@@ -125,7 +126,13 @@ def _day(value) -> str:
 
 def _names(target: Target) -> list[str]:
     out = [target.host.lower()]
-    for n in [*(target.hostnames or []), *(target.ip_addresses or [])]:
+    try:
+        aliases = json.loads(target.hostnames or "[]")      # a Text column
+    except ValueError:
+        aliases = []
+    if not isinstance(aliases, list):
+        aliases = []
+    for n in [*aliases, *(target.ip_addresses or [])]:
         n = str(n).strip().lower()
         if n and n not in out:
             out.append(n)
@@ -139,7 +146,7 @@ async def _identity(session, t, pids, c) -> list[str]:
     head.append("alive unknown" if t.alive is None else
                 "alive" if t.alive else "not answering when last probed")
     if t.os:
-        head.append(f"os {t.os}")
+        head.append(f"os {c.free(t.os, 80)}")
     if t.hacked:
         head.append("marked compromised")
     out = [c("; ".join(head), 600)]
@@ -169,8 +176,8 @@ async def _logbook(session, t, pids, c) -> list[str]:
     out = []
     for e in sorted(rows, key=lambda e: order.get(e.outcome, 4)):
         detail = c.free(logbook.shown_detail(e.detail), 140)
-        out.append(c(f"{e.outcome} | {redact.replayed(e.action)} | "
-                     f"{e.technique or '-'} | {_day(e.created_at)}", LINE)
+        out.append(c(f"{e.outcome} | {c.free(redact.replayed(e.action))} | "
+                     f"{c.free(e.technique, 64) or '-'} | {_day(e.created_at)}", LINE)
                    + (f" | {detail}" if detail else ""))
     if total > len(rows):
         out.append(f"(the {len(rows)} most recent of {total})")
@@ -190,8 +197,11 @@ async def _findings(session, t, pids, c) -> list[str]:
     for p in (await session.execute(
             select(Poc.vuln_id, Poc.status, Poc.exit_code, Poc.template,
                    Poc.validated_at)
-            .where(Poc.target_id == t.id, Poc.vuln_id.is_not(None))
-            .order_by(Poc.id).limit(200))).all():
+            .where(Poc.target_id == t.id, Poc.vuln_id.in_([v.id for v in rows]))
+            # One each: the latest run, else the latest written.
+            .distinct(Poc.vuln_id)
+            .order_by(Poc.vuln_id, Poc.validated_at.desc().nulls_last(),
+                      Poc.id.desc()))).all():
         # Never the verdict or the URL: a run's own words can quote a login.
         ran = {0: "reproduced", 1: "did not reproduce",
                2: "could not test"}.get(p.exit_code, "no result")
@@ -201,7 +211,7 @@ async def _findings(session, t, pids, c) -> list[str]:
     out = []
     for v in rows:
         line = (f"#{v.id} {v.severity} | triage {v.triage} | {v.status}"
-                + (f" | port {v.port}" if v.port else "") + f" | {c(v.title, 160)}")
+                + (f" | port {v.port}" if v.port else "") + f" | {c.free(v.title, 160)}")
         if v.id in proofs:
             line += f" | {proofs[v.id]}"
         if v.triage_note:
@@ -216,8 +226,8 @@ async def _services(session, t, pids, c) -> list[str]:
     rows = (await session.execute(
         select(Service).where(Service.target_id == t.id)
         .order_by(Service.port).limit(60))).scalars().all()
-    return [c(f"{s.port}/{s.protocol} {s.state} {s.name or ''} "
-              f"{s.product or ''} {s.version or ''}")
+    return [c(f"{s.port}/{s.protocol} {s.state} {c.free(s.name, 40)} "
+              f"{c.free(s.product, 100)} {c.free(s.version, 60)}")
             + (f" | banner: {c.free(s.banner, 100)}" if s.banner else "")
             for s in rows]
 
@@ -262,11 +272,14 @@ async def _tasks(session, t, pids, c) -> list[str]:
 
 async def _memory(session, t, pids, c) -> list[str]:
     out = []
-    host = t.host.lower()
-    facts = (await session.execute(
+    names = set(_names(t))
+    near = (await session.execute(
         select(Fact).where(Fact.project_id.in_(pids),
-                           func.strpos(func.lower(Fact.subject), host) > 0)
-        .order_by(Fact.id.desc()).limit(20))).scalars().all()
+                           or_(*(func.strpos(func.lower(Fact.subject), n) > 0
+                                 for n in list(names)[:8])))
+        .order_by(Fact.id.desc()).limit(200))).scalars().all()
+    # The prefilter also matches a longer address or name; this does not.
+    facts = [f for f in near if names & set(_words(f.subject))][:20]
     out += [f"{f.kind}: {c.free(f.body)}" for f in facts]
     # The graph's plans. Its facts and findings are views of the two
     # sections above, so only the other node types add anything.
@@ -287,7 +300,7 @@ async def _notes(session, t, pids, c) -> list[str]:
         select(Event.at, Event.actor, Event.summary, Event.detail)
         .where(Event.target_id == t.id, Event.kind == "note")
         .order_by(Event.at.desc()).limit(8))).all()
-    out += [f"{_day(r.at)} {c(r.actor, 40)}: {c.free(r.detail or r.summary)}"
+    out += [f"{_day(r.at)} {c.free(r.actor, 40)}: {c.free(r.detail or r.summary)}"
             for r in rows]
     return out
 
@@ -303,7 +316,7 @@ async def _web(session, t, pids, c) -> list[str]:
         # No query or fragment: that is where a session or key rides.
         url = re.split(r"[?#]", redact._USERINFO.sub(r"\1", r.url))[0]
         if url not in seen and len(seen) < 25:
-            seen[url] = (f"{r.status_code or '-'} {c(url, 160)}"
+            seen[url] = (f"{r.status_code or '-'} {c.free(url, 160)}"
                          + (" [login page]" if r.has_login else "")
                          + (f" | {c.free(r.title, 80)}" if r.title else ""))
     out = list(seen.values())
@@ -312,20 +325,22 @@ async def _web(session, t, pids, c) -> list[str]:
         .where(TargetWafObservation.target_id == t.id,
                TargetWafObservation.project_id.in_(pids))
         .order_by(TargetWafObservation.id.desc()).limit(5))).scalars().all()
-    out += [c(f"WAF seen: {w.product or 'unnamed'} on {w.endpoint} "
-              f"({w.observation_type})") for w in waf]
+    out += [c(f"WAF seen: {c.free(w.product, 60) or 'unnamed'} on "
+              f"{c.free(w.endpoint, 120)} ({w.observation_type})") for w in waf]
     return out
 
 
 async def _intel(session, t, pids, c) -> list[str]:
-    rows = (await session.execute(
-        select(IntelFile.path, func.left(IntelFile.body, 4000))
+    live = (await session.execute(
+        select(IntelFile.id, IntelFile.path)
         .where(IntelFile.target_id == t.id, IntelFile.deleted_at.is_(None))
         .order_by((IntelFile.path != "README.md"), IntelFile.path).limit(20))).all()
-    if not rows:
+    if not live:
         return []
-    out = ["files: " + c(", ".join(p for p, _ in rows), 400)]
-    out.append(f"{c(rows[0][0], 80)}: {c.free(rows[0][1], 1200)}")
+    out = ["files: " + c.free(", ".join(r.path for r in live), 400)]
+    # The whole body: cutting it before redaction can leave part of a secret.
+    body = await session.scalar(select(IntelFile.body).where(IntelFile.id == live[0].id))
+    out.append(f"{c.free(live[0].path, 80)}: {c.free(body, 1200)}")
     return out
 
 
@@ -397,14 +412,26 @@ async def framed(session: AsyncSession, target: Target,
     return frame(text) if text else ""
 
 
-_HOSTISH = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+|[0-9A-Fa-f]*:[0-9A-Fa-f:]+")
+#: One character class and one repeat, so it is linear on any input.
+_TOKEN = re.compile(r"[A-Za-z0-9_.:-]+")
+
+
+def _words(text: str) -> list[str]:
+    """The names and addresses that could be in `text`, lowercased, in order."""
+    out: dict[str, None] = {}
+    for token in _TOKEN.findall(text or ""):
+        word = token.strip(".:-").lower() if not token.startswith("::") else token.lower()
+        if word.count(":") == 1:                # name:port, or a "label:" prefix
+            word = word.split(":", 1)[0]
+        if word:
+            out[word] = None
+    return list(out)
 
 
 async def mentioned(session: AsyncSession, text: str, project_ids: Iterable[int] | None,
                     limit: int = 3) -> list[Target]:
     """Targets named in a message or goal, in the order they appear."""
-    words = list(dict.fromkeys(
-        w.strip(".").lower() for w in _HOSTISH.findall(text or "")))[:200]
+    words = [w for w in _words(text) if "." in w or ":" in w][:200]
     if not words or (project_ids is not None and not list(project_ids)):
         return []
     stmt = select(Target).where(Target.host.in_(words))

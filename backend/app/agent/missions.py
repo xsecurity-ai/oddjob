@@ -302,6 +302,7 @@ async def _turn(mission_id: int, token: str) -> None:
         await s.commit()
 
     done: dict[str, str] = {}
+    touched: set[int] = set()
     turn = missionctx.Turn(mission_id, token, thread)
     halted: str | None = None
     calls = 0
@@ -315,7 +316,7 @@ async def _turn(mission_id: int, token: str) -> None:
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
         tools = [t for t in build(ts, pr, user, allow, role=role,
-                                  supplied=supplied)
+                                  supplied=supplied, touched=touched)
                  if t.name in (WRITE_TOOLS if t.writes else READ_TOOLS)]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
@@ -383,6 +384,8 @@ async def _turn(mission_id: int, token: str) -> None:
         if m is None:
             return
         live = m.status in missionctx.ACTIVE
+        # Kept on the hosts themselves, so a later turn's end can find them.
+        await writeback.mission_touched(s, m, sorted(touched), secrets)
         if reply is None:
             m.errors += 1
             if live:
@@ -393,6 +396,8 @@ async def _turn(mission_id: int, token: str) -> None:
                     await cancel_queued(s, m.id)
             else:
                 await cancel_queued(s, m.id)
+            if m.status not in missionctx.ACTIVE:
+                await writeback.mission_ended(s, m, secrets)
             await s.commit()
             return
 
