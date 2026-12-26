@@ -159,6 +159,12 @@ def _what(name: str, args: dict) -> str | None:
             return "rewriting or closing a finding"
         return ("lowering a severity" if args.get("severity")
                 and _word(args["severity"]) not in ("critical", "high") else None)
+    if name == "add_repository":
+        # A pull presents it to whatever server the address names.
+        return ("giving a stored credential to a server"
+                if args.get("credential_id") is not None else None)
+    if name == "delete_repository":
+        return "deletes" if args.get("confirm") else None
     if name == "kill_ghosts":
         return None if args.get("dry_run") else "stopping Ghosts"
     if name in ("cancel_ghost_tasks", "retry_ghost_tasks"):
