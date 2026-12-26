@@ -5,6 +5,7 @@ import { humanBytes } from '../lib/evidence'
 import { DataTable } from './DataTable'
 import { DeleteRepositoryDialog, EditRepositoryDialog, PullDialog, ScanDialog, TestFromSourceDialog } from './RepositoryDialogs'
 import { RepositoryFiles } from './RepositoryFiles'
+import { SourceChecks } from './SourceChecks'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
 import {
@@ -16,7 +17,7 @@ import { SEVERITY_COLOR } from '../lib/severity'
 import { TRIAGE_LABEL } from '../lib/triage'
 
 const RANK = ['critical', 'high', 'medium', 'low', 'info']
-const TABS = ['summary', 'files', 'findings', 'suggestions', 'dependencies', 'history'] as const
+const TABS = ['summary', 'files', 'findings', 'checks', 'suggestions', 'dependencies', 'history'] as const
 const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—')
 const place = (path: string | null, line: number | null) => (path ? `${path}${line ? `:${line}` : ''}` : '')
 
@@ -58,13 +59,14 @@ export function RepositoryDetails({ id, onClose }: { id: number; onClose: () => 
     {repo.refusal && <Authorize repo={repo} write={write} />}
     {repo.status_detail && <Alert severity={repo.status === 'failed' ? 'error' : 'warning'}>{repo.status_detail}</Alert>}
     <Tabs value={shown} onChange={(_, t) => setTab(t)} variant="scrollable" sx={{ minHeight: 36, borderBottom: 1, borderColor: 'divider' }}>
-      {tabs.map((t) => <Tab key={t} value={t} sx={{ minHeight: 36 }} label={t[0].toUpperCase() + t.slice(1)} />)}
+      {tabs.map((t) => <Tab key={t} value={t} sx={{ minHeight: 36 }} label={t === 'checks' ? 'AI checks' : t[0].toUpperCase() + t.slice(1)} />)}
     </Tabs>
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: shown === 'summary' ? 'auto' : 'hidden' }}>
       {shown === 'summary' && <Summary repo={repo} write={write} />}
       {shown === 'files' && (repo.commit ? <RepositoryFiles repo={repo} />
         : <Typography color="text.secondary" sx={{ p: 2 }}>Pull this repository to browse its files.</Typography>)}
       {shown === 'findings' && <Findings repo={repo} />}
+      {shown === 'checks' && <SourceChecks repo={repo} write={write} />}
       {shown === 'suggestions' && <Suggestions repo={repo} write={write} />}
       {shown === 'dependencies' && <Dependencies repo={repo} />}
       {shown === 'history' && <History repo={repo} />}

@@ -42,6 +42,19 @@ before it: it takes a **snapshot** of cases (inputs + ground truth, no
 `predicted`), runs a **predictor** over them to produce `predicted`, and scores
 the result — so the two agree on the metric exactly.
 
+## AI source checks
+
+```bash
+python -m evals.source_checks            # the model in Site Config
+python -m evals.source_checks --base-url http://127.0.0.1:8000/v1 --model NAME
+```
+
+Runs six built-in checks over small invented files, each with one flaw and a
+look-alike without it, and prints found, missed and false alarms for each. It
+spends real tokens on the model it is pointed at, so CI never runs it; the
+suite `repochecktest` runs the same code with a fake model. Six cases show that
+a model can or cannot do this at all, and not how well it does on real code.
+
 ## The metrics (`evals/score.py`)
 
 | metric | question it answers |

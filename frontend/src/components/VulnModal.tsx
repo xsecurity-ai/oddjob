@@ -30,6 +30,7 @@ import { useAuth } from '../lib/auth'
 import { IntelBacklinks } from './IntelBacklinks'
 import { CvssField } from './CvssField'
 import { AddRepositoryDialog } from './RepositoryDialogs'
+import { DraftCheck } from './SourceChecks'
 import { openRepository, shortCommit } from '../lib/repositories'
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
@@ -293,7 +294,7 @@ export function VulnModal({ id, onClose, onHost }: {
   onHost?: (project: string, host: string) => void
 }) {
   const qc = useQueryClient()
-  const { canWrite } = useAuth()
+  const { canWrite, roleOn } = useAuth()
   // The reason being typed for a verdict. Keyed by finding so a modal
   // reopened on another finding does not carry the last one's draft.
   const [noteDraft, setNoteDraft] = useState<{ id: number | null; text: string }>(
@@ -466,8 +467,13 @@ export function VulnModal({ id, onClose, onHost }: {
                   onClose()
                   openRepository(data.project_code, data.repository_id!, data.file_path, data.line_number)
                 }}>View in repository</Button>
+                {roleOn(data.project_code) === 'admin' && <DraftCheck project={data.project_code} vulnId={data.id} />}
                 <Typography variant="caption" color="text.secondary">Read at commit {shortCommit(data.repo_commit)}</Typography>
               </Stack>
+            )}
+            {data.code_confirmed_commit && (
+              <Alert severity="info">Confirmed in code at commit {shortCommit(data.code_confirmed_commit)}: a second reading
+                could not disprove it. This is not proof on a live target.</Alert>
             )}
             {data.recheck_commit && (
               <Alert severity="warning">Code changed, check again. The verdict below was given before commit{' '}

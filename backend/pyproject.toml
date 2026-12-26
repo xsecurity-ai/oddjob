@@ -75,6 +75,10 @@ dependencies = [
     # hook, filter, submodule or `ext::` helper to run on a hostile
     # repository. Used under its Apache-2.0 option (it is also GPL-2.0+).
     "dulwich>=1.2.22",
+    # The patterns of the AI source checks, run over somebody else's code:
+    # linear time whatever the pattern and the file, where `re` can be made
+    # to backtrack for hours. BSD-3-Clause.
+    "google-re2>=1.1",
 ]
 
 # Tracing is opt-in and so are its dependencies: an install that never sets

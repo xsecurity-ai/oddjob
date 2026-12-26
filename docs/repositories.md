@@ -71,6 +71,43 @@ followed by all three scans, and repositories that have been pulled once are
 pulled again on a schedule (`repos.repull_hours`, 24), scanning only changed
 files. Uploads and exposed `.git` directories are never pulled by themselves.
 
+**AI source checks** have a model read the copy for one kind of flaw at a time,
+on the repository's AI checks tab. 172 checks are built in
+(`backend/app/repos/checks/catalog`), and an admin can switch each off for a
+project, add others, or have one drafted from a finding. A draft has the names,
+hosts and paths of the engagement taken out, belongs to that project, and does
+not run until a person has read and saved it.
+
+1. File names and patterns decide which checks apply and which lines they start
+   from. No model is asked. Every skipped check says why.
+2. The page shows checks, files, conversations and about how many tokens. A
+   signed-in person starts the run; an API key or the assistant can only ask for
+   the estimate. The token count is a rough guess, and the token limit is what
+   actually stops a run.
+3. Each batch of up to five files is one conversation with tools that read and
+   search the copy, and nothing else. A report whose quote is not at that line of
+   the file is refused.
+4. Reports on the same line are merged, and a second conversation reads the code
+   again and tries to disprove each one. Only what it confirms becomes a finding,
+   with a CVSS 3.1 vector and a suggested fix nobody has tested. What it disproves
+   or cannot settle stays on the page with the reason, and a person can file it.
+
+"Confirmed in code" is not proof on a live target; that takes Test from source
+or a proof. The page says how many files were read out of the total, and which
+checks reached the limit or got no answer. Files that a check has read and that
+have not changed are not read again. A paused run continues where it was, also
+after a restart. More passes find more and cost that many times as much; how many
+passes saw a report is shown, and a report from one pass counts like any other.
+
+A finding that a later run does not report is listed as "not seen this time" and
+stays open, because a model can miss what it found before. It is only marked
+fixed when its line is gone and a new reading of it says that the flaw is too.
+
+The standing order **AI source checks**, off by default and separate from Scan
+repositories, reads the files each pull changed. It needs an earlier run that a
+person started, keeps that run's token limit, and waits for a person when the
+changes would need more.
+
 **Test from source** opens an agentic session on a linked host. The session is
 given the code map, can read that one repository, and tests what it finds on
 the host through a Ghost. Nothing else about sessions changes: agentic testing

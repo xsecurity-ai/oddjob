@@ -76,7 +76,7 @@ const KIND_KEYS: Record<string, string[]> = {
   services: [...DATA, 'exploration-coverage', 'services'],
   vulns: [...DATA, 'exploration-coverage', 'vuln', 'remediation'],
   web: [...DATA, 'exploration-coverage', 'web', 'packet', 'replay', 'takeovers', 'secret', 'asset'],
-  repositories: ['repositor', 'vuln'],
+  repositories: ['repositor', 'source-check', 'vuln'],
   pocs: [...DATA, 'poc', 'vuln'],
   c2: [...DATA, 'c2', 'proxy-grants'],
   credentials: [...DATA, 'credentials', 'secret', 'test-accounts', 'test-account-recordings'],

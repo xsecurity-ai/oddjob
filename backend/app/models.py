@@ -396,6 +396,10 @@ class Project(Base, TimestampMixin):
     #: repositories are pulled again on a schedule (repos/service.py).
     auto_repo_scan: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"))
+    #: "AI source checks": after a pull, a model reads the files that changed
+    #: (repos/review.py). Nothing until a person has confirmed a first run.
+    auto_source_checks: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
     #: Approve what those sessions would otherwise hold for a person. It
     #: widens nothing: scope, the rules of engagement, deny rules and
     #: budgets apply as before. A separate decision from the one above.
@@ -1240,6 +1244,125 @@ class RepositoryScan(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class RepositoryCheck(Base):
+    """What a project changed about the source checks (repos/checks/): a
+    built-in one it switched off, or one of its own."""
+    __tablename__ = "repository_checks"
+    __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_repocheck_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    slug: Mapped[str] = mapped_column(String(80))
+    #: NULL: the row is about the built-in check of that name.
+    definition: Mapped[str | None] = mapped_column(Text)
+    #: draft (nobody has reviewed it, so it never runs) | on | off
+    state: Mapped[str] = mapped_column(String(8), default="on", server_default="on")
+    #: The finding a model drafted it from.
+    from_vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    reviewed_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class RepositoryReview(Base):
+    """One run of the source checks over one commit."""
+    __tablename__ = "repository_reviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    commit: Mapped[str | None] = mapped_column(String(64))
+    #: planning | estimated (waits for a person) | running | paused | done |
+    #: stopped | failed
+    status: Mapped[str] = mapped_column(
+        String(16), default="planning", server_default="planning", index=True)
+    detail: Mapped[str | None] = mapped_column(Text)
+    #: Only files the last pull changed.
+    changed_only: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+    #: Read again what an earlier run already read unchanged.
+    fresh: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+    passes: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    token_cap: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    tokens_used: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    #: JSON: checks, files and approximate tokens, as shown before starting.
+    estimate: Mapped[str | None] = mapped_column(Text)
+    #: JSON {slug: why it was not run}.
+    skipped: Mapped[str | None] = mapped_column(Text)
+    #: JSON, written at the end: files read of the total, limits reached,
+    #: findings not seen this time.
+    coverage: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(String(160))
+    #: NULL: the standing order.
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    confirmed_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RepositoryReviewUnit(Base):
+    """One conversation of a review: a check over a few files, or a second
+    look at one candidate. What a restart continues from."""
+    __tablename__ = "repository_review_units"
+    __table_args__ = (Index("ix_repo_review_units_next", "review_id", "status"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("repository_reviews.id", ondelete="CASCADE"))
+    #: find | verify | recheck
+    kind: Mapped[str] = mapped_column(String(8))
+    slug: Mapped[str] = mapped_column(String(80))
+    pass_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    #: JSON [[path, blob sha, [lines]]]
+    files: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    #: The check's text and the prompts it was run with.
+    digest: Mapped[str | None] = mapped_column(String(64))
+    candidate_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repository_review_candidates.id", ondelete="CASCADE"), index=True)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    #: queued | running | done | limit (the token cap came first) | failed
+    status: Mapped[str] = mapped_column(
+        String(8), default="queued", server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
+class RepositoryReviewCandidate(Base):
+    """Something a pass reported, with the line it quoted. Becomes a finding
+    when the second reading agrees, or a person files it."""
+    __tablename__ = "repository_review_candidates"
+    __table_args__ = (UniqueConstraint("review_id", "key", name="uq_repocand_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("repository_reviews.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(1024))
+    line: Mapped[int] = mapped_column(Integer)
+    quote: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(16), default="medium", server_default="medium")
+    cvss_vector: Mapped[str | None] = mapped_column(String(128))
+    fix: Mapped[str | None] = mapped_column(Text)
+    #: JSON lists: the checks and the passes that reported it.
+    slugs: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    passes: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    #: NULL until read again: confirmed | refuted | unsure
+    verdict: Mapped[str | None] = mapped_column(String(12))
+    reason: Mapped[str | None] = mapped_column(Text)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+
+
 class RepositoryLink(Base):
     """A target or a software record this repository is the source of."""
     __tablename__ = "repository_links"
@@ -1605,6 +1728,9 @@ class Vuln(Base, TimestampMixin):
     #: second column asks for it to be looked at again.
     triage_commit: Mapped[str | None] = mapped_column(String(64))
     recheck_commit: Mapped[str | None] = mapped_column(String(64))
+    #: The commit at which a second reading of the code agreed with this
+    #: finding (repos/review.py). It says nothing about a live target.
+    code_confirmed_commit: Mapped[str | None] = mapped_column(String(64))
 
     target: Mapped[Target] = relationship(back_populates="vulns")
     evidence_quotes: Mapped[list[FindingEvidenceQuote]] = relationship(

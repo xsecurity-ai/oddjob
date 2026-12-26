@@ -1275,6 +1275,7 @@ async def update_project(project: str, body: ProjectUpdate,
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
     repo_scan_before = pr.auto_repo_scan
+    checks_before = pr.auto_source_checks
     # A moved destination has not been seen yet, so nobody is asked about it.
     moving = ["slack_channel", "slack_token", "slack_delivery"]
     if not data.get("slack_channel", pr.slack_channel):
@@ -1308,7 +1309,7 @@ async def update_project(project: str, body: ProjectUpdate,
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm",
                  "agentic_testing", "agentic_auto_approve",
-                 "auto_repo_scan") and v is None:
+                 "auto_repo_scan", "auto_source_checks") and v is None:
             continue
         setattr(pr, k, v)
     # Who switched each agentic standing order on: sessions act with those
@@ -1333,6 +1334,11 @@ async def update_project(project: str, body: ProjectUpdate,
             detail=f"repository scanning switched {'on' if pr.auto_repo_scan else 'off'}")
         from ..repos.work import worker as _repo_worker
         _repo_worker.wake()
+    if data.get("auto_source_checks") is not None and \
+            data["auto_source_checks"] != checks_before:
+        await audit.record(
+            session, "ui", "project.auto_source_checks", user=user, project_code=pr.code,
+            detail=f"AI source checks switched {'on' if pr.auto_source_checks else 'off'}")
     if data.get("agentic_testing") is False:
         from ..agent import sessions
         await sessions.stop_project(

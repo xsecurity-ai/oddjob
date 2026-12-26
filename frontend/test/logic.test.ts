@@ -11,6 +11,7 @@
  */
 import { highlight } from '../src/lib/highlight'
 import { pageStart, pullOrigin } from '../src/lib/repositories'
+import { estimateText, gaps } from '../src/lib/sourceChecks'
 import { moveColumn, orderColumns } from '../src/lib/columnOrder'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -736,6 +737,15 @@ check('a line is found on its page', eq([1, 2000, 2001, 0].map(pageStart), [1, 1
   check('the provider sees the Ghost by default', pullOrigin('auto', ghosts, true).includes('192.0.2.9'))
   check('...else this server', pullOrigin('auto', [], true).includes('server'))
   check('...and says when neither can', pullOrigin('auto', [], false).includes('none is online'))
+}
+{
+  const e = { checks: 2, checks_total: 170, files: 30, files_total: 900, conversations: 12, passes: 2, tokens: 400000, files_too_large: 3 }
+  check('an estimate says checks, files, passes and tokens', ['2 of 170', '30 of 900', '12 conversations', '2 passes', '400,000'].every((x) => estimateText(e, 1e6).includes(x)))
+  check('...and when the limit will cut it short', estimateText(e, 1000).includes('will not be read') && !estimateText(e, 1e6).includes('will not be read'))
+  check('...and when there is nothing to do', estimateText({ conversations: 0 }, 1).includes('nothing new'))
+  const c = { files_read: 20, files_planned: 30, files_unchanged: 0, files_total: 900, checks_finished: 1, checks_cut_short: ['a-b'], checks_failed: [], not_read_again: 1, not_seen: [] }
+  check('a run says what it did not read', gaps(c, e).length === 4 && gaps(c, e)[0].startsWith('10 planned'))
+  check('...and nothing when it read it all', gaps({ ...c, files_read: 30, checks_cut_short: [], not_read_again: 0 }, {}).length === 0)
 }
 check('a repository event refreshes the page and its findings',
       touches(['repository', 7], ['repositories']) && touches(['repositories', 'X'], ['repositories']) && touches(['vulns', 'X'], ['repositories']))

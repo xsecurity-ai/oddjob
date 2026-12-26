@@ -35,6 +35,7 @@ from ..models import (
     RepositoryDependency,
     RepositoryLead,
     RepositoryPull,
+    RepositoryReviewCandidate,
     RepositoryScan,
     Target,
     User,
@@ -464,6 +465,8 @@ async def _switch(session: AsyncSession, pull: RepositoryPull, repo: Repository,
         await queue_scan(session, repo, tool, by=pull.requested_by,
                          changed_only=old is not None and tool in ("semgrep", "trufflehog"),
                          history=tool == "trufflehog" and pull.full_history)
+    from . import review
+    await review.after_pull(session, project, repo)
 
 
 def _near(repo: Repository, path: str, line: int | None) -> str | None:
@@ -605,11 +608,26 @@ async def code_map(session: AsyncSession, repo: Repository, limit: int = 150) ->
         RepositoryDependency.repository_id == repo.id,
         RepositoryDependency.advisories.is_not(None),
         RepositoryDependency.advisories != "[]").limit(limit))).scalars().all()
+    from .checks import catalog
+    known = catalog()
+
+    def seen(v: Vuln) -> dict:
+        out = {"id": v.id, "title": v.title, "severity": v.severity,
+               "at": f"{v.file_path}:{v.line_number or 1}"}
+        if v.code_confirmed_commit:
+            out["confirmed_in_code"] = True
+        return out
+    # How to tell, on a running host, that the flaw is there: advice from the
+    # check. What may be sent is decided by the session's own rules.
+    slugs = set((await session.execute(select(RepositoryReviewCandidate.slugs).where(
+        RepositoryReviewCandidate.vuln_id.in_([v.id for v in vulns] or [0])))).scalars())
+    proof = {s: known[s].proof for x in slugs for s in json.loads(x)
+             if s in known and known[s].proof}
     return {"repository_id": repo.id, "commit": repo.commit, "files": repo.file_count,
+            **({"how_a_live_proof_looks": proof} if proof else {}),
             "routes": by["route"][:limit], "hosts": by["host"][:limit],
             "api_descriptions": by["spec"][:limit],
-            "findings": [{"id": v.id, "title": v.title, "severity": v.severity,
-                          "at": f"{v.file_path}:{v.line_number or 1}"} for v in vulns],
+            "findings": [seen(v) for v in vulns],
             "vulnerable_dependencies": [
                 {"name": d.name, "version": d.version, "in": d.file_path,
                  "advisories": json.loads(d.advisories)} for d in deps],

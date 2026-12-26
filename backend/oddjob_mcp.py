@@ -620,6 +620,34 @@ async def scan_repository(repository_id: int, scan: list[str],
                       json={"tools": scan, "changed_only": changed_only})
 
 
+@tool(title="Get source checks", agent_equivalent="get_source_checks")
+async def get_source_checks(repository_id: int, run_id: int | None = None) -> Any:
+    """What the AI source checks said about a repository: a run's estimate or progress,
+    which files and checks it did not cover, and each report with its verdict. Confirmed
+    means confirmed in the code, not shown on a host. Without run_id, the latest run."""
+    runs = await _req("GET", "/api/source-checks/runs", params={"repository_id": repository_id})
+    if _failed(runs):
+        return runs
+    ids = [r["id"] for r in runs]
+    if run_id is None and not ids:
+        return {"runs": [], "note": "No AI source checks have run on this repository."}
+    if run_id is not None and run_id not in ids:
+        return {"error": "that run is not of this repository"}
+    got = await _req("GET", f"/api/source-checks/runs/{run_id or ids[0]}",
+                     params={"audience": "mcp"})
+    return got if _failed(got) else {"runs": ids, **got}
+
+
+@tool(title="Estimate source checks", writes=True, agent_equivalent="estimate_source_checks")
+async def estimate_source_checks(repository_id: int, passes: int = 1,
+                                 fresh: bool = False) -> Any:
+    """Work out which AI source checks apply to a pulled repository and about how many
+    tokens they need. Asks no model anything. Only a person can start the run, in Oddjob.
+    `fresh` includes files that have not changed since they were read."""
+    return await _req("POST", "/api/source-checks/runs", json={
+        "repository_id": repository_id, "passes": passes, "fresh": fresh})
+
+
 @tool(title="Delete repository", writes=True, destructive=True,
       agent_equivalent="delete_repository")
 async def delete_repository(repository_id: int, confirm: str = "") -> Any:

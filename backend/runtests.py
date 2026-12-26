@@ -276,6 +276,7 @@ SUITES = [
     "tests/secretautoverifytest.py",
     "tests/repotest.py",
     "tests/repoaitest.py",
+    "tests/repochecktest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
@@ -366,6 +367,8 @@ SUITE_ENV = {
                                     "ODDJOB_STANDING_ORDERS": "0"},
     "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
                                    "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/repochecktest.py": {"ODDJOB_MISSION_WORKER": "0",
+                              "ODDJOB_STANDING_ORDERS": "0"},
     "tests/repoaitest.py": {"ODDJOB_MISSION_WORKER": "0",
                             "ODDJOB_STANDING_ORDERS": "0"},
     # A 1 MiB result limit, so the suite can send results over it without

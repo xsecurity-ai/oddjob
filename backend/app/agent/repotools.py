@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from ..models import ROLE_ORDER, Project, Repository
 from ..routers import repositories as api
+from ..routers import sourcechecks
 
 
 def build_repository_tools(session, project, user, allow_writes, scope_ids, role):
@@ -66,6 +67,23 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
                           path=str(path or ""), limit=max(1, min(int(limit or 100), 500)),
                           audience="agent", user=user, session=session)
 
+    async def get_source_checks(repository_id, run_id=None):
+        if bad := await guard(repository_id):
+            return bad
+        runs = await _via(sourcechecks.list_runs, repository_id=repository_id, user=user,
+                          session=session)
+        if isinstance(runs, dict):
+            return runs
+        ids = [r["id"] for r in runs]
+        if run_id is None and not ids:
+            return {"runs": [], "note": "No AI source checks have run on this repository."}
+        pick = int(run_id) if run_id is not None else ids[0]
+        if pick not in ids:
+            return {"error": "that run is not of this repository", "status": 404}
+        got = await _via(sourcechecks.get_run, run_id=pick, audience="agent", user=user,
+                         session=session)
+        return got if "error" in got else {"runs": ids, **got}
+
     one = {"repository_id": {"type": "integer"}}
     reads = [
         Tool("list_repositories", "List this engagement's source code repositories: "
@@ -98,6 +116,14 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
              search_repository,
              title="Search repository",
              summary="Finds text in a pulled repository."),
+        Tool("get_source_checks", "What the AI source checks said about a repository: the "
+             "estimate or progress of a run, which files and checks it did not cover, and "
+             "each report with its verdict. Confirmed means confirmed in the code, not "
+             "shown on a host. Without run_id, the latest run.",
+             _obj({**one, "run_id": {"type": "integer"}}, ["repository_id"]),
+             get_source_checks,
+             title="Get source checks",
+             summary="Shows what the AI source checks found, and what they left out."),
     ]
     if not allow_writes:
         return reads
@@ -144,6 +170,14 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
         return bad or await _via(api.scan_repository, repo_id=repository_id, body=b,
                                  user=user, session=session)
 
+    async def estimate_source_checks(repository_id, passes=1, fresh=False):
+        if bad := need_write() or await guard(repository_id):
+            return bad
+        b, bad = await body(sourcechecks.RunIn, repository_id=int(repository_id),
+                            passes=passes, fresh=bool(fresh))
+        return bad or await _via(sourcechecks.estimate_run, body=b, user=user,
+                                 session=session)
+
     async def delete_repository(repository_id, confirm=""):
         if bad := need_write() or await guard(repository_id):
             return bad
@@ -177,6 +211,16 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
                   ["repository_id", "scan"]), scan_repository, writes=True,
              title="Scan repository",
              summary="Scans a pulled repository for code flaws, secrets and old packages."),
+        Tool("estimate_source_checks", "Work out which AI source checks apply to a pulled "
+             "repository and about how many tokens they need. Asks no model anything. "
+             "Only a person can start the run, in Oddjob, on the repository's AI checks "
+             "tab. Read the estimate with get_source_checks.",
+             _obj({**one, "passes": {"type": "integer", "description": "1 to 5"},
+                   "fresh": {"type": "boolean", "description": "also files that have not "
+                             "changed since they were read"}}, ["repository_id"]),
+             estimate_source_checks, writes=True,
+             title="Estimate source checks",
+             summary="Estimates an AI source check run. A person starts it."),
         Tool("delete_repository", "Delete a repository's record and copy; its findings are "
              "kept. Two steps: without `confirm` it says what would go; repeat with "
              "confirm set to the repository's name only if a person asked for it.",

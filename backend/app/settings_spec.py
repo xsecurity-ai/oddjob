@@ -644,6 +644,13 @@ SPEC = [
     {"key": "repos.repull_hours", "group": "Repositories",
      "label": "Hours between automatic pulls", "type": "number", "default": 24,
      "help": "For projects with the Scan repositories standing order on."},
+    {"key": "repos.review_tokens", "group": "Repositories",
+     "label": "AI source checks: tokens per run", "type": "number", "default": 2_000_000,
+     "help": "A run stops at this many and says what it did not read. A person "
+             "can choose another number for one run."},
+    {"key": "repos.review_parallel", "group": "Repositories",
+     "label": "AI source checks: conversations at once", "type": "number", "default": 2,
+     "help": "1 to 8. A local model answers more slowly with more."},
     {"key": "repos.osv_lookup", "group": "Repositories",
      "label": "Check dependencies against osv.dev", "type": "bool",
      "default": True,

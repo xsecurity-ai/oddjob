@@ -68,6 +68,7 @@ from .routers import (
     skills,
     slack_http,
     software,
+    sourcechecks,
     tags,
     targets,
     templates,
@@ -235,6 +236,9 @@ async def lifespan(app: FastAPI):
     # Unpacks pulled repositories and scans the copies. See app/repos/work.py.
     from .repos.work import worker as repo_worker
     repo_worker.start()
+    # AI source checks, separately: a model is slow and a pull should not wait.
+    from .repos.review import worker as review_worker
+    review_worker.start()
 
     # Missions: the agent working a goal an operator gave it. Inert until
     # someone starts one. See app/agent/missions.py.
@@ -760,6 +764,7 @@ async def lifespan(app: FastAPI):
     await slack_worker.stop()
     await secret_autoverify.stop()
     await repo_worker.stop()
+    await review_worker.stop()
     await slack_digest.stop()
     # Last: everything above can still be audited on its way out, and a
     # queue thrown away at shutdown is a gap in the trail that nothing
@@ -924,6 +929,7 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
           repositories.router,
+          sourcechecks.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, skills.router, facts.router, overview.router,
               toolcatalog.router,

@@ -462,8 +462,19 @@ def code_map(job: dict) -> dict:
     return {"leads": leads, "dependencies": deps[:20_000], "files": read, "cut": cut}
 
 
+def survey(job: dict) -> dict:
+    """Which source checks apply where. See `checks/survey.py`."""
+    from .checks import survey as checks
+    src = job["snapshot"]
+    with open(os.path.join(src, "manifest.json"), encoding="utf-8") as fh:
+        files = json.load(fh)["files"]
+    only = job.get("only")
+    return checks.run(src, [p for p in files if only is None or p in set(only)],
+                      job["checks"], job["seconds"])
+
+
 JOBS = {"fetch": fetch, "pack": ingest_pack, "archive": ingest_archive,
-        "history": history, "map": code_map}
+        "history": history, "map": code_map, "survey": survey}
 
 
 def _scrub(text: str, secret: str | None) -> str:

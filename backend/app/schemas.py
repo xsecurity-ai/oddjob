@@ -185,6 +185,7 @@ class ProjectUpdate(BaseModel):
     agentic_testing: bool | None = None
     agentic_auto_approve: bool | None = None
     auto_repo_scan: bool | None = None
+    auto_source_checks: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -445,6 +446,7 @@ class ProjectOut(ProjectBase):
     agentic_testing: bool = False
     agentic_auto_approve: bool = False
     auto_repo_scan: bool = False
+    auto_source_checks: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
     #: Reported so the checkbox shows the state the server holds. When
@@ -1239,6 +1241,8 @@ class VulnOut(_VulnFields):
     #: later commit whose code there is different ("check again").
     repository_id: int | None = None
     repo_commit: str | None = None
+    #: Where a second reading of the code confirmed it. Not proof on a host.
+    code_confirmed_commit: str | None = None
     triage_commit: str | None = None
     recheck_commit: str | None = None
 

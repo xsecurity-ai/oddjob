@@ -68,6 +68,7 @@ export interface Project {
   /** Standing order: approve what those sessions would wait for. */
   agentic_auto_approve: boolean
   auto_repo_scan: boolean
+  auto_source_checks: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string
@@ -434,7 +435,7 @@ export interface Vuln {
   file_path: string | null; line_number: number | null
   /** The repository a source code finding is in, the commit it was read
    *  at, and the commit whose changes put its verdict in doubt. */
-  repository_id?: number | null; repo_commit?: string | null; recheck_commit?: string | null
+  repository_id?: number | null; repo_commit?: string | null; recheck_commit?: string | null; code_confirmed_commit?: string | null
   description: string | null; remediation: string | null
   external_id: string | null
   created_at: string; updated_at: string
