@@ -824,17 +824,8 @@ class ScopeEntryPatch(BaseModel):
     notes: str | None = None
 
 
-@router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
-async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
-                      pr: Project = Depends(require_project("admin")),
-                      user: User = Depends(get_current_user),
-                      session: AsyncSession = Depends(get_session)):
-    if await proxypolicy.lock_project(session, pr.id) is None:
-        raise HTTPException(404, "project not found")
-    e = await session.get(ProjectScope, entry_id)
-    if not e or e.project_id != pr.id:
-        raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
-    data = body.model_dump(exclude_unset=True)
+def change_scope_entry(e: ProjectScope, data: dict) -> None:
+    """Apply an edit, or raise 422. The caller holds the project's lock."""
     if "included" in data and data["included"] is not None:
         e.included = bool(data["included"])
     if data.get("include_subdomains") is not None:
@@ -856,6 +847,19 @@ async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                 raise HTTPException(422, str(err)) from err
     if "notes" in data:
         e.notes = data["notes"]
+
+
+@router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
+async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
+                      pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
+    e = await session.get(ProjectScope, entry_id)
+    if not e or e.project_id != pr.id:
+        raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
+    change_scope_entry(e, body.model_dump(exclude_unset=True))
     back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)

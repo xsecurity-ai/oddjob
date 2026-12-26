@@ -206,6 +206,8 @@ SUITES = [
     # Server + DB: many tasks a request, failures by reason, and the example
     # collector.
     "tests/taskbulktest.py",
+    # Server + DB: many records a request, and one change to many of them.
+    "tests/recordbulktest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",

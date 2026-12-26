@@ -86,7 +86,8 @@ expires after one day by default.
    a host, and `logbook_check` for whether something has been tried.
 3. `task_ghost` to scan, then `ghost_task_status`. `ghost_task_kinds` lists what
    can run. Results import themselves. For more than one task, use
-   `get_ghost_tasks`, not a loop.
+   `get_ghost_tasks`, not a loop. For more than one of any other record, use
+   `get_records`.
 4. `add_finding` for an issue, `add_logbook_entry` for an attempt, **including
    one that failed**, and `intel_change` for lasting knowledge of a target.
 
@@ -104,6 +105,7 @@ replay_status("ACME", 4211)
 | Area | Tools |
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` `list_categories` `create_category` `edit_category` `delete_categories` `set_project_categories` `list_engagement_templates` `create_engagement_template` `edit_engagement_template` `delete_engagement_templates` `list_contacts` `add_contact` `edit_contact` `delete_contacts` `get_project` `edit_project` `set_engagement_rules` `clear_engagement_dates` `set_standing_orders` `set_ghost_startup_script` `set_target_color_legend` `delete_project` `get_project_llm` `edit_project_llm` `clear_project_llm_token` `list_project_llm_profiles` `set_project_llm_profiles` `get_project_slack` `edit_project_slack` `clear_project_slack_token` |
+| **Many records** | `get_records` `update_findings` `update_targets` `update_services` `update_credentials` `update_web_pages` `update_logbook_entries` `update_scope_entries` |
 | **Access** | `list_project_access` `grant_project_access` `revoke_project_access` `list_users` `invite_user` `resend_invite` `edit_user` `delete_users` `list_groups` `create_group` `add_group_member` `remove_group_member` `delete_groups` `list_api_keys` `revoke_api_keys` |
 | **Site Config** | `get_site_settings` `edit_site_settings` `test_site_settings` `reset_site_settings` |
 | **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
@@ -133,7 +135,7 @@ replay_status("ACME", 4211)
 | **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
 | **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` `terminate_cloud_ghost` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `unpin_ghost_tasks` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Trash** | `list_trash` `restore_from_trash` |
@@ -157,6 +159,34 @@ pause is needed between calls made one after another. Fields, limits and how to
 notice a retried task are in
 [Reading many tasks](reference.md#reading-many-tasks). To save a whole window to
 a file, use [`scripts/collect_tasks.py`](../scripts/collect_tasks.py).
+
+## Many records at once
+
+`get_records` returns full details of many targets, services, findings, PoCs,
+credentials, web pages, reports, log book entries, software dossiers or scope
+entries. Name `ids`, or give `where_` conditions. Follow `next_cursor` while
+`has_more` is true. A page has 100 rows by default and ends at about 200 KB.
+
+```text
+get_records("ACME", kind="vulns", ids=[11, 12, 13])
+get_records("ACME", kind="vulns", where_severity="high", where_triage="needs_investigating")
+```
+
+The `update_` tools make the same change to at most 50 rows:
+
+```text
+update_findings("ACME", where_title_contains="example banner", triage="false_positive",
+                triage_note="same load balancer page on every host", dry_run=True)
+update_findings("ACME", where_title_contains="example banner", triage="false_positive",
+                triage_note="same load balancer page on every host", confirm_count=34)
+```
+
+A `dry_run` changes nothing and waits for nobody. It says how many rows match,
+which the real call repeats as `confirm_count`. The real call waits for a
+person by default when it is about more than one row, and shows them what would
+change. To give a verdict on more than 50 findings, use `triage_vulns`, which takes
+5,000 ids. How conflicts and partial results are reported is in
+[Changing many records](reference.md#changing-many-records).
 
 ## Behavior worth knowing
 

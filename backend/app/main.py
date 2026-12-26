@@ -31,6 +31,7 @@ from .routers import (
     auth,
     browser_sessions,
     bulk,
+    bulkread,
     c2,
     campaign,
     categories,
@@ -942,7 +943,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, trash.router, skills.router, facts.router, overview.router,
               toolcatalog.router, mcpservers.router,
-          campaign.router, bulk.router,
+          campaign.router, bulk.router, bulkread.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router,
           # Before `agents`, whose `/tasks/{task_id}` would take "failures".

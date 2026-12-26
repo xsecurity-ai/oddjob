@@ -2281,9 +2281,40 @@ class BulkIds(BaseModel):
 
 
 class BulkPatch(BulkIds):
+    """The same change to many rows, named by `ids` or chosen by `where`."""
+    kind: Literal["targets", "services", "vulns", "pocs", "credentials",
+                  "web", "logbook", "scope"]
+    ids: list[int] | None = Field(None, min_length=1, max_length=10000)
     # Only keys present are written, so a bulk edit that sets one field does
     # not blank the others.
     fields: dict[str, object] = Field(min_length=1)
+    #: Keep to one project: a row outside it is reported missing. Required
+    #: with `where`.
+    project: str | None = None
+    #: Conditions, as in `RecordFilter` (app/bulkrecords.py).
+    where: dict[str, object] | None = None
+    #: Work out what would happen and change nothing.
+    dry_run: bool = False
+    #: How many rows `where` matches, as `dry_run` said. Required above 10.
+    confirm_count: int | None = Field(None, ge=0)
+    #: Refuse a `where` that matches more than this.
+    max_rows: int = Field(5000, ge=1, le=5000)
+    #: id -> the `updated_at` the caller last read. A row that changed since
+    #: is left alone and reported as a conflict.
+    expected: dict[int, datetime] | None = None
+
+
+class BulkItem(BaseModel):
+    id: int
+    #: changed | unchanged | missing | refused | conflict. In a dry run, what
+    #: it would be.
+    result: str
+    error: str | None = None
+
+
+class BulkSample(BaseModel):
+    id: int
+    label: str
 
 
 class BulkOpResult(BaseModel):
