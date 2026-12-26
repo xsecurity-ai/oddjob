@@ -153,6 +153,8 @@ class ProjectUpdate(BaseModel):
     client: str | None = None
     description: str | None = None
     status: str | None = None
+    #: Closing a project (complete, archived) removes what is in its trash.
+    confirm_trash: bool = False
     # Empty string means "leave it alone", same rule as site settings;
     # clearing is an explicit DELETE.
     slack_token: str | None = None
@@ -227,6 +229,8 @@ class ProjectUpdate(BaseModel):
     #: Confirm version-match findings with a nuclei run naming only their
     #: CVEs (#543). None leaves it alone. See Project.auto_version_confirm.
     auto_version_confirm: bool | None = None
+    #: AI triage of new findings. None leaves it alone.
+    auto_triage: bool | None = None
     #: How hard this engagement may lean on a target host:
     #: quiet | balanced | aggressive. None leaves it alone. See
     #: Project.noise_profile and app/noise.py.
@@ -494,6 +498,7 @@ class ProjectOut(ProjectBase):
     validate_secrets: bool = True
     #: See Project.auto_version_confirm.
     auto_version_confirm: bool = True
+    auto_triage: bool = True
     #: quiet | balanced | aggressive. How hard this engagement's own
     #: fetchers may lean on a target host. See Project.noise_profile.
     noise_profile: str = "balanced"
@@ -1266,6 +1271,12 @@ class VulnOut(_VulnFields):
     cvss_vector: str | None = None
     cvss_score: float | None = None
     cvss_source: str | None = None
+    #: How it got published: `validated`, `could_not_validate`,
+    #: `not_validated`, `published_override`, or null (entered by a
+    #: person, or older than validation). See app/holding.py.
+    validation_state: str | None = None
+    validation_reason: str | None = None
+    validation_evidence: str | None = None
 
     # ---- lifecycle. See app/lifecycle.py ----------------------------
     #: Which tool reported it. NULL for a finding somebody typed in,
@@ -1333,9 +1344,10 @@ class _PocFields(BaseModel):
 
 class PocCreate(_PocFields):
     host: str
-    #: nuclei (default) | python | bash. A script is not run until a
-    #: person approves its text -- see app/pocscript.py.
-    language: Literal["nuclei", "python", "bash"] = "nuclei"
+    #: bash | python; left out, read from the shebang. `nuclei` is refused.
+    #: A script is not run until a person approves its text -- see
+    #: app/pocscript.py.
+    language: Literal["nuclei", "python", "bash"] | None = None
     #: The proof itself. Optional: a proof can be recorded first and
     #: written later in the editor.
     template: str | None = Field(default=None, max_length=200_000)
@@ -1362,7 +1374,7 @@ class PocOut(_PocFields):
     id: int
     #: The finding this proof proves, or null when it stands alone.
     vuln_id: int | None = None
-    language: str = "nuclei"
+    language: str = "bash"
     target_id: int
     host: str
     project_code: str
@@ -1410,6 +1422,9 @@ class BulkResult(BaseModel):
     updated: dict[str, int]
     skipped: dict[str, int]
     errors: list[str]
+    #: What was done differently from what the rows alone suggest: an address
+    #: another target holds, a provider's own name left out.
+    notes: list[str] = []
     elapsed_ms: int
 
 
@@ -2244,10 +2259,25 @@ class CredentialOut(CredentialBase):
 
 
 # ------------------------------------------------------- bulk edit/delete
+class DeletedOut(BaseModel):
+    """What became of a deleted target, finding or report."""
+    #: Its id in the trash, to undo with. Empty when it is gone for good.
+    trash_ids: list[int] = []
+    retention_days: int = 0
+    permanent: bool = False
+    #: A big target is still being moved, and is listed until that is done.
+    moving: bool = False
+    restorable_until: datetime | None = None
+    #: Another project has the target too: it was only taken out of this one.
+    kept_elsewhere: bool = False
+
+
 class BulkIds(BaseModel):
     """Operate on many rows by id. `kind` names the table."""
     kind: Literal["targets", "services", "vulns", "pocs", "credentials"]
     ids: list[int] = Field(min_length=1, max_length=10000)
+    #: Kept with a deleted target or finding in the trash.
+    reason: str | None = Field(None, max_length=1000)
 
 
 class BulkPatch(BulkIds):
@@ -2262,6 +2292,9 @@ class BulkOpResult(BaseModel):
     changed: int
     skipped: int
     errors: list[str]
+    #: A delete's items in the trash, and whether any of it is gone for good.
+    trash_ids: list[int] = []
+    permanent: bool = False
 
 
 # ------------------------------------------------- project scope/contacts

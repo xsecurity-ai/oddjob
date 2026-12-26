@@ -253,7 +253,7 @@ func testJWT(ctx context.Context, p *prober, u *neturl.URL, tok string, c jwtCar
 	case "header":
 		p.headers.Del(c.name)
 	}
-	send := func(t string) (*answer, error) {
+	send := func(t string) (*checkAnswer, error) {
 		target, hdr := c.request(u, t)
 		return p.do(ctx, http.MethodGet, target, "", hdr)
 	}

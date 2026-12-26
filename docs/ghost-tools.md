@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · **Scanners and tools** · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -61,6 +61,46 @@ hashes, certificate, CDN and redirects, with the request and response.
 
 Options that contact third parties, or every name in a certificate, are never on
 by default.
+
+## gobuster and virtual hosts
+
+`gobuster` asks for paths from a wordlist, and `vhost` for host names. Many sites
+answer a name that does not exist with something other than `404`: a login page,
+a `403`, or their home page. Before the wordlist, the Ghost asks for a few random
+names (at most 20 requests, inside the task's rate, timeout and headers) and
+learns what "not found" looks like there. Answers that match are left out.
+
+- The filter is the narrowest that works: where the redirect goes, or the page's
+  text with the path, tokens and times removed, or status and length together.
+  It never hides a whole status code.
+- `not_found_filter` in the output, and the task's summary, say what was left
+  out and how many answers matched.
+- Redirects are followed on the same host only. One to another host is itself
+  the answer.
+- A site's certificate is not checked unless the task sets `verify_tls`, which
+  makes an invalid one an error. TLS 1.0 and 1.1 are used only when the site
+  offers nothing newer.
+
+When a real page could not be told from a missing one, the task ends as **not
+tested**, with the reason. That is not a failure, and it is not "nothing found".
+It happens when:
+
+- the answers to random names have nothing in common;
+- everything is refused, or sent to another host;
+- the home page looks like the "not found" page, and no path differed from it;
+- the site starts to answer everything the same way during the run. The Ghost
+  stops, and what it found before that is kept and imported.
+
+A task that is not tested is not retried by itself. Standing orders leave the URL
+alone for 7 days, then may try it again. To run it again sooner, use
+**Retry** on the task, or `retry_ghost_task`. The web discovery dialog,
+`GET /api/targets/web-pending` (`not_tested`) and the `scan_coverage` tool list
+these URLs.
+
+An older Ghost still reports such a site as failed, with an error that contains
+`for non existing urls`. After updating the Ghosts, queue those tasks again with
+`POST /api/ghosts/tasks/retry` or `retry_ghost_tasks`, passing `kind` `gobuster`
+and `error_contains` `for non existing urls`.
 
 ## amass
 

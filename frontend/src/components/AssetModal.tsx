@@ -350,6 +350,9 @@ export function AssetModal({ id, onClose }: {
               {/* Absent means the URL did not say, which is the case
                   for a fingerprinted bundle — not "current". */}
               <Chip size="small" sx={chip(a.version ? neon.green : neon.muted)}
+                title={a.version_source === 'person' ? `Recorded by hand: ${a.version_evidence}`
+                  : a.version_source === 'header' ? "Read from the file's own header"
+                  : a.version ? 'Read from the URL' : undefined}
                 label={a.version ? `v${a.version}` : 'version unknown'} />
               <Chip size="small" label={size(a.bytes)} sx={chip(neon.muted)} />
               {!!a.content_type && (

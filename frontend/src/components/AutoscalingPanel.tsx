@@ -141,6 +141,10 @@ export function AutoscalingPanel({ project, startOpen = false }:
     mutationFn: () => api.dropAutoscalePolicy(project), onSuccess: done,
   })
 
+  const tryNow = useMutation({
+    mutationFn: (c: AutoscaleCloud) => api.tryCloudNow(project as string, c.provider),
+  })
+
   if (error) {
     return (
       <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1.5 }}>
@@ -158,17 +162,23 @@ export function AutoscalingPanel({ project, startOpen = false }:
       onChange={(d) => { save.reset(); setEdited(d) }}
       onReset={() => { save.reset(); setEdited(null) }}
       onSave={() => edited && save.mutate(bodyOf(policy, edited))}
-      onDrop={() => drop.mutate()} />
+      onDrop={() => drop.mutate()}
+      trying={tryNow.isPending} tried={tryNow.isSuccess ? tryNow.variables : undefined}
+      tryFailure={tryNow.error ? (tryNow.error as Error).message : undefined}
+      onTry={project && canEdit ? (c) => tryNow.mutate(c) : undefined} />
   )
 }
 
 /** The panel from its data alone, so a test can render any state of it. */
 export function PolicyPanel({ policy, draft, dirty, site, project, canEdit, open, onOpen,
-  busy, failure, onChange, onReset, onSave, onDrop }: {
+  busy, failure, onChange, onReset, onSave, onDrop, onTry, trying, tried, tryFailure }: {
   policy: AutoscalePolicy; draft: Draft; dirty: boolean; site: boolean
   project?: string; canEdit: boolean; open: boolean; onOpen: (v: boolean) => void
   busy: boolean; failure?: string; onChange: (d: Draft) => void
   onReset: () => void; onSave: () => void; onDrop: () => void
+  onTry?: (c: AutoscaleCloud) => void; trying?: boolean
+  /** The cloud as it was when somebody asked: a new wait ends the message. */
+  tried?: AutoscaleCloud; tryFailure?: string
 }) {
   const any = policy.clouds.length > 0
   const on = policy.clouds.filter((c) => draft.clouds[c.provider]?.enabled)
@@ -229,6 +239,9 @@ export function PolicyPanel({ policy, draft, dirty, site, project, canEdit, open
       </Stack>
 
       {failure && <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>{failure}</Alert>}
+      {tryFailure && (
+        <Alert severity="warning" sx={{ mt: 1, fontSize: 12 }}>Not tried: {tryFailure}</Alert>
+      )}
       {policy.server_url_problem && (
         <Alert severity="error" sx={{ mt: 1, fontSize: 12 }}>{policy.server_url_problem}</Alert>
       )}
@@ -310,6 +323,8 @@ export function PolicyPanel({ policy, draft, dirty, site, project, canEdit, open
                 <CloudRow key={c.provider} cloud={c} project={project} edit={edit} site={site}
                   row={draft.clouds[c.provider] as CloudDraft} running={policy.enabled}
                   share={i < 0 || draft.auto ? null : shares[i]} only={on.length === 1}
+                  onTry={onTry && (() => onTry(c))} trying={!!trying}
+                  tried={tried?.provider === c.provider && tried.retry_at === c.retry_at}
                   onToggle={(v) => onChange(toggleCloud(policy, draft, c.provider, v))}
                   onRow={(row) => onChange({ ...draft,
                     clouds: { ...draft.clouds, [c.provider]: row } })}
@@ -346,11 +361,12 @@ const shrunk = (slots: AutocompleteRenderInputParams['slotProps']) => ({
   ...slots, inputLabel: { ...slots.inputLabel, shrink: true } })
 
 function CloudRow({ cloud: c, project, edit, site, row, running, share, only, onToggle,
-  onRow, onShare }: {
+  onRow, onShare, onTry, trying, tried }: {
   cloud: AutoscaleCloud; project?: string; edit: boolean; site: boolean; row: CloudDraft
   running: boolean; share: number | null; only: boolean
   onToggle: (v: boolean) => void; onRow: (r: CloudDraft) => void
   onShare: (v: number) => void
+  onTry?: () => void; trying: boolean; tried: boolean
 }) {
   const { color, hatch } = cloudLook(c.provider)
   const why = c.behind ?? c.blocked
@@ -404,6 +420,14 @@ function CloudRow({ cloud: c, project, edit, site, row, running, share, only, on
       {running && c.enabled && why && (
         <Typography sx={{ fontSize: 12, color: neon.yellow, mt: 0.5 }}>
           {c.behind ? 'Behind: ' : 'Not launching: '}{why}
+          {c.waiting && c.retry_at
+            && ` · next try ${new Date(c.retry_at).toLocaleTimeString()}`}
+          {c.waiting && onTry && (
+            <Button size="small" disabled={trying} onClick={onTry} sx={{ ml: 1, py: 0 }}
+              title="One try, if the fleet needs a Ghost and is under its maximum. If it fails, the next wait is longer."
+              aria-label={`Try ${c.name} now`}>Try now</Button>
+          )}
+          {c.waiting && tried && ' Asked for one try.'}
         </Typography>
       )}
       {row.enabled && (

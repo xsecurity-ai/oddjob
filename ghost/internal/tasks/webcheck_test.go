@@ -49,7 +49,7 @@ func readDoc(t *testing.T, r Result) checkDoc {
 	return d
 }
 
-func html(w http.ResponseWriter, format string, a ...any) {
+func htmlPage(w http.ResponseWriter, format string, a ...any) {
 	w.Header().Set("Content-Type", "text/html")
 	_, _ = fmt.Fprintf(w, format, a...) // #nosec G705 -- the test page is vulnerable on purpose
 }
@@ -67,7 +67,7 @@ func TestParamsFindsReflectedAndChanging(t *testing.T) {
 		if q.Has("debug") {
 			extra = "<pre>line one\nline two\nline three</pre>"
 		}
-		html(w, "<title>Hi</title><p>Hello %s</p>%s<input name='from_the_form'>%s",
+		htmlPage(w, "<title>Hi</title><p>Hello %s</p>%s<input name='from_the_form'>%s",
 			q.Get("lang"), extra, q.Get("from_the_form"))
 	}))
 	defer srv.Close()
@@ -90,11 +90,11 @@ func TestParamsStatesStayApart(t *testing.T) {
 	quick(t)
 	var n atomic.Int64
 	mux := http.NewServeMux()
-	mux.HandleFunc("/plain", func(w http.ResponseWriter, _ *http.Request) { html(w, "nothing here") })
+	mux.HandleFunc("/plain", func(w http.ResponseWriter, _ *http.Request) { htmlPage(w, "nothing here") })
 	// Echoes any query string: no name is special.
-	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) { html(w, "you asked %s", r.URL.RawQuery) })
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) { htmlPage(w, "you asked %s", r.URL.RawQuery) })
 	mux.HandleFunc("/moving", func(w http.ResponseWriter, _ *http.Request) {
-		html(w, "%s", strings.Repeat("word\n", int(n.Add(1))))
+		htmlPage(w, "%s", strings.Repeat("word\n", int(n.Add(1))))
 	})
 	mux.HandleFunc("/busy", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "1")
@@ -158,7 +158,7 @@ func TestCheckPaceCancelAndIPv6(t *testing.T) {
 	if err != nil {
 		t.Skip("no IPv6 loopback here")
 	}
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { html(w, "x") }))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { htmlPage(w, "x") }))
 	srv.Listener = l
 	srv.Start()
 	defer srv.Close()
@@ -380,7 +380,7 @@ func TestXSSBrowser(t *testing.T) {
 			if r.Method != http.MethodGet {
 				posts.Add(1)
 			}
-			html(w, format, f(r.URL.Query().Get("q")))
+			htmlPage(w, format, f(r.URL.Query().Get("q")))
 		})
 	}
 	raw := func(s string) string { return s }
@@ -396,7 +396,7 @@ func TestXSSBrowser(t *testing.T) {
 	page("/hash", `<div id=o></div><script>o.innerHTML = decodeURIComponent(location.hash.slice(1))</script>%.0s`, raw)
 	mux.HandleFunc("/csp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'")
-		html(w, "<p>%s</p>", r.URL.Query().Get("q"))
+		htmlPage(w, "<p>%s</p>", r.URL.Query().Get("q"))
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -496,7 +496,7 @@ func TestCheckBadCertificate(t *testing.T) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			signedIn.Add(1)
 		}
-		html(w, "<p>%s</p>", "hello")
+		htmlPage(w, "<p>%s</p>", "hello")
 	}))
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	defer srv.Close()
@@ -528,7 +528,7 @@ func TestCheckGoodCertificate(t *testing.T) {
 	var got string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("X-Key")
-		html(w, "%s", "ok")
+		htmlPage(w, "%s", "ok")
 	}))
 	defer srv.Close()
 	u, _ := neturl.Parse(srv.URL)
@@ -550,7 +550,7 @@ func TestXSSBrowserBadCertificate(t *testing.T) {
 		if r.Header.Get("Cookie") != "" {
 			t.Error("the stored sign-in was sent")
 		}
-		html(w, "<p>%s</p><script>document.write(decodeURIComponent(location.hash.slice(1)))</script>", r.URL.Query().Get("q"))
+		htmlPage(w, "<p>%s</p><script>document.write(decodeURIComponent(location.hash.slice(1)))</script>", r.URL.Query().Get("q"))
 	}))
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	defer srv.Close()

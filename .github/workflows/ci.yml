@@ -446,7 +446,8 @@ jobs:
           # #68 -- this guard was simply never updated to match, and has
           # failed every run since. Still compared as an exact set, so a
           # capability nobody meant to grant still fails the build.
-          if set(over["ghost"].get("cap_add") or []) != {"NET_RAW", "NET_ADMIN", "NET_BIND_SERVICE"}:
+          if set(over["ghost"].get("cap_add") or []) != {
+                  "NET_RAW", "NET_ADMIN", "NET_BIND_SERVICE", "SETUID", "SETGID"}:
               fail.append(f"cap_add is now {over['ghost'].get('cap_add')}")
 
           if LABEL in base["ghost"].get("labels", {}):

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import distinct, func, inspect, or_, select
+from sqlalchemy import and_, distinct, func, inspect, or_, select
 from sqlalchemy import false as sa_false
 
 #: `select` is also the name of a tool parameter (which hosts to pick),
@@ -41,15 +41,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
     assetsearch,
+    collateral,
     dnsrecords,
     dossier,
+    holding,
     logbook,
     ranking,
     redact,
+    targetlookup,
     tooldefs,
     trafficcrypto,
 )
-from ..hosts import InvalidHost, dns_subject, validate_host
+from ..hosts import InvalidHost, dns_subject, normalise_host, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
     ROLE_ORDER,
@@ -466,10 +469,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             return sa_false()
         return in_projects(scope_ids)
 
+    def listed():
+        """Not moved to Collateral Damage in the project being looked at."""
+        return collateral.listed(pid if pid is not None else Target.project_id)
+
     async def _target(host: str) -> Target | None:
-        return (await session.execute(
-            select(Target).where(tscoped(),
-                                 Target.host == host.strip().lower()))).scalar_one_or_none()
+        # By any spelling, and an address by the target that holds it (#46).
+        return (await targetlookup.lookup(session, tscoped(), host))[0]
 
     # ------------------------------------------------------------ reads
     async def overview(**_) -> dict:
@@ -510,7 +516,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     async def list_targets(search: str = "", only_alive: bool = False,
                            only_compromised: bool = False, color: str = "",
                            limit: int = 50, offset: int = 0) -> dict:
-        stmt = select(Target).where(tscoped())
+        stmt = select(Target).where(tscoped(), listed())
         if color:
             # The operator's workflow color on the target -- the first-class
             # field, not a tag -- so "every target currently being worked"
@@ -809,7 +815,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         k = (kind or "all").strip().lower()
         if k not in ranking.KINDS:
             return {"error": f"kind must be one of {', '.join(ranking.KINDS)}"}
-        res = await ranking.rank(session, tscoped(), kind=k)
+        res = await ranking.rank(session, and_(tscoped(), listed()), kind=k)
         res["targets"] = res["targets"][:max(1, min(limit, 100))]
         return res
 
@@ -1172,7 +1178,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         if severity:
             stmt = stmt.where(Vuln.severity == severity.lower())
         if host:
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         if search:
             like = f"%{search}%"
             stmt = stmt.where(or_(Vuln.title.ilike(like), Vuln.description.ilike(like)))
@@ -1195,7 +1201,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 .join(Target, Target.id == Poc.target_id)
                 .where(tscoped()))
         if host:
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         if status:
             stmt = stmt.where(Poc.status == status.strip().lower())
         total = int((await session.execute(
@@ -1516,20 +1522,29 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 .join(Target, Target.id == PortScanCoverage.target_id)
                 .where(tscoped()))
         if host.strip():
-            stmt = stmt.where(Target.host == host.strip().lower())
+            stmt = stmt.where(Target.host == normalise_host(host))
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(
             stmt.order_by(Target.host, PortScanCoverage.port_lo, PortScanCoverage.id)
             .limit(n).offset(max(0, int(offset))))).all()
-        return _rows([{
+        out = _rows([{
             "host": h, "technique": c.technique, "protocol": c.protocol,
             "ports": (f"{c.port_lo}-{c.port_hi}" if c.port_hi != c.port_lo
                       else str(c.port_lo)),
             "scanned_at": c.scanned_at.isoformat() if c.scanned_at else None,
             "source": c.source,
         } for c, h in rows], MAX_ROWS, total, offset)
+        if project is not None:
+            # The other way a scan can have run and covered nothing.
+            from ..tasking import not_tested
+            stumped = [r for r in await not_tested(session, project.id)
+                       if not host.strip()
+                       or as_host(r["subject"]) == host.strip().lower()]
+            out["web_not_tested"] = stumped[:MAX_ROWS]
+            out["web_not_tested_total"] = len(stumped)
+        return out
 
     # ------------------------------------------------- parity with MCP
     #
@@ -2421,7 +2436,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Which port-scan techniques have run against which ports. "
              "syn < connect < version: a host swept with -sS has NOT been "
              "version-detected. Use for 'what have we actually scanned' "
-             "and before claiming a host is finished.",
+             "and before claiming a host is finished. `web_not_tested` "
+             "lists URLs where content or virtual-host discovery ran and "
+             "could not tell a real page from a missing one, and why: not "
+             "tested, not empty.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"},
                    "offset": _OFFSET}),
              scan_coverage,
@@ -2489,8 +2507,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "them — the reverse-lookup names the scope list bars, the "
              "forward addresses outside it, the vendor buckets a page bundle "
              "names. Each carries where it was seen and `barred` (true = an "
-             "explicit out-of-scope entry named it). Filter `kind` to "
-             "fqdn|ip|cloud.",
+             "explicit out-of-scope entry named it). A row with `moved_at` was "
+             "moved here on purpose, and `target_host` is the target it still "
+             "is, findings and log book included. Filter `kind` to fqdn|ip|cloud.",
              _obj({"kind": {"type": "string",
                             "description": "fqdn | ip | cloud"},
                    "limit": {"type": "integer"},
@@ -4430,7 +4449,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              cancel_ghost_tasks, writes=True,
              title="Cancel several Ghost tasks",
              summary="Stops many Ghost tasks, chosen by ID, type or Ghost."),
-        Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, "
+        Tool("retry_ghost_task", "Put a failed task, or one marked "
+             "`not tested`, back in the queue. For browser tasks, "
              "use Renew from Credentials or record again.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True,
@@ -4474,6 +4494,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Put many failed tasks back in the queue: name them in `ids`, "
              "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "
              "agent stopped'), or `all_failed`. At least one is required. "
+             "A `not tested` task restarts only when named in `ids`. "
              "Browser tasks are skipped; use Renew from Credentials or record again.",
              _obj({"ids": {"type": "array", "items": {"type": "integer"}},
                    "kind": {"type": "string"},
@@ -4863,7 +4884,9 @@ async def run(tool: Tool, args: dict,
                                 "egress_blocked": True,
                                 "destination": edecision.destination}))
     try:
-        out = await tool.fn(**(args or {}))
+        # Findings a model writes are held for validation (app/holding.py).
+        with holding.origin("agent"):
+            out = await tool.fn(**(args or {}))
     except TypeError as e:
         out = {"error": (f"bad arguments for {tool.name}; check the tool schema"
                          if tool.name in LOCAL_INTEL_TOOLS

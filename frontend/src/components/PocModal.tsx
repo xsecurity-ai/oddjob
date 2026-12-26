@@ -1,10 +1,10 @@
 /**
  * One proof: the script, an editor, and a Run button.
  *
- * The proof is a **nuclei template** by default, or a python or bash
- * script. A template is declarative and runs as is. A script can do
- * anything on the Ghost it runs on, so it runs only once a person has
- * approved its exact text here; any edit needs approving again.
+ * A proof is a bash or python script. It runs only while its text is
+ * approved: by a person here, or by the server's validator for its own
+ * credential-free scripts, which the Ghost cages. Any edit needs
+ * approving again. A nuclei template from before is shown, never run.
  * (app/pocscript.py, ghost/internal/tasks/pocscript.go)
  *
  * Editing and running are deliberately separate, and Run saves first
@@ -44,10 +44,11 @@ const STATE_COLOR: Record<string, string> = {
 const POLL_MS = 3000
 
 const LANG_LABEL: Record<PocLanguage, string> = {
-  nuclei: 'Nuclei template', python: 'Python script', bash: 'Bash script',
+  nuclei: 'Nuclei template (legacy)', python: 'Python script',
+  bash: 'Bash script',
 }
 const SCRIPT_HELP =
-  'Runs on a Ghost as nobody. Target in $POC_TARGET / $POC_URL; a stored ' +
+  'Runs on a Ghost in a sandbox. Target in $POC_URL / $POC_HOST / $POC_PORT; a stored ' +
   'credential, if used, in $POC_SECRET. Exit 0 = reproduced, 1 = not ' +
   'reproduced, anything else (or a crash) = could not test.'
 
@@ -60,7 +61,7 @@ export function PocModal({ project, pocId, title, onClose }: {
 }) {
   const qc = useQueryClient()
   const [draft, setDraft] = useState<string | null>(null)
-  const [lang, setLang] = useState<PocLanguage>('nuclei')
+  const [lang, setLang] = useState<PocLanguage>('bash')
   const [said, setSaid] = useState<string | null>(null)
   const [ran, setRan] = useState(false)
   const loaded = useRef<number | null>(null)
@@ -80,7 +81,7 @@ export function PocModal({ project, pocId, title, onClose }: {
     if (!poc.data || loaded.current === poc.data.id) return
     loaded.current = poc.data.id
     setDraft(poc.data.template ?? '')
-    setLang(poc.data.language ?? 'nuclei')
+    setLang(poc.data.language ?? 'bash')
   }, [poc.data])
 
   const save = useMutation({
@@ -94,7 +95,7 @@ export function PocModal({ project, pocId, title, onClose }: {
       // script un-confirms it.
       void qc.invalidateQueries({ queryKey: ['vulns'] })
       setDraft(d.template ?? '')
-      setLang(d.language ?? 'nuclei')
+      setLang(d.language ?? 'bash')
       loaded.current = d.id
     },
     onError: (e) => setSaid((e as Error).message),
@@ -142,12 +143,12 @@ export function PocModal({ project, pocId, title, onClose }: {
 
   const d: PocDetail | undefined = poc.data
   const dirty = d !== undefined && draft !== null
-    && (draft !== (d.template ?? '') || lang !== (d.language ?? 'nuclei'))
-  const script = lang !== 'nuclei'
+    && (draft !== (d.template ?? '') || lang !== (d.language ?? 'bash'))
+  const legacy = lang === 'nuclei'
   // A script runs only as approved, so it cannot be saved-and-run in
   // one click: the saved text has to be read and approved first.
-  const needsApproval = script && (dirty || !d?.approved)
-  const runnable = (draft ?? '').trim().length > 0 && !needsApproval
+  const needsApproval = !legacy && (dirty || !d?.approved)
+  const runnable = !legacy && (draft ?? '').trim().length > 0 && !needsApproval
 
   return (
     <Dialog open onClose={onClose} maxWidth="lg" fullWidth>
@@ -194,21 +195,23 @@ export function PocModal({ project, pocId, title, onClose }: {
                   sx={{ fontSize: 11, color: neon.muted, letterSpacing: '0.06em',
                         textTransform: 'uppercase' }}>
                   {(Object.keys(LANG_LABEL) as PocLanguage[]).map((k) => (
-                    <MenuItem key={k} value={k} sx={{ fontSize: 12 }}>
+                    <MenuItem key={k} value={k} disabled={k === 'nuclei'}
+                      sx={{ fontSize: 12 }}>
                       {LANG_LABEL[k]}
                     </MenuItem>
                   ))}
                 </Select>
-                {script && !dirty && d.approved && (
+                {!legacy && !dirty && d.approved && (
                   <Tooltip title={`Approved${d.approved_by ? ` by ${d.approved_by}` : ''}${
                     d.approved_at ? ` at ${d.approved_at.slice(0, 16).replace('T', ' ')} UTC` : ''}`}>
                     <Chip size="small" icon={<VerifiedUserIcon sx={{ fontSize: 12 }} />}
-                      label={`approved${d.approved_by ? ` · ${d.approved_by}` : ''}`} sx={{
+                      label={d.auto_approved ? 'auto-approved · sandboxed'
+                        : `approved${d.approved_by ? ` · ${d.approved_by}` : ''}`} sx={{
                         height: 18, fontSize: 9.5, color: neon.green,
                         border: `1px solid ${alpha(neon.green, 0.5)}` }} />
                   </Tooltip>
                 )}
-                {script && (dirty || !d.approved) && (
+                {needsApproval && (
                   <Chip size="small" label="not approved" sx={{
                     height: 16, fontSize: 9, color: neon.red,
                     border: `1px solid ${alpha(neon.red, 0.5)}` }} />
@@ -227,7 +230,15 @@ export function PocModal({ project, pocId, title, onClose }: {
                 </Alert>
               )}
 
-              {script && (
+              {legacy && (
+                <Alert severity="warning" variant="outlined" sx={{ fontSize: 11 }}>
+                  A legacy nuclei template. It is kept, and no longer run. Ask
+                  for a new proof from the finding, or choose bash or python and
+                  rewrite it.
+                </Alert>
+              )}
+
+              {!legacy && (
                 <Typography sx={{ fontSize: 10.5, color: neon.muted, lineHeight: 1.5 }}>
                   {SCRIPT_HELP}
                 </Typography>
@@ -347,7 +358,7 @@ export function PocModal({ project, pocId, title, onClose }: {
                           lineHeight: 1.5 }}>
           Runs on a Ghost, never from this server — traffic from here
           comes from the wrong address.
-          {script && ' A script runs only once a person has approved its exact text.'}
+          {!legacy && ' A script runs only once a person has approved its exact text.'}
         </Typography>
         <Button onClick={onClose} sx={{ color: neon.muted }}>Close</Button>
         <Button disabled={!dirty || save.isPending || draft === null}
@@ -355,7 +366,7 @@ export function PocModal({ project, pocId, title, onClose }: {
           sx={{ color: neon.cyan }}>
           {save.isPending ? 'Saving…' : 'Save'}
         </Button>
-        {script && !dirty && d && !d.approved && (
+        {!legacy && !dirty && d && !d.approved && (
           <Tooltip title="You have read this exact script and it is safe to run against the target from a Ghost.">
             <span>
               <Button variant="outlined" startIcon={<VerifiedUserIcon />}
@@ -367,8 +378,8 @@ export function PocModal({ project, pocId, title, onClose }: {
             </span>
           </Tooltip>
         )}
-        <Tooltip title={script && dirty ? 'Save, then approve the script before running it.'
-          : script && !d?.approved ? 'Approve the script before running it.' : ''}>
+        <Tooltip title={!legacy && dirty ? 'Save, then approve the script before running it.'
+          : !legacy && !d?.approved ? 'Approve the script before running it.' : ''}>
           <span>
             <Button variant="outlined" startIcon={<PlayArrowIcon />}
               disabled={!runnable || run.isPending}

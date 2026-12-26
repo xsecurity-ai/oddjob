@@ -579,7 +579,7 @@ async def create_poc(project: str, host: str, title: str,
                      status: str = "unconfirmed", path: str | None = None,
                      exit_code: int | None = None,
                      notes: str | None = None,
-                     language: str = "nuclei",
+                     language: str | None = None,
                      template: str | None = None,
                      vuln_id: int | None = None) -> Any:
     """Record a proof of concept against a host.
@@ -589,13 +589,15 @@ async def create_poc(project: str, host: str, title: str,
     `confirmed` would put that claim in a client's report without
     anyone making it.
 
-    `language` is nuclei (default), python or bash, and `template` is
-    the proof itself. A script is checked (python is compiled) and
-    stored UNAPPROVED: it does not run on a Ghost until a person
-    approves its exact text in the UI. There is no tool to approve one.
-    Scripts read the target from $POC_TARGET / $POC_URL and a stored
-    credential, if any, from $POC_SECRET; exit 0 = reproduced, 1 = not
-    reproduced, anything else = could not test.
+    `template` is the proof itself: a bash or python script (`language`,
+    or read from the shebang). nuclei templates are refused. It is checked
+    (python is compiled) and stored UNAPPROVED: it does not run on a Ghost
+    until a person approves its exact text in the UI, and there is no tool
+    to approve one. Scripts read the target from $POC_TARGET / $POC_URL /
+    $POC_HOST / $POC_PORT and a stored credential, if any, from
+    $POC_SECRET; exit 0 = reproduced, 1 = not reproduced (print a line
+    starting `DISPROVED:` only when positively disproved), anything else =
+    could not test.
 
     `vuln_id` links the proof to the finding it proves (an id from
     list_vulns). It must be a finding on the SAME host -- the server
@@ -627,7 +629,7 @@ async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
       `unlink=True` clears the link instead; passing both is refused.
     - `title`, `path`, `notes`, `target_url` are descriptive. An empty
       string clears `path`, `notes` or `target_url`.
-    - `template` (with optional `language`: nuclei, python, bash)
+    - `template` (with optional `language`: python, bash)
       REPLACES the script. That is checked like create_poc's, and if the
       text changed it CLEARS the verdict (status back to unconfirmed)
       and any script approval -- the last run proved the old script,
@@ -663,59 +665,59 @@ async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
         "exit_code", "verdict", "validated_at", "updated_at")}
 
 
-@tool(title="Run proof template",
-      summary="Records a Nuclei template as a proof and runs it from a Ghost.",
-      writes=True, agent_equivalent=None)
-async def run_poc_template(project: str, host: str, url: str,
-                           template_yaml: str, title: str) -> Any:
-    """Record a nuclei-template proof against a host and run it from a Ghost.
+@tool(title="Run proof of concept",
+      summary="Runs an approved proof script from a Ghost.",
+      writes=True, agent_equivalent="run_poc")
+async def run_poc(project: str, poc_id: int, url: str | None = None) -> Any:
+    """Run a recorded script proof on a Ghost.
 
-    Two server calls: the proof is created (POST /api/pocs -- the
-    template is checked there, and one that cannot run, or has no
-    matcher and so could only ever say "not reproduced", is refused
-    with the reason) and then queued (POST /api/pocs/{id}/run) against
-    `url`. `host` must already be a target of the project; `url` is
-    checked against the scope list before anything is queued and again
-    when a ghost picks it up. Needs a Ghost online on the project.
-
-    Nuclei only. A python or bash proof has to be approved by a person
-    in the UI before it runs, and there is no tool that approves one --
-    use create_poc to record it.
-
-    The proof is stored `unconfirmed`; a run that matches makes it
-    confirmed, which is the run's claim and not this tool's. Check the
-    target's log book (get_target.logbook or logbook_check) before
-    repeating an attempt; record the outcome with add_logbook_entry
-    afterwards (a run that reports back adds its own entry, but not why
-    it was tried). Returns `poc_id` and `task_id`; read the verdict with
-    poc_status. Example:
-
-        run_poc_template("ACME", "app.acme.example",
-                         "https://app.acme.example/",
-                         "id: acme-banner\ninfo: {name: banner, severity: info}\n"
-                         "http:\n  - method: GET\n    path: ['{{BaseURL}}/']\n"
-                         "    matchers: [{type: status, status: [200]}]\n",
-                         "Banner check")
+    Only a script whose current text is approved runs: a person approves
+    it in the UI (there is no tool that does), and any edit needs approval
+    again. A legacy nuclei template is never run. `url` defaults to the
+    proof's target and is checked against scope here and again when a
+    Ghost picks it up. Returns `task_id`; read the verdict with
+    poc_status. Call logbook_check first so a failed attempt is not repeated;
+    the run writes its own entry, so use add_logbook_entry only for what it
+    does not show. Example: run_poc("ACME", 87)
     """
-    made = await _req("POST", "/api/pocs", params={"project": project},
-                      json={"host": host, "title": title,
-                            "status": "unconfirmed", "language": "nuclei",
-                            "template": template_yaml})
-    if _failed(made):
-        return {**made, "stage": "create", "note": "nothing was recorded or run"}
-    pid = made.get("id")
-    ran = await _req("POST", f"/api/pocs/{int(pid)}/run",
-                     params={"project": project}, json={"url": url})
-    if _failed(ran):
-        # The proof exists; only the run was refused. Said so, so the
-        # caller neither re-creates it nor believes it ran.
-        return {**ran, "stage": "run", "poc_id": pid,
-                "note": f"proof {pid} was recorded but NOT run; fix the "
-                        f"cause and run it again from the UI, or call "
-                        f"poc_status to see it"}
-    return {"ok": True, "poc_id": pid, "task_id": ran.get("task_id"),
-            "target_url": ran.get("target_url"), "state": "queued",
-            "note": ran.get("note")}
+    return await _req("POST", f"/api/pocs/{int(poc_id)}/run",
+                      params={"project": project},
+                      json={"url": url} if url else {})
+
+
+@tool(title="Check validation",
+      summary="Shows findings awaiting proof and ones disproved.",
+      agent_equivalent=None)
+async def validation_status(project: str, state: str = "candidate",
+                            limit: int = 100) -> Any:
+    """What is being validated before publishing, and what was disproved.
+
+    A finding from a tool, a feed or a model is held until a proof has been
+    run for it; held findings are NOT in list_vulns. `state` picks which to
+    list: `candidate` (waiting or running) or `false_positive` (disproved,
+    so never filed, with the reason and evidence). The reply also carries
+    the counts and why the worker is waiting. Publishing over a verdict is
+    for a person in the UI only; there is no tool for it.
+    """
+    return await _req("GET", "/api/validation",
+                      params={"project": project, "state": state,
+                              "limit": limit})
+
+
+@tool(title="Triage untriaged findings",
+      summary="Queues AI triage for findings nobody has triaged.",
+      writes=True, agent_equivalent=None)
+async def triage_untriaged(project: str) -> Any:
+    """Queue AI triage for every published finding nobody has triaged.
+
+    New findings are queued by the project's `auto_triage` standing order;
+    this is the explicit action for the ones already there. A person's
+    verdict is never changed, and false_positive is only recorded with a
+    proof that disproved the finding. To record your own verdict use
+    triage_vulns.
+    """
+    return await _req("POST", "/api/validation/triage",
+                      params={"project": project})
 
 
 @tool(title="Check proof of concept", agent_equivalent="get_poc")
@@ -727,10 +729,7 @@ async def poc_status(project: str, poc_id: int) -> Any:
     not test, null = never run; `verdict` is the server's sentence about
     the last result. `last_run` is the newest Ghost task for it --
     `state` (queued ... done/failed), and once it reports, `matches`,
-    and `hits` (template-id, matched-at, matcher-name per match, first
-    20; `hits_truncated` says if there were more) and `why`. Nuclei's
-    extracted values are not carried back by the Ghost; the matched-at
-    URL is the evidence, and the exchange is in the web tables.
+    and `why`.
 
     Example: poc_status("ACME", 87)
     """
@@ -994,7 +993,8 @@ async def report_attach(report_id: int, expected_revision: int, filename: str,
                                      verify=_tls_verify()) as c:
             r = await c.post(f"/api/reports/{report_id}/files", data=form,
                              files=files,
-                             headers={"Authorization": f"Bearer {_key()}"})
+                             headers={"Authorization": f"Bearer {_key()}",
+                                      "X-Oddjob-Origin": "agent"})
     except httpx.TransportError as e:
         return {"error": f"cannot reach {_base()}: {type(e).__name__}",
                 "detail": str(e)[:400]}
@@ -1055,10 +1055,14 @@ MCP_ONLY: dict[str, str] = {
         "The full trace can contain application traffic and recorded credentials. "
         "It is available only to an authorized private MCP client; the in-product "
         "assistant can list recording metadata with `list_test_recordings`.",
-    "run_poc_template":
-        "Creates a proof AND sends it at the client in one call. The "
-        "in-product assistant does it in two, create_poc and run_poc, so a "
-        "person can see the template in between.",
+    "validation_status":
+        "The queue of findings awaiting validation and the disproved ones, "
+        "for the operator's client. The assistant's own findings are held "
+        "the same way and its tools say so when they are.",
+    "triage_untriaged":
+        "Sweeps a whole project's backlog through the model: an operator's "
+        "decision about spend. The assistant records its own verdicts with "
+        "triage_findings.",
     "replay_status":
         "The assistant reaches the same answer without it: its "
         "replay_request tells it to read the result back from the web "
@@ -1103,7 +1107,8 @@ async def _req(method: str, path: str, *, params: dict | None = None,
         async with httpx.AsyncClient(base_url=_base(), timeout=120,
                                      verify=_tls_verify()) as c:
             r = await c.request(method, path, params=clean or None, json=json,
-                                headers={"Authorization": f"Bearer {_key()}"})
+                                headers={"Authorization": f"Bearer {_key()}",
+                                      "X-Oddjob-Origin": "agent"})
     except httpx.TransportError as e:
         # Returned, not raised. An exception out of a tool handler took
         # the whole server process down with it, and the client saw only
@@ -2493,6 +2498,10 @@ async def scan_coverage(project: str | None = None,
     syn < connect < version: a host swept with -sS has NOT been
     version-detected, so "scanned" is not a flag. Use before claiming a
     host is finished.
+
+    `web_not_tested` lists URLs where content or virtual-host discovery ran
+    and could not tell a real page from a missing one, and why. Those are not
+    tested, not empty.
     """
     return await _req("GET", "/api/targets/unscanned",
                       params={"project": project, "technique": technique})
@@ -3372,7 +3381,8 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
     timezone, e.g. 2026-01-02T00:00:00Z, applied to `time_field`: created
     (default), started or finished; a task that never started or finished is
     outside a window on that time. `state` is awaiting | in progress |
-    cancelling | complete | failed | cancelled; `status` is the stored word;
+    cancelling | complete | not tested | failed | cancelled; `status` is the
+    stored word;
     `kind` is a task kind; `agent_id` is one ghost. `order` is desc or asc.
 
     Includes pooled tasks no ghost ever took. `notes` carries why a task
@@ -3916,7 +3926,8 @@ async def unpin_ghost_task(project: str, task_id: int) -> Any:
 async def retry_ghost_task(project: str, task_id: int) -> Any:
     """Put a FAILED Ghost task back in the queue.
 
-    Only a failed task can be restarted; anything else answers 409. Browser
+    Only a failed task, or one marked `not tested`, can be restarted; anything
+    else answers 409. Browser
     tasks also answer 409: use Renew from Credentials or record again. The
     task returns to the POOL even if it was addressed to one ghost, so
     routing picks again — which is usually what you want when the ghost
@@ -3938,7 +3949,8 @@ async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
     each last failed on), `error_contains` (case-insensitive, e.g. "the
     agent stopped" for everything lost to agent crashes), or `all_failed`
     for every failure on the engagement. Filters combine. At least one is
-    required. Only failed tasks move; a named task in any other state is
+    required. Only failed tasks move, plus a `not tested` one named in `ids`
+    (it would answer the same unless the site changed); any other state is
     listed under `skipped` with why. Browser tasks are skipped; use Renew
     from Credentials or record again. Each restarted task returns to the pool with its
     attempt and interruption counters reset. At most `limit` (<= 5000)
@@ -4223,7 +4235,8 @@ async def _proxy_listener() -> dict[str, Any]:
             # The route itself asks for no session, but the gatekeeper in
             # front of every /api path does, so the key goes along anyway.
             r = await c.get("/api/ghosts/proxy.pac",
-                            headers={"Authorization": f"Bearer {_key()}"})
+                            headers={"Authorization": f"Bearer {_key()}",
+                                      "X-Oddjob-Origin": "agent"})
     except httpx.HTTPError as e:
         return {"state": "unknown", "detail": f"could not ask: {e}"}
     text = r.text or ""
@@ -4646,13 +4659,18 @@ async def list_collateral(project: str, kind: str | None = None,
     `source` and `seen_near` say where it was seen. Filter `kind` to
     fqdn, ip or cloud. These are not targets; add_scope moves one in or
     out of scope (in-scope also spawns a target).
+
+    A row with `moved_at` was put here by a person or with
+    move_to_collateral. `target_host` is the target it still is, with its
+    findings and log book; move_from_collateral lists it again.
     """
     return _rows(await _req("GET", "/api/collateral",
                             params={"project": project, "kind": kind,
                                     "limit": limit}),
                  ("id", "kind", "value", "provider", "source", "source_label",
                   "reason", "barred", "seen_near", "page_url", "task_id",
-                  "has_evidence", "times_seen", "last_seen"), limit)
+                  "has_evidence", "times_seen", "last_seen", "moved_at", "moved_by",
+                  "moved_reason", "target_host", "vulns"), limit)
 
 
 @tool(title="Accept domain candidates",

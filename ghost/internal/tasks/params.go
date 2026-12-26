@@ -79,7 +79,7 @@ type pageShape struct {
 
 var titleTag = regexp.MustCompile(`(?is)<title[^>]*>(.{0,300}?)</title`)
 
-func shapeOf(a *answer, sent map[string]string) pageShape {
+func shapeOf(a *checkAnswer, sent map[string]string) pageShape {
 	body, loc := a.Body, a.Location
 	// Names and values we sent, in the forms a page echoes them in.
 	for k, v := range sent {
@@ -114,7 +114,7 @@ type baseline struct {
 	location, words, lines, title, cookies, reflects bool
 }
 
-func learn(shapes []pageShape) (baseline, bool) {
+func learnPage(shapes []pageShape) (baseline, bool) {
 	b := baseline{shape: shapes[0], location: true, words: true, lines: true, title: true, cookies: true}
 	for _, s := range shapes[1:] {
 		if s.status != b.shape.status || s.ctype != b.shape.ctype {
@@ -151,7 +151,7 @@ func (b baseline) differs(s pageShape) string {
 }
 
 // ask sends these names with a fresh value each.
-func askParams(ctx context.Context, p *prober, u *neturl.URL, names []string) (*answer, map[string]string, error) {
+func askParams(ctx context.Context, p *prober, u *neturl.URL, names []string) (*checkAnswer, map[string]string, error) {
 	sent := make(map[string]string, len(names))
 	for _, n := range names {
 		sent[n] = marker()
@@ -174,7 +174,7 @@ func findParams(ctx context.Context, p *prober, u *neturl.URL) checkResult {
 	// mistaken for one that knows the parameter.
 	var (
 		base    baseline
-		first   *answer
+		first   *checkAnswer
 		size    int
 		lastErr string
 	)
@@ -194,7 +194,7 @@ func findParams(ctx context.Context, p *prober, u *neturl.URL) checkResult {
 			}
 			shapes = append(shapes, shapeOf(a, sent))
 		}
-		b, ok := learn(shapes)
+		b, ok := learnPage(shapes)
 		if ok && (b.words || b.lines) {
 			base, size = b, try
 			base.reflects = reflects

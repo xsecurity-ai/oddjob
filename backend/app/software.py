@@ -34,7 +34,7 @@ from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import fingerprints
+from . import assetversions, fingerprints
 from .assetnames import is_asset_product
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
@@ -605,21 +605,49 @@ def _as_imported(d: Deployment, evidence: dict[str, Evidence]) -> bool:
         for i in d.evidence_ids if i in evidence)
 
 
-async def prune_false_products(session: AsyncSession, project_id: int) -> int:
-    """Remove what earlier imports took for products and are not. -> count.
+@dataclass(slots=True)
+class FalseProduct:
+    """What one dossier loses: deployments that name a file, not a product."""
+    id: int
+    revision: int
+    #: As stored, so that what is removed can be kept.
+    document: str
+    drop: list[Deployment]
+    evidence: list[Evidence]
+    #: The dossier without them, or None when nothing is left of it.
+    left: Dossier | None
+
+
+def _file_name_only(e: Evidence, name: str) -> bool:
+    """Whether a "Web asset N" observation is of a file and not of a product.
+
+    Judged on what the observation says itself, so it holds when the asset has
+    since been deleted, or its name cleared."""
+    if not e.source.startswith("Web asset ") or "\nVersion re" in e.detail:
+        return False                 # a banner or a person said what it is
+    claimed = e.claim.removeprefix(f"Reported {name}; version ").partition(
+        ". Not independently verified.")[0]
+    return not is_asset_product(name, None if claimed == "unknown" else claimed,
+                                e.applies_to)
+
+
+async def false_products(session: AsyncSession, project_id: int, *,
+                         every: bool = False):
+    """Yield a `FalseProduct` per dossier with something to remove. Reads only.
 
     Only deployments whose every piece of evidence is a rejected observation
-    and that nobody has worked on; a dossier left with nothing at all goes.
-    Revision-guarded, so a concurrent edit wins."""
+    and that nobody has worked on. `every` also reads the dossiers no stored
+    asset points at any more, which means parsing most of them."""
     bad: set[str] = set()
     listed: set[str] = set()
     names: set[str] = set()
     slicer = Slicer()
-    for aid, url, name, version in await session.execute(select(
+    for aid, url, name, version, source in await session.execute(select(
             WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
+            WebAsset.version_source,
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))):
         await slicer.tick()
-        if not is_asset_product(name, version, url):
+        if not assetversions.names_product(name, version, url, source):
             bad.add(f"Web asset {aid}")
             names.add(name_key(name))
     for sid, product in await session.execute(select(Service.id, Service.product).join(
@@ -633,13 +661,16 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
             # written since the split says so and is kept.
             listed.add(f"Service {sid}")
             names.update(name_key(n) for n in (product, *parts))
-    if not (bad or listed):
-        return 0
-    ids = [rid for rid, key in await session.execute(select(
+    if not (bad or listed or every):
+        return
+    ids = {rid for rid, key in await session.execute(select(
         KnownSoftware.id, KnownSoftware.name_key).where(
-        KnownSoftware.project_id == project_id)) if key in names]
-    removed = 0
-    for rid in ids:
+        KnownSoftware.project_id == project_id)) if key in names}
+    if every:
+        ids.update((await session.execute(select(KnownSoftware.id).where(
+            KnownSoftware.project_id == project_id,
+            KnownSoftware.document.contains('"Web asset ')))).scalars())
+    for rid in sorted(ids):
         await slicer.tick()
         row = (await session.execute(select(KnownSoftware.revision, KnownSoftware.document)
                                      .where(KnownSoftware.id == rid))).first()
@@ -647,7 +678,8 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
             continue
         doc = await parse_dossier(row.document)
         junk = {e.id for e in doc.evidence if _pristine(e, doc.name) and (
-            e.source in bad or (e.source in listed and not e.detail.startswith(_SPLIT)))}
+            e.source in bad or (every and _file_name_only(e, doc.name))
+            or (e.source in listed and not e.detail.startswith(_SPLIT)))}
         by_id = {e.id: e for e in doc.evidence}
         drop = [d for d in doc.deployments
                 if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
@@ -658,19 +690,40 @@ async def prune_false_products(session: AsyncSession, project_id: int) -> int:
         doc.deployments = [d for d in doc.deployments if d.id not in gone]
         kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
                 for i in x.evidence_ids}
+        lost = [e for e in doc.evidence if e.id not in kept and e.id in junk]
         doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
-        mine = (KnownSoftware.id == rid, KnownSoftware.revision == row.revision)
-        if not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
-                or doc.summary or doc.vendor or doc.components or doc.research_question
-                or doc.references or doc.completion_criteria or doc.sample):
-            done = await session.execute(delete(KnownSoftware).where(*mine))
-        else:
-            _doc, document = await revalidate(doc)
-            done = await session.execute(update(KnownSoftware).where(*mine).values(
-                document=document, revision=row.revision + 1, updated_at=utcnow())
-                .execution_options(synchronize_session=False))
-        if done.rowcount == 1:
-            removed += len(drop)
+        empty = not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
+                     or doc.summary or doc.vendor or doc.components or doc.research_question
+                     or doc.references or doc.completion_criteria or doc.sample)
+        yield FalseProduct(rid, row.revision, row.document, drop, lost,
+                           None if empty else doc)
+
+
+async def remove_false_product(session: AsyncSession, f: FalseProduct) -> bool:
+    """Write one. Revision-guarded, so a concurrent edit wins; the caller
+    commits. -> whether it was written."""
+    mine = (KnownSoftware.id == f.id, KnownSoftware.revision == f.revision)
+    if f.left is None:
+        done = await session.execute(delete(KnownSoftware).where(*mine))
+    else:
+        _doc, document = await revalidate(f.left)
+        done = await session.execute(update(KnownSoftware).where(*mine).values(
+            document=document, revision=f.revision + 1, updated_at=utcnow())
+            .execution_options(synchronize_session=False))
+    return done.rowcount == 1
+
+
+async def prune_false_products(session: AsyncSession, project_id: int) -> int:
+    """Remove what earlier imports took for products and are not. -> count.
+
+    What goes is kept in `software_cleanups`, like a cleanup somebody asked
+    for (app/softwareclean.py)."""
+    from .softwareclean import keep
+    removed, run = 0, uuid4().hex
+    async for f in false_products(session, project_id):
+        if await remove_false_product(session, f):
+            keep(session, project_id, run, "Oddjob", f)
+            removed += len(f.drop)
         await session.commit()
     return removed
 
@@ -761,15 +814,22 @@ async def asset_observations(session: AsyncSession, project_id: int):
     slicer = Slicer()
     rows = await session.execute(select(
         WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version, WebAsset.updated_at,
+        WebAsset.version_source, WebAsset.version_evidence,
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
-    for aid, url, name, version, observed in rows:
+    for aid, url, name, version, observed, source, evidence in rows:
         await slicer.tick()
         # A bundler's hash, a video ID or a number is not a product (#13);
         # older rows and older ghosts still carry such names.
-        if is_asset_product(name, version, url):
+        if assetversions.names_product(name, version, url, source):
             host, port = url_host_port(url)
+            # Said only where there is something to say: the text is part of
+            # an observation's id, and a new one is a new observation.
+            basis = {"header": "\nVersion read from the file's own header.",
+                     "person": f"\nVersion recorded by hand: {_clip(evidence, 2000)}",
+                     }.get(source or "", "")
             yield Observation(name, url, version, f"Web asset {aid}", observed, (
                 f"Library inferred from asset: {name}\nReported version: {version or 'unknown'}"
+                f"{basis}"
                 "\nA library reference does not establish ownership of its hosting server."),
                 kind="asset", host=host, port=port)
 
@@ -853,6 +913,9 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
         # New observations may contradict a human assessment. Keep the claim
         # intact and add evidence for review instead of silently replacing it.
         deployment.evidence_ids.append(eid)
+        # Filling in a version nobody had is not replacing a claim.
+        if version and deployment.version == "Unknown" and _untouched(deployment):
+            deployment.version = version
     return True
 
 
@@ -1221,6 +1284,9 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     changed since. Either way the result is the same merge.
     -> {"created", "updated", "observations"}
     """
+    # First, so that no version known to be the site's own is imported (#53).
+    if any((await assetversions.settle(session, project_id)).values()):
+        await session.commit()
     # Ids and revisions only. The documents are read one at a time, when an
     # observation first names the product: once the web pass is incremental
     # most refreshes touch no product at all, and reading every dossier's

@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .models import Poc, Vuln
 
 #: What each exit code means in retest terms.
@@ -50,7 +51,8 @@ async def apply_result(session: AsyncSession, poc_id: int,
     An unreadable verdict is recorded as "could not test", which is
     the honest reading of it.
     """
-    original_poc = await session.get(Poc, poc_id)
+    original_poc = await session.get(Poc, poc_id,
+                                     execution_options=holding.SEE)
     if original_poc is None:
         return None
 
@@ -72,6 +74,11 @@ async def apply_result(session: AsyncSession, poc_id: int,
         template=original_poc.template,
         target_url=original_poc.target_url,
         needs_secret=original_poc.needs_secret,
+        language=original_poc.language,
+        approved_sha256=original_poc.approved_sha256,
+        approved_by_id=original_poc.approved_by_id,
+        approved_at=original_poc.approved_at,
+        auto_approved=original_poc.auto_approved,
         exit_code=code,
         validated_at=datetime.now(UTC),
         retest_of_id=original_poc.id,

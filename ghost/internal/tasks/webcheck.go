@@ -205,20 +205,20 @@ type prober struct {
 	refused int
 }
 
-// answer is one response, bounded.
-type answer struct {
+// checkAnswer is one response, bounded.
+type checkAnswer struct {
 	Status   int
 	Header   http.Header
 	Body     string
 	Location string
 }
 
-func (a *answer) contentType() string {
+func (a *checkAnswer) contentType() string {
 	return strings.ToLower(strings.TrimSpace(
 		strings.SplitN(a.Header.Get("Content-Type"), ";", 2)[0]))
 }
 
-func (a *answer) html() bool {
+func (a *checkAnswer) html() bool {
 	ct := a.contentType()
 	return ct == "text/html" || ct == "application/xhtml+xml" ||
 		(ct == "" && strings.Contains(strings.ToLower(trunc(a.Body, 2048)), "<html"))
@@ -295,7 +295,7 @@ func newProber(cl *http.Client, args map[string]any, u *neturl.URL,
 // do sends one request. A refusal (WAF page, or 429/503 that does not go
 // away) is an error, never an answer about the application.
 func (p *prober) do(ctx context.Context, method, rawURL, body string,
-	hdr map[string]string) (*answer, error) {
+	hdr map[string]string) (*checkAnswer, error) {
 	for attempt := 0; ; attempt++ {
 		a, err := p.once(ctx, method, rawURL, body, hdr)
 		if err != nil {
@@ -327,7 +327,7 @@ func (p *prober) do(ctx context.Context, method, rawURL, body string,
 }
 
 func (p *prober) once(ctx context.Context, method, rawURL, body string,
-	hdr map[string]string) (*answer, error) {
+	hdr map[string]string) (*checkAnswer, error) {
 	if p.badCert != "" {
 		if p.secret {
 			return nil, errCert
@@ -368,7 +368,7 @@ func (p *prober) once(ctx context.Context, method, rawURL, body string,
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, checkBodyLimit))
-	return &answer{Status: resp.StatusCode, Header: resp.Header,
+	return &checkAnswer{Status: resp.StatusCode, Header: resp.Header,
 		Body: string(b), Location: resp.Header.Get("Location")}, nil
 }
 
@@ -381,7 +381,7 @@ func (p *prober) sendable() http.Header {
 	return p.headers
 }
 
-func (p *prober) get(ctx context.Context, u string) (*answer, error) {
+func (p *prober) get(ctx context.Context, u string) (*checkAnswer, error) {
 	return p.do(ctx, http.MethodGet, u, "", nil)
 }
 
@@ -482,7 +482,7 @@ func runWebCheck(ctx context.Context, args map[string]any, kind string,
 
 // alike reports whether two answers are the same page. `slack` is how much
 // the page's length moves between two identical requests.
-func alike(a, b *answer, slack int) bool {
+func alike(a, b *checkAnswer, slack int) bool {
 	if a.Status != b.Status || a.contentType() != b.contentType() {
 		return false
 	}

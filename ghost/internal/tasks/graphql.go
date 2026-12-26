@@ -58,14 +58,14 @@ type gqlClient struct {
 	get bool
 }
 
-func (c gqlClient) raw(ctx context.Context, body string) (*answer, error) {
+func (c gqlClient) raw(ctx context.Context, body string) (*checkAnswer, error) {
 	return c.p.do(ctx, http.MethodPost, c.url, body,
 		map[string]string{"Content-Type": "application/json", "Accept": "application/json"})
 }
 
 func (c gqlClient) ask(ctx context.Context, query string) (*gqlReply, error) {
 	var (
-		a   *answer
+		a   *checkAnswer
 		err error
 	)
 	if c.get {
