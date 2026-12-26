@@ -8,14 +8,16 @@ here.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import json
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, targetshare
+from ..agent import missionctx
 from ..agent import sessions as core
 from ..db import get_session
 from ..events import broker
@@ -23,12 +25,14 @@ from ..models import (
     AgentMission,
     AgentTask,
     Approval,
+    LlmCall,
     Project,
     Target,
     User,
     Vuln,
 )
 from ..security import (
+    effective_role,
     get_current_user,
     require_project,
     visible_project_ids,
@@ -45,6 +49,7 @@ class AgenticSessionOut(BaseModel):
     thread: int
     target: str | None = None
     status: str
+    #: Why it is where it is, in words; for one in line, its place.
     reason: str | None = None
     report: str | None = None
     #: Not finished.
@@ -57,10 +62,45 @@ class AgenticSessionOut(BaseModel):
     ghost_tasks: int = 0
     turns_used: int
     max_turns: int
+    #: What counts against `max_tokens`: input read fresh, output, and a
+    #: tenth of the input the provider served from its cache.
     tokens_used: int
     max_tokens: int
+    #: Everything sent and answered, and how much of it was cached. Cached is
+    #: 0 when the provider does not say.
+    tokens_total: int = 0
+    tokens_cached: int = 0
     created_at: datetime
     finished_at: datetime | None = None
+    #: For one in line: its place, how many are in line on the project, how
+    #: many hold a place to run, and how many may.
+    queue_position: int | None = None
+    queue_length: int | None = None
+    running_now: int | None = None
+    running_limit: int | None = None
+    #: When it got its place; None while it waits for one.
+    started_at: datetime | None = None
+    #: When its last finished turn began, and when the next is due.
+    last_turn_at: datetime | None = None
+    next_turn_at: datetime | None = None
+    #: A turn is being taken now.
+    in_turn: bool = False
+    blocked_since: datetime | None = None
+    #: Failures since its last good turn, and the newest one there ever was.
+    errors: int = 0
+    last_error: str | None = None
+    last_error_at: datetime | None = None
+    #: It ended with so little done that its host does not count as tested.
+    incomplete: bool = False
+    #: The session this one tries again, and the next one on the same host.
+    retry_of: int | None = None
+    next_session: int | None = None
+
+
+class StateOut(BaseModel):
+    at: datetime
+    status: str
+    reason: str | None = None
 
 
 class DecisionOut(BaseModel):
@@ -76,6 +116,22 @@ class DecisionOut(BaseModel):
 class AgenticSessionDetail(AgenticSessionOut):
     #: Every approval of this session, and who or what decided each.
     decisions: list[DecisionOut] = []
+    #: Every state it has been in, oldest first.
+    journal: list[StateOut] = []
+
+
+def _reason(m: AgentMission, place: int | None, waiting: int, running: int,
+            in_turn: bool, busy: bool) -> str | None:
+    if place is not None:
+        return (f"queued: {place} of {waiting}, {running} running "
+                f"(at most {core.MAX_RUNNING} at once on a project)")
+    if m.status != "running" or m.reason:
+        return m.reason
+    if in_turn:
+        return f"taking turn {m.turns_used} now"
+    # One worker takes everybody's turns, one at a time.
+    return ("its next turn is due, after the one another session is taking"
+            if busy else "its next turn is due")
 
 
 async def _out(session: AsyncSession,
@@ -105,12 +161,34 @@ async def _out(session: AsyncSession,
         select(AgentTask.mission_id, func.count(AgentTask.id))
         .where(AgentTask.mission_id.in_(ids))
         .group_by(AgentTask.mission_id))).all())
+    place, in_line, running = await core.in_line(
+        session, {m.project_id for m in rows})
+    spent = {r.session_id: r for r in (await session.execute(
+        select(LlmCall.session_id, func.sum(LlmCall.total_tokens).label("total"),
+               func.sum(LlmCall.cache_read_tokens).label("cached"))
+        .where(LlmCall.session_id.in_(threads)).group_by(LlmCall.session_id))).all()}
+    later: dict[int, list[int]] = {}
+    for tid, mission_id in (await session.execute(
+            select(AgentMission.target_id, AgentMission.id)
+            .where(AgentMission.kind == "session",
+                   AgentMission.project_id.in_({m.project_id for m in rows}),
+                   AgentMission.target_id.in_({m.target_id for m in rows if m.target_id}))
+            .order_by(AgentMission.id))).all():
+        later.setdefault(tid, []).append(mission_id)
+    now = datetime.now(UTC)
+    taking = set((await session.execute(select(AgentMission.id).where(
+        AgentMission.lease_until > now, AgentMission.in_turn.is_(True)))).scalars())
     out = []
     for m in rows:
+        used = spent.get(m.session_id)
+        queued = m.id in place
         start = starts.get(m.session_id)
         out.append(AgenticSessionOut(
             id=m.id, project_code=codes[m.project_id], thread=m.session_id,
-            target=hosts.get(m.target_id), status=m.status, reason=m.reason,
+            target=hosts.get(m.target_id), status=m.status,
+            reason=_reason(m, place.get(m.id), in_line.get(m.project_id, 0),
+                           running.get(m.project_id, 0), m.id in taking,
+                           bool(taking)),
             report=m.report, open=m.status in core.OPEN,
             start_decided_by=start.decided_by if start else None,
             start_decided_by_user=(who.get(start.decided_by_user_id)
@@ -119,8 +197,39 @@ async def _out(session: AsyncSession,
             findings=findings.get(m.id, 0), ghost_tasks=tasks.get(m.id, 0),
             turns_used=m.turns_used, max_turns=m.max_turns,
             tokens_used=m.tokens_used, max_tokens=m.max_tokens,
-            created_at=m.created_at, finished_at=m.finished_at))
+            tokens_total=used.total if used else 0,
+            tokens_cached=used.cached if used else 0,
+            created_at=m.created_at, finished_at=m.finished_at,
+            queue_position=place.get(m.id),
+            queue_length=in_line.get(m.project_id) if queued else None,
+            running_now=running.get(m.project_id, 0) if queued else None,
+            running_limit=core.MAX_RUNNING if queued else None,
+            started_at=m.started_at, last_turn_at=m.last_turn_at,
+            next_turn_at=(m.next_run_at if m.status in missionctx.ACTIVE else None),
+            in_turn=m.id in taking, blocked_since=m.blocked_since,
+            errors=m.errors, last_error=m.last_error, last_error_at=m.last_error_at,
+            incomplete=core.incomplete(m.status, m.reason, m.turns_used,
+                                       m.max_turns, findings.get(m.id, 0)),
+            retry_of=m.retry_of_id,
+            next_session=next((i for i in later.get(m.target_id, ())
+                               if i > m.id), None)))
     return out
+
+
+async def _project_of(session_id: int, request: Request,
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)) -> Project:
+    """The project named, or the session's own when none is: a link from the
+    all-projects page has only the id. Hidden and missing answer the same."""
+    if request.query_params.get("project"):
+        return await require_project("readonly")(request, user, session)
+    pr = (await session.execute(
+        select(Project).join(AgentMission, AgentMission.project_id == Project.id)
+        .where(AgentMission.id == session_id,
+               AgentMission.kind == "session"))).scalars().first()
+    if pr is None or await effective_role(session, user, pr.id) is None:
+        raise HTTPException(404, f"no session {session_id} that you can see")
+    return pr
 
 
 @router.get("", response_model=list[AgenticSessionOut])
@@ -198,8 +307,9 @@ async def start(body: StartIn,
 
 @router.get("/{session_id}", response_model=AgenticSessionDetail)
 async def get_one(session_id: int,
-                  pr: Project = Depends(require_project("readonly")),
+                  pr: Project = Depends(_project_of),
                   session: AsyncSession = Depends(get_session)):
+    """One session. `project` may be left out."""
     m = await _one(session, pr, session_id)
     rows = (await session.execute(
         select(Approval).where(Approval.session_id == m.session_id)
@@ -213,7 +323,8 @@ async def get_one(session_id: int,
             id=a.id, tool_name=a.tool_name, subject=a.subject, status=a.status,
             decided_by=a.decided_by,
             decided_by_user=who.get(a.decided_by_user_id),
-            decided_at=a.decided_at) for a in rows])
+            decided_at=a.decided_at) for a in rows],
+        journal=[StateOut(**e) for e in json.loads(m.journal or "[]")])
 
 
 @router.post("/{session_id}/stop", response_model=AgenticSessionOut)

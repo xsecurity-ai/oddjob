@@ -8,7 +8,7 @@ import { MISSION_COLOR, NewMissionDialog } from '../components/NewMissionDialog'
 import { api, type AgentTurn, type Mission } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
-import { push } from '../lib/route'
+import { push, useRouteId } from '../lib/route'
 import { neon } from '../theme'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -36,7 +36,7 @@ function Status({ status }: { status: Mission['status'] }) {
  *  of it. A mission is the only kind of agent task there is. */
 export function TasksView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useRouteId('aitask')
   const [creating, setCreating] = useState(false)
   const missions = useQuery({
     queryKey: ['agent-missions', project, 'all'],
@@ -70,7 +70,7 @@ export function TasksView({ project }: { project: string | null }) {
     { field: 'owner', headerName: 'Started by', width: 120 },
     { field: 'created_at', headerName: 'Started', width: 170,
       renderCell: ({ row: m }) => when(m.created_at) },
-  ], [])
+  ], [setOpen])
 
   if (!project) {
     return <Box sx={{ flex: 1 }}><Alert severity="info">Choose a project to see its tasks.</Alert></Box>

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -39,13 +40,22 @@ from ..models import (
     WebAddress,
 )
 from ..security import effective_role
-from . import gate, historyscrub, missionctx, missionscrub, sessions, writeback
-from .accounting import llm_call_from_reply, usage_totals
+from . import (
+    gate,
+    historyscrub,
+    missionctx,
+    missionscrub,
+    sessions,
+    turnbudget,
+    writeback,
+)
+from .accounting import llm_call_from_reply, usage_breakdown, usage_totals
 from .budget import fit as budget_fit
 from .llmcontent import add_call
-from .providers import anthropic_chat, openai_chat
+from .providers import Reply, anthropic_chat, explain, openai_chat
 from .taskbudget import Budget as TaskBudget
 from .tools import Tool, build, run
+from .untrusted import clip
 
 log = logging.getLogger("oddjob.missions")
 
@@ -76,6 +86,24 @@ READ_TOOLS = frozenset({
     "software_exposure", "software_guide", "list_known_software",
     "get_software_intel", "web_research", "target_dossier",
 })
+
+#: What still runs on a mission's last turn: writing down what it learned.
+RECORDING = frozenset({
+    "record_fact", "add_note", "add_finding", "add_logbook_entry",
+    "add_exploration_step", "add_waf_observation", "read_facts",
+    "mission_complete",
+})
+LAST_TURN = """
+
+THIS IS YOUR LAST TURN: {why}. Nothing further will be sent to a target; only
+these tools still run: {tools}. Record what is not yet recorded (findings you
+can already show, facts, what you tried and how it came out), then call
+`mission_complete` with a report: what was tested, what was found, and what is
+left untested."""
+#: How close to its deadline a long mission takes that turn.
+WRAP_UP_TIME = timedelta(minutes=10)
+
+CUT = "cut: what the call returned was longer"
 
 LEASE = timedelta(minutes=2)
 HEARTBEAT = 30
@@ -141,6 +169,29 @@ async def outstanding_many(session, mission_ids: list[int]) -> dict[int, int]:
 
 async def outstanding(session, mission_id: int) -> int:
     return (await outstanding_many(session, [mission_id])).get(mission_id, 0)
+
+
+def failed(m: AgentMission, why: str) -> None:
+    """Record an error where it outlasts the reason of the moment."""
+    m.errors += 1
+    m.last_error, m.last_error_at = why, _now()
+    if m.status in missionctx.ACTIVE:       # else it says why it was stopped
+        m.reason = f"{why}; trying again"
+
+
+def last_turn(m: AgentMission) -> str | None:
+    """Why the next turn should be spent recording, or None. Not for a
+    mission too short to have both a turn of work and one of recording."""
+    if not m.turns_used:
+        return None
+    if m.max_turns >= 3 and m.turns_used == m.max_turns - 1:
+        return "the turn budget is used up"
+    if m.max_tokens - m.tokens_used <= turnbudget.reserve(m.max_tokens):
+        return "the token budget is used up"
+    if (m.deadline - _now() <= WRAP_UP_TIME
+            and m.deadline - m.created_at > 3 * WRAP_UP_TIME):
+        return "the time budget is used up"
+    return None
 
 
 async def _news(session, m: AgentMission) -> str:
@@ -228,7 +279,6 @@ async def _turn(mission_id: int, token: str) -> None:
         _today,
         released_secrets,
         shareable,
-        thread_messages,
     )
 
     async with SessionLocal() as s:
@@ -260,6 +310,9 @@ async def _turn(mission_id: int, token: str) -> None:
         elif m.tokens_used >= m.max_tokens:
             over = ("exhausted", "the token budget ran out")
         if over:
+            if over[0] == "exhausted":
+                over = (over[0], f"{over[1]} after {m.turns_used} of "
+                                 f"{m.max_turns} turns")
             finish(m, *over)
             await _ended(s, m)
             await cancel_queued(s, m.id)
@@ -270,7 +323,9 @@ async def _turn(mission_id: int, token: str) -> None:
             m.next_run_at = _now() + RECHECK
             await s.commit()
             return
-        if n := await outstanding(s, m.id):
+        last = last_turn(m)
+        n = await outstanding(s, m.id)
+        if n and not (last and "time" in last):
             m.status, m.reason = "waiting", f"waiting for {n} Ghost task(s)"
             m.next_run_at = _now() + RECHECK
             await s.commit()
@@ -294,6 +349,12 @@ async def _turn(mission_id: int, token: str) -> None:
                 await s.commit()
                 return
             steps = verdict.step_ceiling
+        left = m.max_tokens - m.tokens_used
+        if last:
+            steps = min(steps, turnbudget.WRAP_UP_STEPS)
+        else:
+            left -= turnbudget.reserve(m.max_tokens)
+        share = min(left, turnbudget.TURN_TOKENS)
 
         allow = _agent_writes(bool(cfg.get("agent.allow_writes", False)), pr, role)
         secrets = await missionscrub.stored(s, pr.id)
@@ -318,9 +379,16 @@ async def _turn(mission_id: int, token: str) -> None:
             s, " ".join(x or "" for x in named), [pr.id], supplied), secrets)
         prompt += (f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}; "
                    f"{max(0, m.max_tokens - m.tokens_used)} tokens left.)")
+        if last:
+            prompt += LAST_TURN.format(why=last, tools=", ".join(sorted(RECORDING)))
+            if n:
+                prompt += f"\n{n} Ghost task(s) have not finished; say so in the report."
         await s.refresh(sess, ["turns"])
-        messages = thread_messages(t.content for t in sess.turns)
-        messages.append({"role": "user", "content": prompt})
+        messages = turnbudget.history((t.role, t.content) for t in sess.turns)
+        # What the thread keeps of this turn's question (`prompt`) leaves out
+        # the hosts' records: they are read again every turn, and in the system
+        # prompt a changed one would undo the cache of everything after it.
+        messages.append({"role": "user", "content": prompt + records})
 
         m.status, m.reason = "running", None
         m.in_turn = True
@@ -348,8 +416,7 @@ async def _turn(mission_id: int, token: str) -> None:
             from ..routers.agent import _focus
             focus = await _focus(ts, await ts.get(Target, target_id))
             turn = missionctx.Turn(mission_id, token, thread, focus.names)
-            reads = (READ_TOOLS - sessions.NOT_READ) | sessions.EXTRA_READ
-            writes = WRITE_TOOLS | sessions.EXTRA_WRITE
+            reads, writes = sessions.READ, sessions.WRITE
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
@@ -367,7 +434,7 @@ async def _turn(mission_id: int, token: str) -> None:
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
             writes=WRITES_ON if allow else WRITES_OFF) + (
                 sessions.SESSION_ON.format(host=focus.host) if focus is not None
-                else MISSION_ON) + records
+                else MISSION_ON)
 
         async def _reload():
             await ts.refresh(user)
@@ -382,18 +449,25 @@ async def _turn(mission_id: int, token: str) -> None:
                     halted = await missionctx.halted(s, turn)
             if halted:
                 return json.dumps({"error": f"Not run: {halted}. End your turn."})
+            if last and tool.name not in RECORDING:
+                # Refused rather than left out: other tools would change what
+                # the provider has cached.
+                return json.dumps({"error": "Not run: this is the last turn. Record "
+                                            "what you have and call mission_complete."})
             if "confirm" in (args or {}):
                 args = {**args, "confirm": False}
             calls += tool.name != "mission_complete"
             try:
                 return await run(tool, args,
-                                 scrub=lambda body: missionscrub.scrub(body, secrets))
+                                 scrub=lambda body: missionscrub.scrub(body, secrets),
+                                 limit=turnbudget.RESULT_CHARS)
             finally:
                 await release(ts, reload=_reload)
 
         await release(ts, reload=_reload)
         reply = None
         error = ""
+        failures: list[tuple] = []
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=False)
@@ -406,25 +480,35 @@ async def _turn(mission_id: int, token: str) -> None:
                 project_id=project_id, session_id=thread, hold=sessions.holds,
                 auto=_auto, sticky_denials=True)
             # What was approved while it waited is run now, as it was asked.
-            async with SessionLocal() as s:
-                approved = await sessions.take_approved(s, thread)
+            approved = []
+            if not last:
+                async with SessionLocal() as s:
+                    approved = await sessions.take_approved(s, thread)
             by_name = {t.name: t for t in tools}
             ran = []
             with gate.active(gate_ctx), missionctx.active(turn):
                 for approval_id, name, args in approved:
                     if name in by_name:
-                        ran.append(f"Approved call {approval_id} ({name}) was "
-                                   "run. It returned:\n"
-                                   + (await runner(by_name[name], args))[:8000])
+                        ran.append((f"Approved call {approval_id} ({name}) was "
+                                    "run. It returned:\n",
+                                    await runner(by_name[name], args)))
             if ran:
-                prompt += "\n\n" + "\n\n".join(ran)
-                messages[-1] = {"role": "user", "content": prompt}
+                def told(limit: int) -> str:
+                    return "\n\n".join(
+                        [prompt, *(head + clip(r, limit, CUT) for head, r in ran)])
+
+                messages[-1] = {"role": "user", "content": told(8000) + records}
+                prompt = told(turnbudget.OLD_CHARS)
         messages, _shed = budget_fit(
             messages, int(cfg.get("agent.context_tokens") or 0), system,
             recall_tool="read_facts")
+        ends = time.monotonic() + turnbudget.TURN_SECONDS
         for provider, ptoken, model, _src, base_url, _cfg in chain:
+            asked = _now()
+            pacer = turnbudget.Pacer(share, ends - time.monotonic())
             try:
-                with gate.active(gate_ctx), missionctx.active(turn):
+                with (gate.active(gate_ctx), missionctx.active(turn),
+                      turnbudget.active(pacer)):
                     if provider == "anthropic":
                         reply = await anthropic_chat(ptoken, model, system,
                                                      messages, tools, runner, steps)
@@ -434,11 +518,11 @@ async def _turn(mission_id: int, token: str) -> None:
                                                   base_url=base_url)
                 break
             except Exception as e:                          # noqa: BLE001
-                # The type only: a provider error can quote what was sent.
-                error = type(e).__name__
-                log.warning("mission %s: model request failed: %s",
-                            mission_id, error)
-                if calls:
+                # Never its text: a provider error can quote what was sent.
+                error = explain(e, pacer.request_seconds)
+                failures.append((provider, model, asked, _now(), pacer))
+                log.warning("mission %s: %s", mission_id, error)
+                if calls or pacer.late:
                     break      # another model would repeat what ran
 
     async with SessionLocal() as s:
@@ -448,13 +532,27 @@ async def _turn(mission_id: int, token: str) -> None:
         live = m.status in missionctx.ACTIVE
         # Kept on the hosts themselves, so a later turn's end can find them.
         await writeback.mission_touched(s, m, sorted(touched))
+        # A request that failed is in the call log too, with what the ones
+        # before it cost. Otherwise an unanswered model leaves only a gap.
+        for f_provider, f_model, f_from, f_to, pacer in failures:
+            call = llm_call_from_reply(
+                Reply(text="", usage=pacer.usage, turns=pacer.turns,
+                      stop_reason="error"),
+                provider=f_provider, model=f_model, project_id=project_id,
+                session_id=thread, user_id=owner_id, started_at=f_from,
+                finished_at=f_to, kind="mission")
+            call.__dict__.pop("_reply", None)       # there is no text to keep
+            await add_call(s, call)
+            m.tokens_used += turnbudget.charged(usage_breakdown(pacer.usage))
         if reply is None:
-            m.errors += 1
+            failed(m, error)
+            if not calls and not any(p.turns for *_, p in failures):
+                m.turns_used -= 1       # it never took place
+                m.in_turn = False
             if live:
-                m.reason = f"model request failed ({error})"
                 m.next_run_at = _now() + timedelta(seconds=ERROR_SLEEP * m.errors)
                 if m.errors >= MAX_ERRORS:
-                    finish(m, "failed", m.reason)
+                    finish(m, "failed", f"{error}, {m.errors} times in a row")
                     await cancel_queued(s, m.id)
             else:
                 await cancel_queued(s, m.id)
@@ -484,13 +582,22 @@ async def _turn(mission_id: int, token: str) -> None:
             text=text, steps=json.dumps(stored)))
         sess.last_at = _now()
 
-        m.tokens_used += call.total_tokens
+        m.tokens_used += turnbudget.charged(usage_breakdown(reply.usage))
         m.errors, m.in_turn, m.last_turn_at = 0, False, started
         waiting_on_person = (m.kind == "session"
                              and await missionctx.held(s, thread))
         if not live:
             await cancel_queued(s, m.id)      # stopped while the turn ran
             await _ended(s, m)
+        elif last:
+            said = "" if reply.stop_reason in ("turn_budget", "max_steps") else text
+            m.report = historyscrub.mask(
+                done.get("report") or said, released_secrets(reply), WITHHELD) or None
+            finish(m, "exhausted", f"{last}: it took {m.turns_used} of "
+                                   f"{m.max_turns} turns, the last to record "
+                                   "what it had learned")
+            await _ended(s, m)
+            await cancel_queued(s, m.id)
         elif "report" in done and not waiting_on_person:
             m.report = historyscrub.mask(done["report"], released_secrets(reply),
                                          WITHHELD)
@@ -556,13 +663,14 @@ async def run_one() -> bool:
     beat = asyncio.create_task(_heartbeat(mission_id, token))
     try:
         await _turn(mission_id, token)
-    except Exception:
+    except Exception as e:
         # Put it off rather than spin on it; `in_turn` records a cut turn.
         log.exception("mission %s: turn failed", mission_id)
         async with SessionLocal() as s:
             m = await _locked(s, mission_id, token)
             if m is not None and m.status in missionctx.ACTIVE:
-                m.errors += 1
+                # Said on the row: the log is not where anybody looks first.
+                failed(m, f"the turn failed inside Oddjob ({type(e).__name__})")
                 m.next_run_at = _now() + timedelta(seconds=ERROR_SLEEP * m.errors)
                 if m.errors >= MAX_ERRORS:
                     finish(m, "failed", "the mission kept failing; see the server log")
@@ -593,8 +701,12 @@ class Worker:
         log.info("mission worker started")
         while True:
             try:
-                async with SessionLocal() as s:
-                    await sessions.sweep(s)
+                try:
+                    async with SessionLocal() as s:
+                        await sessions.sweep(s)
+                except Exception:
+                    # Starting sessions must not stop the ones that run.
+                    log.exception("starting sessions failed")
                 await asyncio.sleep(1 if await run_one() else IDLE_SLEEP)
             except asyncio.CancelledError:
                 raise

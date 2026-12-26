@@ -233,6 +233,8 @@ or in bulk.
   engagement, deny rules or budgets, and a host shared with another project
   still asks.
 * One session per host for each port scan, two running at a time per project.
+  One that ended before it did much is tried once more, and those stopped by
+  switching agentic testing off start again when it is switched on.
 * A Ghost with two or more slots always keeps one that scans may not fill, for
   AI work. A one-slot Ghost cannot: AI work goes first when the slot frees.
 

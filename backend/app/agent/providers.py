@@ -26,6 +26,8 @@ from typing import Any
 
 import httpx
 
+from . import turnbudget
+
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 OAUTH_BETA = "oauth-2025-04-20"
@@ -37,7 +39,27 @@ TIMEOUT = 120.0
 
 
 class AgentError(RuntimeError):
-    pass
+    #: The HTTP status, when the provider answered with an error. Safe to
+    #: show; the message may quote what was sent.
+    status: int | None = None
+
+
+def _refused(who: str, r: httpx.Response) -> AgentError:
+    e = AgentError(_http_error(who, r))
+    e.status = r.status_code
+    return e
+
+
+def explain(e: Exception, seconds: float) -> str:
+    """What went wrong with a model request, without quoting any of it."""
+    if isinstance(e, AgentError) and e.status:
+        return f"the model server answered HTTP {e.status}"
+    cause = e.__cause__ if isinstance(e, AgentError) and e.__cause__ else e
+    if isinstance(cause, httpx.ConnectError | httpx.ConnectTimeout):
+        return "could not connect to the model server"
+    if isinstance(cause, httpx.TimeoutException):
+        return f"the model server did not answer within {int(seconds)} s"
+    return f"the model request failed ({type(cause).__name__})"
 
 
 def anthropic_auth(token: str) -> tuple[dict[str, str], str]:
@@ -129,6 +151,25 @@ def _anthropic_system(system: str):
              "cache_control": {"type": "ephemeral"}}]
 
 
+def _anchored(messages: list) -> list:
+    """`messages` with a cache breakpoint on the last block, in a copy.
+
+    The one on the system prompt covers what never changes. This one covers
+    the conversation so far, which the next step of the loop sends again.
+    """
+    if not messages:
+        return messages
+    last = messages[-1]
+    c = last.get("content")
+    blocks = [{"type": "text", "text": c}] if isinstance(c, str) and c else c
+    if (not isinstance(blocks, list) or not blocks
+            or not isinstance(blocks[-1], dict)
+            or blocks[-1].get("type") not in ("text", "tool_result")):
+        return messages
+    blocks = [*blocks[:-1], {**blocks[-1], "cache_control": {"type": "ephemeral"}}]
+    return [*messages[:-1], {**last, "content": blocks}]
+
+
 async def anthropic_chat(token: str, model: str, system: str,
                          messages: list, tools, runner, max_steps: int,
                          max_tokens: int = 4096) -> Reply:
@@ -140,20 +181,30 @@ async def anthropic_chat(token: str, model: str, system: str,
     usage: dict[str, Any] = {}
     turns = 0
     convo = list(messages)
+    pacer = turnbudget.current()
 
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+    async with httpx.AsyncClient(
+            timeout=pacer.request_seconds if pacer else TIMEOUT) as client:
         for _ in range(max_steps + 1):
+            if pacer and turns and (why := pacer.stop()):
+                return Reply(text=why, steps=steps, stop_reason="turn_budget",
+                             usage=usage, turns=turns, history=convo,
+                             system=system, sent=len(messages))
             body = {"model": model, "max_tokens": max_tokens,
-                    "system": sys_field, "messages": convo}
+                    "system": sys_field,
+                    "messages": pacer.view(convo) if pacer else convo}
             if spec:
                 body["tools"] = spec
+                body["messages"] = _anchored(body["messages"])
             r = await client.post(ANTHROPIC_URL, headers=headers, json=body)
             if r.status_code != 200:
-                raise AgentError(_http_error("Anthropic", r))
+                raise _refused("Anthropic", r)
             data = r.json()
             turns += 1
             for k, v in (data.get("usage") or {}).items():
                 usage[k] = usage.get(k, 0) + v if isinstance(v, int) else v
+            if pacer:
+                pacer.answered(data.get("usage") or {})
 
             blocks = data.get("content") or []
             convo.append({"role": "assistant", "content": blocks})
@@ -219,11 +270,19 @@ async def openai_chat(token: str, model: str, system: str,
     usage: dict[str, Any] = {}
     turns = 0
     convo = [{"role": "system", "content": system}] + list(messages)
+    pacer = turnbudget.current()
+    timeout = LOCAL_TIMEOUT if local else TIMEOUT
 
-    async with httpx.AsyncClient(timeout=LOCAL_TIMEOUT if local else TIMEOUT) as client:
+    async with httpx.AsyncClient(
+            timeout=pacer.request_seconds if pacer else timeout) as client:
         for _ in range(max_steps + 1):
-            body: dict[str, Any] = {"model": model, "messages": convo,
-                                    "max_tokens": max_tokens}
+            if pacer and turns and (why := pacer.stop()):
+                return Reply(text=why, steps=steps, stop_reason="turn_budget",
+                             usage=usage, turns=turns, history=convo[1:],
+                             system=system, sent=len(messages))
+            body: dict[str, Any] = {
+                "model": model, "max_tokens": max_tokens,
+                "messages": pacer.view(convo) if pacer else convo}
             if spec:
                 body["tools"] = spec
             try:
@@ -237,13 +296,19 @@ async def openai_chat(token: str, model: str, system: str,
                         f"'localhost' means localhost to it.") from e
                 raise
             if r.status_code != 200:
-                raise AgentError(_http_error("the local server" if local
-                                             else "OpenAI", r))
+                raise _refused("the local server" if local else "OpenAI", r)
             data = r.json()
             turns += 1
-            for k, v in (data.get("usage") or {}).items():
+            spent = dict(data.get("usage") or {})
+            # Cached input is reported nested, by servers that report it.
+            details = spent.get("prompt_tokens_details")
+            if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
+                spent["cached_tokens"] = details["cached_tokens"]
+            for k, v in spent.items():
                 if isinstance(v, int):
                     usage[k] = usage.get(k, 0) + v
+            if pacer:
+                pacer.answered(spent)
 
             choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message") or {}

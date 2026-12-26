@@ -1163,8 +1163,14 @@ output (what the model said and did in this one).
   retention*), swept at startup and daily. 0 records none. The usage row
   and its counts stay.
 
-Calls made before this was added, or whose provider request failed (which
-writes no usage row), have no text.
+Calls made before this was added have no text. A task's or session's request
+that the provider did not answer has a row with `stop_reason` `error`, the time
+it took and what the calls before it used, and no text; in the chat a failed
+request writes no row.
+
+**Cached input.** `prompt_tokens` is input the provider read fresh and
+`cache_read_tokens` what it served from its cache, for every provider. A server
+that does not report `prompt_tokens_details.cached_tokens` shows 0 cached.
 
 **Not served over MCP.** A prompt is a whole transcript of untrusted target
 data; handing it to an outside model's context gains nothing the engagement
@@ -1188,7 +1194,7 @@ by default and neither set by `kitchen_sink`:
 | Route | Role | |
 |---|---|---|
 | `GET /api/agentic-sessions?project=` | readonly | Sessions on one project, or all you can see. |
-| `GET /api/agentic-sessions/{id}?project=` | readonly | One session with every approval and who decided it. |
+| `GET /api/agentic-sessions/{id}?project=` | readonly | One session with every approval and who decided it, and `journal`, every state it has been in. `project` may be left out. |
 | `POST /api/agentic-sessions?project=` `{"host": ...}` | user | Ask for a session on a host whose scans have finished. It waits for approval like any other. |
 | `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
 | `GET /api/agentic-sessions/waiting?project=` | readonly | Everything waiting for a person, to read. |
@@ -1202,6 +1208,41 @@ by default and neither set by `kitchen_sink`:
 or to switch auto-approval on**: an MCP client is a model, and a model must not
 approve what a model does. `set_agentic_testing` switches auto-approval off
 whenever it is used.
+
+**Budgets.** A session has 20 turns, 240 minutes and 3,000,000 tokens: the
+turns times the 150,000 one turn may use (`backend/app/agent/turnbudget.py`).
+What counts is input read fresh, output, and a tenth of cached input;
+`tokens_total` and `tokens_cached` give the rest. To keep a turn small, a tool
+result is cut to 16,000 characters, older ones to 500 (saying so), and earlier
+turns to what was asked and answered; the page still shows results as the agent
+first read them. The last turn, or the one after which a budget would run out,
+only records: findings, facts, log book entries and the report.
+
+**What counts as tested.** One session per host and port scan. One that used
+under half its turns and found nothing (`incomplete`) does not count when it:
+
+* ran out of a budget or kept failing: tried once more (`retry_of`), after
+  hosts that have had no session;
+* was stopped because agentic testing was switched off, the engagement was
+  not active, or its host was out of scope: replaced when that is over, with
+  no new scan needed, also for sessions stopped before this existed.
+
+A session a person stopped, or whose start was denied, is not replaced until
+the host is port-scanned again or somebody starts one.
+
+**The line.** Two sessions run at a time on a project. With auto-approval the
+standing order keeps at most 10 started or in line and opens the next as one
+ends. Without it, up to 50 wait for approval, so that they can be decided
+together. `reason` gives the place: "queued: 3 of 8, 2 running".
+
+**When one seems stuck**, read `last_error`, `last_error_at`, `last_turn_at`,
+`next_turn_at`, `blocked_since`, `in_turn` and `journal`. One model request may
+take 5 minutes and one turn asks nothing more after 15, because one worker
+takes every session's and task's turns.
+
+**Links.** `/projects/CODE/sessions?agenticSession=ID` and
+`/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`
+a task.
 
 **Ghost slots.** A Ghost allowed two or more tasks always keeps one that
 scans may not fill, for AI work. A one-slot Ghost reserves nothing.

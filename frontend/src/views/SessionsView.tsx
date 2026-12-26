@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Alert, Box, Button, Chip, Link, Stack, Typography } from '@mui/material'
 import BackIcon from '@mui/icons-material/ArrowBack'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
-import { api, type AgenticSession } from '../lib/api'
+import { api, ApiError, type AgenticSession } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
-import { push } from '../lib/route'
+import { push, useRouteId } from '../lib/route'
 import { neon } from '../theme'
 
 const COLOR: Record<string, string> = {
@@ -30,9 +30,25 @@ function approvedBy(s: AgenticSession): string {
   return s.start_decided_by ?? ''
 }
 
+/** What became of the host of a session that ended before it did much. */
+function outcome(s: AgenticSession): string {
+  if (!s.incomplete) return ''
+  if (s.next_session) return `Not counted as tested; session ${s.next_session} followed it.`
+  if (s.retry_of && s.status !== 'stopped') {
+    return 'Not counted as tested. This was the second try, so there is no other until a new '
+      + 'port scan or until somebody starts one.'
+  }
+  return s.status === 'stopped'
+    ? 'Not counted as tested; a new session opens once agentic testing can run here again.'
+    : 'Not counted as tested; the standing order tries it once more.'
+}
+
+const why = (s: AgenticSession) => [s.reason, outcome(s)].filter(Boolean).join('. ')
+  .replace('..', '.')
+
 /** Agentic testing sessions: the agent working one host through a Ghost. */
 export function SessionsView({ project }: { project: string | null }) {
-  const [open, setOpen] = useState<{ project: string; id: number } | null>(null)
+  const [open, setOpen] = useRouteId('agenticSession')
   const sessions = useQuery({
     queryKey: ['agentic-sessions', project],
     queryFn: () => api.agenticSessions(project),
@@ -46,11 +62,16 @@ export function SessionsView({ project }: { project: string | null }) {
     { field: 'target', headerName: 'Target', width: 220,
       renderCell: ({ row: s }) => (
         <Link component="button" underline="hover" sx={{ color: 'inherit', font: 'inherit' }}
-          onClick={() => setOpen({ project: s.project_code, id: s.id })}>
+          onClick={() => setOpen(s.id)}>
           {s.target ?? '(removed)'}
         </Link>
       ) },
-    { field: 'reason', headerName: 'Why it is where it is', flex: 1, minWidth: 240 },
+    { field: 'reason', headerName: 'Why it is where it is', flex: 1, minWidth: 240,
+      renderCell: ({ row: s }) => (
+        <Box component="span" title={why(s)} sx={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {why(s)}
+        </Box>
+      ) },
     { field: 'start_decided_by', headerName: 'Approved by', width: 170,
       renderCell: ({ row: s }) => approvedBy(s) },
     { field: 'approvals_waiting', headerName: 'Waiting', width: 90, type: 'number' },
@@ -59,17 +80,17 @@ export function SessionsView({ project }: { project: string | null }) {
       renderCell: ({ row: s }) => `${s.turns_used}/${s.max_turns}` },
     { field: 'created_at', headerName: 'Opened', width: 170,
       renderCell: ({ row: s }) => when(s.created_at) },
-  ], [])
+  ], [setOpen])
 
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0,
                display: 'flex', flexDirection: 'column' }}>
-      {open
-        ? <Detail key={open.id} project={open.project} id={open.id} onBack={() => setOpen(null)} />
+      {open !== null
+        ? <Detail key={open} named={project} id={open} onBack={() => setOpen(null)} />
         : <DataTable rows={rows} columns={columns as ColumnDef[]} tableId="agentic-sessions"
             loading={sessions.isLoading} error={sessions.error}
             initialSort={{ field: 'created_at', sort: 'desc' }}
-            onRowClick={(s: AgenticSession) => setOpen({ project: s.project_code, id: s.id })}
+            onRowClick={(s: AgenticSession) => setOpen(s.id)}
             note={rows.length ? undefined
               : 'No sessions yet. The agentic testing standing order opens one for each '
                 + 'target whose scans have finished.'} />}
@@ -77,15 +98,18 @@ export function SessionsView({ project }: { project: string | null }) {
   )
 }
 
-function Detail({ project, id, onBack }: { project: string; id: number; onBack: () => void }) {
+/** `named` is the project in the URL. On the all-projects page there is none,
+ *  and the session says which one it is on. */
+function Detail({ named, id, onBack }: { named: string | null; id: number; onBack: () => void }) {
   const qc = useQueryClient()
   const { canWrite } = useAuth()
   const detail = useQuery({
-    queryKey: ['agentic-sessions', project, id],
-    queryFn: () => api.agenticSession(project, id),
+    queryKey: ['agentic-sessions', named, id],
+    queryFn: () => api.agenticSession(named, id),
     refetchInterval: (q) => (q.state.data?.open ? 5000 : 30000),
   })
   const s = detail.data
+  const project = named ?? s?.project_code ?? ''
   const thread = useQuery({
     queryKey: ['agent-session', project, s?.thread, 'agentic', s?.turns_used],
     queryFn: () => api.agentSession(project, s?.thread),
@@ -100,7 +124,8 @@ function Detail({ project, id, onBack }: { project: string; id: number; onBack: 
       void qc.invalidateQueries({ queryKey: ['approvals'] })
     },
   })
-  const failed = detail.error ?? stop.error ?? thread.error
+  const missing = detail.error instanceof ApiError && detail.error.status === 404
+  const failed = missing ? null : detail.error ?? stop.error ?? thread.error
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', px: 0.5 }}>
@@ -108,7 +133,7 @@ function Detail({ project, id, onBack }: { project: string; id: number; onBack: 
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Button size="small" startIcon={<BackIcon />} onClick={onBack}>All sessions</Button>
           {s && <Status status={s.status} />}
-          <Typography sx={{ fontSize: 12, color: neon.muted, flex: 1 }}>{s?.reason}</Typography>
+          <Typography sx={{ fontSize: 12, color: neon.muted, flex: 1 }}>{s && why(s)}</Typography>
           {s && s.approvals_waiting > 0 && (
             <Button size="small" variant="outlined" color="warning"
               onClick={() => push({ view: 'approvals', project: null })}>
@@ -120,6 +145,11 @@ function Detail({ project, id, onBack }: { project: string; id: number; onBack: 
               onClick={() => stop.mutate()}>Stop</Button>
           )}
         </Stack>
+        {missing && (
+          <Alert severity="warning">
+            There is no session {id}{named ? ` on ${named}` : ''}, or you may not see it.
+          </Alert>
+        )}
         {failed && <Alert severity="error">{failed.message}</Alert>}
         {s && <>
           <Typography variant="subtitle1">
@@ -133,8 +163,27 @@ function Detail({ project, id, onBack }: { project: string; id: number; onBack: 
           <Typography sx={{ fontSize: 12, color: neon.muted }}>
             {s.turns_used}/{s.max_turns} turns · {s.tokens_used.toLocaleString()} of{' '}
             {s.max_tokens.toLocaleString()} tokens · {s.ghost_tasks} Ghost tasks · {s.findings} findings
-            {' · '}opened {when(s.created_at)}{s.finished_at ? ` · finished ${when(s.finished_at)}` : ''}
+            {s.retry_of ? ` · second try, after session ${s.retry_of}` : ''}
           </Typography>
+          <Typography sx={{ fontSize: 12, color: neon.muted }}>
+            Opened {when(s.created_at)}
+            {s.started_at ? ` · got its place ${when(s.started_at)}` : ''}
+            {s.last_turn_at ? ` · last finished turn began ${when(s.last_turn_at)}` : ' · no turn finished'}
+            {s.blocked_since ? ` · blocked since ${when(s.blocked_since)}` : ''}
+            {s.finished_at ? ` · ended ${when(s.finished_at)}` : ''}
+          </Typography>
+          <Typography sx={{ fontSize: 12, color: neon.muted }}>
+            Tokens count input read fresh, output, and a tenth of cached input.{' '}
+            {s.tokens_total.toLocaleString()} went through in all,{' '}
+            {s.tokens_cached ? `${s.tokens_cached.toLocaleString()} of them cached`
+              : 'none reported as cached'}.
+          </Typography>
+          {s.last_error && (
+            <Alert severity={s.errors ? 'error' : 'info'}>
+              Last error, {when(s.last_error_at)}: {s.last_error}
+              {s.errors ? ` (${s.errors} in a row)` : ' (turns have worked since)'}
+            </Alert>
+          )}
           {s.report && <Box>
             <Typography variant="subtitle2">Report</Typography>
             <Typography sx={LINE}>{s.report}</Typography>
@@ -150,6 +199,16 @@ function Detail({ project, id, onBack }: { project: string; id: number; onBack: 
               </Typography>
             ))}
           </Box>
+          {s.journal.length > 0 && <Box component="details">
+            <Box component="summary" sx={{ cursor: 'pointer', fontSize: 14 }}>
+              What it was doing, and when ({s.journal.length})
+            </Box>
+            {s.journal.map((j, i) => (
+              <Typography key={i} sx={{ ...LINE, fontSize: 12 }}>
+                {when(j.at)} — {j.status}{j.reason ? `: ${j.reason}` : ''}
+              </Typography>
+            ))}
+          </Box>}
           <Box>
             <Typography variant="subtitle2" sx={{ mb: 0.5 }}>Activity, newest first</Typography>
             {!thread.data?.turns.length && (
