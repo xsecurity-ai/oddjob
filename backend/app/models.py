@@ -2910,10 +2910,37 @@ class LlmCall(Base, TimestampMixin):
     stop_reason: Mapped[str | None] = mapped_column(String(32))
     #: Wall-clock milliseconds the whole call took.
     duration_ms: Mapped[int | None] = mapped_column(Integer)
+
+    #: What was said, in its own table so nothing that reads this row's
+    #: columns (the call log, its totals) can carry it. Never loaded here.
+    content: Mapped[LlmCallContent | None] = relationship(
+        uselist=False, lazy="raise", passive_deletes=True)
     #: When the request was sent. `created_at` is when the row landed,
     #: which is a hair later; the pair reads as request-then-record.
     started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True))
+
+
+class LlmCallContent(Base, TimestampMixin):
+    """The masked input and output of one model call.
+
+    Written only by app/agent/llmcontent.py and deleted by the retention
+    sweep, so the usage row outlives it.
+    """
+    __tablename__ = "llm_call_contents"
+    __table_args__ = (Index("ix_llm_call_contents_created_at", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    llm_call_id: Mapped[int] = mapped_column(
+        ForeignKey("llm_calls.id", ondelete="CASCADE"), unique=True)
+    system: Mapped[str | None] = mapped_column(Text)
+    #: JSON lists of {role, type, name, text}.
+    input: Mapped[str | None] = mapped_column(Text)
+    output: Mapped[str | None] = mapped_column(Text)
+    truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False)
+    #: Why there is no text, when the call was made but none could be kept.
+    withheld: Mapped[str | None] = mapped_column(Text)
 
 
 class LlmProfile(Base, TimestampMixin):

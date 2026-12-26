@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agent.accounting import llm_call_from_reply, usage_totals
+from ..agent.llmcontent import add_call
 from ..agent.taskbudget import Budget
 from ..db import get_session
 from ..models import (
@@ -66,7 +67,7 @@ MAX_TARGETS = 100
 async def _record_usage(session: AsyncSession, reply, **call) -> None:
     """Committed at once: the tokens are spent even if the reply is refused or unsaved."""
     for attempt in (call, {**call, "user_id": None}):
-        session.add(llm_call_from_reply(reply, **attempt))
+        await add_call(session, llm_call_from_reply(reply, **attempt))
         try:
             await session.commit()
             return

@@ -96,6 +96,10 @@ class Reply:
     #: The provider-shaped message list, handed back so the next request
     #: continues the same conversation without the UI having to model it.
     history: list = field(default_factory=list)
+    #: The system prompt, and how many of `history` were sent rather than
+    #: produced: together, the input of this reply (app/agent/llmcontent.py).
+    system: str = ""
+    sent: int | None = None
 
 
 # --------------------------------------------------------------- anthropic
@@ -161,7 +165,8 @@ async def anthropic_chat(token: str, model: str, system: str,
             if not calls or data.get("stop_reason") != "tool_use":
                 return Reply(text=text, steps=steps,
                              stop_reason=data.get("stop_reason") or "end_turn",
-                             usage=usage, turns=turns, history=convo)
+                             usage=usage, turns=turns, history=convo,
+                             system=system, sent=len(messages))
 
             results = []
             for c in calls:
@@ -179,7 +184,8 @@ async def anthropic_chat(token: str, model: str, system: str,
     # The cap exists so a confused model cannot spend an afternoon in a
     # loop; hitting it is reported rather than hidden.
     return Reply(text=_capped(max_steps), steps=steps, stop_reason="max_steps",
-                 usage=usage, turns=turns, history=convo)
+                 usage=usage, turns=turns, history=convo,
+                 system=system, sent=len(messages))
 
 
 # ----------------------------------------------------------------- openai
@@ -259,7 +265,8 @@ async def openai_chat(token: str, model: str, system: str,
                         f"try a model that does (qwen3, llama3.1, mistral-nemo).")
                 return Reply(text=text, steps=steps,
                              stop_reason=choice.get("finish_reason") or "stop",
-                             usage=usage, turns=turns, history=convo[1:])
+                             usage=usage, turns=turns, history=convo[1:],
+                             system=system, sent=len(messages))
 
             for c in calls:
                 fn = (c.get("function") or {})
@@ -278,7 +285,8 @@ async def openai_chat(token: str, model: str, system: str,
                               "content": out})
 
     return Reply(text=_capped(max_steps), steps=steps, stop_reason="max_steps",
-                 usage=usage, turns=turns, history=convo[1:])
+                 usage=usage, turns=turns, history=convo[1:],
+                 system=system, sent=len(messages))
 
 
 def _capped(n: int) -> str:

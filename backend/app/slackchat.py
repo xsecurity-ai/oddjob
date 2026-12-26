@@ -1057,8 +1057,9 @@ async def model_chat(session, project, system: str, tools, *, user=None):
         # own short-lived session -- the spend is a project's either way.
         try:
             from .agent.accounting import llm_call_from_reply
+            from .agent.llmcontent import add_call
             async with SessionLocal() as acct:
-                acct.add(llm_call_from_reply(
+                await add_call(acct, llm_call_from_reply(
                     r, provider=provider, model=model,
                     project_id=(project.id if project else None),
                     kind="slack", started_at=started,

@@ -45,6 +45,7 @@ from ..models import (
 )
 from ..targetshare import in_project, projects_of
 from . import untrusted
+from .llmcontent import add_call
 
 log = logging.getLogger("oddjob.cvss")
 
@@ -337,7 +338,7 @@ async def _one() -> str:
 
     vector = read_vector(raw)
     async with SessionLocal() as session:
-        session.add(call)    # spend is spend whether or not it is kept
+        await add_call(session, call)    # spend is spend whether or not it is kept
         vuln = await _still_wanted(session, job.vuln_id)
         if vuln is None:
             await session.commit()

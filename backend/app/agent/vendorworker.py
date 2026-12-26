@@ -21,6 +21,7 @@ from .. import dossiercache
 from ..db import SessionLocal
 from ..events import broker
 from ..models import KnownSoftware, Project, utcnow
+from .llmcontent import add_call
 
 log = logging.getLogger("oddjob.vendors")
 
@@ -124,7 +125,7 @@ async def _store(job: _Job, vendors: dict[str, str], call) -> int:
 
     done = 0
     async with SessionLocal() as session:
-        session.add(call)
+        await add_call(session, call)
         for rid, name in job.names.items():
             if name not in vendors:
                 continue

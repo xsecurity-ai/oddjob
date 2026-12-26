@@ -57,6 +57,7 @@ from ..models import (
 )
 from ..targetshare import in_project
 from . import writeback
+from .llmcontent import add_call
 from .pocbuild import SECRET_VAR, SYSTEM, Rejected, check
 
 log = logging.getLogger("oddjob.pocworker")
@@ -480,7 +481,7 @@ async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
     b = await _with_model(session, project, b)
     await session.commit()
     raw, call = await _ask(b)
-    session.add(call)
+    await add_call(session, call)
     return await _store(session, b, check(raw, carries_secret=b.auth))
 
 
@@ -532,7 +533,7 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
 
     async with SessionLocal() as session:
         # Spend is spend whether or not the answer is kept.
-        session.add(call)
+        await add_call(session, call)
         # The call was long. In that time an operator may have asked for
         # this proof by hand, or the finding may have gone. A second
         # proof for one finding is a second check fired at the client

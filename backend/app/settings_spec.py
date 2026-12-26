@@ -306,6 +306,14 @@ SPEC = [
      "help": "Per-task CPU/RAM samples. Set a window to prune older ones; "
              "0 (the default) keeps them for ever."},
 
+    {"key": "llm_call_contents.retain_days", "group": "Site",
+     "label": "Model prompt and reply retention (days)", "type": "number",
+     "default": 30,
+     "help": "What each model call was sent and answered, with credentials "
+             "masked, for Agent, Usage. Older text is deleted at startup and "
+             "once a day; the usage row and its token counts stay. 0 records "
+             "none and deletes what is there at the next sweep."},
+
     # ------------------------------------------------------------ identity
     {"key": "auth.allow_self_registration", "group": "Identity",
      "label": "Allow self-registration", "type": "bool", "default": False,

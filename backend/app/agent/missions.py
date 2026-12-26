@@ -37,6 +37,7 @@ from ..security import effective_role
 from . import gate, missionctx, missionscrub, writeback
 from .accounting import llm_call_from_reply, usage_totals
 from .budget import fit as budget_fit
+from .llmcontent import add_call
 from .providers import anthropic_chat, openai_chat
 from .taskbudget import Budget as TaskBudget
 from .tools import Tool, build, run
@@ -415,7 +416,7 @@ async def _turn(mission_id: int, token: str) -> None:
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
             finished_at=_now(), kind="mission")
-        s.add(call)
+        await add_call(s, call)
         seq = (await s.execute(
             select(func.coalesce(func.max(AgentTurn.seq), -1))
             .where(AgentTurn.session_id == thread))).scalar_one() + 1

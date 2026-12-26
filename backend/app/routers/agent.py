@@ -51,10 +51,20 @@ from ..agent import AgentError, Focus, build, gate, missionctx, run, token_kind
 from ..agent.accounting import llm_call_from_reply, usage_totals
 from ..agent.budget import fit as budget_fit
 from ..agent.inteltools import LOCAL_INTEL_TOOLS
+from ..agent.llmcontent import add_call
 from ..agent.providers import anthropic_chat, openai_chat
 from ..agent.taskbudget import Budget as TaskBudget
 from ..db import get_session, release
-from ..models import AgentMission, AgentSession, AgentTurn, LlmCall, Project, Target, User
+from ..models import (
+    AgentMission,
+    AgentSession,
+    AgentTurn,
+    LlmCall,
+    LlmCallContent,
+    Project,
+    Target,
+    User,
+)
 from ..security import (
     effective_role,
     get_current_user,
@@ -1345,7 +1355,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
     # same transaction as the turns below when there is a thread, so a
     # stored answer and its cost commit together; on its own in the
     # all-engagements mode, which has no thread to carry it.
-    session.add(llm_call_from_reply(
+    await add_call(session, llm_call_from_reply(
         reply, provider=provider, model=model,
         project_id=(pr.id if pr else None),
         session_id=(sess.id if sess else None),
@@ -1466,6 +1476,51 @@ async def usage_summary(project: str = Query(...),
     by_kind = [{"kind": k, "calls": int(n), "total_tokens": int(t)}
                for k, n, t in (await session.execute(q)).all()]
     return {"total": total, "by_kind": by_kind}
+
+
+class UsagePart(BaseModel):
+    role: str
+    #: text | thinking | tool_call | tool_result | note
+    type: str
+    name: str | None = None
+    text: str = ""
+
+
+class UsageContent(BaseModel):
+    id: int
+    #: False for a call made before recording, one whose text has passed
+    #: retention, or one made while recording was off.
+    recorded: bool
+    withheld: str | None = None
+    truncated: bool = False
+    system: str = ""
+    input: list[UsagePart] = []
+    output: list[UsagePart] = []
+
+
+@router.get("/usage/{call_id}", response_model=UsageContent)
+async def usage_content(call_id: int, project: str = Query(...),
+                        pr: Project = Depends(require_project("user")),
+                        session: AsyncSession = Depends(get_session)):
+    """What one of this project's model calls was sent and answered.
+
+    `user` on the project, not `readonly`: prompts carry the engagement's
+    evidence as the agent read it. A call of another project, or of the
+    all-engagements chat, is a 404.
+    """
+    found = (await session.execute(
+        select(LlmCall.id, LlmCallContent)
+        .outerjoin(LlmCallContent, LlmCallContent.llm_call_id == LlmCall.id)
+        .where(LlmCall.id == call_id, LlmCall.project_id == pr.id))).first()
+    if found is None:
+        raise HTTPException(404, f"no call {call_id} on {pr.code}")
+    c = found[1]
+    if c is None:
+        return UsageContent(id=call_id, recorded=False)
+    return UsageContent(
+        id=call_id, recorded=c.withheld is None, withheld=c.withheld,
+        truncated=c.truncated, system=c.system or "",
+        input=json.loads(c.input or "[]"), output=json.loads(c.output or "[]"))
 
 
 # ------------------------------------------------- automatic remediation
