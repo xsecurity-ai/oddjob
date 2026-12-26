@@ -624,8 +624,10 @@ def _command(cmd: list[_Word], redirs, piped_from: str | None) -> str:
 
 
 def _sed(args: list[_Word]) -> None:
-    safe = re.compile(r"^(s([/|#,])(?:\\.|(?!\2).)*\2(?:\\.|(?!\2).)*\2[gip0-9]*"
-                      r"|/(?:\\.|[^/])*/[pd]|\d+(,(\d+|\$))?[pdq])$")
+    # Each repeated group's two branches start differently (a backslash or
+    # not), so there is one way to match and no backtracking blow-up.
+    safe = re.compile(r"^(s([/|#,])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gip0-9]*"
+                      r"|/(?:\\.|[^/\\])*/[pd]|\d+(,(\d+|\$))?[pdq])$")
     for w in args:
         if w.text in ("-n", "-E", "-r", "-e"):
             continue
